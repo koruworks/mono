@@ -434,7 +434,11 @@ pub struct InitialAttachmentSources {
     pub(crate) associated: Vec<(BlobHash, u64)>,
 }
 
-fn verify_complete(objects: &dyn ObjectReader, hash: &BlobHash, size: u64) -> Result<bool> {
+pub(super) fn verify_complete(
+    objects: &dyn ObjectReader,
+    hash: &BlobHash,
+    size: u64,
+) -> Result<bool> {
     if size > crate::ports::BLOB_UPLOAD_BODY_LIMIT || !objects.has(hash)? {
         return Ok(false);
     }

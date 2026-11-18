@@ -447,6 +447,28 @@ pub const ROUTES: &[Route] = &[
         returns: "verified local blob metadata after association and attachment proof commit together",
     },
     Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/shared-attachments/copy",
+        handler: || post(routes::workspaces::invitations::copy_attachment),
+        request: Some(|g| g.subschema_for::<koru_store_wire::CopyAttachment>()),
+        response: Some(|g| g.subschema_for::<koru_store_core::Blob>()),
+        scope: Some(Scope::EditDocuments),
+        summary: "Copy verified bytes from a currently readable source to an authorized target document",
+        returns: "local blob metadata after the target association and any shared proof commit",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/workspaces/{id}/shared-files",
+        handler: || post(routes::workspaces::invitations::create_attachment_file),
+        request: None,
+        response: Some(|g| g.subschema_for::<koru_store_wire::CreatedAttachmentFile>()),
+        scope: Some(Scope::EditDocuments),
+        summary: "Stream a standalone file into the Writer's shared workspace",
+        returns: "the committed File entry and verified local blob; the entry, seed, descriptor, association and local proof commit together",
+    },
+    Route {
         method: "PUT",
         // The hand test's switch for one copy of the app (W14): internal,
         // in memory, and no promise about its shape.

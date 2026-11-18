@@ -55,6 +55,27 @@ struct ReadState {
     retired: bool,
 }
 
+fn check_placed_reader(basis: &ReadBasis) -> Result<()> {
+    match (&basis.actor, &basis.authority) {
+        (None, None) => Ok(()),
+        (Some(actor), Some(authority)) => {
+            let workspace = basis.repository.workspace;
+            authority.check_current(workspace, actor)?;
+            if basis
+                .member
+                .as_ref()
+                .ok_or_else(stale)?
+                .acting(workspace, basis.placement)?
+                != *actor
+            {
+                return Err(stale());
+            }
+            Ok(())
+        }
+        _ => Err(stale()),
+    }
+}
+
 fn stale() -> Error {
     Error::bare(Code::IdempotencyConflict)
 }
@@ -67,6 +88,10 @@ impl LocalReadPublication {
             && self.0.repository == other.0.repository
             && self.0.placement == other.0.placement
             && self.0.epoch == other.0.epoch
+    }
+
+    pub(super) fn repository_basis(&self) -> &RepositoryReadBasis {
+        &self.0.repository
     }
 
     pub fn workspace(&self) -> WorkspaceId {
@@ -346,21 +371,92 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             (None, None) => run()?,
             (Some(actor), Some(authority)) => {
                 authority.with_current(workspace, actor, &mut || {
-                    authority.check_current(workspace, actor)?;
-                    if basis
-                        .member
-                        .as_ref()
-                        .ok_or_else(stale)?
-                        .acting(workspace, basis.placement)?
-                        != *actor
-                    {
-                        return Err(stale());
-                    }
+                    check_placed_reader(basis)?;
                     run()
                 })?
             }
             _ => return Err(stale()),
         };
+        result.ok_or_else(stale)
+    }
+
+    /// The Store already serializes document writers. Observe the source cut
+    /// on its own repository and retain ONE local binding barrier until the
+    /// target transaction's guarded catalog publication. A same-workspace
+    /// source is also checked inside that target SQL transaction.
+    pub(super) fn with_original_attachment_copy<T>(
+        &mut self,
+        source: &LocalReadPublication,
+        destination: &LocalReadPublication,
+        check: &crate::shared_blobs::AttachmentCopyCheck,
+        effect: impl FnOnce(
+            &mut B::Workspace,
+            &mut C,
+            &RepositoryReadBasis,
+            CatalogObservation,
+            Option<(
+                &RepositoryReadBasis,
+                &crate::shared_blobs::AttachmentCopyCheck,
+            )>,
+            &mut dyn FnMut() -> Result<()>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        self.refresh_local_read_publication(source)?;
+        self.refresh_local_read_publication(destination)?;
+        let source = &source.0;
+        let destination = &destination.0;
+        let observation = |basis: &ReadBasis| -> Result<CatalogObservation> {
+            let state = basis.state.lock().map_err(|_| stale())?;
+            if state.retired || basis.own_copy || basis.epoch != self.local_epoch {
+                return Err(stale());
+            }
+            Ok(state.observation)
+        };
+        let target_observation = observation(destination)?;
+        if observation(source)? != target_observation {
+            return Err(stale());
+        }
+        if let (Some(source), Some(destination)) = (&source.authority, &destination.authority)
+            && !Arc::ptr_eq(source, destination)
+        {
+            return Err(stale());
+        }
+        let guarded = if destination.authority.is_some() {
+            destination
+        } else {
+            source
+        };
+        let authority = guarded.authority.as_ref().ok_or_else(stale)?;
+        let actor = guarded.actor.as_ref().ok_or_else(stale)?;
+        let open = &mut self.open;
+        let catalog = &mut self.catalog;
+        let source_workspace = source.repository.workspace;
+        let target_workspace = destination.repository.workspace;
+        let same_repository =
+            (source_workspace == target_workspace).then_some((&source.repository, check));
+        let mut effect = Some(effect);
+        let mut result = None;
+        authority.with_current(guarded.repository.workspace, actor, &mut || {
+            let mut original_readers = || {
+                check_placed_reader(source)?;
+                check_placed_reader(destination)
+            };
+            original_readers()?;
+            open.get(&source_workspace)
+                .ok_or_else(stale)?
+                .repo
+                .check_attachment_copy_source(&source.repository, check)?;
+            let repo = &mut open.get_mut(&target_workspace).ok_or_else(stale)?.repo;
+            result = Some(effect.take().ok_or_else(stale)?(
+                repo,
+                catalog,
+                &destination.repository,
+                target_observation,
+                same_repository,
+                &mut original_readers,
+            )?);
+            Ok(())
+        })?;
         result.ok_or_else(stale)
     }
 }

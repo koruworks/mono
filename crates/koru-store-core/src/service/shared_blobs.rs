@@ -5,6 +5,8 @@ use super::*;
 use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, FactId, ResourceKind};
 use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
+mod copy;
+mod file;
 mod supply;
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -250,7 +252,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if manifest.version.version()? != open.manifest.version() {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        let kind = self.attachment_application_kind(target)?;
+        let kind = self.attachment_application_kind(target.workspace, target.resource)?;
         if kind == "file" {
             return Err(Error::bare(Code::Forbidden));
         }
@@ -278,15 +280,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         .map(crate::shared_blobs::PreparedAttachmentReceive)
     }
 
-    fn attachment_application_kind(&self, target: crate::scoped_content::Target) -> Result<String> {
-        let open = &self.open[&target.workspace];
+    fn attachment_application_kind(
+        &self,
+        workspace: WorkspaceId,
+        resource: DocumentId,
+    ) -> Result<String> {
+        let open = &self.open[&workspace];
         open.manifest
-            .kind_of(target.resource)
+            .kind_of(resource)
             .or_else(|| {
                 open.manifest
                     .entries()
                     .iter()
-                    .any(|entry| entry.note == Some(target.resource))
+                    .any(|entry| entry.note == Some(resource))
                     .then(|| "note".to_owned())
             })
             .filter(|kind| crate::bootstrap::is_locally_visible_shared_kind(kind))
@@ -312,7 +318,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if manifest_cut.version.version()? != open.manifest.version() {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        let application_kind = self.attachment_application_kind(target)?;
+        let application_kind =
+            self.attachment_application_kind(target.workspace, target.resource)?;
         let check = BlobCheck {
             descriptor,
             governance,

@@ -1256,6 +1256,28 @@ pub trait WorkspaceRepo {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
 
+    fn check_attachment_copy_source(
+        &self,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _check: &crate::shared_blobs::AttachmentCopyCheck,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
+    fn commit_attachment_copy(
+        &mut self,
+        _target: &crate::local_read_publication::RepositoryReadBasis,
+        _shared: Option<&crate::shared_blobs::AttachmentWriteCheck>,
+        _same_repository: Option<(
+            &crate::local_read_publication::RepositoryReadBasis,
+            &crate::shared_blobs::AttachmentCopyCheck,
+        )>,
+        _blob: &Blob,
+        _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
     fn shared_downloaded_bytes(&self) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
