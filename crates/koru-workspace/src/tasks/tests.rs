@@ -23,7 +23,7 @@ use koru_store_core::model::Timestamp;
 /// with the workspace id, seeded with a root and a line, undo on.
 fn task_list(workspace: WorkspaceId) -> WorkspaceDoc {
     let mut doc = WorkspaceDoc::create(workspace, TASK_LIST_TITLE).unwrap();
-    seed_task_list(&mut doc).unwrap();
+    seed_task_list(&mut doc, TASK_LIST_TITLE).unwrap();
     doc.enable_undo();
     doc
 }
@@ -279,11 +279,11 @@ fn an_undated_task_is_one_undo_step() {
 #[test]
 fn the_seed_is_a_document_and_runs_once() {
     let mut doc = WorkspaceDoc::create(WorkspaceId::new(), TASK_LIST_TITLE).unwrap();
-    seed_task_list(&mut doc).unwrap();
+    seed_task_list(&mut doc, TASK_LIST_TITLE).unwrap();
     let root = document_root(&doc).expect("a root");
     assert_eq!(doc.read(root).unwrap().content.as_text(), Some("Tasks"));
     let rows = doc.children(Parent::Node(root)).unwrap().len();
-    seed_task_list(&mut doc).unwrap();
+    seed_task_list(&mut doc, TASK_LIST_TITLE).unwrap();
     assert_eq!(document_root(&doc), Some(root), "no second root");
     assert_eq!(doc.children(Parent::Node(root)).unwrap().len(), rows);
 }

@@ -2104,6 +2104,18 @@ impl Client {
     /// no longer matches (completed, removed or binned between pages) and the
     /// answer is page one; a caller that could not tell that from a
     /// continuation would silently draw the first page twice.
+    pub fn watch_tasks(
+        &self,
+        watch: &koru_store_wire::tasks::WatchTasks,
+    ) -> Result<koru_store_wire::tasks::TaskRevisionUpdate> {
+        let reply: koru_store_wire::tasks::TaskRevisionUpdate =
+            self.post("/v1/tasks/watch", watch)?;
+        if reply.workspace != watch.workspace {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        Ok(reply)
+    }
+
     pub fn query_tasks(&self, query: &TaskQuery) -> Result<TaskQueryResponse> {
         self.post("/v1/tasks/query", query)
     }

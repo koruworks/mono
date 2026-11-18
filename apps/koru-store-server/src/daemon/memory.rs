@@ -112,9 +112,6 @@ impl MemoryStore {
             {
                 let _ = state.set_attribute_service(port);
             }
-            if let Some(port) = crate::tasks::task_port(&derived, projected.clone(), &state) {
-                let _ = state.set_task_service(port);
-            }
             let search_queue = prepared.as_ref().map(crate::search::Prepared::queue);
             if let Some(prepared) = prepared
                 && let Some(handle) = crate::search::spawn(

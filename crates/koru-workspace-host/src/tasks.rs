@@ -690,6 +690,9 @@ pub enum TaskCommand {
     },
     /// SPEC §8's native task: a row in the workspace's own tasks document.
     Create {
+        /// The workspace and shared read epoch captured by the Tasks pane.
+        /// A deferred command cannot adopt another workspace or a new grant.
+        target: Option<(koru_core::WorkspaceId, Option<u64>)>,
         title: String,
         due: Option<koru_core::time::Temporal>,
         list: Option<koru_core::ids::ListId>,
@@ -1081,12 +1084,21 @@ pub fn serve_with(
                 .landed
         }
         TaskCommand::Create {
+            target,
             title,
             due,
             list,
             priority,
             rank,
         } => {
+            if let Some((id, epoch)) = target
+                && (workspace.current() != Some(*id)
+                    || workspace.shared_task_read_epoch(*id) != *epoch)
+            {
+                return Err(
+                    koru_i18n::t(koru_i18n::current(), koru_i18n::Key::SharingChecking).to_owned(),
+                );
+            }
             let created = workspace
                 .create_native_task_ranked(title, due.clone(), *list, *priority, *rank)
                 .map_err(|e| e.to_string())?;

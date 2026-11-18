@@ -32,6 +32,7 @@ pub enum Derived {
 
 pub struct MemoryDerived {
     projection: MemoryName,
+    tasks: MemoryName,
     search: MemoryName,
     readings: MemoryName,
     _keepers: Mutex<Vec<rusqlite::Connection>>,
@@ -40,15 +41,18 @@ pub struct MemoryDerived {
 impl MemoryDerived {
     pub fn open() -> rusqlite::Result<Self> {
         let projection = MemoryName::fresh("projection.db");
+        let tasks = MemoryName::fresh("task-projection.db");
         let search = MemoryName::fresh("search.db");
         let readings = MemoryName::fresh("readings.db");
         let keepers = vec![
             koru_sqlite::open_memory(&projection)?,
+            koru_sqlite::open_memory(&tasks)?,
             koru_sqlite::open_memory(&search)?,
             koru_sqlite::open_memory(&readings)?,
         ];
         Ok(Self {
             projection,
+            tasks,
             search,
             readings,
             _keepers: Mutex::new(keepers),
@@ -70,6 +74,15 @@ impl Derived {
         match self {
             Self::Root(root) => Projections::open(root),
             Self::Memory(memory) => Projections::in_named_memory(&memory.projection),
+        }
+    }
+
+    /// The task-only read model uses the same schema in a separate database.
+    /// No general projection consumer receives this connection.
+    pub fn task_projections(&self) -> Result<Projections, koru_projection::ProjectionError> {
+        match self {
+            Self::Root(root) => Projections::at(&root.join("task-projection.db")),
+            Self::Memory(memory) => Projections::in_named_memory(&memory.tasks),
         }
     }
 

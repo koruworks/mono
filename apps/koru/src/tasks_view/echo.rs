@@ -514,6 +514,7 @@ mod tests {
     fn the_delta_of_a_capture_and_a_tick() {
         let capture = delta_of_command(
             &TaskCommand::Create {
+                target: None,
                 title: "Chase it".into(),
                 due: Some(on("2026-08-31")),
                 list: None,

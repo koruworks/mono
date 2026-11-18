@@ -83,6 +83,7 @@ struct Stamped {
 pub struct TaskCountsPanel {
     client: Option<koru_api_client::Client>,
     workspace: Option<WorkspaceId>,
+    shared_read_epoch: Option<(WorkspaceId, u64)>,
     visible: bool,
     generation: u64,
     receiver: Option<Receiver<Stamped>>,
@@ -115,6 +116,21 @@ struct PendingDelta {
 }
 
 impl TaskCountsPanel {
+    pub fn set_shared_read_epoch(&mut self, epoch: Option<(WorkspaceId, u64)>) -> bool {
+        if self.shared_read_epoch == epoch {
+            return false;
+        }
+        self.shared_read_epoch = epoch;
+        self.workspace = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.receiver = None;
+        self.counts = TaskCounts::default();
+        self.groups.clear();
+        self.pending.clear();
+        self.wait.clear();
+        true
+    }
+
     /// Cache the store client supplied during drawing. **No request is made
     /// here** — the maintenance hook owns every piece of background work, and
     /// a view with no client (every unit test) makes none at all.
@@ -390,7 +406,15 @@ impl TaskCountsPanel {
                 } else {
                     crate::tasks::debug_line(format_args!("rail: query failed: {error}"));
                 }
-                let changed = self.notice.as_deref() != Some(error.as_str());
+                let mut changed = self.notice.as_deref() != Some(error.as_str());
+                if self.shared_read_epoch.is_some() {
+                    changed |=
+                        self.counts.known || !self.groups.is_empty() || !self.pending.is_empty();
+                    self.counts = TaskCounts::default();
+                    self.groups.clear();
+                    self.pending.clear();
+                    self.wait.clear();
+                }
                 self.notice = Some(error);
                 changed
             }

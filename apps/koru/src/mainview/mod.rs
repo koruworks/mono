@@ -127,6 +127,7 @@ mod session_lanes;
 mod snapshot_prompt;
 pub mod tab;
 pub mod tab_rules;
+mod task_events;
 pub(crate) mod taskcounts;
 pub(crate) mod tasks;
 mod terminal_look;
@@ -747,6 +748,9 @@ pub struct MainView {
     /// What the tasks rail's numbers come from — one query per refresh on a
     /// worker thread, and nothing at all while the rail is not showing.
     task_counts: taskcounts::TaskCountsPanel,
+    task_events: task_events::TaskEvents,
+    task_access: std::collections::HashMap<WorkspaceId, (Option<u64>, bool, bool)>,
+    task_client: Option<(u64, koru_api_client::Client)>,
     document_appearances: document_appearance::DocumentAppearances,
     /// **The one place the local date is watched.** Every bucket is a function
     /// of *today*, so midnight — and waking on the other side of one — makes all
@@ -1977,6 +1981,9 @@ impl MainView {
             cloud_images_due: true,
             cloud_images: (0, Vec::new()),
             task_counts: taskcounts::TaskCountsPanel::default(),
+            task_events: task_events::TaskEvents::default(),
+            task_access: Default::default(),
+            task_client: None,
             document_appearances: document_appearance::DocumentAppearances::default(),
             tasks_day: crate::tasks_view::query::DayWatch::default(),
             context_tasks_stale: true,
@@ -2255,6 +2262,12 @@ impl MainView {
             }
         }));
         self.run_index.set_waker(std::sync::Arc::new({
+            let proxy = proxy.clone();
+            move || {
+                let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
+            }
+        }));
+        self.task_events.set_waker(std::sync::Arc::new({
             let proxy = proxy.clone();
             move || {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
@@ -16346,9 +16359,13 @@ impl View for MainView {
         let calendar_changed = self.refresh_document_calendar();
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
-        let rail_visible = !self.shared_workspace_current
-            && self.sidebar.is_open()
-            && self.explore.showing_tasks();
+        let current_task_workspace = self.current_workspace();
+        let task_rail_workspace = current_task_workspace.filter(|&id| {
+            self.task_access
+                .get(&id)
+                .is_none_or(|(epoch, _, _)| epoch.is_some())
+        });
+        let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
         let appearances_changed = self.document_appearances.maintain(
             !self.shared_workspace_current
                 && self.sidebar.is_open()
@@ -16359,9 +16376,45 @@ impl View for MainView {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
         }
-        let counts_changed = self
-            .task_counts
-            .maintain(self.current_workspace(), rail_visible, now);
+        let epoch = task_rail_workspace.and_then(|id| {
+            self.task_access
+                .get(&id)
+                .and_then(|(epoch, _, _)| epoch.map(|epoch| (id, epoch)))
+        });
+        // One watch: the focused Tasks pane uses its actual home; the
+        // rail and other visible panes retain their ordinary refresh timer.
+        let focused_tasks = self
+            .tabs()
+            .get(self.tabs().active())
+            .and_then(|active| match &active.view {
+                TabView::Tasks(tasks) => active
+                    .home_workspace()
+                    .or(tasks.panel().workspace())
+                    .or(current_task_workspace),
+                TabView::Home(_) => current_task_workspace,
+                _ => None,
+            });
+        let watched = focused_tasks
+            .or(task_rail_workspace.filter(|_| rail_visible))
+            .filter(|id| {
+                self.task_access
+                    .get(id)
+                    .is_none_or(|(epoch, _, _)| epoch.is_some())
+            });
+        let watched_epoch =
+            watched.and_then(|id| self.task_access.get(&id).and_then(|(epoch, _, _)| *epoch));
+        if let Some(changed) = self.task_events.maintain(
+            watched,
+            watched_epoch,
+            self.task_client.as_ref().map_or(0, |(epoch, _)| *epoch),
+            self.task_client.as_ref().map(|(_, client)| client.clone()),
+        ) {
+            self.tasks_changed_in(changed);
+        }
+        let counts_changed = self.task_counts.set_shared_read_epoch(epoch)
+            | self
+                .task_counts
+                .maintain(task_rail_workspace, rail_visible, now);
         if counts_changed {
             // **The rail's numbers go to the rail and nowhere else.** The Tasks
             // page used to be handed them too, for the teaching state's gate;
@@ -16396,8 +16449,21 @@ impl View for MainView {
                 let home = tab.home_workspace();
                 if let TabView::Tasks(t) = &mut tab.view {
                     let target_workspace = home.or(t.panel().workspace()).or(workspace);
-                    if target_workspace.is_some_and(|id| self.shared_workspaces.contains_key(&id)) {
-                        if t.panel_mut().close_for_shared(crate::format::lang()) {
+                    let access = target_workspace.and_then(|id| self.task_access.get(&id).copied());
+                    let epoch = access.and_then(|(epoch, _, _)| epoch);
+                    let writable =
+                        access.is_none_or(|(epoch, writable, _)| epoch.is_some() && writable);
+                    page_changed |=
+                        t.set_task_access(access.is_some(), target_workspace.zip(epoch), writable);
+                    if let Some((None, _, ended)) = access {
+                        let key = if ended {
+                            koru_i18n::Key::SharingNoLongerShared
+                        } else {
+                            koru_i18n::Key::SharingChecking
+                        };
+                        if t.panel_mut()
+                            .hold_shared(koru_i18n::t(crate::format::lang(), key))
+                        {
                             t.mark_stale();
                             page_changed = true;
                         }
@@ -16445,9 +16511,10 @@ impl View for MainView {
                     let today = crate::panes::explore::rail::RailTarget::Bucket(
                         koru_core::tasks::Bucket::Today,
                     );
-                    if page
-                        .panel_mut()
-                        .maintain(workspace, Some(today), in_front, now)
+                    if page.panel_mut().set_shared_read_epoch(epoch)
+                        | page
+                            .panel_mut()
+                            .maintain(task_rail_workspace, Some(today), in_front, now)
                     {
                         page_changed = true;
                     }

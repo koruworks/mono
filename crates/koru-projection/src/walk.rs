@@ -102,6 +102,94 @@ pub fn project(
     })
 }
 
+/// The task partition stores task rows and their breadcrumb ancestors.
+/// It does not read rich-text runs, picture payload metadata, or OCR.
+pub(crate) fn project_tasks(
+    ws: &WorkspaceDoc,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    source_revision: Vec<u8>,
+) -> Result<DocumentProjection, String> {
+    use koru_core::tasks::{TaskFields, is_task, task_capable};
+
+    let (order, repeats) = ws
+        .walk_with_trash_checked()
+        .map_err(|error| error.to_string())?;
+    for node in &repeats {
+        tracing::warn!(%document, %node, "the walk returned this node more than once");
+    }
+    let mut nodes: Vec<ProjectedNode> = Vec::new();
+    let mut required = Vec::new();
+    let mut ancestors: Vec<usize> = Vec::new();
+    let mut trash_depth: Option<usize> = None;
+    for (id, depth) in order {
+        while ancestors
+            .last()
+            .is_some_and(|&index| nodes[index].depth >= depth)
+        {
+            ancestors.pop();
+        }
+        if trash_depth.is_some_and(|start| depth <= start) {
+            trash_depth = None;
+        }
+        let node = ws.read(id).map_err(|error| error.to_string())?;
+        if trash_depth.is_none() && node.kind == Kind::Trash {
+            trash_depth = Some(depth);
+        }
+        let task = task_capable(node.kind) && is_task(&TaskFields::of(&node));
+        if task {
+            for &index in ancestors.iter().rev() {
+                if required[index] {
+                    break;
+                }
+                required[index] = true;
+            }
+        }
+        let parent = match ws.parent(id).unwrap_or(Parent::Root) {
+            Parent::Node(parent) => Some(parent.to_storage()),
+            Parent::Root => None,
+        };
+        ancestors.push(nodes.len());
+        required.push(task);
+        nodes.push(ProjectedNode {
+            id: id.to_storage(),
+            parent,
+            ordinal: 0,
+            depth,
+            kind: node.kind.as_str().to_owned(),
+            text: node.content.as_text().unwrap_or_default().to_owned(),
+            heading: None,
+            list_style: None,
+            done: node.meta.done,
+            level_name: None,
+            name: node.meta.name,
+            icon: None,
+            colour: None,
+            language: None,
+            blob: None,
+            mime: None,
+            embed: None,
+            in_trash: trash_depth.is_some(),
+            attrs: if task {
+                attrs(&node.content)
+            } else {
+                Vec::new()
+            },
+            runs: Vec::new(),
+        });
+    }
+    Ok(DocumentProjection {
+        workspace,
+        document,
+        source_revision,
+        nodes: nodes
+            .into_iter()
+            .zip(required)
+            .filter_map(|(node, keep)| keep.then_some(node))
+            .collect(),
+    })
+}
+
 fn one(ws: &WorkspaceDoc, id: NodeId, depth: usize) -> Result<ProjectedNode, String> {
     let node = ws.read(id).map_err(|e| e.to_string())?;
     let meta = &node.meta;

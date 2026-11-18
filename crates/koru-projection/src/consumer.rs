@@ -54,6 +54,9 @@ pub trait Consumer: Send {
     /// it moved. The default does nothing, since most consumers do not care.
     fn listing_changed(&mut self, _workspace: WorkspaceId) {}
 
+    /// A sweep successfully compared the current workspace.
+    fn sweep_completed(&mut self, _workspace: WorkspaceId, _ticket: u64) {}
+
     /// The Store has this document, but this build cannot safely interpret its
     /// source schema. Consumers must withhold any previously derived current
     /// result for it until a later build projects it successfully.

@@ -69,7 +69,7 @@ use koru_store_wire::reminders::{
     RevisionRequest, RuleRequest, SettingsPatch,
 };
 use koru_store_wire::search::{Navigation, SearchRequest, SearchResponse};
-use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse};
+use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse, TaskRevisionUpdate, WatchTasks};
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
     DocumentLocation, DocumentOutline, EnsuredFileNote, HistoryEntry, HistoryPage,
@@ -1772,6 +1772,17 @@ pub const ROUTES: &[Route] = &[
                   tags folded into the tag they were merged into and binned rows counted and \
                   flagged. `updating_workspaces` names any workspace the \
                   answer may be behind on rather than waiting for it",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/tasks/watch",
+        handler: || post(routes::tasks::watch),
+        request: Some(|g| g.subschema_for::<WatchTasks>()),
+        response: Some(|g| g.subschema_for::<TaskRevisionUpdate>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Wait briefly for a local workspace's task projection",
+        returns: "the exact workspace and content-free revision; an unchanged revision means no change during the wait",
     },
     Route {
         method: "POST",

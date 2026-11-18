@@ -10508,6 +10508,7 @@ fn every_task_command_leaves_through_the_pane_the_shell_holds() {
     // page.
     v.queue_task_commands_for_test(vec![
         TaskCommand::Create {
+            target: None,
             title: "Chase it".to_owned(),
             due: None,
             list: None,
@@ -10551,6 +10552,7 @@ fn every_task_command_leaves_through_the_pane_the_shell_holds() {
         View::task_command_failed(
             &mut pane,
             &TaskCommand::Create {
+                target: None,
                 title: "Chase it".to_owned(),
                 due: None,
                 list: None,
@@ -11474,6 +11476,7 @@ fn a_failed_capture_puts_the_words_back_in_the_row() {
     let (x, y) = rail_row(&v, RailRow::Bucket(Bucket::Today)).centre();
     v.mouse_down(&mut w.ws, x, y, false);
     let command = TaskCommand::Create {
+        target: None,
         title: "Chase it tomorrow".into(),
         due: None,
         list: None,
@@ -11672,6 +11675,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
     // On the page: nothing to say.
     v.queue_task_command(
         TaskCommand::Create {
+            target: None,
             title: "Now".to_owned(),
             due: Some(Temporal::Date(DateOnly::new(today))),
             list: None,
@@ -11685,6 +11689,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
     // Elsewhere: the toast, on the receipt.
     v.queue_task_command(
         TaskCommand::Create {
+            target: None,
             title: "Later on".to_owned(),
             due: Some(far.clone()),
             list: None,
@@ -11761,6 +11766,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
     v.open_tasks_tab(RailTarget::Bucket(Bucket::Today), false);
     v.queue_task_command(
         TaskCommand::Create {
+            target: None,
             title: "Balloons".to_owned(),
             due: Some(far),
             list: Some(birthday),

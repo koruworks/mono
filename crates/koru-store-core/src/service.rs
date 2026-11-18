@@ -5923,6 +5923,65 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(live.doc().fork())
     }
 
+    /// Fork a node document under the original current member's read.
+    /// The task projector keeps the guard until the derived rows are ready.
+    pub fn fork_shared_task_document(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(loro::LoroDoc, LocalReadPublication, Option<Timestamp>)> {
+        let permit = self.prepare_local_read_publication(workspace, document)?;
+        if !self.has_shared_authority(workspace)?
+            || !self
+                .document_kind(workspace, document)
+                .as_deref()
+                .is_some_and(crate::bootstrap::is_shared_task_content_kind)
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
+        let open = &self.open[&workspace];
+        let modified_at = open.repo.document(document)?.map(|state| state.updated_at);
+        let fork = open
+            .documents
+            .get(&document)
+            .ok_or_else(|| Error::bare(Code::DocumentNotFound))?
+            .doc()
+            .fork();
+        self.publish_local_read_frame(&permit, &mut || Ok(()))?;
+        Ok((fork, permit, modified_at))
+    }
+
+    /// Durable positions of the current Manifest's task-bearing resources.
+    /// No document is opened to compare its position during a sweep.
+    pub fn shared_task_document_positions(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<(DocumentId, Vec<u8>)>> {
+        let manifest = self.manifest_id(workspace)?;
+        let permit = self.prepare_local_read_publication(workspace, manifest)?;
+        if !self.has_shared_authority(workspace)? {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let open = &self.open[&workspace];
+        let positions = open
+            .repo
+            .documents()?
+            .into_iter()
+            .filter(|state| {
+                state.kind == DocumentKind::Document
+                    && open
+                        .manifest
+                        .kind_of(state.id)
+                        .as_deref()
+                        .is_some_and(crate::bootstrap::is_shared_task_content_kind)
+            })
+            .map(|state| (state.id, state.version_vector))
+            .collect();
+        self.publish_local_read_frame(&permit, &mut || Ok(()))?;
+        Ok(positions)
+    }
+
     /// Every document whose commit window has come due.
     pub fn due(&self, now: Timestamp) -> Vec<(WorkspaceId, DocumentId)> {
         let mut out = Vec::new();

@@ -74,6 +74,16 @@ pub trait Source {
     /// belongs inside the lock.
     fn fork(&self, workspace: WorkspaceId, document: DocumentId) -> Result<loro::LoroDoc, String>;
 
+    /// Revalidate a captured source immediately before replacing derived rows.
+    fn before_replace(&self, _workspace: WorkspaceId, _document: DocumentId) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Revalidate the captured Manifest before replacing its listing.
+    fn before_replace_listing(&self, _workspace: WorkspaceId) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The store's current revision for a document — `VersionVector::encode()`.
     fn revision(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>, String>;
 
@@ -423,6 +433,7 @@ pub struct Projector<S: Source> {
     source: S,
     projections: Projections,
     consumers: Vec<Box<dyn Consumer>>,
+    task_partition: Option<Arc<Mutex<()>>>,
     pending: HashMap<DocumentId, Waiting>,
     /// Workspaces owed a sweep, and the remaining documents of the running one.
     owed: Vec<(WorkspaceId, u64)>,
@@ -463,6 +474,7 @@ impl<S: Source> Projector<S> {
             source,
             projections,
             consumers: Vec::new(),
+            task_partition: None,
             pending: HashMap::new(),
             owed: Vec::new(),
             sweep: Vec::new(),
@@ -474,6 +486,14 @@ impl<S: Source> Projector<S> {
             swept: std::collections::HashSet::new(),
             stats: ProjectorStats::default(),
         }
+    }
+
+    /// Use the existing worker and SQL with only task and breadcrumb rows.
+    /// This partition has no general projection consumers.
+    pub fn for_tasks(source: S, projections: Projections, publication: Arc<Mutex<()>>) -> Self {
+        let mut projector = Self::new(source, projections);
+        projector.task_partition = Some(publication);
+        projector
     }
 
     pub fn add_consumer(&mut self, consumer: Box<dyn Consumer>) {
@@ -892,6 +912,9 @@ impl<S: Source> Projector<S> {
             self.sweep_documents = 0;
             if !self.sweep_failed {
                 self.sweeps.record(workspace, ticket);
+                for consumer in &mut self.consumers {
+                    consumer.sweep_completed(workspace, ticket);
+                }
             }
         }
     }
@@ -928,6 +951,14 @@ impl<S: Source> Projector<S> {
         // rows, not trees.
         let mut entries = entries;
         apply_inherited_trash(&mut entries);
+        let gate = self.task_partition.clone();
+        let _publication = gate
+            .as_ref()
+            .map(|gate| gate.lock().unwrap_or_else(|error| error.into_inner()));
+        if let Err(error) = self.source.before_replace_listing(workspace) {
+            self.stats.last_error = Some(error);
+            return None;
+        }
         match self
             .projections
             .set_listing(workspace, &name, &entries, at_millis)
@@ -975,6 +1006,11 @@ impl<S: Source> Projector<S> {
             Ok(doc) => doc,
             Err(why) => return self.failed(document, why),
         };
+        let revision = if self.task_partition.is_some() {
+            forked.oplog_vv().encode()
+        } else {
+            revision
+        };
         let ws = match koru_core::schema::WorkspaceDoc::adopt(forked) {
             Ok(ws) => ws,
             Err(why) => return self.failed(document, why.to_string()),
@@ -982,6 +1018,13 @@ impl<S: Source> Projector<S> {
         let fork_millis = forking.elapsed().as_millis() as u64;
 
         if let koru_core::schema::Compatibility::TooNew { found, understood } = ws.compatibility() {
+            let gate = self.task_partition.clone();
+            let _publication = gate
+                .as_ref()
+                .map(|gate| gate.lock().unwrap_or_else(|error| error.into_inner()));
+            if let Err(why) = self.source.before_replace(workspace, document) {
+                return self.failed(document, why);
+            }
             if let Err(why) = self
                 .projections
                 .mark_schema_too_new(workspace, document, &revision, found, understood, at_millis)
@@ -996,7 +1039,12 @@ impl<S: Source> Projector<S> {
         }
 
         let walking = std::time::Instant::now();
-        let projection = match crate::walk::project(&ws, workspace, document, revision) {
+        let project = if self.task_partition.is_some() {
+            crate::walk::project_tasks
+        } else {
+            crate::walk::project
+        };
+        let projection = match project(&ws, workspace, document, revision) {
             Ok(p) => p,
             Err(why) => return self.failed(document, why),
         };
@@ -1028,11 +1076,20 @@ impl<S: Source> Projector<S> {
                 None
             }
         };
-        if let Err(why) = self
-            .projections
-            .replace(&projection, at_millis, modified_millis)
         {
-            return self.failed(document, why.0);
+            let gate = self.task_partition.clone();
+            let _publication = gate
+                .as_ref()
+                .map(|gate| gate.lock().unwrap_or_else(|error| error.into_inner()));
+            if let Err(why) = self.source.before_replace(workspace, document) {
+                return self.failed(document, why);
+            }
+            if let Err(why) = self
+                .projections
+                .replace(&projection, at_millis, modified_millis)
+            {
+                return self.failed(document, why.0);
+            }
         }
         let write_millis = writing.elapsed().as_millis() as u64;
 

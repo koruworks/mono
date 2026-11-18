@@ -33,7 +33,9 @@ use axum::Json;
 use axum::extract::{Extension, State};
 use koru_store_core::errors::Code;
 use koru_store_core::model::Scope;
-use koru_store_wire::tasks::{MAX_LIMIT, TaskQuery, TaskQueryResponse};
+use koru_store_wire::tasks::{
+    MAX_LIMIT, TaskQuery, TaskQueryResponse, TaskRevisionUpdate, WatchTasks,
+};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
@@ -65,6 +67,16 @@ pub enum TaskServiceError {
 /// request.
 pub trait TaskService: Send + Sync + 'static {
     fn query(&self, query: &TaskQuery) -> Result<TaskQueryResponse, TaskServiceError>;
+
+    /// Wait for a content-free wake in an authenticated local workspace.
+    fn watch_local(&self, _watch: WatchTasks) -> Result<TaskRevisionUpdate, TaskServiceError> {
+        Err(TaskServiceError::Refused(Code::Forbidden))
+    }
+
+    /// The authenticated device HTTP route, like its document routes.
+    fn query_local(&self, query: &TaskQuery) -> Result<TaskQueryResponse, TaskServiceError> {
+        self.query(query)
+    }
 }
 
 /// The tasks matching a query, from the read model, without opening a document.
@@ -81,7 +93,7 @@ pub async fn query(
     Json(body): Json<TaskQuery>,
 ) -> ApiResult<Json<TaskQueryResponse>> {
     caller.require(Scope::ReadDocuments)?;
-    match tokio::task::spawn_blocking(move || answer(&state, body)).await {
+    match tokio::task::spawn_blocking(move || answer_under(&state, body, true)).await {
         Ok(Ok(response)) => Ok(Json(response)),
         Ok(Err(TaskServiceError::Invalid(why))) => Err(ApiError::new(Code::InvalidRequest, why)),
         Ok(Err(TaskServiceError::Failed(why))) => Err(ApiError::new(Code::StorageFailed, why)),
@@ -99,6 +111,32 @@ pub async fn query(
     }
 }
 
+/// A bounded wait slot, acquired before entering the blocking pool.
+static TASK_WATCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+
+pub async fn watch(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<WatchTasks>,
+) -> ApiResult<Json<TaskRevisionUpdate>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .task_service()
+        .ok_or_else(|| ApiError::new(Code::Forbidden, "task projection unavailable"))?;
+    let slot = TASK_WATCH_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::new(Code::StorageFailed, "task watch busy"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        service.watch_local(body)
+    })
+    .await
+    .map_err(|error| ApiError::new(Code::Internal, error.to_string()))?;
+    result
+        .map(Json)
+        .map_err(|error| ApiError::from(error.into_error()))
+}
+
 /// The tasks query's answer, from whatever task service `state` holds.
 ///
 /// **The one answer**, for the route above and for an in-process caller — the
@@ -110,9 +148,14 @@ pub async fn query(
 /// **Clamped, not refused.** A page is built in memory before it is written,
 /// so the ceiling protects the store; a caller asking for ten thousand rows
 /// is being hopeful rather than wrong.
-pub fn answer(
+pub fn answer(state: &AppState, query: TaskQuery) -> Result<TaskQueryResponse, TaskServiceError> {
+    answer_under(state, query, false)
+}
+
+fn answer_under(
     state: &AppState,
     mut query: TaskQuery,
+    local: bool,
 ) -> Result<TaskQueryResponse, TaskServiceError> {
     query.limit = query.limit.clamp(1, MAX_LIMIT);
     let Some(service) = state.task_service() else {
@@ -129,7 +172,11 @@ pub fn answer(
             covered: None,
         });
     };
-    service.query(&query)
+    if local {
+        service.query_local(&query)
+    } else {
+        service.query(&query)
+    }
 }
 
 impl TaskServiceError {

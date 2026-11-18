@@ -2056,6 +2056,47 @@ impl MainView {
                 self.shared_workspaces.insert(id, shared.role);
             }
         }
+        self.task_access.clear();
+        for &id in self.shared_workspaces.keys() {
+            if let Some(shared) = workspace.shared_in(id) {
+                self.task_access.insert(
+                    id,
+                    (
+                        workspace.shared_task_read_epoch(id),
+                        shared.state.is_writable(),
+                        matches!(
+                            shared.state,
+                            koru_workspace::shared::SharedState::Refused { ended: true, .. }
+                        ),
+                    ),
+                );
+            }
+        }
+        if let Some(id) = workspace.current()
+            && let Some(shared) = workspace.shared()
+        {
+            self.task_access.insert(
+                id,
+                (
+                    workspace.shared_task_read_epoch(id),
+                    shared.state.is_writable(),
+                    matches!(
+                        shared.state,
+                        koru_workspace::shared::SharedState::Refused { ended: true, .. }
+                    ),
+                ),
+            );
+        }
+        let client_epoch = workspace.store_client_epoch();
+        if self
+            .task_client
+            .as_ref()
+            .is_none_or(|(observed, _)| *observed != client_epoch)
+        {
+            self.task_client = workspace
+                .store_client()
+                .map(|client| (client_epoch, client));
+        }
         self.shared_document_current = {
             let tab = self.tabs_mut().active_mut();
             let document = tab.document;

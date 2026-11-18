@@ -85,7 +85,7 @@ pub fn is_locally_visible_shared_kind(kind: &str) -> bool {
     is_shared_kind(kind) && kind != crate::shared_blobs::READING_KIND
 }
 
-/// Document kinds whose typed content can contribute tasks in a shared workspace.
+/// Current node-document resources whose content can bear canonical tasks.
 pub fn is_shared_task_content_kind(kind: &str) -> bool {
     is_locally_visible_shared_kind(kind) && kind != "koru-system"
 }

@@ -437,6 +437,10 @@ impl Fixture {
     }
 
     fn with_attachment(attachment: Option<&[u8]>) -> Self {
+        Self::with_task_port(attachment, true)
+    }
+
+    fn with_task_port(attachment: Option<&[u8]>, legacy_tasks: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("root")).unwrap();
         let mut store = Self::open_store(dir.path());
@@ -563,7 +567,7 @@ impl Fixture {
         let derived = crate::derived::Derived::Memory(Arc::new(
             crate::derived::MemoryDerived::open().unwrap(),
         ));
-        Self::install_ports(&state, &derived);
+        Self::install_ports(&state, &derived, legacy_tasks);
         let server = Server::start(state.clone(), &dir.path().join("root"));
         Self {
             pending_memory: Arc::new(Mutex::new(pending_memory::Memory::default())),
@@ -604,10 +608,13 @@ impl Fixture {
         state
     }
 
-    fn install_ports(state: &Arc<AppState>, derived: &crate::derived::Derived) {
+    fn install_ports(state: &Arc<AppState>, derived: &crate::derived::Derived, legacy_tasks: bool) {
         crate::search::install_empty_for_test(state);
         let sweeps = koru_projection::worker::Sweeps::default();
-        state.set_task_service(crate::tasks::task_port(derived, sweeps.clone(), state).unwrap());
+        if legacy_tasks {
+            state
+                .set_task_service(crate::tasks::task_port(derived, sweeps.clone(), state).unwrap());
+        }
         state.set_attribute_service(
             crate::attributes::attribute_port(derived, sweeps, state).unwrap(),
         );
@@ -620,7 +627,7 @@ impl Fixture {
         self.close_store();
         let store = Self::open_store(self.dir.path());
         self.state = Self::state(store, &self.keys, &self.members);
-        Self::install_ports(&self.state, &self._derived);
+        Self::install_ports(&self.state, &self._derived, true);
         #[cfg(feature = "test-support")]
         if scoped {
             self.enable_native_scoped_blobs();
@@ -1547,8 +1554,292 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
 
 // ------------------------------------------------------------------ 6
 
-/// Every closed feature answers the typed client error naming it for the
-/// shared workspace, and works as before for a private one.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native paired fixture with disposable SQLite roots and an in-process loopback Store"]
+fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
+    use koru_projection::worker::Source as _;
+    use koru_store_api::routes::tasks::TaskService as _;
+    use koru_store_wire::tasks::{TaskQuery, WatchTasks};
+
+    let f = Fixture::with_task_port(None, false);
+    let mut owner = f.open(f.shared).unwrap();
+    let first = owner
+        .create_native_task("First shared task", None, None, None)
+        .unwrap();
+    assert!(owner.document(first.document).is_some());
+    assert!(
+        owner
+            .run_task_command(first.document, |doc| doc.undo())
+            .unwrap()
+            .0
+    );
+    assert!(koru_workspace::document_root(owner.document(first.document).unwrap()).is_some());
+    assert!(
+        owner
+            .document(first.document)
+            .unwrap()
+            .read(first.node)
+            .is_err()
+    );
+    let task = owner
+        .create_native_task("Current shared task", None, None, None)
+        .unwrap();
+    let document = DocumentId::from_uuid(task.document.as_uuid());
+    let client = f.client();
+    wait_for("the shared native task was acknowledged", || {
+        owner.tick();
+        client
+            .snapshot(f.shared, document)
+            .ok()
+            .and_then(|bytes| WorkspaceDoc::from_snapshot(&bytes).ok())
+            .and_then(|doc| doc.read(task.node).ok())
+            .is_some()
+    });
+
+    let list = owner
+        .create_list_under(None, "Team list", None)
+        .unwrap()
+        .id();
+    let child = owner.create_list_under(None, "Child", None).unwrap().id();
+    wait_for("the named shared lists were published", || {
+        owner.tick();
+        f.store_manifest(f.shared)
+            .entries()
+            .iter()
+            .any(|entry| entry.kind == koru_core::explore::KIND_SYSTEM)
+    });
+    assert!(owner.rename_list(list, "Shared work"));
+    assert!(owner.set_list_color(list, Some("red")));
+    assert!(owner.move_list(child, Some(list), None));
+    owner
+        .run_task_command(task.document, |doc| {
+            doc.set_list(task.node, list).map(|_| ())
+        })
+        .unwrap();
+    let system_id = f
+        .store_manifest(f.shared)
+        .entries()
+        .into_iter()
+        .find(|entry| entry.kind == koru_core::explore::KIND_SYSTEM)
+        .unwrap()
+        .id;
+    wait_for(
+        "the shared list metadata and task assignment are durable",
+        || {
+            owner.tick();
+            let system = client
+                .snapshot(f.shared, system_id)
+                .ok()
+                .and_then(|bytes| koru_core::system::SystemDoc::from_snapshot(&bytes).ok());
+            let task_doc = client
+                .snapshot(f.shared, document)
+                .ok()
+                .and_then(|bytes| WorkspaceDoc::from_snapshot(&bytes).ok());
+            system.is_some_and(|system| {
+                system.list_tree().nodes().iter().any(|node| {
+                    node.entry.id == list
+                        && node.entry.name == "Shared work"
+                        && node.entry.color.as_deref() == Some("red")
+                }) && system
+                    .list_tree()
+                    .nodes()
+                    .iter()
+                    .any(|node| node.entry.id == child && node.parent == Some(list))
+            }) && task_doc
+                .and_then(|doc| doc.read(task.node).ok())
+                .is_some_and(|node| {
+                    node.attr(koru_core::attributes::KEY_LIST)
+                        .and_then(|attr| attr.as_text())
+                        == Some(list.to_storage().as_str())
+                })
+        },
+    );
+
+    let mut private = f.open(f.private).unwrap();
+    let private_task = private
+        .create_native_task("Private task", None, None, None)
+        .unwrap();
+    let private_document = DocumentId::from_uuid(private_task.document.as_uuid());
+    wait_for("the private native task was committed", || {
+        private.tick();
+        client
+            .snapshot(f.private, private_document)
+            .ok()
+            .and_then(|bytes| WorkspaceDoc::from_snapshot(&bytes).ok())
+            .and_then(|doc| doc.read(private_task.node).ok())
+            .is_some()
+    });
+
+    let feed = crate::tasks::projection::Feed::default();
+    let cohorts = Arc::new(crate::tasks::projection::Cohorts::default());
+    let source = || {
+        crate::tasks::projection::TaskSource::new(f.state.clone(), feed.clone(), cohorts.clone())
+    };
+    let mut projector = koru_projection::Projector::for_tasks(
+        source(),
+        f._derived.task_projections().unwrap(),
+        cohorts.publication.clone(),
+    );
+    projector.add_consumer(Box::new(crate::tasks::projection::TaskWake::new(
+        cohorts.clone(),
+    )));
+    let port =
+        crate::tasks::partition_port(&f._derived, projector.sweeps(), &f.state, cohorts.clone())
+            .unwrap();
+    assert!(f.state.set_task_service(port.clone()));
+    let shared = TaskQuery {
+        workspaces: vec![f.shared],
+        ..Default::default()
+    };
+    let mixed = TaskQuery {
+        workspaces: vec![f.shared, f.private],
+        ..Default::default()
+    };
+    let first_watch = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.shared,
+            after: None,
+        })
+        .unwrap();
+    let private_watch = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.private,
+            after: None,
+        })
+        .unwrap();
+    assert_eq!(first_watch.workspace, f.shared);
+    assert_eq!(private_watch.workspace, f.private);
+    let cold = client.query_tasks(&shared).unwrap();
+    assert!(
+        koru_store_api::routes::tasks::answer(&f.state, shared.clone()).is_err(),
+        "embedded readers remain private-only"
+    );
+    assert!(cold.rows.is_empty() && cold.updating_workspaces.contains(&f.shared));
+    let mut now = at().millis();
+    let mut tick =
+        |projector: &mut koru_projection::Projector<crate::tasks::projection::TaskSource>| {
+            now += 500;
+            projector.tick(now);
+        };
+    wait_for("one mixed private and shared task dataset", || {
+        tick(&mut projector);
+        client
+            .query_tasks(&mixed)
+            .is_ok_and(|answer| answer.rows.len() == 2 && answer.projected)
+    });
+
+    let (_, _, stamp) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .fork_shared_task_document(f.shared, document)
+        .unwrap();
+    assert!(stamp.is_some());
+    assert_eq!(
+        projector.projections().modified_at(document).unwrap(),
+        stamp.map(|at| at.millis())
+    );
+
+    let changed = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.shared,
+            after: Some(first_watch.revision),
+        })
+        .unwrap();
+    assert_ne!(changed.revision, first_watch.revision);
+    let (viewer, grant) = f.member(Role::Viewer);
+    f.act_as(viewer);
+    let mut window = f.open(f.shared).unwrap();
+    assert!(
+        client
+            .store()
+            .watch_tasks(&WatchTasks {
+                workspace: f.shared,
+                after: None
+            })
+            .is_ok()
+    );
+    let system_before = client.snapshot(f.shared, system_id).unwrap();
+    wait_for("Viewer gets the admitted named list tree", || {
+        window.tick();
+        window.list_tree_snapshot().nodes().iter().any(|node| {
+            node.entry.id == list
+                && node.entry.name == "Shared work"
+                && node.entry.color.as_deref() == Some("red")
+        })
+    });
+    assert!(!window.rename_list(list, "Viewer changed it"));
+    assert!(
+        window
+            .create_list_under(None, "Viewer list", None)
+            .is_none()
+    );
+    let system_after = client.snapshot(f.shared, system_id).unwrap();
+    let version = |bytes: &[u8]| {
+        loro::LoroDoc::decode_import_blob_meta(bytes, false)
+            .unwrap()
+            .partial_end_vv
+    };
+    assert_eq!(
+        version(&system_before),
+        version(&system_after),
+        "reading the named tree must not publish a System update"
+    );
+    assert!(
+        window
+            .create_native_task("refused", None, None, None)
+            .is_err()
+    );
+    assert!(
+        window
+            .run_task_command(task.document, |doc| doc.undo())
+            .is_err()
+    );
+    wait_for("the Viewer can read the current task", || {
+        tick(&mut projector);
+        port.query_local(&shared)
+            .is_ok_and(|answer| answer.rows.len() == 1 && answer.projected)
+    });
+
+    let captured = source();
+    captured.fork(f.shared, document).unwrap();
+    let removed = remove_editor(&f, viewer, grant);
+    assert!(
+        port.query_local(&shared).is_err(),
+        "removed members cannot read the cached page"
+    );
+    assert!(
+        client
+            .store()
+            .watch_tasks(&WatchTasks {
+                workspace: f.shared,
+                after: None
+            })
+            .is_err()
+    );
+    regrant_editor(&f, viewer, grant, removed);
+    let new_cohort = port.query_local(&shared).unwrap();
+    assert!(new_cohort.rows.is_empty() && new_cohort.updating_workspaces.contains(&f.shared));
+    let _publication = cohorts.publication.lock().unwrap();
+    assert!(
+        captured.before_replace(f.shared, document).is_err(),
+        "an old original fork cannot enter the replacement cohort"
+    );
+    drop(_publication);
+    wait_for("the new grant can read after its own sweep", || {
+        tick(&mut projector);
+        port.query_local(&shared)
+            .is_ok_and(|answer| answer.rows.len() == 1 && answer.projected)
+    });
+}
+
+/// Every closed feature answers a typed error in a shared workspace.
 #[test]
 fn closed_features_answer_the_typed_client_error_and_private_ones_work() {
     let f = Fixture::new();

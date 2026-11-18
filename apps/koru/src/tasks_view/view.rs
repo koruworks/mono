@@ -381,6 +381,8 @@ pub struct TasksView {
     pub(super) viewport: (f32, f32),
     pub(super) engine: TextEngine,
     pub(super) panel: TaskListPanel,
+    pub(super) task_writable: bool,
+    task_shared: bool,
     /// What the rail is showing as selected — **the tab's own copy of the one
     /// answer**, pushed in by the container so the two never disagree.
     pub(super) target: RailTarget,
@@ -541,6 +543,8 @@ impl TasksView {
             engine,
             idle_input,
             panel: TaskListPanel::default(),
+            task_writable: true,
+            task_shared: false,
             target,
             rows: Vec::new(),
             lines: vec![Line::Capture],
@@ -664,6 +668,46 @@ impl TasksView {
         self.relayout();
         self.stale = true;
         true
+    }
+
+    pub fn set_task_access(
+        &mut self,
+        shared: bool,
+        epoch: Option<(WorkspaceId, u64)>,
+        writable: bool,
+    ) -> bool {
+        let scope_changed = self.panel.set_shared_read_epoch(epoch) || self.task_shared != shared;
+        if !scope_changed && self.task_shared == shared && self.task_writable == writable {
+            return false;
+        }
+        self.task_writable = writable;
+        self.task_shared = shared;
+        if scope_changed {
+            self.rows.clear();
+            self.echoes.clear();
+            self.from_search = None;
+            self.from_search_shown = false;
+        }
+        if !writable || scope_changed {
+            self.pending = None;
+            self.capture = None;
+            self.picker = None;
+        }
+        self.relayout();
+        true
+    }
+
+    fn task_request_allowed(&self, request: &Request) -> bool {
+        match request {
+            Request::Many(requests) => requests
+                .iter()
+                .all(|request| self.task_request_allowed(request)),
+            Request::Open { .. }
+            | Request::ChoosePlace { .. }
+            | Request::OpenNote { .. }
+            | Request::OpenAttachment { .. } => true,
+            _ => self.task_writable,
+        }
     }
 
     pub fn panel(&self) -> &TaskListPanel {
@@ -793,6 +837,9 @@ impl TasksView {
     /// answer replaces the echo when it includes the write.
     pub fn take_request(&mut self) -> Option<Request> {
         let request = self.pending.take()?;
+        if !self.task_request_allowed(&request) {
+            return None;
+        }
         self.record_echo(&request);
         Some(request)
     }
@@ -1368,7 +1415,7 @@ impl TasksView {
         } else {
             Vec::new()
         };
-        if self.target != RailTarget::Bucket(Bucket::Completed) {
+        if self.task_writable && self.target != RailTarget::Bucket(Bucket::Completed) {
             lines.push(Line::Capture);
         }
         let grouped = self.target == RailTarget::Bucket(Bucket::Upcoming)
@@ -1855,6 +1902,9 @@ impl TasksView {
     /// Put the rename field over row `i`'s title, holding its words with
     /// the caret at their end. Any other field or panel goes.
     pub(super) fn begin_rename(&mut self, i: usize) -> bool {
+        if !self.task_writable {
+            return false;
+        }
         let Some(row) = self.rows.get(i) else {
             return false;
         };
@@ -1963,6 +2013,9 @@ impl TasksView {
     /// one operation, and three copies of the same three lines would be three
     /// places to disagree about which row was meant.
     pub(super) fn toggle_complete(&mut self, i: usize) -> bool {
+        if !self.task_writable {
+            return false;
+        }
         // The pointer moves the keyboard with it, so Enter and the menu key act
         // on the row somebody just touched rather than on one they left behind.
         self.select_row(i);
@@ -2000,6 +2053,9 @@ impl TasksView {
     /// The menu key over the selected row — anchored on that row's `…`, which
     /// is where the same menu opens from the pointer.
     pub(super) fn menu_for_selected(&mut self) -> bool {
+        if !self.task_writable {
+            return false;
+        }
         let Some(i) = self.selected_row() else {
             return false;
         };
@@ -2044,6 +2100,9 @@ impl TasksView {
 
     /// Delete on the selection: ask the container to take it off Tasks.
     fn remove_selection(&mut self) -> bool {
+        if !self.task_writable {
+            return false;
+        }
         let tasks = self.selected_tasks();
         if tasks.is_empty() {
             return false;
@@ -2163,10 +2222,10 @@ impl TasksView {
             Line::Task(row) => {
                 let p = self.parts(r);
                 // Inside-out: the controls sit *in* the row, so they outrank it.
-                if p.control.contains(x, y) {
+                if self.task_writable && p.control.contains(x, y) {
                     return Some(Hit::Complete(*row));
                 }
-                if p.dots.contains(x, y) {
+                if self.task_writable && p.dots.contains(x, y) {
                     return Some(Hit::Dots(*row));
                 }
                 // **The chips that change something.** The list chip opens
@@ -2186,10 +2245,11 @@ impl TasksView {
                             return Some(Hit::ListChip(*row));
                         }
                         Some(chip)
-                            if matches!(
-                                chip.kind,
-                                ChipKind::Due | ChipKind::Priority | ChipKind::Swatch
-                            ) =>
+                            if self.task_writable
+                                && matches!(
+                                    chip.kind,
+                                    ChipKind::Due | ChipKind::Priority | ChipKind::Swatch
+                                ) =>
                         {
                             return Some(Hit::ValueChip(*row, chip.kind));
                         }
@@ -2509,6 +2569,9 @@ impl TasksView {
     }
 
     pub(crate) fn begin_capture(&mut self) {
+        if !self.task_writable {
+            return;
+        }
         if self.capture.is_none() {
             let mut capture = Capture::new(&mut self.engine);
             capture.set_anchor(self.capture_anchor());
@@ -2886,6 +2949,9 @@ impl TasksView {
     /// A `/` row chosen on the capture: the same three pickers the row's `…`
     /// hangs, over the capture row, deciding for it rather than for a task.
     fn open_capture_picker(&mut self, row: SlashRow) -> bool {
+        if !self.task_writable {
+            return false;
+        }
         let Some(capture) = self.capture.as_ref() else {
             return false;
         };

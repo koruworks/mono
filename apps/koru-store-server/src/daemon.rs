@@ -1420,12 +1420,6 @@ async fn run(
         if let Some(port) = crate::attributes::attribute_port(&derived, sweeps.clone(), &state) {
             let _ = state.set_attribute_service(port);
         }
-        // The tasks query port, beside the attribute one: the same read model
-        // asked a second question, so the same sweep handle, the same weak
-        // store handle for the system documents, and its own connection.
-        if let Some(port) = crate::tasks::task_port(&derived, sweeps.clone(), &state) {
-            let _ = state.set_task_service(port);
-        }
     }
     // The blob transfer engine, after the read model it walks and before the
     // listener that serves the window's first `GET /blobs`. A device whose

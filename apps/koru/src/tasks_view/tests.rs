@@ -5258,3 +5258,22 @@ fn no_band_before_the_page_has_answered() {
         "it is kept for when the page answers"
     );
 }
+
+#[test]
+fn changing_shared_task_workspace_with_equal_epoch_clears_capture_and_rows() {
+    let mut view = TasksView::new(RailTarget::Bucket(Bucket::Today));
+    let first = WorkspaceId::new();
+    let second = WorkspaceId::new();
+    assert!(view.set_task_access(true, Some((first, 1)), true));
+    view.begin_capture();
+    assert!(view.capture.is_some());
+    assert!(view.set_task_access(true, Some((second, 1)), false));
+    assert!(view.capture.is_none());
+    assert!(view.rows.is_empty());
+    view.begin_capture();
+    assert!(
+        view.capture.is_none(),
+        "a Viewer cannot open the capture row"
+    );
+    assert!(!view.set_task_access(true, Some((second, 1)), false));
+}

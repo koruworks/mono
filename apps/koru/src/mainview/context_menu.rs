@@ -663,10 +663,7 @@ pub fn closed_shared_feature(action: MenuAction, workspace: bool, document: bool
     (workspace
         && matches!(
             action,
-            MenuAction::ImportAs
-                | MenuAction::ImportFiles
-                | MenuAction::ImportFormat(_)
-                | MenuAction::NewTaskIn(_)
+            MenuAction::ImportAs | MenuAction::ImportFiles | MenuAction::ImportFormat(_)
         ))
         || (document
             && matches!(

@@ -398,16 +398,29 @@ impl MainView {
                 list,
                 priority,
                 rank,
-            } => self.queue_task_command(
-                TaskCommand::Create {
-                    title,
-                    due,
-                    list,
-                    priority,
-                    rank,
-                },
-                false,
-            ),
+            } => {
+                let home = self
+                    .tabs()
+                    .get(self.tabs().active())
+                    .and_then(|tab| tab.home_workspace());
+                let target = home.or(self.current_workspace()).map(|id| {
+                    (
+                        id,
+                        self.task_access.get(&id).and_then(|(epoch, _, _)| *epoch),
+                    )
+                });
+                self.queue_task_command(
+                    TaskCommand::Create {
+                        target,
+                        title,
+                        due,
+                        list,
+                        priority,
+                        rank,
+                    },
+                    false,
+                );
+            }
             // **Membership is an ordinary task command**, queued beside the
             // ticks and the captures — so it is written into the task's own
             // document by the one door, and the page and the rail are asked
@@ -1521,6 +1534,30 @@ impl MainView {
         self.tasks_changed_with(None);
     }
 
+    /// Apply a content-free watch wake only to surfaces reading that workspace.
+    pub(super) fn tasks_changed_in(&mut self, workspace: koru_core::WorkspaceId) {
+        let current = self.current_workspace();
+        if current == Some(workspace) {
+            self.task_counts.invalidate();
+        }
+        self.each_tab_mut(|tab| {
+            let home = tab.home_workspace();
+            match &mut tab.view {
+                TabView::Tasks(tasks)
+                    if home.or(tasks.panel().workspace()).or(current) == Some(workspace) =>
+                {
+                    tasks.panel_mut().invalidate();
+                    tasks.mark_stale();
+                }
+                TabView::Home(home) if current == Some(workspace) => {
+                    home.panel_mut().invalidate();
+                }
+                _ => {}
+            }
+            false
+        });
+    }
+
     /// [`tasks_changed`](Self::tasks_changed), with the write that caused it
     /// when there is one.
     ///
@@ -1648,9 +1685,22 @@ impl MainView {
             .collect();
         let mut changed = false;
         self.each_tab_mut(|tab| {
+            let home = tab.home_workspace().or(workspace.current());
             if let TabView::Tasks(t) = &mut tab.view {
-                changed |= t.set_task_documents(documents.clone());
-                changed |= t.set_lists(lists.clone());
+                let current = workspace.current();
+                let owns_table = home.is_none()
+                    || (home == current
+                        && home.is_none_or(|id| {
+                            workspace.shared_in(id).is_none()
+                                || workspace.shared_task_read_epoch(id).is_some()
+                        }));
+                if owns_table {
+                    changed |= t.set_lists(lists.clone());
+                    changed |= t.set_task_documents(documents.clone());
+                } else {
+                    changed |= t.set_lists(Vec::new());
+                    changed |= t.set_task_documents(Vec::new());
+                }
             }
             // **The table push is what renames the tab.** A list showing on a
             // Tasks tab takes its name from this table, so the moment the table
