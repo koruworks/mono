@@ -2697,8 +2697,15 @@ impl LocalBackend {
             )?
         };
         let value = doc.read(item)?;
-        if entry.kind != koru_core::explore::KIND_FILE && value.kind != Kind::Image {
-            return Err(ToolError::invalid("node_id must name a picture"));
+        let expected = if entry.kind == koru_core::explore::KIND_FILE {
+            Kind::File
+        } else {
+            Kind::Image
+        };
+        if value.kind != expected {
+            return Err(ToolError::invalid(
+                "the requested node has no matching attachment kind",
+            ));
         }
         let koru_core::Content::Blob { hash, .. } = value.content else {
             return Err(ToolError::invalid("the requested item has no attachment"));
@@ -8303,7 +8310,6 @@ mod tests {
             "search_files",
             "get_file",
             "read_file",
-            "read_attachment_text",
             "read_document",
             "read_attachment_text",
             "create_document",
