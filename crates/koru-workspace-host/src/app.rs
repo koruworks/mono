@@ -38,7 +38,7 @@ use vello::wgpu;
 use vello::{AaConfig, Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, Icon, ResizeDirection, Theme, Window, WindowId, WindowLevel};
@@ -2858,7 +2858,7 @@ struct App<H: Host> {
     /// set of known misses retried when a device reconnects.
     image_loader: crate::images::ImageLoader,
     file_action_busy: Arc<AtomicBool>,
-    shared_file_viewer: Option<(WindowId, koru_store_wire::AttachmentScope, u64)>,
+    shared_file_viewers: crate::shared_attachment_file::ViewerBudget,
     clipboard_image_tx: mpsc::Sender<ClipboardImageResult>,
     clipboard_image_rx: mpsc::Receiver<ClipboardImageResult>,
     clipboard_image_busy: bool,
@@ -6261,7 +6261,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             selection_moves_in_flight: HashSet::new(),
             image_loader,
             file_action_busy: Arc::new(AtomicBool::new(false)),
-            shared_file_viewer: None,
+            shared_file_viewers: crate::shared_attachment_file::ViewerBudget::default(),
             clipboard_image_tx,
             clipboard_image_rx,
             clipboard_image_busy: false,
@@ -7348,29 +7348,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             && workspace.attachment_access_epoch(file) == Some(access_epoch)
     }
 
-    fn dismiss_shared_file_view(
-        &mut self,
-        window: WindowId,
-        scope: koru_store_wire::AttachmentScope,
-    ) {
-        let file = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
-        if let Some(pane) = self.panes.get_mut(&window)
-            && pane.view.dismiss_file_image(file)
-        {
-            pane.needs_frame.set(true);
-            pane.window.request_redraw();
-        }
-    }
-
     fn service_images(&mut self) -> bool {
-        if self
-            .shared_file_viewer
-            .as_ref()
-            .is_some_and(|(_, scope, epoch)| !self.shared_file_view_is_current(scope, *epoch))
-            && let Some((window, scope, _)) = self.shared_file_viewer.take()
-        {
-            self.dismiss_shared_file_view(window, scope);
-        }
         self.sync_image_scope();
         // Image insertion, image cut, and deferred rich/image paste all mutate
         // through this service rather than through the ordinary key/mouse paths
@@ -11711,21 +11689,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             ImportMessage::SharedFileImageOpened { source, file, name, scope, access_epoch, image } => {
-                if let Some(access_epoch) = access_epoch
-                    && self.shared_file_view_is_current(&scope, access_epoch)
-                    // The worker checked the current typed Store snapshot after decode.
-                    // If the file is also open locally, check its newer mirror as well.
-                    && self.runtime.workspace.document(file).is_none_or(|doc| typed_file_hash(doc).as_ref() == Ok(&scope.hash))
-                    && let Some(pane) = self.panes.get_mut(&source)
-                    && pane.view.show_file_image(file, name, image)
+                let Some(access_epoch) = access_epoch else {
+                    return;
+                };
+                // The worker checked the typed Store snapshot after decode.
+                // If the file is open locally, also check its newer mirror.
+                if !self.shared_file_view_is_current(&scope, access_epoch)
+                    || self.runtime.workspace.document(file).is_some_and(|doc| typed_file_hash(doc).as_ref() != Ok(&scope.hash))
                 {
+                    return;
+                }
+                let Some(pane) = self.panes.get_mut(&source) else {
+                    return;
+                };
+                if !self.shared_file_viewers.admit(&image) {
+                    use koru_i18n::{Key, current, t};
+                    self.notice(t(current(), Key::SharedFilePreviewBudget).to_owned());
+                } else if pane.view.show_file_image(file, name, image) {
                     pane.needs_frame.set(true);
                     pane.window.request_redraw();
-                    if let Some((window, previous, _)) = self.shared_file_viewer.replace((source, scope, access_epoch))
-                        && window != source
-                    {
-                        self.dismiss_shared_file_view(window, previous);
-                    }
                 }
             }
             ImportMessage::SharedAttachmentOpened { name, result } => {

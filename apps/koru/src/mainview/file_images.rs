@@ -45,15 +45,6 @@ impl MainView {
         true
     }
 
-    pub(super) fn dismiss_open_file_image(&mut self, file: DocumentId) -> bool {
-        if self.file_images.file != Some(file) {
-            return false;
-        }
-        self.file_images.file = None;
-        self.file_images.viewer = None;
-        true
-    }
-
     pub(super) fn file_image_input(
         &mut self,
         input: impl FnOnce(&mut MediaViewer) -> Outcome,

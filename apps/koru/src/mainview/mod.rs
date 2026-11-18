@@ -15436,10 +15436,6 @@ impl View for MainView {
         self.receive_file_image(file, name, image)
     }
 
-    fn dismiss_file_image(&mut self, file: koru_core::DocumentId) -> bool {
-        self.dismiss_open_file_image(file)
-    }
-
     fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
         if let TabView::Canvas(canvas) = self.active_view() {
             return canvas.take_picture_transfer();

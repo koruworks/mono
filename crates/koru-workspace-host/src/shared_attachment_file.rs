@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! File-type and filename policy for bytes received in a shared workspace.
+use koru_ui::media_viewer::ViewerImage;
 pub(crate) const HEADER_BYTES: usize = 16;
 const MAX_STEM_BYTES: usize = 120;
 
@@ -280,3 +281,36 @@ fn storage_failed() -> Error {
 
 #[cfg(test)]
 mod tests;
+
+/// Admission for decoded shared file viewers across all windows. A viewer
+/// releases its share of the budget as soon as the last pixel owner closes.
+pub(crate) struct ViewerBudget {
+    retained: Vec<(std::sync::Weak<ViewerImage>, usize)>,
+    byte_limit: usize,
+}
+
+impl Default for ViewerBudget {
+    fn default() -> Self {
+        Self {
+            retained: Vec::new(),
+            byte_limit: 384 * 1024 * 1024,
+        }
+    }
+}
+
+impl ViewerBudget {
+    pub(crate) fn admit(&mut self, image: &std::sync::Arc<ViewerImage>) -> bool {
+        const MAX_RETAINED: usize = 128;
+        self.retained.retain(|(image, _)| image.strong_count() != 0);
+        let used: usize = self.retained.iter().map(|(_, bytes)| *bytes).sum();
+        let needed: usize = (0..image.levels())
+            .map(|index| image.level(index).image.data.data().len())
+            .sum();
+        if self.retained.len() >= MAX_RETAINED || needed > self.byte_limit.saturating_sub(used) {
+            return false;
+        }
+        self.retained
+            .push((std::sync::Arc::downgrade(image), needed));
+        true
+    }
+}

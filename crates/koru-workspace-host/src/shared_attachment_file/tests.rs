@@ -45,3 +45,24 @@ fn shared_open_requires_both_nonrunnable_type_and_its_signature() {
     assert_eq!(open_type(Some("image/png"), png), Some(OpenType::Png));
     assert_eq!(open_type(Some("image/jpeg"), png), None);
 }
+
+#[test]
+fn retained_viewer_bytes_include_mips_and_are_released_on_close() {
+    use std::sync::Arc;
+    let open =
+        Arc::new(ViewerImage::from_rgba(image::RgbaImage::new(512, 512), (512, 512)).unwrap());
+    let next = Arc::new(ViewerImage::from_rgba(image::RgbaImage::new(1, 1), (1, 1)).unwrap());
+    let mips = (0..open.levels())
+        .map(|index| open.level(index).image.data.data().len())
+        .sum();
+    assert!(mips > 512 * 512 * 4);
+    let mut budget = ViewerBudget {
+        retained: Vec::new(),
+        byte_limit: mips,
+    };
+    assert!(budget.admit(&open));
+    assert!(!budget.admit(&next));
+    assert_eq!(Arc::strong_count(&open), 1);
+    drop(open);
+    assert!(budget.admit(&next));
+}

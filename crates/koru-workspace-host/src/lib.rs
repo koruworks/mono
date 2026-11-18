@@ -1952,11 +1952,6 @@ pub trait View {
         false
     }
 
-    /// Dismiss the open image only if it represents this file.
-    fn dismiss_file_image(&mut self, _file: koru_core::DocumentId) -> bool {
-        false
-    }
-
     /// Blob hash of a picture whose reading the person asked to save — the
     /// `KORU_READ_DEBUG` entry on a picture ([`reading_file`]). The shell owns
     /// the fetch, the dialog and the write, as it does an image's *Copy*.
