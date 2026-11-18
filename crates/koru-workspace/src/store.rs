@@ -2128,7 +2128,7 @@ impl StoreBlobs {
     /// The caller publishes only after the verified hash and length return.
     pub fn write_shared_attachment(
         &self,
-        scope: &koru_store_wire::AttachmentScope,
+        scope: &koru_api_client::AttachmentScope,
         limit: u64,
         output: &mut impl std::io::Write,
     ) -> Result<u64, Error> {
@@ -2159,9 +2159,9 @@ impl StoreBlobs {
     /// Queue one generation- and parent-scoped attachment request.
     pub fn request_attachment(
         &self,
-        scope: &koru_store_wire::AttachmentScope,
-        demand: koru_store_wire::AttachmentDemand,
-    ) -> Result<koru_store_wire::AttachmentStatusUpdate, Error> {
+        scope: &koru_api_client::AttachmentScope,
+        demand: koru_api_client::AttachmentDemand,
+    ) -> Result<koru_api_client::AttachmentStatusUpdate, Error> {
         if scope.workspace != self.workspace {
             return Err(Error::bare(koru_store_core::Code::Forbidden));
         }
@@ -2171,9 +2171,9 @@ impl StoreBlobs {
     /// Wait off the UI thread for the scoped request to change.
     pub fn wait_attachment_status(
         &self,
-        scope: &koru_store_wire::AttachmentScope,
-        after: koru_store_wire::AttachmentRevision,
-    ) -> Result<koru_store_wire::AttachmentStatusUpdate, Error> {
+        scope: &koru_api_client::AttachmentScope,
+        after: koru_api_client::AttachmentRevision,
+    ) -> Result<koru_api_client::AttachmentStatusUpdate, Error> {
         if scope.workspace != self.workspace {
             return Err(Error::bare(koru_store_core::Code::Forbidden));
         }

@@ -441,63 +441,62 @@ impl ImageLoader {
             let Some((job, status)) = self.transfers.receive() else {
                 break;
             };
-            let (scope, hash) = &job.key;
-            if job.epoch != self.epoch || scope_epoch(workspace, *scope) != Some(job.access_epoch) {
+            if job.epoch != self.epoch
+                || scope_epoch(workspace, job.key.0) != Some(job.access_epoch)
+            {
                 continue;
             }
-            let (reason, size) = match status {
-                Ok(update) => match update.status {
-                    AttachmentStatus::Available { .. } => {
-                        let key = job.key;
-                        if self.landed.len() < MAX_DEMAND {
-                            self.landed.insert(key.clone());
-                            images.invalidate_shared_previews(key.0, Some(&key.1));
-                            self.prioritize(key);
-                            changed = true;
-                        }
+            let update = match status {
+                Ok(update) => update,
+                Err(error) => {
+                    if job.lane == attachments::Watch::Standby {
+                        // A failed status wait does not turn a passive watch
+                        // into a fetch or erase its last known policy reason.
                         continue;
                     }
-                    AttachmentStatus::Queued | AttachmentStatus::Arriving => {
-                        changed |= images.set_shared_transfer_hold(
-                            *scope,
-                            hash,
-                            "shared_attachment_arriving",
-                            None,
-                        );
-                        let key = job.key.clone();
-                        if !self.transfers.wait(job, update.revision)
-                            && self.shared_retry.len() < MAX_DEMAND
-                        {
-                            // Stale work can briefly occupy the bounded queue.
-                            self.shared_retry
-                                .insert(key, Instant::now() + IMAGE_RETRY_EVERY);
-                        }
-                        continue;
-                    }
-                    AttachmentStatus::LargePicture { size } if size <= INPUT_LIMIT as u64 => {
-                        ("shared_attachment_show", Some(size))
-                    }
-                    AttachmentStatus::LargePicture { size } => {
-                        ("shared_attachment_save", Some(size))
-                    }
-                    AttachmentStatus::WorkspaceBudget => {
-                        ("shared_attachment_workspace_budget", None)
-                    }
-                    AttachmentStatus::FreeSpace => ("shared_attachment_free_space", None),
-                    AttachmentStatus::Unavailable => ("shared_preview_missing", None),
-                },
-                Err(error) if !scoped_refusal_is_final(error.code()) => {
-                    if self.shared_retry.len() < MAX_DEMAND {
+                    if !scoped_refusal_is_final(error.code())
+                        && self.shared_retry.len() < MAX_DEMAND
+                    {
                         self.shared_retry
                             .insert(job.key.clone(), Instant::now() + IMAGE_RETRY_EVERY);
                     }
-                    ("shared_preview_missing", None)
+                    changed |= images.set_shared_transfer_hold(
+                        job.key.0,
+                        &job.key.1,
+                        "shared_preview_missing",
+                        None,
+                    );
+                    continue;
                 }
-                Err(_) => ("shared_preview_missing", None),
             };
-            changed |= images.set_shared_transfer_hold(*scope, hash, reason, size);
+            let Some((reason, size, watch)) = preview_feedback(update.status) else {
+                changed |= self.accept_arrival(job.key, images);
+                continue;
+            };
+            changed |= images.set_shared_transfer_hold(job.key.0, &job.key.1, reason, size);
+            if let Some(watch) = watch {
+                let key = job.key.clone();
+                if !self.transfers.wait(job, update.revision, watch)
+                    && watch == attachments::Watch::Active
+                    && self.shared_retry.len() < MAX_DEMAND
+                {
+                    // Stale work can briefly occupy the bounded queue.
+                    self.shared_retry
+                        .insert(key, Instant::now() + IMAGE_RETRY_EVERY);
+                }
+            }
         }
         changed
+    }
+
+    fn accept_arrival(&mut self, key: Key, images: &mut ImageCache) -> bool {
+        if self.landed.len() >= MAX_DEMAND {
+            return false;
+        }
+        self.landed.insert(key.clone());
+        images.invalidate_shared_previews(key.0, Some(&key.1));
+        self.prioritize(key);
+        true
     }
 
     fn receive_shared(
@@ -679,6 +678,29 @@ impl ImageLoader {
             images,
         )
     }
+}
+
+fn preview_feedback(
+    status: AttachmentStatus,
+) -> Option<(&'static str, Option<u64>, Option<attachments::Watch>)> {
+    use attachments::Watch;
+    Some(match status {
+        AttachmentStatus::Available { .. } => return None,
+        AttachmentStatus::Queued | AttachmentStatus::Arriving => {
+            ("shared_attachment_arriving", None, Some(Watch::Active))
+        }
+        AttachmentStatus::LargePicture { size } if size <= INPUT_LIMIT as u64 => {
+            ("shared_attachment_show", Some(size), None)
+        }
+        AttachmentStatus::LargePicture { size } => ("shared_attachment_save", Some(size), None),
+        AttachmentStatus::WorkspaceBudget => (
+            "shared_attachment_workspace_budget",
+            None,
+            Some(Watch::Standby),
+        ),
+        AttachmentStatus::FreeSpace => ("shared_attachment_free_space", None, Some(Watch::Standby)),
+        AttachmentStatus::Unavailable => ("shared_preview_missing", None, Some(Watch::Standby)),
+    })
 }
 
 fn scope_epoch(workspace: &Workspace, scope: ImageViewScope) -> Option<u64> {

@@ -9,8 +9,15 @@ use koru_store_wire::{
 use koru_workspace::store::StoreBlobs;
 use std::sync::{Arc, Mutex};
 
-pub(super) const MAX_TRANSFERS: usize = 32;
-const STATUS_WORKERS: usize = 4;
+const MAX_ACTIVE: usize = 32;
+const MAX_STANDBY: usize = MAX_DEMAND;
+pub(super) const MAX_TRANSFERS: usize = MAX_ACTIVE + MAX_STANDBY;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Watch {
+    Active,
+    Standby,
+}
 
 pub(super) struct Job {
     pub key: Key,
@@ -21,55 +28,68 @@ pub(super) struct Job {
     blobs: StoreBlobs,
     demand: AttachmentDemand,
     after: Option<AttachmentRevision>,
+    pub(super) lane: Watch,
 }
 
 type Completion = (Job, Result<AttachmentStatusUpdate, Error>);
 
 pub(super) struct Transfers {
-    tx: Option<mpsc::SyncSender<Job>>,
+    active: Option<mpsc::SyncSender<Job>>,
+    standby: Option<mpsc::SyncSender<Job>>,
     rx: mpsc::Receiver<Completion>,
     serial: u64,
-    pending: HashMap<Key, (u64, AttachmentDemand)>,
+    pending: HashMap<Key, (u64, AttachmentDemand, Watch)>,
+}
+
+fn spawn_pool(
+    name: &str,
+    capacity: usize,
+    workers: usize,
+    results: &mpsc::SyncSender<Completion>,
+    proxy: &EventLoopProxy<Wake>,
+) -> Option<mpsc::SyncSender<Job>> {
+    let (tx, requests) = mpsc::sync_channel::<Job>(capacity);
+    let requests = Arc::new(Mutex::new(requests));
+    let mut started = 0;
+    for index in 0..workers {
+        let requests = requests.clone();
+        let results = results.clone();
+        let proxy = proxy.clone();
+        let worker = std::thread::Builder::new()
+            .name(format!("koru-attachment-{name}-{index}"))
+            .spawn(move || {
+                loop {
+                    let Ok(request) = requests.lock().unwrap_or_else(|p| p.into_inner()).recv()
+                    else {
+                        break;
+                    };
+                    let status = match request.after {
+                        Some(revision) => request
+                            .blobs
+                            .wait_attachment_status(&request.scope, revision),
+                        None => request
+                            .blobs
+                            .request_attachment(&request.scope, request.demand),
+                    };
+                    if results.send((request, status)).is_err() {
+                        break;
+                    }
+                    let _ = proxy.send_event(Wake::Store);
+                }
+            });
+        if worker.is_ok() {
+            started += 1;
+        }
+    }
+    (started != 0).then_some(tx)
 }
 
 impl Transfers {
     pub fn spawn(proxy: &EventLoopProxy<Wake>) -> Self {
-        let (tx, requests) = mpsc::sync_channel::<Job>(MAX_TRANSFERS);
         let (results, rx) = mpsc::sync_channel(MAX_TRANSFERS);
-        let requests = Arc::new(Mutex::new(requests));
-        let mut workers = 0;
-        for index in 0..STATUS_WORKERS {
-            let requests = requests.clone();
-            let results = results.clone();
-            let proxy = proxy.clone();
-            let worker = std::thread::Builder::new()
-                .name(format!("koru-attachment-status-{index}"))
-                .spawn(move || {
-                    loop {
-                        let Ok(request) = requests.lock().unwrap_or_else(|p| p.into_inner()).recv()
-                        else {
-                            break;
-                        };
-                        let status = match request.after {
-                            Some(revision) => request
-                                .blobs
-                                .wait_attachment_status(&request.scope, revision),
-                            None => request
-                                .blobs
-                                .request_attachment(&request.scope, request.demand),
-                        };
-                        if results.send((request, status)).is_err() {
-                            break;
-                        }
-                        let _ = proxy.send_event(Wake::Store);
-                    }
-                });
-            if worker.is_ok() {
-                workers += 1;
-            }
-        }
         Self {
-            tx: (workers != 0).then_some(tx),
+            active: spawn_pool("active", MAX_ACTIVE, 3, &results, proxy),
+            standby: spawn_pool("ready", MAX_STANDBY, 2, &results, proxy),
             rx,
             serial: 0,
             pending: HashMap::new(),
@@ -80,7 +100,8 @@ impl Transfers {
     pub(super) fn disabled() -> Self {
         let (_, rx) = mpsc::channel();
         Self {
-            tx: None,
+            active: None,
+            standby: None,
             rx,
             serial: 0,
             pending: HashMap::new(),
@@ -95,12 +116,11 @@ impl Transfers {
         blobs: StoreBlobs,
         demand: AttachmentDemand,
     ) -> bool {
-        if let Some((_, active)) = self.pending.get(&key) {
-            if *active == demand || demand == AttachmentDemand::BackgroundPicture {
-                return true;
-            }
-        } else if self.pending.len() >= MAX_TRANSFERS {
-            return false;
+        if let Some((_, active, lane)) = self.pending.get(&key)
+            && (demand == AttachmentDemand::BackgroundPicture
+                || (*active == demand && *lane == Watch::Active))
+        {
+            return true;
         }
         let Some(scope) = attachment_scope(&key) else {
             return false;
@@ -115,18 +135,29 @@ impl Transfers {
             blobs,
             demand,
             after: None,
+            lane: Watch::Active,
         })
     }
 
-    pub fn wait(&mut self, mut job: Job, after: AttachmentRevision) -> bool {
+    pub fn wait(&mut self, mut job: Job, after: AttachmentRevision, lane: Watch) -> bool {
         job.after = Some(after);
+        job.lane = lane;
         self.schedule(job)
     }
 
     fn schedule(&mut self, job: Job) -> bool {
         let key = job.key.clone();
-        let pending = (job.serial, job.demand);
-        if self.tx.as_ref().is_some_and(|tx| tx.try_send(job).is_ok()) {
+        let pending = (job.serial, job.demand, job.lane);
+        let (tx, limit) = match job.lane {
+            Watch::Active => (&self.active, MAX_ACTIVE),
+            Watch::Standby => (&self.standby, MAX_STANDBY),
+        };
+        let held = self
+            .pending
+            .iter()
+            .filter(|(other, (_, _, lane))| *other != &key && *lane == job.lane)
+            .count();
+        if held < limit && tx.as_ref().is_some_and(|tx| tx.try_send(job).is_ok()) {
             self.pending.insert(key, pending);
             true
         } else {
@@ -136,7 +167,7 @@ impl Transfers {
 
     pub fn receive(&mut self) -> Option<Completion> {
         while let Ok((job, status)) = self.rx.try_recv() {
-            if self.pending.get(&job.key) == Some(&(job.serial, job.demand)) {
+            if self.pending.get(&job.key) == Some(&(job.serial, job.demand, job.lane)) {
                 self.pending.remove(&job.key);
                 return Some((job, status));
             }
@@ -145,7 +176,7 @@ impl Transfers {
     }
 
     pub fn available(&self) -> bool {
-        self.tx.is_some()
+        self.active.is_some()
     }
 
     pub fn has_scope(&self, scope: ImageViewScope) -> bool {

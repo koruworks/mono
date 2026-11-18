@@ -191,3 +191,36 @@ fn a_private_png_still_decodes_to_pixels() {
     let decoded = private_decode(&bytes).unwrap();
     assert_eq!(decoded.brush.image.data.data(), &[41, 32, 78, 200]);
 }
+
+#[test]
+fn a_standby_materialization_pulse_retries_only_the_visible_picture_pair() {
+    let scope = ImageViewScope::Shared {
+        workspace: 1,
+        document: 2,
+        genesis: [b'a'; 64],
+    };
+    let sibling = ImageViewScope::Shared {
+        workspace: 1,
+        document: 3,
+        genesis: [b'a'; 64],
+    };
+    let mut images = ImageCache::new();
+    let mut loader = ImageLoader::for_test();
+    let (reason, size, watch) = preview_feedback(AttachmentStatus::Unavailable).unwrap();
+    assert_eq!(watch, Some(attachments::Watch::Standby));
+    images.set_shared_transfer_hold(scope, "image", reason, size);
+    images.set_shared_transfer_hold(sibling, "image", reason, size);
+    let key = (scope, "image".to_owned());
+    loader.busy = Some(key.clone());
+    assert!(preview_feedback(AttachmentStatus::Available { size: 20 }).is_none());
+    assert!(loader.accept_arrival(key.clone(), &mut images));
+    assert!(loader.landed.contains(&key), "an older decode is now stale");
+    assert!(
+        loader.queue.is_empty(),
+        "same-key decode is still in flight"
+    );
+    images.set_view_scope(scope);
+    assert_eq!(images.hold("image"), None);
+    images.set_view_scope(sibling);
+    assert_eq!(images.hold("image"), Some("shared_preview_missing"));
+}
