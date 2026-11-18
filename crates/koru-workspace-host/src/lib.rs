@@ -48,6 +48,7 @@ pub mod image_decode;
 mod image_import;
 pub mod images;
 mod inspector;
+mod shared_attachment_file;
 mod shared_download;
 /// What the window actually received, on demand — `KORU_INPUT_DEBUG=1`.
 ///

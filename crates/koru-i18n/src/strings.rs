@@ -2861,6 +2861,11 @@ pub enum Key {
     SharedAttachmentSavedUnmarked,
     SharedAttachmentSaveBusy,
     SharedAttachmentPictureName,
+    SharedAttachmentOpenFailed,
+    SharedAttachmentOpenType,
+    SharedAttachmentOpenDetail,
+    SharedAttachmentOpened,
+    SharedAttachmentFilesUnmarked,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3757,7 +3762,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2658] = [
+    pub const ALL: [Key; 2663] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5777,6 +5782,11 @@ impl Key {
         Key::SharedAttachmentSavedUnmarked,
         Key::SharedAttachmentSaveBusy,
         Key::SharedAttachmentPictureName,
+        Key::SharedAttachmentOpenFailed,
+        Key::SharedAttachmentOpenType,
+        Key::SharedAttachmentOpenDetail,
+        Key::SharedAttachmentOpened,
+        Key::SharedAttachmentFilesUnmarked,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17218,6 +17228,11 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SharedAttachmentSavedUnmarked, en: "Saved {} without the downloaded-file mark.", es: "Se guardó {} sin la marca de archivo descargado.", pt_br: "{} foi salvo sem a marca de arquivo baixado.", de: "{} wurde ohne Downloadmarkierung gespeichert.", fr: "{} a été enregistré sans la marque de fichier téléchargé.", ar: "تم حفظ {} من دون علامة الملف المُنزَّل.", zh_hans: "已保存 {}，但未添加下载文件标记。", ja: "{} をダウンロード元のマークなしで保存しました。" },
     Row { key: Key::SharedAttachmentSaveBusy, en: "Another attachment is being saved.", es: "Se está guardando otro adjunto.", pt_br: "Outro anexo está sendo salvo.", de: "Ein anderer Anhang wird gerade gespeichert.", fr: "Une autre pièce jointe est en cours d’enregistrement.", ar: "يجري حفظ مرفق آخر.", zh_hans: "正在保存另一个附件。", ja: "別の添付ファイルを保存中です。" },
     Row { key: Key::SharedAttachmentPictureName, en: "Picture", es: "Imagen", pt_br: "Imagem", de: "Bild", fr: "Image", ar: "صورة", zh_hans: "图片", ja: "画像" },
+    Row { key: Key::SharedAttachmentOpenFailed, en: "Couldn’t open the attachment.", es: "No se pudo abrir el adjunto.", pt_br: "Não foi possível abrir o anexo.", de: "Der Anhang konnte nicht geöffnet werden.", fr: "Impossible d’ouvrir la pièce jointe.", ar: "تعذّر فتح المرفق.", zh_hans: "无法打开附件。", ja: "添付ファイルを開けませんでした。" },
+    Row { key: Key::SharedAttachmentOpenType, en: "Use Save to keep a copy of this attachment.", es: "Usa Guardar para conservar una copia de este adjunto.", pt_br: "Use Salvar para guardar uma cópia deste anexo.", de: "Mit Speichern kannst du eine Kopie dieses Anhangs behalten.", fr: "Utilisez Enregistrer pour conserver une copie de cette pièce jointe.", ar: "استخدم حفظ للاحتفاظ بنسخة من هذا المرفق.", zh_hans: "请选择“保存”以保留此附件的副本。", ja: "「保存」でこの添付ファイルのコピーを残せます。" },
+    Row { key: Key::SharedAttachmentOpenDetail, en: "Opening requires the complete attachment and its security checks.", es: "Para abrirlo se necesita el adjunto completo y comprobar su seguridad.", pt_br: "A abertura exige o anexo completo e as verificações de segurança.", de: "Zum Öffnen sind der vollständige Anhang und die Sicherheitsprüfungen erforderlich.", fr: "L’ouverture exige la pièce jointe complète et les vérifications de sécurité.", ar: "يتطلب الفتح اكتمال المرفق واجتياز فحوصات الأمان.", zh_hans: "打开前需要获取完整附件并通过安全检查。", ja: "開くには、添付ファイル全体と安全性の確認が必要です。" },
+    Row { key: Key::SharedAttachmentOpened, en: "Opened {}.", es: "Se abrió {}.", pt_br: "{} foi aberto.", de: "{} wurde geöffnet.", fr: "{} a été ouvert.", ar: "تم فتح {}.", zh_hans: "已打开 {}。", ja: "{} を開きました。" },
+    Row { key: Key::SharedAttachmentFilesUnmarked, en: "Saved {} attachments without the downloaded-file mark.", es: "Se guardaron {} adjuntos sin la marca de archivo descargado.", pt_br: "{} anexos foram salvos sem a marca de arquivo baixado.", de: "{} Anhänge wurden ohne Downloadmarkierung gespeichert.", fr: "{} pièces jointes ont été enregistrées sans la marque de fichier téléchargé.", ar: "تم حفظ {} من المرفقات دون علامة الملف المُنزَّل.", zh_hans: "已保存 {} 个附件，但未添加下载文件标记。", ja: "{} 件の添付ファイルをダウンロード元のマークなしで保存しました。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

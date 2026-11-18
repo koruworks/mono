@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! File-type and filename policy for bytes received in a shared workspace.
+pub(crate) const HEADER_BYTES: usize = 16;
+const MAX_STEM_BYTES: usize = 120;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenType {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+    Tiff,
+    Pdf,
+}
+
+impl OpenType {
+    fn from_mime(mime: Option<&str>) -> Option<Self> {
+        let mime = mime?;
+        if mime.len() > 128 {
+            return None;
+        }
+        match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+            "image/png" => Some(Self::Png),
+            "image/jpeg" => Some(Self::Jpeg),
+            "image/gif" => Some(Self::Gif),
+            "image/webp" => Some(Self::Webp),
+            "image/bmp" => Some(Self::Bmp),
+            "image/tiff" => Some(Self::Tiff),
+            "application/pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Gif => "gif",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tiff",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    fn matches(self, header: &[u8]) -> bool {
+        match self {
+            Self::Png => header.starts_with(b"\x89PNG\r\n\x1a\n"),
+            Self::Jpeg => header.starts_with(b"\xff\xd8\xff"),
+            Self::Gif => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+            Self::Webp => header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP"),
+            Self::Bmp => header.starts_with(b"BM") && header.get(6..10) == Some(&[0; 4]),
+            Self::Tiff => header.starts_with(b"II*\0") || header.starts_with(b"MM\0*"),
+            Self::Pdf => match header.get(..8) {
+                Some([b'%', b'P', b'D', b'F', b'-', major, b'.', minor]) => {
+                    major.is_ascii_digit() && minor.is_ascii_digit()
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// Only fixed raster/PDF associations with matching bounded signatures reach
+/// the operating system. Executable, script, shortcut and unknown types can
+/// still be saved without being handed to an external application.
+pub(crate) fn open_type(mime: Option<&str>, header: &[u8]) -> Option<OpenType> {
+    OpenType::from_mime(mime).filter(|kind| kind.matches(header))
+}
+
+pub(crate) fn safe_filename(title: &str, mime: Option<&str>) -> String {
+    filename(title, OpenType::from_mime(mime))
+}
+
+pub(crate) fn open_filename(title: &str, kind: OpenType) -> String {
+    filename(title, Some(kind))
+}
+
+fn filename(title: &str, kind: Option<OpenType>) -> String {
+    let extension = kind.map_or("bin", OpenType::extension);
+    let mut end = title.len().min(MAX_STEM_BYTES * 2);
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    let title = title[..end].trim();
+    // Never adopt a title suffix as the extension. Remove a customary suffix
+    // when present so "photo.jpg" keeps its natural stem.
+    let title = title
+        .rsplit_once('.')
+        .filter(|(_, suffix)| {
+            (1..=8).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .map_or(title, |(stem, _)| stem);
+    let mut stem = String::new();
+    for ch in title.chars() {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            )
+        {
+            continue;
+        }
+        let ch = if matches!(
+            ch,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '.'
+        ) {
+            '-'
+        } else if ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if stem.len() + ch.len_utf8() > MAX_STEM_BYTES {
+            break;
+        }
+        stem.push(ch);
+    }
+    let stem = stem.trim_matches([' ', '-']);
+    let stem = if stem.is_empty() || is_device_name(stem) {
+        "attachment"
+    } else {
+        stem
+    };
+    format!("{stem}.{extension}")
+}
+
+fn is_device_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || name
+        .strip_prefix("COM")
+        .or_else(|| name.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+use koru_api_client::{Client, LocalPendingProbeRequest};
+use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId, collaboration::FactId};
+use koru_store_wire::AttachmentScope;
+use koru_workspace::store::StoreBlobs;
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+pub(crate) struct SharedFile {
+    pub(crate) blobs: StoreBlobs,
+    pub(crate) scope: AttachmentScope,
+}
+
+pub(crate) enum PreparedOpen {
+    Picture(koru_ui::media_viewer::ViewerImage),
+    External(PathBuf),
+}
+
+/// The ordinary Store statement distinguishes private files from scoped ones.
+/// The attachment route independently verifies the exact owner and hash.
+pub(crate) fn locate(
+    client: &Client,
+    workspace: WorkspaceId,
+    file: DocumentId,
+    file_hash: impl FnOnce() -> Result<koru_store_core::BlobHash>,
+) -> Result<Option<SharedFile>> {
+    let probe = client.store().probe_local_pending(
+        workspace,
+        &LocalPendingProbeRequest {
+            branches: Vec::new(),
+        },
+    )?;
+    if probe.refusal.is_some() {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let Some(sharing) = probe.sharing else {
+        return Ok(None);
+    };
+    let scope = AttachmentScope {
+        workspace,
+        document: file,
+        genesis: FactId::from_key(&sharing.genesis)?,
+        hash: file_hash()?,
+    };
+    Ok(Some(SharedFile {
+        blobs: StoreBlobs::new(client.clone(), workspace),
+        scope,
+    }))
+}
+
+impl SharedFile {
+    pub(crate) fn save_unique(
+        &self,
+        directory: &Path,
+        title: &str,
+        mime: Option<&str>,
+    ) -> Result<crate::shared_download::Saved> {
+        let name = safe_filename(title, mime);
+        crate::shared_download::stage(&self.blobs, &self.scope, &directory.join(&name))?
+            .publish_unique(directory, &name)
+    }
+
+    /// Download into the Store. The guarded stream is consumed without
+    /// retaining the byte body or creating a second local file.
+    pub(crate) fn download(&self) -> Result<()> {
+        self.blobs
+            .write_shared_attachment(&self.scope, &mut std::io::sink())?;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_open(
+        &self,
+        title: &str,
+        mime: Option<&str>,
+        internal: bool,
+    ) -> Result<PreparedOpen> {
+        if OpenType::from_mime(mime).is_none() {
+            return Err(Error::bare(Code::UnsupportedMediaType));
+        }
+        let key = format!("shared-{}", uuid::Uuid::new_v4());
+        let candidate =
+            koru_window::temporary_open_path(&key, "attachment.bin", koru_window::OpenAs::AsIs);
+        let directory = candidate.parent().ok_or_else(storage_failed)?;
+        fs::create_dir_all(directory.parent().ok_or_else(storage_failed)?)
+            .map_err(|_| storage_failed())?;
+        fs::create_dir(directory).map_err(|_| storage_failed())?;
+        let result = (|| {
+            let staged = crate::shared_download::stage(&self.blobs, &self.scope, &candidate)?;
+            let mut header = Vec::with_capacity(HEADER_BYTES);
+            fs::File::open(staged.path())
+                .map_err(|_| storage_failed())?
+                .take(HEADER_BYTES as u64)
+                .read_to_end(&mut header)
+                .map_err(|_| storage_failed())?;
+            let kind =
+                open_type(mime, &header).ok_or_else(|| Error::bare(Code::UnsupportedMediaType))?;
+            if internal && kind != OpenType::Pdf {
+                let limit = koru_read::image_decode::INPUT_LIMIT as u64;
+                if staged.size > limit {
+                    return Err(Error::bare(Code::PayloadTooLarge));
+                }
+                let mut bytes = Vec::new();
+                fs::File::open(staged.path())
+                    .map_err(|_| storage_failed())?
+                    .take(limit + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| storage_failed())?;
+                let view = crate::image_decode::shared_viewer(&bytes)
+                    .map_err(|_| Error::bare(Code::UnsupportedMediaType))?
+                    .ok_or_else(|| Error::bare(Code::UnsupportedMediaType))?;
+                return Ok(PreparedOpen::Picture(view));
+            }
+            let destination = directory.join(open_filename(title, kind));
+            staged.publish(&destination, true)?;
+            Ok(PreparedOpen::External(destination))
+        })();
+        if !matches!(result, Ok(PreparedOpen::External(_))) {
+            let _ = fs::remove_dir(directory);
+        }
+        result
+    }
+}
+
+pub(crate) fn open_external(path: &Path) -> Result<()> {
+    let uri = path.to_str().ok_or_else(storage_failed)?;
+    koru_window::open_uri(uri).map_err(|_| storage_failed())
+}
+
+fn storage_failed() -> Error {
+    Error::bare(Code::StorageFailed)
+}
+
+#[cfg(test)]
+mod tests;
