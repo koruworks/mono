@@ -145,3 +145,27 @@ async fn invitations_take_a_scope_no_ordinary_token_holds() {
     assert!(read.is_some_and(|e| e.0.code == Code::WorkspaceNotFound));
     assert_eq!(calls.0.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn attachment_body_distinguishes_guarded_end_from_a_dropped_producer() {
+    for clean in [false, true] {
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        assert!(
+            sender
+                .try_send(Ok(AttachmentStreamPiece::Bytes(
+                    b"complete length".to_vec()
+                )))
+                .is_ok()
+        );
+        if clean {
+            assert!(sender.try_send(Ok(AttachmentStreamPiece::End)).is_ok());
+        }
+        drop(sender);
+        let result = axum::body::to_bytes(attachment_body(receiver), 128).await;
+        if clean {
+            assert_eq!(result.unwrap().as_ref(), b"complete length");
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
