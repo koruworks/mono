@@ -1521,6 +1521,30 @@ impl MainView {
         self.tasks_changed_with(None);
     }
 
+    /// Apply a content-free watch wake only to surfaces reading that workspace.
+    pub(super) fn tasks_changed_in(&mut self, workspace: koru_core::WorkspaceId) {
+        let current = self.current_workspace();
+        if current == Some(workspace) {
+            self.task_counts.invalidate();
+        }
+        self.each_tab_mut(|tab| {
+            let home = tab.home_workspace();
+            match &mut tab.view {
+                TabView::Tasks(tasks)
+                    if home.or(tasks.panel().workspace()).or(current) == Some(workspace) =>
+                {
+                    tasks.panel_mut().invalidate();
+                    tasks.mark_stale();
+                }
+                TabView::Home(home) if current == Some(workspace) => {
+                    home.panel_mut().invalidate();
+                }
+                _ => {}
+            }
+            false
+        });
+    }
+
     /// [`tasks_changed`](Self::tasks_changed), with the write that caused it
     /// when there is one.
     ///
@@ -1648,9 +1672,18 @@ impl MainView {
             .collect();
         let mut changed = false;
         self.each_tab_mut(|tab| {
+            let home = tab.home_workspace().or(workspace.current());
             if let TabView::Tasks(t) = &mut tab.view {
+                if home.is_some_and(|id| {
+                    workspace.shared_in(id).is_some()
+                        && (workspace.current() != Some(id)
+                            || workspace.shared_task_read_epoch(id).is_none())
+                }) {
+                    changed |= t.set_lists(Vec::new());
+                } else {
+                    changed |= t.set_lists(lists.clone());
+                }
                 changed |= t.set_task_documents(documents.clone());
-                changed |= t.set_lists(lists.clone());
             }
             // **The table push is what renames the tab.** A list showing on a
             // Tasks tab takes its name from this table, so the moment the table

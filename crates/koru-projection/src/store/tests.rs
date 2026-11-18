@@ -2702,6 +2702,117 @@ fn task_nodes(page: &TaskPage) -> Vec<String> {
     page.rows.iter().map(|r| r.node.clone()).collect()
 }
 
+#[test]
+fn sparse_task_projection_preserves_rows_groups_paging_and_breadcrumbs() {
+    use koru_core::attributes::{KEY_LIST, TaskReason};
+    use koru_core::node::{BlobHash, Node};
+    use koru_core::schema::{Parent, WorkspaceDoc};
+    use koru_core::tasks::{ensure_task, set_due};
+    use koru_core::time::{DateOnly, Temporal};
+
+    let (workspace, document) = (WorkspaceId::new(), DocumentId::new());
+    let mut body = WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        "Outline",
+    )
+    .unwrap();
+    let root = body
+        .insert(Parent::Root, Node::document("Outline").unwrap())
+        .unwrap();
+    let chapter = body
+        .insert(Parent::Node(root), Node::paragraph("Chapter").unwrap())
+        .unwrap();
+    let nested = body
+        .insert(
+            Parent::Node(chapter),
+            Node::paragraph("Nested task").unwrap(),
+        )
+        .unwrap();
+    ensure_task(&mut body, nested, TaskReason::TasksView).unwrap();
+    let due = body
+        .insert(Parent::Node(root), Node::paragraph("Due only").unwrap())
+        .unwrap();
+    set_due(
+        &mut body,
+        due,
+        Temporal::Date(DateOnly::new(
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(),
+        )),
+    )
+    .unwrap();
+    let photo = body
+        .insert(
+            Parent::Node(root),
+            Node::image(BlobHash("irrelevant".into()), "image/png", None, None).unwrap(),
+        )
+        .unwrap();
+    ensure_task(&mut body, photo, TaskReason::TasksView).unwrap();
+    let list = koru_core::ids::ListId::new();
+    body.set_list(nested, list).unwrap();
+    assert!(body.read(nested).unwrap().attr(KEY_LIST).is_some());
+    body.insert(
+        Parent::Node(root),
+        Node::paragraph("Unrelated content").unwrap(),
+    )
+    .unwrap();
+    body.delete(due).unwrap();
+
+    let full = crate::walk::project(&body, workspace, document, Vec::new()).unwrap();
+    let sparse = crate::walk::project_tasks(&body, workspace, document, Vec::new()).unwrap();
+    assert!(
+        sparse
+            .nodes
+            .iter()
+            .all(|node| node.blob.is_none() && node.runs.is_empty())
+    );
+    assert!(
+        sparse
+            .nodes
+            .iter()
+            .all(|node| node.text != "Unrelated content")
+    );
+    let store = |projection: &DocumentProjection| {
+        let mut db = Projections::in_memory().unwrap();
+        seeded(&mut db, workspace, document, projection.nodes.clone());
+        db
+    };
+    let full = store(&full);
+    let sparse = store(&sparse);
+    let summary = |page: TaskPage| {
+        page.rows
+            .into_iter()
+            .map(|row| (row.task, row.title, row.breadcrumb, row.in_trash, row.attrs))
+            .collect::<Vec<_>>()
+    };
+    let query = TaskRowQuery {
+        limit: 1,
+        include_trashed: true,
+        ..tasks()
+    };
+    let original = full
+        .task_answer(&query, TaskGrouping::Lists { overdue: None }, &[])
+        .unwrap();
+    let same = sparse
+        .task_answer(&query, TaskGrouping::Lists { overdue: None }, &[])
+        .unwrap();
+    let (TaskGroups::Lists(before), TaskGroups::Lists(after)) = (original.groups, same.groups)
+    else {
+        panic!("expected lists")
+    };
+    assert_eq!(before, after);
+    let cursor = original.page.rows.first().unwrap().task.clone();
+    assert_eq!(summary(original.page), summary(same.page));
+    let next = TaskRowQuery {
+        after: Some(cursor),
+        limit: 100,
+        ..query
+    };
+    assert_eq!(
+        summary(full.task_rows(&next).unwrap()),
+        summary(sparse.task_rows(&next).unwrap())
+    );
+}
+
 /// **The derivation, in SQL, is the domain's.** Marker or due — the legacy bare
 /// `due` role included, so a document written before `koru.due` existed is a
 /// task list without a migration — and nothing else is.

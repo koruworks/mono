@@ -393,24 +393,26 @@ impl TasksView {
     fn row_semantics(&self, cx: &Context, i: usize, rect: Rect) -> Option<SemanticNode> {
         let row = self.rows.get(i)?;
         let parts_of = self.parts(rect);
-        let mut children = vec![
-            SemanticNode::new(cx.model(row.node, parts::CHECK), Role::CheckBox)
-                .with_label(t(cx.lang, Key::A11yTaskDone))
-                .with_bounds(cx.place(parts_of.control))
-                // **The lifecycle, through a checkbox.** On this page the tick
-                // *is* `koru.task_state`; a document's box is the `done` mirror
-                // and says *Done* instead. `Toggle()` comes back as
-                // `Action::Click`, which is the press on that square.
-                .with_toggled(row.completed),
-        ];
+        let mut checkbox = SemanticNode::new(cx.model(row.node, parts::CHECK), Role::CheckBox)
+            .with_label(t(cx.lang, Key::A11yTaskDone))
+            .with_bounds(cx.place(parts_of.control))
+            // **The lifecycle, through a checkbox.** On this page the tick
+            // *is* `koru.task_state`; a document's box is the `done` mirror
+            // and says *Done* instead. `Toggle()` comes back as
+            // `Action::Click`, which is the press on that square.
+            .with_toggled(row.completed);
+        checkbox.disabled = !self.task_writable;
+        let mut children = vec![checkbox];
         children.extend(self.residue_semantics(cx, row, rect));
         children.extend(self.list_chip_semantics(cx, row, rect, i));
-        children.push(
-            SemanticNode::new(cx.model(row.node, parts::ACTIONS), Role::Button)
-                .with_label(t(cx.lang, Key::A11yMoreActions))
-                .with_bounds(cx.place(parts_of.dots))
-                .with_action(Action::Click),
-        );
+        if self.task_writable {
+            children.push(
+                SemanticNode::new(cx.model(row.node, parts::ACTIONS), Role::Button)
+                    .with_label(t(cx.lang, Key::A11yMoreActions))
+                    .with_bounds(cx.place(parts_of.dots))
+                    .with_action(Action::Click),
+            );
+        }
         Some(
             SemanticNode::new(cx.model(row.node, parts::ROW), Role::ListBoxOption)
                 .with_label(row_name(row))

@@ -554,6 +554,23 @@ impl Workspace {
         self.standings.get(&workspace).and_then(Standing::shared)
     }
 
+    /// Current shared task query scope as seen by this window. A notice
+    /// keeps cached task rows hidden until the Store confirms the member.
+    pub fn shared_task_read_epoch(&self, workspace: koru_core::WorkspaceId) -> Option<u64> {
+        let standing = self.standings.get(&explore::store_workspace(workspace))?;
+        if standing.notice.is_some() {
+            return None;
+        }
+        match &standing.known {
+            Known::Shared(shared)
+                if matches!(shared.state, SharedState::Writable | SharedState::ReadOnly) =>
+            {
+                Some(standing.attachment_epoch)
+            }
+            _ => None,
+        }
+    }
+
     /// The render scope is confirmed without asking the Store on the frame
     /// thread. The inner identity is present only for a shared document.
     pub fn image_authority(

@@ -56,6 +56,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::attributes::{AttributeDefinition, AttributeRowValue, AttributeTag, DueFilter};
 
+/// A content-free task projection change within one Store instance.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskRevision {
+    pub instance: uuid::Uuid,
+    pub sequence: u64,
+}
+
+/// Wait for this exact workspace's task projection to change.
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WatchTasks {
+    pub workspace: WorkspaceId,
+    pub after: Option<TaskRevision>,
+}
+
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskRevisionUpdate {
+    pub workspace: WorkspaceId,
+    pub revision: TaskRevision,
+}
+
 /// `POST /v1/tasks/query`.
 ///
 /// Every filter is optional and absent means "no constraint". Filters compose

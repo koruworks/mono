@@ -2546,6 +2546,17 @@ impl Projections {
         };
         let mut covered = true;
         for requirement in covering {
+            if let Some(workspace) = requirement.workspace {
+                let exact: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM listing WHERE document_id = ?1 AND workspace_id = ?2)",
+                    params![requirement.document.to_storage(), workspace.to_storage()],
+                    |row| row.get(0),
+                )?;
+                if !query.attributes.workspaces.contains(&workspace) || !exact {
+                    covered = false;
+                    break;
+                }
+            }
             if !self.covers(requirement)? {
                 covered = false;
                 break;
@@ -3123,6 +3134,7 @@ pub struct TaskPage {
 #[derive(Clone, Debug)]
 pub struct Requirement {
     pub document: DocumentId,
+    workspace: Option<WorkspaceId>,
     /// The writing session, and the exclusive end of its own operations when
     /// the write committed. See `koru_store_wire::tasks::RevisionRequirement`
     /// for why this is one operation rather than a version vector.
@@ -3134,9 +3146,15 @@ impl Requirement {
     pub fn new(document: DocumentId, peer: u64, counter: i64) -> Self {
         Self {
             document,
+            workspace: None,
             peer,
             counter,
         }
+    }
+
+    pub fn in_workspace(mut self, workspace: WorkspaceId) -> Self {
+        self.workspace = Some(workspace);
+        self
     }
 }
 

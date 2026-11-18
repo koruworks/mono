@@ -57,9 +57,12 @@ use koru_store_wire::tasks as wire;
 
 use crate::systemdoc;
 
+pub(crate) mod projection;
+
 pub struct TaskPort {
     projections: Mutex<Projections>,
     sweeps: Sweeps,
+    cohorts: Option<Arc<projection::Cohorts>>,
     /// `Weak`, because this port is stored *in* `AppState`'s service slot — an
     /// `Arc` here would be a cycle that keeps both alive forever. The daemon
     /// holds the strong reference for the life of the process, so an upgrade
@@ -79,15 +82,35 @@ pub struct TaskPort {
 /// Open the port behind `POST /v1/tasks/query`. Its own read-only connection,
 /// per the `read_ports` note: WAL lets it answer without the worker's mutex or
 /// the Store's authoritative lock.
+#[cfg(test)]
 pub fn task_port(
     derived: &crate::derived::Derived,
     sweeps: Sweeps,
     state: &Arc<AppState>,
 ) -> Option<Arc<TaskPort>> {
-    match derived.projections() {
+    open_port(derived.projections(), sweeps, state, None)
+}
+
+pub(crate) fn partition_port(
+    derived: &crate::derived::Derived,
+    sweeps: Sweeps,
+    state: &Arc<AppState>,
+    cohorts: Arc<projection::Cohorts>,
+) -> Option<Arc<TaskPort>> {
+    open_port(derived.task_projections(), sweeps, state, Some(cohorts))
+}
+
+fn open_port(
+    projections: Result<Projections, koru_projection::ProjectionError>,
+    sweeps: Sweeps,
+    state: &Arc<AppState>,
+    cohorts: Option<Arc<projection::Cohorts>>,
+) -> Option<Arc<TaskPort>> {
+    match projections {
         Ok(projections) => Some(Arc::new(TaskPort {
             projections: Mutex::new(projections),
             sweeps,
+            cohorts,
             state: Arc::downgrade(state),
             queries: AtomicU64::new(0),
             rows_answered: AtomicU64::new(0),
@@ -104,6 +127,51 @@ pub fn task_port(
 
 impl TaskService for TaskPort {
     fn query(&self, query: &wire::TaskQuery) -> Result<wire::TaskQueryResponse, TaskServiceError> {
+        self.query_under(query, false)
+    }
+
+    fn watch_local(
+        &self,
+        watch: wire::WatchTasks,
+    ) -> Result<wire::TaskRevisionUpdate, TaskServiceError> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or(TaskServiceError::Refused(koru_store_core::Code::Forbidden))?;
+        let cohorts = self
+            .cohorts
+            .as_ref()
+            .ok_or(TaskServiceError::Refused(koru_store_core::Code::Forbidden))?;
+        let scope = projection::ProjectionScope::capture(&state, &[watch.workspace])
+            .map_err(|error| TaskServiceError::Refused(error.code()))?;
+        let revision = cohorts.wait(watch);
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| TaskServiceError::Refused(koru_store_core::Code::Internal))?;
+        scope
+            .validate_membership(&mut store)
+            .map_err(|error| TaskServiceError::Refused(error.code()))?;
+        Ok(wire::TaskRevisionUpdate {
+            workspace: watch.workspace,
+            revision,
+        })
+    }
+
+    fn query_local(
+        &self,
+        query: &wire::TaskQuery,
+    ) -> Result<wire::TaskQueryResponse, TaskServiceError> {
+        self.query_under(query, true)
+    }
+}
+
+impl TaskPort {
+    fn query_under(
+        &self,
+        query: &wire::TaskQuery,
+        local: bool,
+    ) -> Result<wire::TaskQueryResponse, TaskServiceError> {
         let started = std::time::Instant::now();
         let mut row_query = translate(query)?;
         let grouping = group_by(query.group_by.as_deref())?;
@@ -133,9 +201,21 @@ impl TaskService for TaskPort {
             .state
             .upgrade()
             .ok_or(TaskServiceError::Refused(koru_store_core::Code::Forbidden))?;
-        let allowed = crate::legacy_private::requested(&state, &query.workspaces)
-            .map_err(|e| TaskServiceError::Refused(e.code()))?;
-        let scope: Vec<WorkspaceId> = allowed.iter().copied().collect();
+        let shared_scope;
+        let legacy;
+        let (scope, private) = if local && self.cohorts.is_some() {
+            shared_scope = Some(
+                projection::ProjectionScope::capture(&state, &query.workspaces)
+                    .map_err(|e| TaskServiceError::Refused(e.code()))?,
+            );
+            let admitted = shared_scope.as_ref().expect("captured above");
+            (admitted.workspaces().collect::<Vec<_>>(), &admitted.private)
+        } else {
+            shared_scope = None;
+            legacy = crate::legacy_private::requested(&state, &query.workspaces)
+                .map_err(|e| TaskServiceError::Refused(e.code()))?;
+            (legacy.iter().copied().collect(), &legacy)
+        };
         // Projection's empty filter means all rows. An empty authorization set
         // must return before that query, never widen into the stale shared cache.
         if scope.is_empty() {
@@ -158,10 +238,35 @@ impl TaskService for TaskPort {
                 covered: Some(true),
             });
         }
-        row_query.attributes.workspaces = scope.clone();
+        // Order: task publication gate, then its SQL reader. No Store lock
+        // is held here; final original permits are checked after SQL.
+        let publication = self.cohorts.as_ref().map(|cohorts| {
+            cohorts
+                .publication
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        });
+        let (ready, shared_updating) = match (&self.cohorts, &shared_scope) {
+            (Some(cohorts), Some(admitted)) => {
+                cohorts.partition(admitted, &self.sweeps, |workspace| {
+                    self.projections
+                        .lock()
+                        .map_err(|_| {
+                            TaskServiceError::Failed(
+                                "the tasks projection lock was poisoned".into(),
+                            )
+                        })?
+                        .remove_workspace(workspace)
+                        .map(|_| ())
+                        .map_err(|error| TaskServiceError::Failed(error.to_string()))
+                })?
+            }
+            _ => (scope.clone(), Vec::new()),
+        };
+        row_query.attributes.workspaces = ready.clone();
         // Sweep-first, the ReadPort rule: a cold workspace converges because
         // somebody asked, not because somebody edited.
-        for workspace in &scope {
+        for workspace in private {
             self.sweeps.request(*workspace);
         }
         self.sweeps_requested
@@ -183,8 +288,8 @@ impl TaskService for TaskPort {
             let projections = self.projections.lock().map_err(|_| {
                 TaskServiceError::Failed("the tasks projection lock was poisoned".into())
             })?;
-            let mut updating = Vec::new();
-            for workspace in &scope {
+            let mut updating = shared_updating;
+            for workspace in &ready {
                 if projections
                     .listing_digest(*workspace)
                     .map_err(|e| TaskServiceError::Failed(e.to_string()))?
@@ -209,9 +314,22 @@ impl TaskService for TaskPort {
                 },
                 Some(GroupBy::Bucket) => TaskGrouping::Buckets,
             };
-            let answer = projections
-                .task_answer(&row_query, grouping, &covering)
-                .map_err(|e| TaskServiceError::Failed(e.to_string()))?;
+            let answer = if ready.is_empty() {
+                koru_projection::store::TaskAnswer {
+                    page: Default::default(),
+                    groups: TaskGroups::None,
+                    covered: covering.is_empty(),
+                }
+            } else {
+                projections
+                    .task_answer(&row_query, grouping, &covering)
+                    .map_err(|e| TaskServiceError::Failed(e.to_string()))?
+            };
+            let fully_covered = answer.covered
+                && !query
+                    .covering
+                    .iter()
+                    .any(|required| !ready.contains(&required.workspace));
             let groups = match answer.groups {
                 TaskGroups::None => Vec::new(),
                 TaskGroups::Lists(lists) => lists.into_iter().map(group_to_wire).collect(),
@@ -223,14 +341,16 @@ impl TaskService for TaskPort {
             // it converges with the same sweep the rows do, and a workspace it
             // has not seen yet is already named in `updating`.
             let mut system_documents: Vec<(WorkspaceId, Vec<DocumentId>)> = Vec::new();
-            for workspace in &scope {
+            for workspace in private {
                 let ids = systemdoc::system_documents(&projections, *workspace);
                 if !ids.is_empty() {
                     system_documents.push((*workspace, ids));
                 }
             }
-            (page, groups, answer.covered, updating, system_documents)
+            (page, groups, fully_covered, updating, system_documents)
         };
+
+        drop(publication);
 
         // System definitions always: their semantics are this build's, and a
         // task row carries `koru.due`, `koru.priority` and `koru.task` values a
@@ -283,12 +403,15 @@ impl TaskService for TaskPort {
             covered: Some(covered),
         };
 
-        let store = state
+        let mut store = state
             .store
             .lock()
             .map_err(|_| TaskServiceError::Refused(koru_store_core::Code::Internal))?;
-        crate::legacy_private::validate(&store, &allowed)
-            .map_err(|e| TaskServiceError::Refused(e.code()))?;
+        match &shared_scope {
+            Some(admitted) => admitted.validate(&mut store),
+            None => crate::legacy_private::validate(&store, private),
+        }
+        .map_err(|e| TaskServiceError::Refused(e.code()))?;
         let millis = started.elapsed().as_millis() as u64;
         let queries = self.queries.fetch_add(1, Ordering::Relaxed) + 1;
         let rows_answered = self
@@ -467,11 +590,10 @@ fn requirements(
                     "a covering receipt's counter is negative".into(),
                 ));
             }
-            Ok(Requirement::new(
-                requirement.document,
-                peer,
-                requirement.counter,
-            ))
+            Ok(
+                Requirement::new(requirement.document, peer, requirement.counter)
+                    .in_workspace(requirement.workspace),
+            )
         })
         .collect()
 }

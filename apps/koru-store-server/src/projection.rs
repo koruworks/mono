@@ -322,6 +322,7 @@ pub(crate) struct StoreSource {
     /// mirror and the reading coordinator (OCR TECHNICAL §7, ROADMAP §3).
     /// `None` in a composition that runs neither.
     readings: Option<crate::readings::Tee>,
+    task_feed: Option<crate::tasks::projection::Feed>,
 }
 
 #[derive(Clone)]
@@ -355,6 +356,7 @@ impl StoreSource {
             pending_classification: Mutex::new(HashMap::new()),
             automatic,
             readings: None,
+            task_feed: None,
         }
     }
 
@@ -586,7 +588,14 @@ impl Source for StoreSource {
                     .pending_classification
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                for change in store.take_committed() {
+                let committed = store.take_committed();
+                if let Some(feed) = &self.task_feed {
+                    let mut feed = feed.lock().unwrap_or_else(|e| e.into_inner());
+                    for change in &committed {
+                        feed.insert((change.workspace, change.document), change.clone());
+                    }
+                }
+                for change in committed {
                     pending.insert((change.workspace, change.document), change);
                 }
                 let mut private = Vec::new();
@@ -740,10 +749,35 @@ pub fn spawn(
     };
 
     let published = state.projection.clone();
-    let mut projector = Projector::new(
-        StoreSource::new(state, !derived.is_memory()).with_readings(readings),
-        projections,
-    );
+    let mut source =
+        StoreSource::new(Arc::clone(&state), !derived.is_memory()).with_readings(readings);
+    let task_cohorts = Arc::new(crate::tasks::projection::Cohorts::default());
+    let mut task_projector = derived.task_projections().ok().map(|projections| {
+        let feed = crate::tasks::projection::Feed::default();
+        source.task_feed = Some(Arc::clone(&feed));
+        let mut projector = Projector::for_tasks(
+            crate::tasks::projection::TaskSource::new(
+                Arc::clone(&state),
+                feed,
+                Arc::clone(&task_cohorts),
+            ),
+            projections,
+            Arc::clone(&task_cohorts.publication),
+        );
+        projector.add_consumer(Box::new(crate::tasks::projection::TaskWake::new(
+            Arc::clone(&task_cohorts),
+        )));
+        projector
+    });
+    let task_port = task_projector.as_ref().and_then(|projector| {
+        crate::tasks::partition_port(
+            derived,
+            projector.sweeps(),
+            &state,
+            Arc::clone(&task_cohorts),
+        )
+    });
+    let mut projector = Projector::new(source, projections);
     // The counting consumer stays: it costs a vector push per projection and it
     // is what proves the seam still works when the real consumer is the thing
     // being debugged.
@@ -759,7 +793,10 @@ pub fn spawn(
         .spawn(move || {
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
                 let now = koru_store_core::model::Timestamp::now().millis();
-                let busy = projector.tick(now);
+                let mut busy = projector.tick(now);
+                if let Some(tasks) = &mut task_projector {
+                    busy |= tasks.tick(now);
+                }
                 if let Ok(mut slot) = published.lock() {
                     *slot = report(&projector.stats());
                 }
@@ -770,6 +807,9 @@ pub fn spawn(
         })
         .ok();
     if handle.is_some() {
+        if let Some(port) = task_port {
+            let _ = state.set_task_service(port);
+        }
         tracing::info!("projection: running");
     }
     handle.map(|handle| (handle, sweeps))

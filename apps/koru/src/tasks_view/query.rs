@@ -975,6 +975,7 @@ pub struct TaskListPanel {
     /// distinction `TaskCounts::known` draws for the rail.
     known: bool,
     notice: Option<String>,
+    shared_read_epoch: Option<u64>,
     /// The writes this page is waiting for the read model to include, and
     /// the policy that stops waiting.
     wait: Wait,
@@ -985,10 +986,22 @@ pub struct TaskListPanel {
 }
 
 impl TaskListPanel {
+    /// An authority change discards old rows and in-flight pages immediately.
+    pub fn set_shared_read_epoch(&mut self, epoch: Option<u64>) -> bool {
+        if self.shared_read_epoch == epoch {
+            return false;
+        }
+        self.shared_read_epoch = epoch;
+        self.restart(Instant::now());
+        self.wait.clear();
+        true
+    }
+
     /// A known feature boundary has no refresh deadline or fake empty result.
-    pub fn close_for_shared(&mut self, lang: koru_i18n::Lang) -> bool {
-        let notice = koru_i18n::t(lang, koru_i18n::Key::SharingClosed);
-        if self.notice.as_deref() == Some(notice) && !self.visible {
+    pub fn hold_shared(&mut self, reason: &str) -> bool {
+        self.shared_read_epoch = None;
+        self.wait.clear();
+        if self.notice.as_deref() == Some(reason) && !self.visible {
             return false;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -1000,7 +1013,7 @@ impl TaskListPanel {
         self.rows.clear();
         self.known = true;
         self.updating = false;
-        self.notice = Some(notice.to_owned());
+        self.notice = Some(reason.to_owned());
         true
     }
     /// Cache the store client supplied during drawing. **No request is made
@@ -1314,7 +1327,13 @@ impl TaskListPanel {
                 // Ask again on the ordinary schedule rather than stopping: a
                 // refusal that is a client bug repeats identically and is
                 // read in the notice, and a transient one heals.
-                let changed = self.notice.as_deref() != Some(error.as_str());
+                let mut changed = self.notice.as_deref() != Some(error.as_str());
+                if self.shared_read_epoch.is_some() {
+                    changed |= !self.rows.is_empty();
+                    self.rows.clear();
+                    self.wait.clear();
+                    self.settled = true;
+                }
                 self.notice = Some(error);
                 changed
             }
