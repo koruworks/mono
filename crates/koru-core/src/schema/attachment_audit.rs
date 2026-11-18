@@ -43,6 +43,129 @@ fn audit_roots(doc: &LoroDoc) -> Result<()> {
 }
 
 impl WorkspaceDoc {
+    /// Positive evidence from this parent’s own typed historical state. A
+    /// string in dormant metadata or in a different document is no witness.
+    /// Exhausted or malformed history cannot authorize dropping a reading.
+    /// Takes ownership because checkout detaches and changes the document view.
+    pub fn proves_historical_attachment_references(
+        doc: LoroDoc,
+        mut missing: std::collections::BTreeSet<String>,
+    ) -> bool {
+        use loro::{ContainerID, ContainerType, Frontiers, ID};
+        use std::ops::ControlFlow;
+
+        const MAX_PARENT_OPS: usize = 300_000;
+        const MAX_CHANGES: usize = 4_096;
+        const MAX_CUTS: usize = 256;
+        const MAX_CHECKOUT_WORK: usize = 8_000_000;
+        const MAX_AUDIT_NODES: usize = 200_000;
+
+        if missing.is_empty() {
+            return true;
+        }
+        let operations = doc.len_ops();
+        if operations > MAX_PARENT_OPS || doc.is_shallow() {
+            return false;
+        }
+        let heads: Vec<_> = doc.oplog_frontiers().iter().collect();
+        if heads.len() > MAX_CHANGES {
+            return false;
+        }
+        let mut changes = Vec::new();
+        let mut dependency_edges = 0usize;
+        if doc
+            .travel_change_ancestors(&heads, &mut |change| {
+                dependency_edges = dependency_edges.saturating_add(change.deps.iter().count());
+                if changes.len() >= MAX_CHANGES || dependency_edges > MAX_CHANGES * 4 {
+                    return ControlFlow::Break(());
+                }
+                changes.push(change);
+                ControlFlow::Continue(())
+            })
+            .is_err()
+        {
+            return false;
+        }
+        // No map/tree mutation, no change to typed attachment eligibility.
+        let may_change_references = |id, length| {
+            doc.get_changed_containers_in(id, length)
+                .into_iter()
+                .any(|container| {
+                    matches!(
+                        container,
+                        ContainerID::Root {
+                            container_type: ContainerType::Map | ContainerType::Tree,
+                            ..
+                        } | ContainerID::Normal {
+                            container_type: ContainerType::Map | ContainerType::Tree,
+                            ..
+                        }
+                    )
+                })
+        };
+        changes.retain(|change| may_change_references(change.id, change.len as usize));
+
+        let mut cuts = 0;
+        let mut nodes = 0usize;
+        let mut audited = Vec::new();
+        let mut audit = |cut: Frontiers| -> Option<bool> {
+            if cut.is_empty() || audited.contains(&cut) {
+                return Some(false);
+            }
+            cuts += 1;
+            if cuts > MAX_CUTS
+                || cuts * operations > MAX_CHECKOUT_WORK
+                || doc.checkout(&cut).is_err()
+            {
+                return None;
+            }
+            nodes = nodes.saturating_add(doc.get_tree(C_NODES).nodes().len());
+            if nodes > MAX_AUDIT_NODES {
+                return None;
+            }
+            if let Ok(references) = Self::audit_attachment_document(doc.clone()) {
+                for hash in references {
+                    missing.remove(&hash);
+                }
+            }
+            audited.push(cut);
+            Some(missing.is_empty())
+        };
+        for change in &changes {
+            let Some(last) = change.id.counter.checked_add(change.len as i32 - 1) else {
+                return false;
+            };
+            for cut in [
+                Frontiers::from_id(ID::new(change.id.peer, last)),
+                change.deps.clone(),
+            ] {
+                match audit(cut) {
+                    Some(false) => {}
+                    found => return found.unwrap_or(false),
+                }
+            }
+        }
+
+        // Loro may merge many commits by one peer into a single change. A
+        // typed reference can exist only inside that change. Every candidate
+        // below is still a causal prefix, never a guess from raw history text.
+        // The whole parent has at most MAX_PARENT_OPS operations; the same
+        // audit budgets above govern these prefixes as well as endpoints.
+        for change in changes {
+            let end = change.id.counter + (change.len as i32 - 1);
+            for counter in (change.id.counter..end).rev() {
+                let op = ID::new(change.id.peer, counter);
+                if may_change_references(op, 1) {
+                    match audit(Frontiers::from_id(op)) {
+                        Some(false) => {}
+                        found => return found.unwrap_or(false),
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Consume an owned immutable document and audit original root identities
     /// before tolerant adoption can obtain same-name typed container handles.
     pub fn audit_attachment_document(doc: LoroDoc) -> Result<Vec<String>> {

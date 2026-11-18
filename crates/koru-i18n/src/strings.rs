@@ -3727,6 +3727,7 @@ pub enum Key {
     ImagesNotAddedSharedBody,
     /// The Share panel, before sharing: pictures and files the workspace
     /// names that cannot be served locally after sharing (one, then a count).
+    SharingReadingSourceUnverified,
     SharingFilesAbsentOne,
     SharingFilesAbsent,
     /// The Share panel's offer to fetch them before sharing.
@@ -3744,7 +3745,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2645] = [
+    pub const ALL: [Key; 2646] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -6383,6 +6384,7 @@ impl Key {
         Key::ImagesNotInSharedWorkspaces,
         Key::ImagesNotPastedShared,
         Key::ImagesNotAddedSharedBody,
+        Key::SharingReadingSourceUnverified,
         Key::SharingFilesAbsentOne,
         Key::SharingFilesAbsent,
         Key::SharingFetchFiles,
@@ -18208,6 +18210,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImagesNotInSharedWorkspaces, en: "Not in shared workspaces yet", es: "Aún no en espacios compartidos", pt_br: "Ainda não em espaços compartilhados", de: "Noch nicht in geteilten Arbeitsbereichen", fr: "Pas encore dans les espaces partagés", ar: "ليس في مساحات العمل المشتركة بعد", zh_hans: "共享工作区暂不支持", ja: "共有ワークスペースではまだ使えません" },
     Row { key: Key::ImagesNotPastedShared, en: "Images and files are not in shared workspaces yet, so they were not pasted.", es: "Las imágenes y los archivos aún no están en los espacios compartidos, así que no se pegaron.", pt_br: "Imagens e arquivos ainda não estão nos espaços compartilhados, por isso não foram colados.", de: "Bilder und Dateien gibt es in geteilten Arbeitsbereichen noch nicht, deshalb wurden sie nicht eingefügt.", fr: "Les images et les fichiers ne sont pas encore dans les espaces partagés ; ils n’ont pas été collés.", ar: "الصور والملفات ليست في مساحات العمل المشتركة بعد، لذا لم تُلصق.", zh_hans: "共享工作区暂不支持图片和文件，因此它们未被粘贴。", ja: "共有ワークスペースではまだ画像やファイルを使えないため、貼り付けられませんでした。" },
     Row { key: Key::ImagesNotAddedSharedBody, en: "Images and files cannot be added to a shared workspace yet. The document was not changed.", es: "Aún no se pueden añadir imágenes ni archivos a un espacio compartido. El documento no se modificó.", pt_br: "Ainda não é possível adicionar imagens ou arquivos a um espaço compartilhado. O documento não foi alterado.", de: "Bilder und Dateien können einem geteilten Arbeitsbereich noch nicht hinzugefügt werden. Das Dokument wurde nicht geändert.", fr: "Les images et les fichiers ne peuvent pas encore être ajoutés à un espace partagé. Le document n’a pas été modifié.", ar: "لا يمكن بعد إضافة الصور والملفات إلى مساحة عمل مشتركة. لم يتغيّر المستند.", zh_hans: "暂时无法向共享工作区添加图片和文件。文档未被更改。", ja: "共有ワークスペースにはまだ画像やファイルを追加できません。ドキュメントは変更されていません。" },
+    Row { key: Key::SharingReadingSourceUnverified, en: "Koru could not verify which pictures or files some extracted text came from. This workspace is still private.", es: "Koru no pudo verificar de qué imágenes o archivos procede parte del texto extraído. Este espacio sigue siendo privado.", pt_br: "O Koru não conseguiu verificar de quais imagens ou arquivos veio parte do texto extraído. Este espaço de trabalho continua privado.", de: "Koru konnte nicht prüfen, aus welchen Bildern oder Dateien ein Teil des extrahierten Textes stammt. Dieser Arbeitsbereich bleibt privat.", fr: "Koru n’a pas pu vérifier de quelles images ou quels fichiers provient une partie du texte extrait. Cet espace reste privé.", ar: "تعذّر على كورو التحقق من الصور أو الملفات التي استُخرج منها بعض النص. ما زالت مساحة العمل هذه خاصة.", zh_hans: "Koru 无法验证部分提取文字来自哪些图片或文件。此工作区仍为私有。", ja: "Koru は、一部の抽出テキストがどの画像やファイルに由来するか確認できませんでした。このワークスペースは引き続き非公開です。" },
     Row { key: Key::SharingFilesAbsentOne, en: "One picture or file in this workspace is not available on this computer. Once the workspace is shared, it cannot be fetched.", es: "Una imagen o un archivo de este espacio no está disponible en este equipo. Cuando el espacio se comparta, ya no se podrá obtener.", pt_br: "Uma imagem ou um arquivo deste espaço não está disponível neste computador. Depois que o espaço for compartilhado, não será possível obtê-lo.", de: "Ein Bild oder eine Datei dieses Arbeitsbereichs ist auf diesem Computer nicht verfügbar. Sobald der Arbeitsbereich geteilt ist, kann es nicht mehr abgerufen werden.", fr: "Une image ou un fichier de cet espace n’est pas disponible sur cet ordinateur. Une fois l’espace partagé, il ne pourra plus être récupéré.", ar: "صورة أو ملف واحد في مساحة العمل هذه غير متاح على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبه.", zh_hans: "此工作区中有 1 项图片或文件在这台电脑上不可用。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが 1 件、このコンピューターで利用できません。共有した後は取得できなくなります。" },
     Row { key: Key::SharingFilesAbsent, en: "{} pictures or files in this workspace are not available on this computer. Once the workspace is shared, they cannot be fetched.", es: "{} imágenes o archivos de este espacio no están disponibles en este equipo. Cuando el espacio se comparta, ya no se podrán obtener.", pt_br: "{} imagens ou arquivos deste espaço não estão disponíveis neste computador. Depois que o espaço for compartilhado, não será possível obtê-los.", de: "{} Bilder oder Dateien dieses Arbeitsbereichs sind auf diesem Computer nicht verfügbar. Sobald der Arbeitsbereich geteilt ist, können sie nicht mehr abgerufen werden.", fr: "{} images ou fichiers de cet espace ne sont pas disponibles sur cet ordinateur. Une fois l’espace partagé, ils ne pourront plus être récupérés.", ar: "{} من الصور أو الملفات في مساحة العمل هذه غير متاحة على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبها.", zh_hans: "此工作区中有 {} 项图片或文件在这台电脑上不可用。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが {} 件、このコンピューターで利用できません。共有した後は取得できなくなります。" },
     Row { key: Key::SharingFetchFiles, en: "Get them first", es: "Obtenerlos primero", pt_br: "Obter primeiro", de: "Zuerst holen", fr: "Les récupérer d’abord", ar: "اجلبها أولًا", zh_hans: "先获取", ja: "先に取得" },

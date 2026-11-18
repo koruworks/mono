@@ -273,6 +273,20 @@ impl SqliteWorkspace {
             return Err(Error::bare(Code::Forbidden));
         }
         tx.execute("INSERT INTO loro_documents (id, kind, latest_checkpoint_seq, version_vector, frontiers, updated_at) VALUES (?1, 'governance', NULL, x'', x'', ?2)", params![body.governance.to_storage(), commit.governance_update.received_at.millis()]).map_err(sql_failed)?;
+        if let Some(sealed) = &commit.sealed {
+            for seed in sealed.reading_seeds() {
+                let batch = seed.batch();
+                if batch.updates.len() != 1 || existing.contains_key(&batch.document.to_storage()) {
+                    return Err(Error::bare(Code::DocumentExists));
+                }
+                tx.execute(
+                    "INSERT INTO loro_documents (id, kind, latest_checkpoint_seq, version_vector, frontiers, updated_at)
+                     VALUES (?1, 'document', NULL, x'', x'', ?2)",
+                    params![batch.document.to_storage(), batch.received_at.millis()],
+                ).map_err(sql_failed)?;
+                append(&tx, batch)?;
+            }
+        }
         for item in &commit.descriptors {
             let kind = match item.kind {
                 ResourceKind::Content => "content",

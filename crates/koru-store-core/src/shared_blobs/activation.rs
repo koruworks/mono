@@ -5,12 +5,16 @@ use crate::collaboration::*;
 use crate::{BlobHash, Manifest, Timestamp};
 use std::collections::BTreeMap;
 
+const MAX_READING_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_READING_SEEDS_BYTES: usize = 64 * 1024 * 1024;
+
 pub struct ActivationStart {
     pub(crate) basis: ActivationBasis,
     pub(crate) request: [u8; 16],
     pub(crate) governance: DocumentId,
     pub(crate) peer: u64,
     pub(crate) manifest: CapturedDocument,
+    pub(crate) at: Timestamp,
     pub(crate) lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
 }
 
@@ -23,6 +27,10 @@ pub struct ActivationPreparation {
     positions: Vec<StorageCut>,
     initial_local: BTreeMap<String, u64>,
     remaining: BTreeMap<DocumentId, String>,
+    readings: BTreeMap<DocumentId, DocumentId>,
+    reading_seeds: Vec<ReadingSeed>,
+    reading_seed_bytes: usize,
+    at: Timestamp,
     resources: Vec<ResourceCut>,
     lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
     /// Format 3: the Owner's binding reference, which the genesis pins.
@@ -55,8 +63,13 @@ impl ActivationStart {
             color: manifest.color(),
         };
         appearance.validate()?;
+        let readings = reading_bindings(&manifest, crate::ids::reading_document_id)
+            .map_err(|_| Error::bare(Code::ReadingSourceUnverified))?;
         let mut remaining = BTreeMap::new();
         for entry in manifest.entries() {
+            if entry.kind == READING_KIND {
+                continue;
+            }
             // File-note references have the established application kind even
             // if their own manifest row is absent. Conflicting bindings refuse.
             for (id, kind) in std::iter::once((entry.id, entry.kind.as_str()))
@@ -90,6 +103,10 @@ impl ActivationStart {
             positions: vec![position],
             initial_local: BTreeMap::new(),
             remaining,
+            readings,
+            reading_seeds: Vec::new(),
+            reading_seed_bytes: 0,
+            at: self.at,
             resources: vec![],
             lifecycle: self.lifecycle,
             owner: None,
@@ -103,17 +120,117 @@ impl ActivationPreparation {
     pub fn next_resource(&self) -> Option<DocumentId> {
         self.remaining.first_key_value().map(|(id, _)| *id)
     }
-    /// Trusted application composition consumes one immutable source. Hashes
-    /// cannot be supplied by a wire request or an ordinary content reference.
+    /// One paired capture at a time. Reading leaves never enter the
+    /// ordinary attachment extractor, so they cannot grant blob access.
+    pub fn reading_for(&self, parent: DocumentId) -> Option<DocumentId> {
+        self.readings.get(&parent).copied()
+    }
+
     pub fn extract(
         &mut self,
         captured: CapturedDocument,
         extractor: &dyn ReferenceExtractor,
     ) -> Result<()> {
-        let (position, doc) = captured.decode()?;
-        if position.kind != crate::DocumentKind::Document
-            || !self.remaining.contains_key(&position.resource)
+        let (position, parent) = captured.decode()?;
+        if self.reading_for(position.resource).is_some() {
+            return Err(invalid());
+        }
+        let hashes = self.extract_hashes(&position, parent, extractor)?;
+        self.record(position, hashes);
+        Ok(())
+    }
+
+    pub fn extract_with_reading(
+        &mut self,
+        captured: CapturedDocument,
+        reading: CapturedDocument,
+        extractor: &dyn ReferenceExtractor,
+        sanitizer: &dyn ReadingSanitizer,
+    ) -> Result<()> {
+        let (position, parent) = captured.decode()?;
+        let captured_bytes = reading.updates.iter().fold(
+            reading
+                .checkpoint
+                .as_ref()
+                .map_or(0, |checkpoint| checkpoint.snapshot.len()),
+            |bytes, update| bytes.saturating_add(update.bytes.len()),
+        );
+        if captured_bytes > MAX_READING_CAPTURE_BYTES {
+            return Err(Error::bare(Code::ReadingSourceUnverified));
+        }
+        let (private, old) = reading.decode()?;
+        if self.reading_for(position.resource) != Some(private.resource)
+            || private.kind != crate::DocumentKind::Document
         {
+            return Err(invalid());
+        }
+        let hashes = self.extract_hashes(&position, parent.clone(), extractor)?;
+        let target = crate::ids::shared_reading_document_id(
+            &self.body.basis,
+            self.body.request_id,
+            position.resource,
+        );
+        if target == self.body.governance
+            || target == self.body.manifest
+            || target == private.resource
+        {
+            return Err(Error::bare(Code::DocumentExists));
+        }
+        let target_uuid = target.as_uuid();
+        let mut seed_peer = [0; 8];
+        seed_peer.copy_from_slice(&target_uuid.as_bytes()[..8]);
+        let old_version = old.oplog_vv();
+        let seed = sanitizer.fresh_reading(parent, &hashes, old, u64::from_be_bytes(seed_peer))?;
+        if seed.is_shallow()
+            || seed
+                .oplog_vv()
+                .iter()
+                .any(|(peer, _)| old_version.get(peer).is_some())
+        {
+            return Err(invalid());
+        }
+        self.manifest.set_peer_id(self.peer)?;
+        self.manifest
+            .replace_reading_for_activation(private.resource, target)?;
+        let position_version = seed.oplog_vv();
+        let seed_version = SemanticVersion::of(&position_version);
+        let bytes = seed
+            .export(loro::ExportMode::Snapshot)
+            .map_err(|_| Error::bare(Code::CorruptState))?;
+        let seed_total = self.reading_seed_bytes.saturating_add(bytes.len());
+        if seed_total > MAX_READING_SEEDS_BYTES {
+            return Err(Error::bare(Code::ReadingSourceUnverified));
+        }
+        self.reading_seed_bytes = seed_total;
+        self.reading_seeds.push(ReadingSeed {
+            source: private.resource,
+            version: seed_version.clone(),
+            batch: batch(
+                target,
+                bytes,
+                position_version.encode(),
+                seed.oplog_frontiers().encode(),
+                self.at,
+            ),
+        });
+        self.positions.push(private);
+        self.resources.push(ResourceCut {
+            resource: target,
+            version: seed_version,
+            hashes: Vec::new(),
+        });
+        self.readings.remove(&position.resource);
+        self.record(position, hashes);
+        Ok(())
+    }
+
+    fn extract_hashes(
+        &self,
+        position: &StorageCut,
+        doc: LoroDoc,
+        extractor: &dyn ReferenceExtractor,
+    ) -> Result<Vec<String>> {
+        if position.kind != crate::DocumentKind::Document {
             return Err(invalid());
         }
         let kind = self.remaining.get(&position.resource).ok_or_else(invalid)?;
@@ -123,6 +240,10 @@ impl ActivationPreparation {
         }
         hashes.sort_unstable();
         hashes.dedup();
+        Ok(hashes)
+    }
+
+    fn record(&mut self, position: StorageCut, hashes: Vec<String>) {
         self.remaining.remove(&position.resource);
         self.resources.push(ResourceCut {
             resource: position.resource,
@@ -130,8 +251,8 @@ impl ActivationPreparation {
             hashes,
         });
         self.positions.push(position);
-        Ok(())
     }
+
     /// Exact hashes extracted from this private activation cut.
     pub fn initial_hashes(&self) -> Result<Vec<BlobHash>> {
         if self.next_resource().is_some() {
@@ -165,7 +286,7 @@ impl ActivationPreparation {
     }
 
     fn cut(&self) -> Result<InitialCut> {
-        if !self.remaining.is_empty() {
+        if !self.remaining.is_empty() || !self.readings.is_empty() {
             return Err(Error::bare(Code::VersionUnavailable));
         }
         let mut resources = self.resources.clone();
@@ -253,12 +374,42 @@ impl ActivationPreparation {
                     canonical,
                     commitment,
                     initial_local: self.initial_local,
+                    reading_seeds: self.reading_seeds,
                 }),
             },
             lifecycle: self.lifecycle,
         })
     }
 }
+/// Validate that every reading is a leaf with its uniquely derived identity,
+/// and that no other resource can refer to it as a file note.
+pub fn reading_bindings(
+    manifest: &Manifest,
+    expected_id: impl Fn(DocumentId) -> DocumentId,
+) -> Result<BTreeMap<DocumentId, DocumentId>> {
+    use std::collections::BTreeSet;
+    let entries = manifest.entries();
+    let parents: BTreeSet<_> = entries.iter().filter_map(|entry| entry.parent).collect();
+    let notes: BTreeSet<_> = entries.iter().filter_map(|entry| entry.note).collect();
+    let mut bindings = BTreeMap::new();
+    for entry in entries.iter().filter(|entry| entry.kind == READING_KIND) {
+        let parent = entry.parent.ok_or_else(invalid)?;
+        let parent_kind = manifest.kind_of(parent).ok_or_else(invalid)?;
+        if !matches!(parent_kind.as_str(), "page" | "file")
+            || entry.id != expected_id(parent)
+            || parents.contains(&entry.id)
+            || notes.contains(&entry.id)
+            || entry.note.is_some()
+            || !entry.title.is_empty()
+            || entry.mime.is_some()
+            || bindings.insert(parent, entry.id).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(bindings)
+}
+
 fn batch(
     document: DocumentId,
     bytes: Vec<u8>,

@@ -651,3 +651,184 @@ async fn a_join_installs_kinds_it_does_not_run_and_they_stay_inert() {
     b.stop().await;
     a.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native Join/rejoin gate: standalone reading history"]
+async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
+    use koru_core::{
+        node::Node,
+        schema::{Parent, WorkspaceDoc},
+    };
+    use koru_read::{GENERATION, PageText, ReaderId, ReadingDoc};
+    use koru_store_core::{
+        bootstrap::Identity,
+        ports::{HistoryReason, UpdateOrigin, WorkspaceRepo},
+        service::Backend,
+    };
+    let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let a = LiveNode::create(roots[0].path(), 81).await;
+    let b = LiveNode::create(roots[1].path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let current = BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap();
+    let retired = BlobHash::parse(&format!("b3:{}", "cd".repeat(32))).unwrap();
+    let (parent, old) = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let parent = page_with_picture(&mut store, workspace, "Picture", &current);
+        let bytes = store.local_client().snapshot(workspace, parent).unwrap();
+        let mut doc = WorkspaceDoc::from_snapshot(&bytes).unwrap();
+        let before = doc.doc().oplog_vv();
+        let gone = doc
+            .insert(
+                Parent::Root,
+                Node::image(
+                    koru_core::node::BlobHash(retired.to_string()),
+                    "image/png",
+                    None,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .apply_update(
+                workspace,
+                parent,
+                doc.export_updates_since(&before).unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(workspace, parent, at()).unwrap();
+        let before_delete = doc.doc().oplog_vv();
+        doc.delete(gone).unwrap();
+        store
+            .apply_update(
+                workspace,
+                parent,
+                doc.export_updates_since(&before_delete).unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(workspace, parent, at()).unwrap();
+
+        let old = store.ensure_reading(workspace, parent, at()).unwrap().id;
+        let read = ReadingDoc::new();
+        let before_read = read.doc().oplog_vv();
+        for (hash, generation, words) in [
+            (&retired, GENERATION, "retired-image-sentinel"),
+            (&current, GENERATION, "old-generation-sentinel"),
+            (&current, GENERATION + 1, "current-transcription"),
+        ] {
+            read.begin(hash.as_str(), &ReaderId::text(), generation)
+                .unwrap();
+            read.put_pages(
+                hash.as_str(),
+                generation,
+                &[(1, &PageText::new(words))],
+                Some(1),
+            )
+            .unwrap();
+        }
+        store
+            .apply_update(
+                workspace,
+                old,
+                read.export_updates_since(&before_read).unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(workspace, old, at()).unwrap();
+        for document in [parent, old] {
+            store
+                .capture_history(
+                    workspace,
+                    document,
+                    None,
+                    HistoryReason::Manual,
+                    at(),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+        (parent, old)
+    };
+    let status = a
+        .fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    assert!(status.shared, "share was refused: {:?}", status.eligibility);
+    let (receipt, _) = unit_of(&a, workspace);
+    let reading = koru_store_core::ids::shared_reading_document_id(
+        &receipt.genesis.body.basis,
+        receipt.genesis.body.request_id,
+        parent,
+    );
+    let verify_joined = || {
+        let repo = SqliteBackend::new(roots[1].path())
+            .prepare_bootstrap_source(workspace)
+            .unwrap();
+        assert!(repo.document(old).unwrap().is_none());
+        let (_, doc) = repo
+            .capture_activation_document(reading)
+            .unwrap()
+            .decode()
+            .unwrap();
+        let history = format!(
+            "{:?}",
+            doc.export_json_updates(&loro::VersionVector::default(), &doc.oplog_vv())
+        );
+        assert!(history.contains("current-transcription"));
+        assert!(!history.contains("retired-image-sentinel"));
+        assert!(!history.contains("old-generation-sentinel"));
+        let reading = ReadingDoc::from_doc(doc);
+        assert!(reading.reading(retired.as_str()).is_none());
+        assert_eq!(
+            reading.reading(current.as_str()).unwrap().generation,
+            GENERATION + 1
+        );
+    };
+    let authority = a.fixture.state.collaboration_authority().unwrap();
+    let repo = SqliteBackend::new(roots[0].path())
+        .prepare_bootstrap_source(workspace)
+        .unwrap();
+    let cut = repo
+        .capture_bootstrap_cut(
+            &receipt,
+            authority.as_ref(),
+            &crate::daemon::shared_blobs::KoruReferences,
+        )
+        .unwrap();
+    assert!(repo.document(old).unwrap().is_some());
+    assert_eq!(repo.history_entries(old, None, 10).unwrap().len(), 1);
+    assert!(cut.index.index().entries.iter().any(|entry| {
+        matches!(entry.identity, Identity::HistoryMarker { document, .. } if document == parent)
+    }));
+    assert!(
+        cut.index
+            .index()
+            .entries
+            .iter()
+            .all(|entry| match entry.identity {
+                Identity::Current { document } => document != old,
+                Identity::HistoryMarker { document, .. }
+                | Identity::HistoryVersion { document, .. } =>
+                    document != old && document != reading,
+                Identity::BlobAuthority => true,
+            })
+    );
+    drop(cut);
+    drop(repo);
+    drop(authority);
+    join(&a, &b, MemberRole::Editor).await;
+    verify_joined();
+    removed_untold(&a, &b).await;
+    rejoin(&a, &b, MemberRole::Editor).await;
+    verify_joined();
+    b.stop().await;
+    a.stop().await;
+}

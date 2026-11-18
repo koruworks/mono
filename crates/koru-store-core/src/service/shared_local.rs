@@ -793,6 +793,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "a document cannot be listed under two kinds",
             ));
         }
+        let body = &receipt.genesis.body;
+        crate::shared_blobs::reading_bindings(staged, |parent| {
+            crate::ids::shared_reading_document_id(&body.basis, body.request_id, parent)
+        })?;
         let before = open.manifest.resource_ids();
         let added: BTreeSet<DocumentId> =
             staged.resource_ids().difference(&before).copied().collect();
@@ -1191,7 +1195,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> Result<SeededCreation> {
-        if !crate::bootstrap::is_shared_kind(kind) {
+        if !crate::bootstrap::is_locally_visible_shared_kind(kind) {
             return Err(Refused::DocumentKind.error());
         }
         self.require_local_publication(
@@ -1467,7 +1471,9 @@ fn kinds_listed(manifest: &Manifest) -> Vec<(DocumentId, String)> {
 fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
     let before: BTreeSet<(DocumentId, String)> = kinds_listed(current).into_iter().collect();
     for (id, kind) in kinds_listed(staged) {
-        if !crate::bootstrap::is_shared_kind(&kind) && !before.contains(&(id, kind.clone())) {
+        if !crate::bootstrap::is_locally_visible_shared_kind(&kind)
+            && !before.contains(&(id, kind.clone()))
+        {
             return Err(Refused::DocumentKind.error());
         }
     }
@@ -1484,7 +1490,7 @@ fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
 pub(super) fn served_kind(manifest: &Manifest, document: DocumentId) -> Result<()> {
     if manifest
         .kind_of(document)
-        .is_some_and(|kind| !crate::bootstrap::is_shared_kind(&kind))
+        .is_some_and(|kind| !crate::bootstrap::is_locally_visible_shared_kind(&kind))
     {
         return Err(Error::new(
             Code::Forbidden,

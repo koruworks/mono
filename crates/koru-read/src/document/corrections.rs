@@ -6,7 +6,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-const CORRECTIONS: &str = "corrections/v1";
+pub(super) const CORRECTIONS: &str = "corrections/v1";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Corrections(pub BTreeMap<String, CorrectionRevision>);
