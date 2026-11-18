@@ -260,22 +260,30 @@ async fn mcp_shared_tasks_use_the_admitting_writer_and_report_only_durable_edits
             );
 
             let mut invalid = request.clone();
-            invalid["list"] = json!(uuid::Uuid::new_v4().to_string());
+            invalid["list"] = json!("not a list id");
             assert_eq!(
                 executor
                     .invoke(&scope, "update_task", invalid)
                     .unwrap_err()
                     .code,
-                "invalid_request"
+                "attribute_rejected"
             );
             assert_eq!(
                 before,
                 snapshot(),
                 "refusing the list must also refuse done, due and priority"
             );
-            let answer = executor
-                .invoke(&scope, "update_task", request.clone())
-                .unwrap();
+            let list_id = uuid::Uuid::new_v4().to_string();
+            let mut assigned = request.clone();
+            assigned["list"] = json!(list_id);
+            let answer = executor.invoke(&scope, "update_task", assigned).unwrap();
+            assert_eq!(answer["task"]["list"], list_id);
+            let version_after_assign = snapshot();
+            let mut clear = request.clone();
+            clear["list"] = Value::Null;
+            let cleared = executor.invoke(&scope, "update_task", clear).unwrap();
+            assert!(cleared["task"]["list"].is_null());
+            assert_ne!(snapshot(), version_after_assign);
             assert_eq!(answer["task"]["lifecycle"], "completed");
             assert_eq!(answer["task"]["priority"], "high");
             assert_eq!(answer["task"]["due"]["value"], "2026-12-01");

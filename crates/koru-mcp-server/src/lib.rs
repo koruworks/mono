@@ -2531,7 +2531,7 @@ impl LocalBackend {
         }
         let shared_writer = self
             .local_sharing(ws)?
-            .map(|standing| shared_task_writer(standing, &a))
+            .map(shared_task_writer)
             .transpose()?;
         let shared_kind = if shared_writer.is_some() {
             Some(self.shared_task_document(ws, doc_id)?)
@@ -6039,20 +6039,13 @@ fn note_priority_changed(
 
 fn shared_task_writer(
     standing: koru_store_wire::SharedStanding,
-    request: &UpdateTaskRequest,
 ) -> Result<koru_store_core::local_pending::LocalPublicationBasisV1, ToolError> {
-    let basis = standing
+    standing
         .publication_basis
         .filter(|_| standing.may_write && standing.ended.is_none())
         .ok_or_else(|| {
             ToolError::permission_denied("changing a shared task requires current Writer access")
-        })?;
-    if request.list.as_ref().is_some_and(Option::is_some) {
-        return Err(ToolError::invalid(
-            "assigning a task to a custom list is unavailable in a shared workspace",
-        ));
-    }
-    Ok(basis)
+        })
 }
 
 fn publish_scoped_edit(

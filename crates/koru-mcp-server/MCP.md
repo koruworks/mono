@@ -1246,9 +1246,9 @@ bridge serving the `tasks` toolset alone can complete what it lists:
   lifecycle with the usual cascade, and clearing `due` keeps the task.
   Private edits include the usual history markers and activity attribution.
 - In a shared workspace, the current Writer publishes the batch under the
-  membership that admitted it. An existing list id can stay or be cleared
-  with `null`. Assigning a custom list is unavailable. The answer includes
-  the revision and task and omits private history.
+  membership that admitted it. A list id sets membership and `null` clears it.
+  A list id the workspace no longer knows resolves to no named list. The
+  answer includes the revision and task and omits private history.
 - **Each change is absent, `null` or a value**: absent leaves it, `null`
   clears it (`due`, `priority` and `list`; `done` is `true` or `false`), a
   value sets it. At least one is required. `due` takes the two shapes a
