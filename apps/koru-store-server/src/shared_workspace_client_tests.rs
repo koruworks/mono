@@ -1526,7 +1526,7 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
 fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
     use koru_projection::worker::Source as _;
     use koru_store_api::routes::tasks::TaskService as _;
-    use koru_store_wire::tasks::TaskQuery;
+    use koru_store_wire::tasks::{TaskQuery, WatchTasks};
 
     let f = Fixture::with_task_port(None, false);
     let mut owner = f.open(f.shared).unwrap();
@@ -1647,6 +1647,9 @@ fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
         f._derived.task_projections().unwrap(),
         cohorts.publication.clone(),
     );
+    projector.add_consumer(Box::new(crate::tasks::projection::TaskWake::new(
+        cohorts.clone(),
+    )));
     let port =
         crate::tasks::partition_port(&f._derived, projector.sweeps(), &f.state, cohorts.clone())
             .unwrap();
@@ -1659,6 +1662,22 @@ fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
         workspaces: vec![f.shared, f.private],
         ..Default::default()
     };
+    let first_watch = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.shared,
+            after: None,
+        })
+        .unwrap();
+    let private_watch = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.private,
+            after: None,
+        })
+        .unwrap();
+    assert_eq!(first_watch.workspace, f.shared);
+    assert_eq!(private_watch.workspace, f.private);
     let cold = client.query_tasks(&shared).unwrap();
     assert!(
         koru_store_api::routes::tasks::answer(&f.state, shared.clone()).is_err(),
@@ -1678,9 +1697,26 @@ fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
             .is_ok_and(|answer| answer.rows.len() == 2 && answer.projected)
     });
 
+    let changed = client
+        .store()
+        .watch_tasks(&WatchTasks {
+            workspace: f.shared,
+            after: Some(first_watch.revision),
+        })
+        .unwrap();
+    assert_ne!(changed.revision, first_watch.revision);
     let (viewer, grant) = f.member(Role::Viewer);
     f.act_as(viewer);
     let mut window = f.open(f.shared).unwrap();
+    assert!(
+        client
+            .store()
+            .watch_tasks(&WatchTasks {
+                workspace: f.shared,
+                after: None
+            })
+            .is_ok()
+    );
     let system_before = client.snapshot(f.shared, system_id).unwrap();
     wait_for("Viewer gets the admitted named list tree", || {
         window.tick();
@@ -1729,6 +1765,15 @@ fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
     assert!(
         port.query_local(&shared).is_err(),
         "removed members cannot read the cached page"
+    );
+    assert!(
+        client
+            .store()
+            .watch_tasks(&WatchTasks {
+                workspace: f.shared,
+                after: None
+            })
+            .is_err()
     );
     regrant_editor(&f, viewer, grant, removed);
     let new_cohort = port.query_local(&shared).unwrap();
