@@ -2135,6 +2135,17 @@ impl MainView {
                             owner.store_trouble().is_some(),
                         );
                     }
+                    (_, TabView::Ocr(reading)) => {
+                        let parent = reading.file;
+                        let view = koru_workspace_host::image_decode::view_scope(owner, parent);
+                        let authority = owner
+                            .attachment_access_epoch(parent)
+                            .map(|epoch| (view, epoch));
+                        reading.update_shared_reading_scope(
+                            authority,
+                            owner.attachment_write_basis(parent).is_some(),
+                        );
+                    }
                     (_, TabView::Tasks(tasks)) => {
                         let document = tasks.page_document();
                         if let Some(id) = document {

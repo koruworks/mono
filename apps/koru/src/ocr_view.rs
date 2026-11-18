@@ -204,6 +204,29 @@ impl OcrView {
         std::mem::take(&mut self.reader_settings)
     }
 
+    pub(super) fn update_shared_reading_scope(
+        &mut self,
+        current: Option<(koru_draw::image::ImageViewScope, u64)>,
+        writer: bool,
+    ) {
+        let Some(details) = self.details.as_mut().filter(|details| details.shared) else {
+            return;
+        };
+        if current.is_none() || details.authority != current {
+            self.details = None;
+            self.document = None;
+            self.focus = None;
+            self.reader_settings = false;
+            self.request = None;
+            self.notice = Some(Label::ReadingFetchFailed);
+        } else {
+            details.configure_reader = writer;
+            if !writer {
+                self.reader_settings = false;
+            }
+        }
+    }
+
     pub fn receive(&mut self, details: Result<ReadingDetails, String>) {
         // Reopening the menu must never replace a draft or a pending save.
         if self.editing() || self.receiver.is_some() {

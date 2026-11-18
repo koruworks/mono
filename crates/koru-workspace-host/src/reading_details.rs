@@ -11,6 +11,7 @@ pub struct ReadingDetails {
     pub shared: bool,
     pub member_supplied: bool,
     pub configure_reader: bool,
+    pub authority: Option<(koru_draw::image::ImageViewScope, u64)>,
     pub text: String,
     pub extracted_text: String,
     pub target: Option<(
@@ -179,6 +180,7 @@ pub fn format(name: String, answer: Option<&ReadingAnswer>, lang: Lang) -> Readi
         shared: false,
         member_supplied: false,
         configure_reader: false,
+        authority: None,
         text,
         lines,
         extracted_text,

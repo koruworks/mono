@@ -12105,11 +12105,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     if issued != current || workspace.attachment_access_epoch(parent) != Some(epoch) {
                         return;
                     }
-                } else if matches!(current, koru_draw::image::ImageViewScope::Shared { .. }) && result.is_ok() {
+                } else if result.is_ok() && workspace.store_client().is_some()
+                    && !matches!(current, koru_draw::image::ImageViewScope::Private(_))
+                {
                     return;
                 }
                 if let Ok(details) = &mut result {
                     details.configure_reader = details.shared && workspace.attachment_write_basis(parent).is_some();
+                    details.authority = scope;
                 }
                 if let Some(pane) = self.panes.get_mut(&source) {
                     let shown = match target {
@@ -12456,7 +12459,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                                 && exact.document.as_uuid() == file.as_uuid()
                                         })
                                         .ok_or_else(|| {
-                                            "the file's shared reading scope changed".to_owned()
+                                            image_message(koru_i18n::Key::ReadingFetchFailed)
+                                                .to_owned()
                                         })?;
                                 let answer = client
                                     .store()
@@ -12478,7 +12482,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 .map_err(|error| error.to_string())?;
                             if probe.sharing.is_some() || probe.refusal.is_some() {
                                 return Err(
-                                    "the file has no confirmed private reading scope".into()
+                                    image_message(koru_i18n::Key::ReadingFetchFailed).into()
                                 );
                             }
                             let answer = client
@@ -12495,7 +12499,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 })
                                 .filter(|exact| exact.document.as_uuid() == parent.as_uuid())
                                 .ok_or_else(|| {
-                                    "the picture has no current shared reading scope".to_owned()
+                                    image_message(koru_i18n::Key::ReadingFetchFailed).to_owned()
                                 })?;
                             let client = client_at_segment(&segment, root.as_deref())
                                 .map_err(|error| error.to_string())?;
