@@ -326,7 +326,7 @@ pub(crate) fn attachment_scope(key: &Key) -> Option<AttachmentScope> {
     };
     Some(AttachmentScope {
         workspace: koru_store_core::WorkspaceId::from_uuid(uuid::Uuid::from_u128(workspace)),
-        genesis: FactId::from_key(std::str::from_utf8(&genesis).ok()?).ok()?,
+        genesis: FactId::parse_key(std::str::from_utf8(&genesis).ok()?)?,
         document: koru_store_core::DocumentId::from_uuid(uuid::Uuid::from_u128(document)),
         hash: canonical_hash(&key.1).ok()?,
     })

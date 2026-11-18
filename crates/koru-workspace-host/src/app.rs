@@ -28,6 +28,7 @@ mod zoom;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,7 @@ use vello::wgpu;
 use vello::{AaConfig, Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorIcon, Icon, ResizeDirection, Theme, Window, WindowId, WindowLevel};
@@ -1157,7 +1158,75 @@ struct InspectedImport {
     identity_conflict: bool,
 }
 
+struct FileActionPermit(Arc<AtomicBool>);
+
+impl FileActionPermit {
+    fn acquire(busy: &Arc<AtomicBool>) -> Option<Self> {
+        busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(busy.clone()))
+    }
+}
+
+impl Drop for FileActionPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileActionMode {
+    Private,
+    Shared,
+    Unknown,
+}
+
+impl FileActionMode {
+    fn reserve(self, busy: &Arc<AtomicBool>) -> Result<Option<FileActionPermit>, ()> {
+        match self {
+            Self::Private => Ok(None),
+            Self::Shared | Self::Unknown => FileActionPermit::acquire(busy).map(Some).ok_or(()),
+        }
+    }
+
+    fn check_scope(self, shared: bool) -> Result<(), String> {
+        if matches!(
+            (self, shared),
+            (Self::Private, true) | (Self::Shared, false)
+        ) {
+            return Err(koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string());
+        }
+        Ok(())
+    }
+}
+
+struct FileActionWorker {
+    mode: FileActionMode,
+    permit: Option<FileActionPermit>,
+    completions: mpsc::Sender<ImportMessage>,
+    wake: EventLoopProxy<Wake>,
+}
+
+impl FileActionWorker {
+    fn finish(self, result: ImportMessage) {
+        let message = if let Some(permit) = self.permit {
+            ImportMessage::FileAction {
+                permit,
+                result: Box::new(result),
+            }
+        } else {
+            result
+        };
+        let _ = self.completions.send(message);
+        let _ = self.wake.send_event(Wake::Import);
+    }
+}
+
 enum ImportMessage {
+    FileAction {
+        permit: FileActionPermit,
+        result: Box<ImportMessage>,
+    },
     ContentProgress {
         stage: koru_import::ImportStage,
         completed: usize,
@@ -1199,6 +1268,7 @@ enum ImportMessage {
             (
                 koru_store_core::ids::WorkspaceId,
                 koru_store_core::model::DocumentEntry,
+                Option<crate::shared_attachment_file::SharedFile>,
             ),
             String,
         >,
@@ -1234,6 +1304,18 @@ enum ImportMessage {
         name: String,
         result: Result<(), String>,
     },
+    SharedFileImageOpened {
+        source: WindowId,
+        file: koru_core::DocumentId,
+        name: String,
+        scope: koru_store_wire::AttachmentScope,
+        access_epoch: Option<u64>,
+        image: Arc<koru_ui::media_viewer::ViewerImage>,
+    },
+    SharedAttachmentOpened {
+        name: String,
+        result: Result<(), koru_store_core::Code>,
+    },
     FileImageOpened {
         source: WindowId,
         file: koru_core::DocumentId,
@@ -1242,6 +1324,7 @@ enum ImportMessage {
     },
     FilesSaved {
         count: usize,
+        unmarked: usize,
         destination: PathBuf,
         result: Result<(), String>,
     },
@@ -1785,6 +1868,18 @@ fn workspace_file_bytes(
     client.get_blob(workspace, &hash).map_err(|e| e.to_string())
 }
 
+fn shared_workspace_file(
+    client: &koru_api_client::Client,
+    workspace: koru_store_core::WorkspaceId,
+    file: koru_store_core::DocumentId,
+) -> Result<Option<crate::shared_attachment_file::SharedFile>, String> {
+    crate::shared_attachment_file::locate(client, workspace, file, || {
+        workspace_file_hash(client, workspace, file)
+            .map_err(|_| koru_store_core::Error::bare(koru_store_core::Code::CorruptState))
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// The blob address behind an opaque workspace file: its document's root
 /// node. The one reading of a file entry, shared by Save as, Open in app and
 /// the debug-only *Save reading*.
@@ -1798,6 +1893,12 @@ fn workspace_file_hash(
         .map_err(|e| e.to_string())?;
     let doc =
         koru_core::schema::WorkspaceDoc::from_snapshot(&snapshot).map_err(|e| e.to_string())?;
+    typed_file_hash(&doc)
+}
+
+fn typed_file_hash(
+    doc: &koru_core::schema::WorkspaceDoc,
+) -> Result<koru_store_core::model::BlobHash, String> {
     let root_id = doc
         .children(koru_core::schema::Parent::Root)
         .map_err(|e| e.to_string())?
@@ -1955,12 +2056,29 @@ fn workspace_remote_files(
     files: &[koru_core::DocumentId],
 ) -> Result<Vec<koru_core::DocumentId>, String> {
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
-    let local: std::collections::HashSet<String> = client
-        .blobs(workspace)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|blob| blob.hash.as_str().to_owned())
-        .collect();
+    let standing = client
+        .store()
+        .probe_local_pending(
+            workspace,
+            &koru_api_client::LocalPendingProbeRequest {
+                branches: Vec::new(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    if standing.refusal.is_some() {
+        return Err(koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string());
+    }
+    let local = if standing.sharing.is_some() {
+        None
+    } else {
+        let existing: std::collections::HashSet<String> = client
+            .blobs(workspace)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|blob| blob.hash.as_str().to_owned())
+            .collect();
+        Some(existing)
+    };
     let mut remote = Vec::new();
     for file in files {
         let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
@@ -1970,7 +2088,21 @@ fn workspace_remote_files(
         let Some(hash) = snapshot_blob_hash(&snapshot) else {
             continue;
         };
-        if !local.contains(&hash) {
+        let held = if let Some(local) = &local {
+            local.contains(&hash)
+        } else {
+            use koru_store_core::{Code, shared_blobs::canonical_hash};
+            let hash = canonical_hash(&hash).map_err(|error| error.to_string())?;
+            match client
+                .store()
+                .shared_blob_presence(workspace, store_id, &hash)
+            {
+                Ok(held) => held,
+                Err(error) if matches!(error.code(), Code::Forbidden | Code::BlobNotFound) => false,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        if !held {
             remote.push(*file);
         }
     }
@@ -2757,7 +2889,8 @@ struct App<H: Host> {
     /// Off-loop image loading: worker pool, in-flight dedupe, and the bounded
     /// set of known misses retried when a device reconnects.
     image_loader: crate::images::ImageLoader,
-    shared_picture_save: Option<std::thread::JoinHandle<()>>,
+    file_action_busy: Arc<AtomicBool>,
+    shared_file_viewers: crate::shared_attachment_file::ViewerBudget,
     clipboard_image_tx: mpsc::Sender<ClipboardImageResult>,
     clipboard_image_rx: mpsc::Receiver<ClipboardImageResult>,
     clipboard_image_busy: bool,
@@ -6159,7 +6292,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             embedded_profile_restore_rx,
             selection_moves_in_flight: HashSet::new(),
             image_loader,
-            shared_picture_save: None,
+            file_action_busy: Arc::new(AtomicBool::new(false)),
+            shared_file_viewers: crate::shared_attachment_file::ViewerBudget::default(),
             clipboard_image_tx,
             clipboard_image_rx,
             clipboard_image_busy: false,
@@ -7233,6 +7367,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// peer added that this window has not shown yet.
     /// `/image` requests (a blocking file dialog) and any images a peer added.
     /// Returns whether an image was newly decoded, so the loop can redraw.
+    fn shared_file_view_is_current(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        access_epoch: u64,
+    ) -> bool {
+        let file = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
+        let workspace = &self.runtime.workspace;
+        let current = crate::image_decode::view_scope(workspace, file);
+        let exact = crate::images::attachment_scope(&(current, scope.hash.to_string()));
+        exact.as_ref() == Some(scope)
+            && workspace.attachment_access_epoch(file) == Some(access_epoch)
+    }
+
     fn service_images(&mut self) -> bool {
         self.sync_image_scope();
         // Image insertion, image cut, and deferred rich/image paste all mutate
@@ -7739,14 +7886,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn save_shared_picture(&mut self, request: koru_draw::image::PictureTransferIntent) {
         use koru_i18n::{Key, current, t};
         let lang = current();
-        if self
-            .shared_picture_save
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-        {
-            self.notice(t(lang, Key::SharedAttachmentSaveBusy).to_owned());
-            return;
-        }
         let Some(scope) = crate::images::attachment_scope(&(request.scope, request.hash)) else {
             return;
         };
@@ -7759,6 +7898,42 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         };
         let suggested = format!("{}.bin", t(lang, Key::SharedAttachmentPictureName));
+        self.save_shared_attachment(blobs, scope, suggested);
+    }
+
+    fn file_action_mode(&self, document: koru_core::DocumentId) -> FileActionMode {
+        match crate::image_decode::view_scope(&self.runtime.workspace, document) {
+            koru_draw::image::ImageViewScope::Private(_) => FileActionMode::Private,
+            koru_draw::image::ImageViewScope::Shared { .. } => FileActionMode::Shared,
+            koru_draw::image::ImageViewScope::Hidden => FileActionMode::Unknown,
+        }
+    }
+
+    fn begin_file_action(&mut self, mode: FileActionMode) -> Option<FileActionWorker> {
+        let Ok(permit) = mode.reserve(&self.file_action_busy) else {
+            use koru_i18n::{Key, current, t};
+            self.notice(t(current(), Key::SharedAttachmentSaveBusy).to_owned());
+            return None;
+        };
+        Some(FileActionWorker {
+            mode,
+            permit,
+            completions: self.import_tx.clone(),
+            wake: self.wake_proxy.clone(),
+        })
+    }
+
+    fn save_shared_attachment(
+        &mut self,
+        blobs: koru_workspace::store::StoreBlobs,
+        scope: koru_store_wire::AttachmentScope,
+        suggested: String,
+    ) {
+        use koru_i18n::{Key, current, t};
+        let lang = current();
+        let Some(action) = self.begin_file_action(FileActionMode::Shared) else {
+            return;
+        };
         let Some(destination) = crate::dialogs::pick_save_file(
             t(lang, Key::ImageAttachmentSave),
             &suggested,
@@ -7772,28 +7947,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or(suggested);
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
-        match std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("koru-save-shared-picture".into())
             .spawn(move || {
                 let result = crate::shared_download::save(&blobs, &scope, &destination)
                     .map_err(|error| error.to_string());
-                let _ = tx.send(ImportMessage::SharedAttachmentSaved {
+                action.finish(ImportMessage::SharedAttachmentSaved {
                     name,
                     destination,
                     result,
                 });
-                let _ = proxy.send_event(Wake::Import);
-            }) {
-            Ok(worker) => self.shared_picture_save = Some(worker),
-            Err(error) => self.report(
+            })
+        {
+            self.report(
                 ErrorReport::new(
                     t(lang, Key::SharedAttachmentSaveFailed),
                     t(lang, Key::SharedAttachmentSaveDetail),
                 )
                 .with_details(error.to_string()),
-            ),
+            );
         }
     }
 
@@ -11122,6 +11294,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn handle_import_message(&mut self, message: ImportMessage) {
         match message {
+            ImportMessage::FileAction { permit, result } => {
+                drop(permit);
+                self.handle_import_message(*result);
+            }
             ImportMessage::ContentProgress {
                 stage,
                 completed,
@@ -11483,7 +11659,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             ImportMessage::FileLocatedForSave { id, result } => match result {
-                Ok((workspace, entry)) => self.save_located_file(id, workspace, entry.title),
+                Ok((_, entry, Some(shared))) => self.save_shared_attachment(
+                    shared.blobs,
+                    shared.scope,
+                    crate::shared_attachment_file::safe_filename(&entry.title, entry.mime.as_deref()),
+                ),
+                Ok((workspace, entry, None)) => self.save_located_file(id, workspace, entry.title),
                 Err(error) => self.report(ErrorReport::new("File not found", "It may have been removed in another window.").with_details(error)),
             },
             ImportMessage::ReadingFetchedForSave { result } => match result {
@@ -11548,8 +11729,45 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     ).with_details(error)),
                 }
             }
+            ImportMessage::SharedFileImageOpened { source, file, name, scope, access_epoch, image } => {
+                let Some(access_epoch) = access_epoch else {
+                    return;
+                };
+                // The worker checked the typed Store snapshot after decode.
+                // If the file is open locally, also check its newer mirror.
+                if !self.shared_file_view_is_current(&scope, access_epoch)
+                    || self.runtime.workspace.document(file).is_some_and(|doc| typed_file_hash(doc).as_ref() != Ok(&scope.hash))
+                {
+                    return;
+                }
+                let Some(pane) = self.panes.get_mut(&source) else {
+                    return;
+                };
+                if !self.shared_file_viewers.admit(&image) {
+                    use koru_i18n::{Key, current, t};
+                    self.notice(t(current(), Key::SharedFilePreviewBudget).to_owned());
+                } else if pane.view.show_file_image(file, name, image) {
+                    pane.needs_frame.set(true);
+                    pane.window.request_redraw();
+                }
+            }
+            ImportMessage::SharedAttachmentOpened { name, result } => {
+                use koru_i18n::{Key, current, fill, t};
+                match result {
+                    Ok(()) => self.notice(fill(t(current(), Key::SharedAttachmentOpened), &[&name])),
+                    Err(code) => {
+                        let detail = match code {
+                            koru_store_core::Code::UnsupportedMediaType => Key::SharedAttachmentOpenType,
+                            koru_store_core::Code::PayloadTooLarge => Key::ImagePreviewTooLarge,
+                            _ => Key::SharedAttachmentOpenDetail,
+                        };
+                        self.report(ErrorReport::new(t(current(), Key::SharedAttachmentOpenFailed), t(current(), detail)));
+                    }
+                }
+            }
             ImportMessage::FileImageOpened { source, file, name, image } => {
-                if let Some(pane) = self.panes.get_mut(&source)
+                if matches!(crate::image_decode::view_scope(&self.runtime.workspace, file), koru_draw::image::ImageViewScope::Private(_))
+                    && let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.show_file_image(file, name, image)
                 {
                     pane.needs_frame.set(true);
@@ -11576,38 +11794,38 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     .with_details(error),
                 ),
             },
-            ImportMessage::FilesSaved {
-                count,
-                destination,
-                result,
-            } => match result {
-                Ok(()) => self.notice_reveal(
-                    format!("Saved {count} files."),
-                    destination,
-                ),
-                Err(error) => self.report(
-                    ErrorReport::new(
-                        "Some files could not be saved",
-                        "The workspace was not changed.",
-                    )
-                    .with_details(error),
-                ),
-            },
-            ImportMessage::FilesOpened { count, result } => match result {
-                Ok(()) => self.notice(format!("Opened {count} files.")),
-                Err(error) if blob_is_waiting_for_a_device(&error) => self.notice(
-                    "Some of these files are on a device that isn't connected. \
-                     They will be fetched when it comes online."
-                        .to_string(),
-                ),
-                Err(error) => self.report(
-                    ErrorReport::new(
-                        "Some files could not be opened",
-                        "The workspace was not changed.",
-                    )
-                    .with_details(error),
-                ),
-            },
+            ImportMessage::FilesSaved { count, unmarked, destination, result } => {
+                use koru_i18n::{Key, current, fill, number::decimal, t};
+                let lang = current();
+                if unmarked > 0 {
+                    self.notice_reveal(
+                        fill(t(lang, Key::SharedAttachmentFilesUnmarked), &[&decimal(lang, unmarked as u64)]),
+                        destination.clone(),
+                    );
+                }
+                match result {
+                    Ok(()) if unmarked > 0 => {}
+                    Ok(()) => self.notice_reveal(
+                        fill(t(lang, Key::SharedAttachmentFilesSaved), &[&decimal(lang, count as u64)]),
+                        destination,
+                    ),
+                    Err(error) => self.report(ErrorReport::new(
+                        t(lang, Key::SharedAttachmentFilesSaveFailed),
+                        t(lang, Key::SharedAttachmentSaveDetail),
+                    ).with_details(error)),
+                }
+            }
+            ImportMessage::FilesOpened { count, result } => {
+                use koru_i18n::{Key, current, fill, number::decimal, t};
+                let lang = current();
+                match result {
+                    Ok(()) => self.notice(fill(t(lang, Key::SharedAttachmentFilesOpened), &[&decimal(lang, count as u64)])),
+                    Err(error) => self.report(ErrorReport::new(
+                        t(lang, Key::SharedAttachmentFilesOpenFailed),
+                        t(lang, Key::SharedAttachmentOpenDetail),
+                    ).with_details(error)),
+                }
+            }
             ImportMessage::FileDownloaded { id, name, result } => {
                 for pane in self.panes.values_mut() {
                     pane.view.set_file_fetching(id, false);
@@ -11671,17 +11889,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// native picker stays on the event thread; snapshot and blob reads happen
     /// on a worker because an attachment may be gigabytes large.
     fn save_file(&mut self, id: koru_core::DocumentId) {
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
+            return;
+        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
         if let Err(error) = std::thread::Builder::new()
             .name("koru-locate-save-file".into())
             .spawn(move || {
-                let result = locate_workspace_file(&segment, root.as_deref(), store_id);
-                let _ = tx.send(ImportMessage::FileLocatedForSave { id, result });
-                let _ = proxy.send_event(Wake::Import);
+                let result = (|| {
+                    let (workspace, entry) =
+                        locate_workspace_file(&segment, root.as_deref(), store_id)?;
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let shared = shared_workspace_file(&client, workspace, store_id)?;
+                    action.mode.check_scope(shared.is_some())?;
+                    Ok((workspace, entry, shared))
+                })();
+                action.finish(ImportMessage::FileLocatedForSave { id, result });
             })
         {
             self.report(
@@ -11714,8 +11940,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
         );
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let Some(action) = self.begin_file_action(FileActionMode::Private) else {
+            return;
+        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
@@ -11724,16 +11951,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-save-file".into())
             .spawn(move || {
-                let result = workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
-                    .and_then(|bytes| {
-                        std::fs::write(&worker_destination, bytes).map_err(|e| e.to_string())
-                    });
-                let _ = tx.send(ImportMessage::FileSaved {
+                let result = (|| {
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let shared = shared_workspace_file(&client, store_ws, store_id)?;
+                    action.mode.check_scope(shared.is_some())?;
+                    let bytes =
+                        workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)?;
+                    std::fs::write(&worker_destination, bytes).map_err(|error| error.to_string())
+                })();
+                action.finish(ImportMessage::FileSaved {
                     name: worker_name,
                     destination: worker_destination,
                     result,
                 });
-                let _ = proxy.send_event(Wake::Import);
             })
         {
             self.report(
@@ -12068,13 +12299,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         };
         let entries = self.runtime.workspace.entries();
+        let mut selected = HashSet::new();
         let files: Vec<_> = ids
             .into_iter()
+            .filter(|id| selected.insert(*id))
             .filter_map(|id| {
                 entries
                     .iter()
                     .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .map(|entry| (id, entry.title.clone()))
+                    .map(|entry| (id, entry.title.clone(), entry.mime.clone()))
             })
             .collect();
         if files.is_empty() {
@@ -12085,7 +12318,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         let Some(destination) = crate::dialogs::pick_folder(
-            "Save workspace files to folder",
+            koru_i18n::t(
+                koru_i18n::current(),
+                koru_i18n::Key::SharedAttachmentFilesChooseFolder,
+            ),
             self.runtime.settings.last_export_dir.as_deref(),
             self.primary_window(),
         ) else {
@@ -12093,8 +12329,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         self.remember_export_dir(destination.clone());
         let count = files.len();
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let Some(action) = self.begin_file_action(self.file_action_mode(files[0].0)) else {
+            return;
+        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
@@ -12103,19 +12340,33 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .name("koru-save-files".into())
             .spawn(move || {
                 let mut failures = Vec::new();
-                for (id, name) in files {
+                let mut unmarked = 0usize;
+                for (id, name, mime) in files {
                     let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
-                    let safe_name = std::path::Path::new(&name)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or("file");
-                    let path = koru_export::unique_path(&worker_destination, safe_name);
-                    let result =
-                        workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
-                            .and_then(|bytes| {
-                                std::fs::write(path, bytes).map_err(|e| e.to_string())
-                            });
+                    let result = (|| {
+                        let client = client_at_segment(&segment, root.as_deref())
+                            .map_err(|error| error.to_string())?;
+                        let shared = shared_workspace_file(&client, store_ws, store_id)?;
+                        action.mode.check_scope(shared.is_some())?;
+                        if let Some(shared) = shared {
+                            let saved = shared
+                                .save_unique(&worker_destination, &name, mime.as_deref())
+                                .map_err(|error| error.to_string())?;
+                            unmarked += usize::from(!saved.mark_available);
+                            Ok(())
+                        } else {
+                            let safe_name = std::path::Path::new(&name)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or("file");
+                            let path = koru_export::unique_path(&worker_destination, safe_name);
+                            workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
+                                .and_then(|bytes| {
+                                    std::fs::write(path, bytes).map_err(|e| e.to_string())
+                                })
+                        }
+                    })();
                     if let Err(error) = result {
                         failures.push(format!("{name}: {error}"));
                     }
@@ -12125,17 +12376,26 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 } else {
                     Err(failures.join("\n"))
                 };
-                let _ = tx.send(ImportMessage::FilesSaved {
+                action.finish(ImportMessage::FilesSaved {
                     count,
+                    unmarked,
                     destination: worker_destination,
                     result,
                 });
-                let _ = proxy.send_event(Wake::Import);
             })
         {
             self.report(
-                ErrorReport::new("Couldn't start saving the files", "Nothing was written.")
-                    .with_details(error),
+                ErrorReport::new(
+                    koru_i18n::t(
+                        koru_i18n::current(),
+                        koru_i18n::Key::SharedAttachmentFilesSaveFailed,
+                    ),
+                    koru_i18n::t(
+                        koru_i18n::current(),
+                        koru_i18n::Key::SharedAttachmentSaveDetail,
+                    ),
+                )
+                .with_details(error),
             );
         }
     }
@@ -12144,13 +12404,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// association. Store reads, image decoding and disk writes stay off the
     /// event thread. Explicit external opening bypasses the viewer.
     fn open_file(&mut self, source: WindowId, id: koru_core::DocumentId, external: bool) {
+        let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
+            return;
+        };
         let internal = !external
             && self
                 .panes
                 .get_mut(&source)
                 .is_some_and(|pane| pane.view.begin_file_image_open(id));
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let access_epoch = self.runtime.workspace.attachment_access_epoch(id);
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
@@ -12158,35 +12420,83 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .name("koru-open-file".into())
             .spawn(move || {
                 let mut name = id.to_storage();
-                let result = (|| {
+                let result = (|| -> Result<ImportMessage, String> {
                     let (workspace, entry) =
                         locate_workspace_file(&segment, root.as_deref(), store_id)?;
                     name = entry.title;
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let shared = shared_workspace_file(&client, workspace, store_id)?;
+                    action.mode.check_scope(shared.is_some())?;
+                    if let Some(shared) = shared {
+                        use crate::shared_attachment_file::PreparedOpen;
+                        use koru_store_core::Code;
+                        let result = if !external && !internal {
+                            Err(Code::Forbidden)
+                        } else {
+                            match shared.prepare_open(&name, entry.mime.as_deref(), internal) {
+                                Ok(PreparedOpen::Picture(image)) => {
+                                    // The captured transfer authorizes the delivered bytes. A
+                                    // fresh metadata read checks the file still names them after
+                                    // image decoding, before sending pixels to the window.
+                                    let fresh = workspace_file_hash(&client, workspace, store_id);
+                                    if fresh.ok().as_ref() != Some(&shared.scope.hash) {
+                                        return Ok(ImportMessage::SharedAttachmentOpened {
+                                            name: name.clone(),
+                                            result: Err(Code::DocumentNotFound),
+                                        });
+                                    }
+                                    return Ok(ImportMessage::SharedFileImageOpened {
+                                        source,
+                                        file: id,
+                                        name: name.clone(),
+                                        scope: shared.scope,
+                                        access_epoch,
+                                        image: Arc::new(image),
+                                    });
+                                }
+                                Ok(PreparedOpen::External(path)) => {
+                                    crate::shared_attachment_file::open_external(&path)
+                                        .map_err(|error| error.code())
+                                }
+                                Err(error) => Err(error.code()),
+                            }
+                        };
+                        return Ok(ImportMessage::SharedAttachmentOpened {
+                            name: name.clone(),
+                            result,
+                        });
+                    }
                     let bytes =
                         workspace_file_bytes(&segment, root.as_deref(), workspace, store_id)?;
                     if internal && let Some(image) = image_file::decode(&bytes)? {
-                        let _ = tx.send(ImportMessage::FileImageOpened {
+                        return Ok(ImportMessage::FileImageOpened {
                             source,
                             file: id,
                             name: name.clone(),
                             image: Arc::new(image),
                         });
-                        return Ok(true);
                     }
-                    open_file_bytes(store_id, &name, entry.mime.as_deref(), &bytes).map(|_| false)
+                    open_file_bytes(store_id, &name, entry.mime.as_deref(), &bytes)?;
+                    Ok(ImportMessage::FileOpened {
+                        name: name.clone(),
+                        result: Ok(()),
+                    })
                 })();
-                if !matches!(result, Ok(true)) {
-                    let _ = tx.send(ImportMessage::FileOpened {
-                        name,
-                        result: result.map(|_| ()),
-                    });
-                }
-                let _ = proxy.send_event(Wake::Import);
+                action.finish(result.unwrap_or_else(|error| ImportMessage::FileOpened {
+                    name,
+                    result: Err(error),
+                }));
             })
         {
+            use koru_i18n::{Key, current, t};
+            let lang = current();
             self.report(
-                ErrorReport::new("Couldn't start opening the file", "Nothing was changed.")
-                    .with_details(error),
+                ErrorReport::new(
+                    t(lang, Key::SharedAttachmentOpenFailed),
+                    t(lang, Key::SharedAttachmentOpenDetail),
+                )
+                .with_details(error),
             );
         }
     }
@@ -12253,8 +12563,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ));
             return;
         };
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
+            return;
+        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
@@ -12263,17 +12574,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-download-file".into())
             .spawn(move || {
-                let result = workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
-                    // The bytes are durable in the local Store by the time this
-                    // returns, so they are deliberately dropped here rather than
-                    // carried back to the event thread.
-                    .map(|_| ());
-                let _ = tx.send(ImportMessage::FileDownloaded {
+                let result = (|| {
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let shared = shared_workspace_file(&client, store_ws, store_id)?;
+                    action.mode.check_scope(shared.is_some())?;
+                    if let Some(shared) = shared {
+                        shared.download().map_err(|error| error.to_string())
+                    } else {
+                        workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
+                            .map(|_| ())
+                    }
+                })();
+                action.finish(ImportMessage::FileDownloaded {
                     id,
                     name: worker_name,
                     result,
                 });
-                let _ = proxy.send_event(Wake::Import);
             })
         {
             self.report(
@@ -12283,6 +12600,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 )
                 .with_details(error),
             );
+        } else {
+            for pane in self.panes.values_mut() {
+                pane.view.set_file_fetching(id, true);
+            }
+            self.request_redraw_all();
         }
     }
 
@@ -12369,8 +12691,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         };
         let entries = self.runtime.workspace.entries();
+        let mut selected = HashSet::new();
         let files: Vec<_> = ids
             .into_iter()
+            .filter(|id| selected.insert(*id))
             .filter_map(|id| {
                 entries
                     .iter()
@@ -12386,8 +12710,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         let count = files.len();
-        let tx = self.import_tx.clone();
-        let proxy = self.wake_proxy.clone();
+        let Some(action) = self.begin_file_action(self.file_action_mode(files[0].0)) else {
+            return;
+        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
@@ -12398,6 +12723,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 for (id, name, mime) in files {
                     let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
                     let result = (|| {
+                        let client = client_at_segment(&segment, root.as_deref())
+                            .map_err(|error| error.to_string())?;
+                        let shared = shared_workspace_file(&client, store_ws, store_id)?;
+                        action.mode.check_scope(shared.is_some())?;
+                        if let Some(shared) = shared {
+                            use crate::shared_attachment_file::PreparedOpen;
+                            let PreparedOpen::External(path) = shared
+                                .prepare_open(&name, mime.as_deref(), false)
+                                .map_err(|error| error.to_string())?
+                            else {
+                                return Err(koru_store_core::Error::bare(
+                                    koru_store_core::Code::Internal,
+                                )
+                                .to_string());
+                            };
+                            return crate::shared_attachment_file::open_external(&path)
+                                .map_err(|error| error.to_string());
+                        }
                         let bytes =
                             workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)?;
                         open_file_bytes(store_id, &name, mime.as_deref(), &bytes)
@@ -12411,13 +12754,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 } else {
                     Err(failures.join("\n"))
                 };
-                let _ = tx.send(ImportMessage::FilesOpened { count, result });
-                let _ = proxy.send_event(Wake::Import);
+                action.finish(ImportMessage::FilesOpened { count, result });
             })
         {
             self.report(
-                ErrorReport::new("Couldn't start opening the files", "Nothing was changed.")
-                    .with_details(error),
+                ErrorReport::new(
+                    koru_i18n::t(
+                        koru_i18n::current(),
+                        koru_i18n::Key::SharedAttachmentFilesOpenFailed,
+                    ),
+                    koru_i18n::t(
+                        koru_i18n::current(),
+                        koru_i18n::Key::SharedAttachmentOpenDetail,
+                    ),
+                )
+                .with_details(error),
             );
         }
     }
@@ -21089,6 +21440,37 @@ fn other_profile_workspace<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmed_private_file_actions_refuse_share_and_leave_the_shared_slot_free() {
+        use super::{Arc, AtomicBool, FileActionMode};
+        let busy = Arc::new(AtomicBool::new(false));
+        let parked_private = FileActionMode::Private.reserve(&busy).unwrap();
+        assert!(parked_private.is_none());
+        let shared = FileActionMode::Shared.reserve(&busy).unwrap();
+        assert!(shared.is_some());
+        assert!(FileActionMode::Unknown.reserve(&busy).is_err());
+        assert!(FileActionMode::Private.check_scope(false).is_ok());
+        assert!(FileActionMode::Private.check_scope(true).is_err());
+        assert!(FileActionMode::Shared.check_scope(false).is_err());
+    }
+
+    #[test]
+    fn file_action_stays_busy_until_the_completion_is_consumed() {
+        use super::{Arc, AtomicBool, FileActionPermit, ImportMessage};
+        let busy = Arc::new(AtomicBool::new(false));
+        let permit = FileActionPermit::acquire(&busy).unwrap();
+        let completion = ImportMessage::FileAction {
+            permit,
+            result: Box::new(ImportMessage::FilesOpened {
+                count: 1,
+                result: Ok(()),
+            }),
+        };
+        assert!(FileActionPermit::acquire(&busy).is_none());
+        drop(completion);
+        assert!(FileActionPermit::acquire(&busy).is_some());
+    }
+
     use super::*;
 
     /// **A wheel notch moves by the chosen speed; a trackpad's pixels do not.**

@@ -55,13 +55,25 @@ fn part_path(to: &Path) -> PathBuf {
     to.with_file_name(format!("{name}.{}.part", std::process::id()))
 }
 
-#[cfg(not(windows))]
 pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    publish(from, to, true)
+}
+
+pub(crate) fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+    publish(from, to, false)
+}
+
+#[cfg(not(windows))]
+fn publish(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
+    if replace {
+        fs::rename(from, to)
+    } else {
+        fs::hard_link(from, to)
+    }
 }
 
 #[cfg(windows)]
-pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+fn publish(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -70,14 +82,12 @@ pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(from.as_ptr()),
-            PCWSTR(to.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace {
+        flags |= MOVEFILE_REPLACE_EXISTING;
     }
-    .map_err(io::Error::other)
+    unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }
+        .map_err(io::Error::other)
 }
 
 #[cfg(test)]

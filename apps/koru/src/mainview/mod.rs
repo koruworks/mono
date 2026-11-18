@@ -8284,16 +8284,9 @@ impl MainView {
                 }
                 true
             }
-            Outcome::DownloadFile(id) => {
-                // Say so on the row before the request leaves: the fetch may wait
-                // on a sleeping peer, and a press with no visible answer reads as
-                // a press that missed.
-                self.explore
-                    .set_file_state(id, crate::panes::explore::FileState::Fetching);
-                self.ask_pane(PaneRequest::DownloadFile(koru_core::DocumentId::from_uuid(
-                    id.as_uuid(),
-                )))
-            }
+            Outcome::DownloadFile(id) => self.ask_pane(PaneRequest::DownloadFile(
+                koru_core::DocumentId::from_uuid(id.as_uuid()),
+            )),
             Outcome::OpenFile(id) => self.ask_pane(PaneRequest::OpenFile(
                 koru_core::DocumentId::from_uuid(id.as_uuid()),
             )),
