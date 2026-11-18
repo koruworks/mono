@@ -4306,7 +4306,7 @@ async fn hold(
                                 if shared.attach_capable(key, serial) && let Some(state) = state.upgrade() {
                                     shared.attachment_jobs.retry_missing(workspace);
                                     shared.attachment_jobs.pump(state.clone(), local.clone(), shared.clone());
-                                    shared.attachment_jobs.scan_initial(state, local.clone(), shared.clone(), workspace, None);
+                                    shared.attachment_jobs.scan_current(state, local.clone(), shared.clone(), workspace, None);
                                 }
                                 continue;
                             }
@@ -4775,7 +4775,7 @@ async fn hold(
                         if peer_attachment_capable && documents.contains_key(&document)
                             && let Some(state) = state.upgrade()
                         {
-                            shared.attachment_jobs.scan_initial(state, local.clone(), shared.clone(), workspace, Some(document));
+                            shared.attachment_jobs.scan_current(state, local.clone(), shared.clone(), workspace, Some(document));
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {

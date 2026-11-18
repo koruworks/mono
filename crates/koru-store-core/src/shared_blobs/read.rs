@@ -51,7 +51,6 @@ pub struct BlobCheck {
     pub descriptor: ResourceDescriptor,
     pub governance: DocumentId,
     pub governance_version: VersionVector,
-    pub seal: FactId,
     pub reference_cut: StorageCut,
     pub manifest_cut: StorageCut,
     pub hash: BlobHash,

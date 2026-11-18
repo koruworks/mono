@@ -5,6 +5,7 @@ use crate::daemon::invitations::{LocalAuthority, authority, live::session};
 use koru_store_api::AppState;
 use koru_store_core::scoped_content::Target;
 use koru_store_core::service::LocalReadPublication;
+use koru_store_core::shared_blobs::ReferenceExtractor;
 use koru_store_core::{BlobHash, Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use koru_store_wire::{
     AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus, AttachmentStatusUpdate,
@@ -258,7 +259,7 @@ impl Jobs {
         }
     }
 
-    pub(in crate::daemon::invitations) fn scan_initial(
+    pub(in crate::daemon::invitations) fn scan_current(
         &self,
         state: Arc<AppState>,
         local: Arc<LocalAuthority>,
@@ -281,25 +282,42 @@ impl Jobs {
         tokio::spawn(async move {
             let scan_state = state.clone();
             let candidates = tokio::task::spawn_blocking(move || {
-                let (genesis, bytes) = scan_state
+                let (genesis, documents) = scan_state
                     .store
                     .lock()
                     .map_err(|_| refused())?
                     .local_client()
-                    .local_attachment_initial_cut(workspace)?;
-                let initial = koru_store_core::shared_blobs::InitialCut::decode(&bytes)?;
+                    .local_attachment_candidates(workspace, document, MAX_TRACKED)?;
                 let mut candidates = Vec::new();
-                for entry in initial
-                    .resources
-                    .into_iter()
-                    .filter(|entry| document.is_none_or(|id| id == entry.resource))
-                {
-                    for hash in entry.hashes {
+                for document in documents {
+                    let target = Target {
+                        workspace,
+                        resource: document,
+                        genesis,
+                    };
+                    let captured = scan_state
+                        .store
+                        .lock()
+                        .map_err(|_| refused())?
+                        .local_client()
+                        .capture_local_attachment_candidate(target);
+                    let Ok((kind, captured)) = captured else {
+                        continue;
+                    };
+                    let Ok((_, snapshot)) = captured.decode() else {
+                        continue;
+                    };
+                    let Ok(hashes) =
+                        crate::daemon::shared_blobs::KoruReferences.extract(&kind, snapshot)
+                    else {
+                        continue;
+                    };
+                    for hash in hashes {
                         let hash = BlobHash::parse(&hash).map_err(|_| refused())?;
                         candidates.push(AttachmentScope {
                             workspace,
                             genesis,
-                            document: entry.resource,
+                            document,
                             hash,
                         });
                         if candidates.len() == MAX_TRACKED {

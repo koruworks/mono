@@ -5,6 +5,8 @@ use super::*;
 use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, FactId, ResourceKind};
 use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
+mod supply;
+
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// Which references this workspace would be unable to read after sharing.
     /// Require the workspace association before checking the object store used
@@ -164,21 +166,61 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         result.ok_or_else(|| Error::bare(Code::Internal))
     }
 
-    pub fn local_attachment_initial_cut(
+    pub fn local_attachment_candidates(
         &mut self,
         workspace: WorkspaceId,
-    ) -> Result<(FactId, Vec<u8>)> {
+        document: Option<DocumentId>,
+        limit: usize,
+    ) -> Result<(FactId, Vec<DocumentId>)> {
         let admitted = self
             .ensure_member_open(workspace, shared_local::Access::Read)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        let repo = &self.open[&workspace].repo;
-        let receipt = repo
-            .shared_activation()?
+        let open = &self.open[&workspace];
+        let mut selected = std::collections::BTreeSet::new();
+        for entry in open.manifest.entries() {
+            if document.is_none_or(|id| id == entry.id)
+                && crate::bootstrap::is_locally_visible_shared_kind(&entry.kind)
+                && entry.kind != "file"
+            {
+                selected.insert(entry.id);
+            }
+            if let Some(note) = entry.note
+                && document.is_none_or(|id| id == note)
+            {
+                selected.insert(note);
+            }
+            if selected.len() >= limit {
+                break;
+            }
+        }
+        Ok((admitted.genesis, selected.into_iter().take(limit).collect()))
+    }
+
+    /// Owned current picture input for an event-triggered local scan. No raw
+    /// snapshot or candidate names are returned to the app.
+    pub fn capture_local_attachment_candidate(
+        &mut self,
+        target: crate::scoped_content::Target,
+    ) -> Result<(String, CapturedDocument)> {
+        let admitted = self
+            .ensure_member_open(target.workspace, shared_local::Access::Read)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if receipt.genesis_id != admitted.genesis {
+        if admitted.genesis != target.genesis {
             return Err(Error::bare(Code::Forbidden));
         }
-        Ok((admitted.genesis, repo.initial_attachment_cut(&receipt)?))
+        let open = &self.open[&target.workspace];
+        let manifest = open.repo.attachment_position(open.manifest_id)?;
+        if manifest.version.version()? != open.manifest.version() {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let kind = self.attachment_application_kind(target)?;
+        if kind == "file" {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok((
+            kind,
+            open.repo.capture_activation_document(target.resource)?,
+        ))
     }
 
     pub fn prepare_attachment_receive(
@@ -199,6 +241,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         .map(crate::shared_blobs::PreparedAttachmentReceive)
     }
 
+    fn attachment_application_kind(&self, target: crate::scoped_content::Target) -> Result<String> {
+        let open = &self.open[&target.workspace];
+        open.manifest
+            .kind_of(target.resource)
+            .or_else(|| {
+                open.manifest
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.note == Some(target.resource))
+                    .then(|| "note".to_owned())
+            })
+            .filter(|kind| crate::bootstrap::is_locally_visible_shared_kind(kind))
+            .ok_or_else(|| Error::bare(Code::Forbidden))
+    }
+
     fn prepare_attachment(
         &mut self,
         target: crate::scoped_content::Target,
@@ -213,38 +270,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         request.validate()?;
         let (descriptor, governance, governance_version) =
             self.scoped_content_basis(target, &context, authority, false)?;
-        let receipt = self.open[&target.workspace]
-            .repo
-            .shared_activation()?
-            .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        let commitment = receipt
-            .genesis
-            .body
-            .initial_attachments
-            .as_ref()
-            .ok_or_else(|| Error::bare(Code::Forbidden))?;
         let open = &self.open[&target.workspace];
         let manifest_cut = open.repo.attachment_position(open.manifest_id)?;
         if manifest_cut.version.version()? != open.manifest.version() {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        let application_kind = open
-            .manifest
-            .kind_of(target.resource)
-            .or_else(|| {
-                open.manifest
-                    .entries()
-                    .iter()
-                    .any(|entry| entry.note == Some(target.resource))
-                    .then(|| "note".to_owned())
-            })
-            .filter(|kind| crate::bootstrap::is_shared_kind(kind))
-            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let application_kind = self.attachment_application_kind(target)?;
         let check = BlobCheck {
             descriptor,
             governance,
             governance_version,
-            seal: commitment.digest,
             manifest_cut,
             reference_cut: open.repo.attachment_position(target.resource)?,
             hash,

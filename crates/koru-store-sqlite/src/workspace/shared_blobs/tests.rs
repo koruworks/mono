@@ -516,7 +516,6 @@ fn scoped_publication_success_and_callback_error_leave_no_revisions_or_locks() {
             &f.repo.document(governance).unwrap().unwrap().version_vector,
         )
         .unwrap(),
-        seal: receipt.genesis.body.initial_attachments.unwrap().digest,
         reference_cut: position(&f.repo.connection, f.document).unwrap(),
         manifest_cut: position(&f.repo.connection, receipt.genesis.body.manifest).unwrap(),
         hash: fixture_hash(),
