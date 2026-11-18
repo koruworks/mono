@@ -3170,6 +3170,16 @@ The third icon at the top of the explore column shows **your tasks across the
 whole workspace**, wherever you wrote them: a task is still a row in a document,
 and this is the index of them.
 
+In a shared workspace, the rail and Tasks tab show the shared tasks and named
+lists. Editors can create and change them; Viewers can read them. Changes from
+a collaborator refresh the counts and the open list. A temporary checking
+state can appear after joining or a permission change while Koru confirms
+which tasks it can show.
+
+Tasks stay in the document where they were written. Following someone in a
+document containing tasks works like following any other document. The
+aggregate Tasks tab does not yet publish a follow location.
+
 Five queues, each with the number of open tasks beside it:
 
 | | |
