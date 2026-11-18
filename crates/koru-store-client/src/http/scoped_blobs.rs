@@ -67,6 +67,42 @@ fn read_scoped_body(
 }
 
 impl Client {
+    /// Queue or upgrade one exact authorized attachment demand.
+    pub fn request_attachment(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        demand: koru_store_wire::AttachmentDemand,
+    ) -> Result<koru_store_wire::AttachmentStatusUpdate> {
+        let body = koru_store_wire::RequestAttachment {
+            scope: scope.clone(),
+            demand,
+        };
+        let update: koru_store_wire::AttachmentStatusUpdate =
+            self.post("/v1/shared-attachments/request", &body)?;
+        if update.scope != *scope {
+            return Err(protocol());
+        }
+        Ok(update)
+    }
+
+    /// Wait on a worker for a scoped status change or bounded idle reply.
+    pub fn wait_attachment_status(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        after: koru_store_wire::AttachmentRevision,
+    ) -> Result<koru_store_wire::AttachmentStatusUpdate> {
+        let body = koru_store_wire::WaitAttachmentStatus {
+            scope: scope.clone(),
+            after,
+        };
+        let update: koru_store_wire::AttachmentStatusUpdate =
+            self.post("/v1/shared-attachments/status", &body)?;
+        if update.scope != *scope {
+            return Err(protocol());
+        }
+        Ok(update)
+    }
+
     /// Read only a sealed eligible hash in this exact shared Content resource.
     /// Positive response negotiation fails closed against older Store builds.
     pub fn shared_blob_presence(
