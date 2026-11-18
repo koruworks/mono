@@ -789,6 +789,13 @@ impl LocalAuthority {
         self.live().is_some()
     }
 
+    /// Identity of the live control evidence, for invalidating status
+    /// observations. It grants no permission to use an actor or a key.
+    pub(super) fn control_epoch(&self) -> Option<(ControlSessionId, u64)> {
+        let inputs = self.live()?;
+        Some((inputs.session, inputs.epoch))
+    }
+
     /// The current check, without the barrier: an installed identity for
     /// exactly this device, and the bindings' verdict on these inputs.
     fn admits(&self, actor: &Actor) -> bool {

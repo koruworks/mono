@@ -1191,6 +1191,7 @@ struct Signer {
     calls: AtomicUsize,
     fact_calls: AtomicUsize,
     fail_at: AtomicUsize,
+    missing_creation_seal: std::sync::atomic::AtomicBool,
     before_return: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl RecordSigner for Signer {
@@ -1213,6 +1214,13 @@ impl RecordSigner for Signer {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             if call == self.fail_at.load(Ordering::SeqCst) {
                 return Err(SigningError::Closed);
+            }
+            if purpose == SigningPurpose::Genesis
+                && self.missing_creation_seal.load(Ordering::SeqCst)
+            {
+                return Err(SigningError::Refused(
+                    koru_store_api::signer::SigningRefusal::NotSealedHere,
+                ));
             }
             if matches!(&purpose, SigningPurpose::Fact) {
                 self.fact_calls.fetch_add(1, Ordering::SeqCst);
@@ -1396,6 +1404,7 @@ impl Fixture {
             calls: AtomicUsize::new(0),
             fact_calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(0),
+            missing_creation_seal: std::sync::atomic::AtomicBool::new(false),
             before_return: Mutex::new(None),
         });
         match record_signer {
@@ -1436,6 +1445,7 @@ impl Fixture {
             local: self.local.clone(),
             admission: self.admission.clone(),
             appearance_turns: AppearanceTurns::default(),
+            unavailable_seals: Mutex::default(),
         }
     }
     async fn bind(&self, profiles: &[ProfileId]) {
@@ -1517,6 +1527,44 @@ impl Fixture {
         let state = Arc::try_unwrap(self.state).ok().expect("no retained state");
         state.store.into_inner().unwrap()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_share_remembers_a_missing_agent_seal_until_control_is_replaced() {
+    let f = Fixture::new().await;
+    let attempt = ShareWorkspace::fresh(f.profile);
+    f.signer.fail_at.store(1, Ordering::SeqCst);
+    assert!(f.share(attempt.clone()).await.is_err());
+    assert_eq!(f.status().await.eligibility, Eligibility::Ready);
+    f.signer.missing_creation_seal.store(true, Ordering::SeqCst);
+    assert_eq!(
+        f.share(attempt.clone()).await.unwrap().eligibility,
+        Eligibility::NotLocalOrigin
+    );
+    assert_eq!(f.status().await.eligibility, Eligibility::NotLocalOrigin);
+    let (session, epoch) = f.local.control_epoch().unwrap();
+    f.local.authorized(&AuthorizationSnapshot {
+        evidence_fingerprint: [73; 32],
+        session_id: session,
+        sequence: 3,
+        local_device: f.device,
+        peers: vec![],
+        local_build: None,
+    });
+    assert_eq!(f.local.control_epoch(), Some((session, epoch)));
+    assert_eq!(f.status().await.eligibility, Eligibility::NotLocalOrigin);
+    assert_eq!(
+        f.share(attempt.clone()).await.unwrap().eligibility,
+        Eligibility::NotLocalOrigin
+    );
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), 2);
+    f.signer
+        .missing_creation_seal
+        .store(false, Ordering::SeqCst);
+    f.bind(&[f.profile]).await;
+    assert_eq!(f.status().await.eligibility, Eligibility::Ready);
+    assert!(f.share(attempt).await.unwrap().complete);
+    drop(f.stop().await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

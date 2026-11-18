@@ -393,6 +393,15 @@ struct Host {
     /// One appearance change at a time per workspace, from its plan to its
     /// commit, so two requests never plan on the same heads.
     appearance_turns: AppearanceTurns,
+    /// Bounded status observations for exact creation seals the live Agent
+    /// proved missing. Issuance can only add fresh IDs in one control epoch.
+    unavailable_seals: Mutex<BTreeMap<WorkspaceId, SealRefusal>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SealRefusal {
+    basis: ActivationBasis,
+    control: (koru_sync_control::ControlSessionId, u64),
 }
 
 /// Per workspace, the turn an appearance change holds across its Agent wait.
@@ -461,6 +470,7 @@ pub(super) fn install(
         local,
         admission: admission.clone(),
         appearance_turns: AppearanceTurns::default(),
+        unavailable_seals: Mutex::default(),
     })));
     admission
 }
@@ -715,11 +725,13 @@ impl Host {
         context: Inspection,
     ) -> std::result::Result<(), NotActivated> {
         use koru_store_api::signer::{SigningError, SigningRefusal};
-        let workspace = context.basis.as_ref().map(|basis| basis.workspace);
+        let basis = context.basis.ok_or_else(forbidden)?;
+        let workspace = basis.workspace;
+        let control = self.local.control_epoch();
         let mut preparation = self
             .client
             .prepare_sealed_activation(
-                context.basis.ok_or_else(forbidden)?,
+                basis.clone(),
                 *attempt.request_id.as_bytes(),
                 attempt.governance,
                 Timestamp::now(),
@@ -729,8 +741,20 @@ impl Host {
         preparation.enable_invitations(context.reference.ok_or_else(forbidden)?)?;
         let state = self.state.upgrade().ok_or_else(forbidden)?;
         let genesis = match state.sign_genesis(preparation.signing_body()?).await {
-            Ok(genesis) => genesis,
+            Ok(genesis) => {
+                self.unavailable_seals.lock().unwrap().remove(&workspace);
+                genesis
+            }
             Err(SigningError::Refused(SigningRefusal::NotSealedHere)) => {
+                if let Some(control) = control
+                    && self.local.control_epoch() == Some(control)
+                {
+                    let mut refusals = self.unavailable_seals.lock().unwrap();
+                    if refusals.len() >= 256 && !refusals.contains_key(&workspace) {
+                        refusals.pop_first();
+                    }
+                    refusals.insert(workspace, SealRefusal { basis, control });
+                }
                 tracing::warn!(
                     workspace = ?workspace,
                     "first share: the Agent holds no creation seal for this workspace under its current identity; it cannot be shared from this device"
@@ -768,7 +792,25 @@ impl Host {
     }
     async fn inspect(&self, workspace: WorkspaceId) -> Result<Inspection> {
         match self.command(Command::Inspect(workspace)).await? {
-            Reply::Inspection(value) => Ok(value),
+            Reply::Inspection(mut value) => {
+                let mut refusals = self.unavailable_seals.lock().unwrap();
+                if let Some(refusal) = refusals.get(&workspace) {
+                    if self.local.control_epoch() != Some(refusal.control)
+                        || value.receipt.is_some()
+                        || value
+                            .basis
+                            .as_ref()
+                            .is_some_and(|basis| basis != &refusal.basis)
+                    {
+                        refusals.remove(&workspace);
+                    } else if value.status.eligibility == Eligibility::Ready
+                        && value.basis.as_ref() == Some(&refusal.basis)
+                    {
+                        value.status.eligibility = Eligibility::NotLocalOrigin;
+                    }
+                }
+                Ok(value)
+            }
             _ => Err(Error::bare(Code::Internal)),
         }
     }
