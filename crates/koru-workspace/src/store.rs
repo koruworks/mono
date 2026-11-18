@@ -593,6 +593,28 @@ impl StoreSession {
         self.stated.as_ref()
     }
 
+    /// Bind a freshly joined editing session to the same Writer that supplied
+    /// its attachment. Registration and publication keep this original basis
+    /// even if a new membership is won before the update reaches Store.
+    pub fn pin_attachment_writer(
+        &mut self,
+        expected: &koru_store_core::local_pending::LocalPublicationBasisV1,
+    ) -> Result<(), Error> {
+        if self.pending.is_some() || expected.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        let reference = self.client.manifest_ref(self.workspace)?;
+        if !reference.sharing.is_some_and(|standing| {
+            standing.may_write
+                && standing.ended.is_none()
+                && standing.publication_basis.as_ref() == Some(expected)
+        }) {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.configure_shared(Some(expected), true);
+        Ok(())
+    }
+
     /// Establish authority only for a clean newly opened replica. Work already
     /// present when a private/unknown workspace proves shared is unprovenanced;
     /// it is preserved and held rather than stamped with today's authority.

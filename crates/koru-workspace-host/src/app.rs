@@ -1372,6 +1372,18 @@ enum ImageWriteScope {
     Refused,
 }
 
+pub(crate) fn image_message(key: koru_i18n::Key) -> &'static str {
+    koru_i18n::t(koru_i18n::current(), key)
+}
+
+fn image_placement_matches(
+    expected: koru_core::DocumentId,
+    pane: Option<koru_core::DocumentId>,
+    active: Option<koru_core::DocumentId>,
+) -> bool {
+    pane == Some(expected) && active == Some(expected)
+}
+
 struct ImageImport {
     window: WindowId,
     scope: ImageWriteScope,
@@ -1493,6 +1505,96 @@ struct ContentImportSummary {
     /// answered; `None` for added or pasted files, and when the Store did not
     /// answer (OCR Plan 3.3).
     reading: Option<crate::reader_offer::ImportReading>,
+}
+
+struct ImportFileBody {
+    file: std::io::Result<std::fs::File>,
+    cancellation: Arc<koru_import::CancellationToken>,
+}
+
+impl std::io::Read for ImportFileBody {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancellation.is_cancelled() {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        match &mut self.file {
+            Ok(file) => std::io::Read::read(file, out),
+            Err(error) => Err(error.kind().into()),
+        }
+    }
+}
+
+fn import_shared_standalone_files(
+    client: &koru_api_client::Client,
+    basis: &koru_store_core::local_pending::LocalPublicationBasisV1,
+    paths: Vec<PathBuf>,
+    progress: &ContentImportProgress,
+) -> Result<ContentImportSummary, koru_import::ImportError> {
+    use koru_import::ImportProgress;
+    use koru_store_core::shared_blobs::AttachmentFileIntent;
+
+    let mut files = Vec::new();
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    let count = paths.len();
+    for (index, path) in paths.into_iter().enumerate() {
+        if progress.cancelled() {
+            return Err(koru_import::ImportError::cancelled());
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let intent = AttachmentFileIntent {
+            mime: koru_import_files::mime_for_name(&name).into(),
+            name: name.clone(),
+            idempotency_key: uuid::Uuid::new_v4().to_string(),
+            parent: None,
+            index: None,
+        };
+        let send = client.store().create_shared_attachment_file_with_basis(
+            basis.workspace,
+            basis.genesis,
+            &intent,
+            || {
+                Box::new(ImportFileBody {
+                    file: std::fs::File::open(&path),
+                    cancellation: Arc::clone(&progress.cancellation),
+                })
+            },
+            basis,
+        );
+        match send {
+            Ok(created) => files.push((
+                koru_core::DocumentId::from_uuid(created.document.as_uuid()),
+                name,
+            )),
+            Err(error) => warnings.push(format!("{name}: {error}")),
+        }
+        progress.update(
+            koru_import::ImportStage::ReadingMedia,
+            index + 1,
+            Some(count),
+        );
+    }
+    if progress.cancelled() {
+        return Err(koru_import::ImportError::cancelled());
+    }
+    let Some((first, _)) = files.first() else {
+        return Err(warnings.join("\n").into());
+    };
+    Ok(ContentImportSummary {
+        root: ContentImportRoot::File(*first),
+        imported: files.len(),
+        already_known: 0,
+        had_failures: !warnings.is_empty(),
+        files,
+        warnings: Vec::new(),
+        reading: None,
+    })
 }
 
 /// Report progress to the visible import toast and existing non-Evernote
@@ -6641,12 +6743,48 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    fn image_placement_is_current(
+        &self,
+        window: WindowId,
+        expected: koru_core::DocumentId,
+    ) -> bool {
+        image_placement_matches(
+            expected,
+            self.panes
+                .get(&window)
+                .and_then(|pane| pane.view.image_placement_document()),
+            self.runtime.workspace.active(),
+        )
+    }
+
     /// Attach an image file: `convert` is the node a `/image` command should
     /// turn into a picture; `None` means a file dropped on the window, which
     /// becomes a brand-new image row. Returns at once — the read, decode and
     /// store run on the import worker, and the view shows a placeholder until
     /// [`apply_image_import`](Self::apply_image_import) lands the node.
-    fn import_image(&mut self, id: WindowId, convert: Option<NodeId>, path: PathBuf) {
+    fn import_image(
+        &mut self,
+        id: WindowId,
+        convert: Option<NodeId>,
+        path: PathBuf,
+        expected: Option<koru_core::DocumentId>,
+    ) {
+        if expected.is_some_and(|document| !self.image_placement_is_current(id, document))
+            || (expected.is_none()
+                && matches!(
+                    self.image_write_scope(self.runtime.workspace.active()),
+                    ImageWriteScope::Shared { .. }
+                ))
+        {
+            self.report_image_failures(
+                id,
+                false,
+                &[crate::image_import::Failure(
+                    image_message(koru_i18n::Key::SharedImagePlaceChanged).into(),
+                )],
+            );
+            return;
+        }
         let place = match convert {
             Some(node) => ImagePlace::Convert(node),
             None => ImagePlace::Append,
@@ -6760,13 +6898,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         let scope = self.image_write_scope(import.document);
         if scope != import.scope {
-            refuse(self, "image write access changed");
+            refuse(self, image_message(koru_i18n::Key::SharedImagePlaceChanged));
             return;
         }
         use crate::image_import::Destination;
         let copies = sources
             .iter()
             .any(|source| matches!(source, crate::image_import::ImageSource::Copy(_)));
+        if (copies || matches!(scope, ImageWriteScope::Shared { .. }))
+            && !import
+                .document
+                .is_some_and(|document| self.image_placement_is_current(window, document))
+        {
+            refuse(self, image_message(koru_i18n::Key::SharedImagePlaceChanged));
+            return;
+        }
         let destination = if copies {
             let busy = self
                 .image_imports
@@ -6776,7 +6922,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 })
                 .count();
             if busy >= 2 && !matches!(scope, ImageWriteScope::Shared { .. }) {
-                refuse(self, "the picture copy queue limit was reached");
+                refuse(self, image_message(koru_i18n::Key::SharedImageQueueFull));
                 return;
             }
             let Some((target, basis)) = (match &scope {
@@ -6794,11 +6940,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 )),
                 ImageWriteScope::Refused => None,
             }) else {
-                refuse(self, "picture copies are unavailable here");
+                refuse(self, image_message(koru_i18n::Key::SharedImageNeedsWriter));
                 return;
             };
             let Some(client) = self.runtime.workspace.store_client() else {
-                refuse(self, "the workspace is unavailable");
+                refuse(self, image_message(koru_i18n::Key::ImageAddFailedBody));
                 return;
             };
             if let Some(import) = self.image_imports.get_mut(&ticket) {
@@ -6822,7 +6968,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
                 ImageWriteScope::Shared { target, basis, .. } => {
                     let Some(client) = self.runtime.workspace.store_client() else {
-                        refuse(self, "the workspace is unavailable");
+                        refuse(self, image_message(koru_i18n::Key::ImageAddFailedBody));
                         return;
                     };
                     Destination::Shared {
@@ -6832,7 +6978,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     }
                 }
                 _ => {
-                    refuse(self, "picture writes are unavailable here");
+                    refuse(self, image_message(koru_i18n::Key::SharedImageNeedsWriter));
                     return;
                 }
             }
@@ -6848,7 +6994,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             mip_side,
         };
         if self.image_importer.submit(job).is_err() {
-            refuse(self, "the picture queue or batch limit was reached");
+            refuse(self, image_message(koru_i18n::Key::SharedImageQueueFull));
         }
     }
 
@@ -6883,7 +7029,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let ready: Vec<ImageTicket> = self
             .image_imports
             .iter()
-            .filter(|(_, import)| import.done.is_some() && import.document == active)
+            .filter(|(_, import)| {
+                import.done.is_some()
+                    && (import.document == active
+                        || ((import.scoped_copy
+                            || matches!(import.scope, ImageWriteScope::Shared { .. }))
+                            && !self.panes.get(&import.window).is_some_and(|pane| {
+                                pane.view.image_placement_document() == import.document
+                            })))
+            })
             .map(|(ticket, _)| *ticket)
             .collect();
         for ticket in ready {
@@ -6901,7 +7055,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return false;
         };
         let (mut prepared, mut failures) = import.done.unwrap_or_default();
-        if !prepared.is_empty() && self.image_write_scope(import.document) != import.scope {
+        let scoped = import.scoped_copy || matches!(import.scope, ImageWriteScope::Shared { .. });
+        if !prepared.is_empty()
+            && (self.image_write_scope(import.document) != import.scope
+                || (scoped
+                    && !import.document.is_some_and(|document| {
+                        self.image_placement_is_current(import.window, document)
+                    })))
+        {
             prepared.clear();
             failures.push(crate::image_import::Failure(
                 "image write access changed".into(),
@@ -7715,6 +7876,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             })
             .collect();
         for (id, page) in page_asks {
+            if self.files_refused_as_shared() {
+                self.report_files_refused_as_shared(id);
+                continue;
+            }
             if self.import_busy {
                 continue;
             }
@@ -7725,13 +7890,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.pending_page_attachment = Some(page);
             self.import_content(id, "files", crate::ImportSourceSelection::Files(paths));
         }
-        let requests: Vec<(WindowId, NodeId)> = self
+        let requests: Vec<_> = self
             .panes
             .iter_mut()
-            .filter_map(|(id, pane)| pane.view.take_wants_image().map(|n| (*id, n)))
+            .filter_map(|(id, pane)| {
+                let document = pane.view.image_placement_document();
+                pane.view
+                    .take_wants_image()
+                    .map(|node| (*id, node, document))
+            })
             .collect();
         let n_image_req = requests.len();
-        for (id, node) in requests {
+        for (id, node, document) in requests {
+            if document.is_some_and(|document| !self.image_placement_is_current(id, document)) {
+                self.report_image_failures(
+                    id,
+                    false,
+                    &[crate::image_import::Failure(
+                        image_message(koru_i18n::Key::SharedImagePlaceChanged).into(),
+                    )],
+                );
+                continue;
+            }
             // The slash menu dims `/image` in a shared page, but a canvas's
             // *Insert image* asks through here with no menu in between: no
             // picker for a picture that cannot be kept.
@@ -7743,7 +7923,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 continue;
             }
             if let Some(path) = pick_image_file() {
-                self.import_image(id, Some(node), path);
+                self.import_image(id, Some(node), path, document);
             }
         }
         let scoped_pastes: Vec<_> = self
@@ -7752,10 +7932,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .filter_map(|(id, pane)| {
                 pane.view
                     .take_wants_scoped_picture_paste()
-                    .map(|(target, pictures)| (*id, target, pictures))
+                    .map(|(document, target, pictures)| (*id, document, target, pictures))
             })
             .collect();
-        for (window, target, pictures) in scoped_pastes {
+        for (window, document, target, pictures) in scoped_pastes {
+            if !self.image_placement_is_current(window, document) {
+                self.report_image_failures(
+                    window,
+                    false,
+                    &[crate::image_import::Failure(
+                        image_message(koru_i18n::Key::SharedImagePlaceChanged).into(),
+                    )],
+                );
+                continue;
+            }
             let ticket = self.begin_image_import(window, ImagePlace::Paste(Some(target)));
             self.submit_image_import(
                 ticket,
@@ -10899,6 +11089,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ));
             return;
         };
+        let store_workspace = koru_store_core::WorkspaceId::from_uuid(workspace.as_uuid());
+        let shared_file_basis =
+            if format == "files" && self.runtime.workspace.shared_in(workspace).is_some() {
+                let attaches_to_page = self.pending_page_attachment.is_some()
+                    || self.pending_attachment.is_some()
+                    || self.pending_file_paste.is_some()
+                    || self.pending_ai_import.is_some();
+                let allowed = self.runtime.workspace.attachment_basis_in(store_workspace);
+                let Some(basis) = allowed.filter(|_| !attaches_to_page) else {
+                    self.pending_page_attachment = None;
+                    self.pending_file_paste = None;
+                    self.finish_pending_attachment(true);
+                    self.report_files_refused_as_shared(source);
+                    return;
+                };
+                Some(basis)
+            } else {
+                None
+            };
         let import_source = match selection {
             crate::ImportSourceSelection::Picker => {
                 let Some(descriptor) = crate::formats::import_descriptor(format) else {
@@ -10970,7 +11179,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .profile
             .id()
             .map(|id| koru_store_core::ids::ProfileId::from_uuid(id.as_uuid()));
-        let store_workspace = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
         let import_recovery = self.runtime.workspace.import_recovery();
         let composer_exact_file_name = self.pending_ai_import.is_some();
         if let Err(error) = std::thread::Builder::new()
@@ -10998,6 +11206,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     cancellation,
                 };
                 let result: Result<ContentImportSummary, koru_import::ImportError> = (|| {
+                    if let Some(basis) = shared_file_basis {
+                        let koru_import::ImportSource::Files(paths) = import_source else {
+                            return Err("a standalone file import needs local files".to_owned().into());
+                        };
+                        let client = client_at(root.as_deref()).map_err(|error| error.to_string())?;
+                        return import_shared_standalone_files(&client, &basis, paths, &progress);
+                    }
                     let registry = koru_import::ImportRegistry::new(crate::formats::importers(oauth_credentials))
                         .map_err(|error| error.to_string())?;
                     let importer = registry
@@ -20404,10 +20619,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     ) {
                         self.report_files_refused_as_shared(id);
                     } else {
-                        self.import_image(id, None, path);
+                        let document = self
+                            .panes
+                            .get(&id)
+                            .and_then(|pane| pane.view.image_placement_document());
+                        self.import_image(id, None, path, document);
                     }
-                } else if self.files_refused_as_shared() {
-                    self.report_files_refused_as_shared(id);
                 } else {
                     queue_content_drop(&mut self.pending_content_drops, id, "files", path);
                 }
@@ -21633,6 +21850,17 @@ fn other_profile_workspace<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delayed_picture_placement_cannot_follow_another_window_or_a_closed_tab() {
+        use super::image_placement_matches;
+        let a = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(1));
+        let b = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(2));
+        assert!(image_placement_matches(a, Some(a), Some(a)));
+        assert!(!image_placement_matches(a, Some(a), Some(b)));
+        assert!(!image_placement_matches(a, Some(b), Some(a)));
+        assert!(!image_placement_matches(a, None, Some(a)));
+    }
+
     #[test]
     fn confirmed_private_file_actions_refuse_share_and_leave_the_shared_slot_free() {
         use super::{Arc, AtomicBool, FileActionMode};

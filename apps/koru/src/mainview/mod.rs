@@ -13183,6 +13183,13 @@ impl View for MainView {
         self.take_recording_telemetry_impl()
     }
 
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
+        match self.active_view() {
+            TabView::Tasks(tasks) => tasks.page_document(),
+            _ => self.tabs().active().document,
+        }
+    }
+
     fn tab_presence(&self, document: koru_core::DocumentId) -> koru_workspace_host::TabPresence {
         match self.tabs().showing_document(document) {
             Some(i) if self.tabs().get(i).is_some_and(|t| t.is_pinned()) => {

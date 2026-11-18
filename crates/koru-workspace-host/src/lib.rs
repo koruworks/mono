@@ -806,6 +806,11 @@ pub trait View {
         None
     }
 
+    /// The document this pane is currently showing for image placement.
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
+        None
+    }
+
     /// Whether this view has `document` open as a tab, and whether that tab is pinned.
     fn tab_presence(&self, _document: koru_core::DocumentId) -> TabPresence {
         TabPresence::Absent
@@ -2014,7 +2019,9 @@ pub trait View {
     /// target. Cleared by the shell, which reads the clipboard, decodes and
     /// stores the bytes off the event loop, and calls
     /// [`finish_image_import`](Self::finish_image_import).
-    fn take_wants_scoped_picture_paste(&mut self) -> Option<(PasteTarget, Vec<ScopedPictureCopy>)> {
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(koru_core::DocumentId, PasteTarget, Vec<ScopedPictureCopy>)> {
         None
     }
 

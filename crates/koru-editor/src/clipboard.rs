@@ -59,6 +59,7 @@ pub struct CopiedImage {
 
 /// A picture-only native paste whose files must be proved before insertion.
 pub struct DeferredPictureCopy {
+    pub document: koru_core::DocumentId,
     pub anchor: NodeId,
     pub replacing: Vec<NodeId>,
     pub pictures: Vec<CopiedImage>,
@@ -2204,6 +2205,15 @@ fn paste_rows<E: Editing + ?Sized>(
         e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
         return true;
     }
+    if rows.iter().any(|row| {
+        row.image
+            .as_ref()
+            .and_then(|image| image.origin)
+            .is_some_and(|(_, scope)| scope == koru_draw::image::ImageViewScope::Hidden)
+    }) {
+        e.view_mut().wants_toast = Some(shared_images_not_pasted().into());
+        return true;
+    }
     let scoped_source = rows.iter().any(|row| {
         row.image
             .as_ref()
@@ -2232,9 +2242,11 @@ fn paste_rows<E: Editing + ?Sized>(
                         .as_ref()
                         .is_some_and(|picture| picture.origin.is_some())
             })
+            && let Some((document, _)) = e.view().clipboard_picture_origin
             && let Some((anchor, replacing)) = deferred_block_paste_target(e, ws)
         {
             e.view_mut().wants_scoped_picture_paste = Some(DeferredPictureCopy {
+                document,
                 anchor,
                 replacing,
                 pictures: rows.iter().filter_map(|row| row.image.clone()).collect(),
@@ -4374,6 +4386,8 @@ mod tests {
             document: 12,
             genesis: [b'a'; 64],
         };
+        let target = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(13));
+        editor.view_mut().clipboard_picture_origin = Some((target, scope));
         let mut rows = text_picture_text();
         rows[1].image.as_mut().unwrap().origin = Some((source, scope));
         let before = ws.version();
@@ -4384,6 +4398,7 @@ mod tests {
         assert_eq!(ws.version(), before);
         assert_eq!(picture_nodes(&ws, doc), 0);
         let pending = editor.view_mut().wants_scoped_picture_paste.take().unwrap();
+        assert_eq!(pending.document, target);
         assert_eq!(pending.pictures[0].origin, Some((source, scope)));
     }
 

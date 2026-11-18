@@ -2128,6 +2128,7 @@ impl MainView {
                         leaf.set_clipboard_picture_origin(
                             document,
                             koru_workspace_host::image_decode::view_scope(owner, document),
+                            owner.store_client().is_some(),
                         );
                         leaf.set_image_access(
                             owner.shared_for_document(document).is_some(),
@@ -2147,6 +2148,7 @@ impl MainView {
                             leaf.set_clipboard_picture_origin(
                                 document,
                                 koru_workspace_host::image_decode::view_scope(owner, document),
+                                owner.store_client().is_some(),
                             );
                             leaf.set_image_access(
                                 owner.shared_for_document(document).is_some(),

@@ -581,7 +581,14 @@ impl Workspace {
         &self,
         document: koru_core::DocumentId,
     ) -> Option<koru_store_core::local_pending::LocalPublicationBasisV1> {
-        let standing = self.standings.get(&self.document_workspace(document)?)?;
+        self.attachment_basis_in(self.document_workspace(document)?)
+    }
+
+    pub fn attachment_basis_in(
+        &self,
+        workspace: StoreWorkspaceId,
+    ) -> Option<koru_store_core::local_pending::LocalPublicationBasisV1> {
+        let standing = self.standings.get(&workspace)?;
         if standing.notice.is_some()
             || !matches!(&standing.known, Known::Shared(shared) if shared.state == SharedState::Writable)
         {

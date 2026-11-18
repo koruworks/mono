@@ -205,10 +205,12 @@ impl Leaf {
         &mut self,
         document: koru_core::DocumentId,
         scope: koru_draw::image::ImageViewScope,
+        store_backed: bool,
     ) {
         let Self::Document(leaf) = self;
-        leaf.editor.view_mut().clipboard_picture_origin =
-            (scope != koru_draw::image::ImageViewScope::Hidden).then_some((document, scope));
+        leaf.editor.view_mut().clipboard_picture_origin = (store_backed
+            || scope != koru_draw::image::ImageViewScope::Hidden)
+            .then_some((document, scope));
     }
 
     /// Whether this tab is drawing the placeholder for `ticket` — so the

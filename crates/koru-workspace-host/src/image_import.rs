@@ -488,7 +488,9 @@ fn prepare_shared(
             name,
         } if bytes.len() <= SHARED_INPUT_BYTES => (bytes, width, height, name),
         ImageSource::Bytes { .. } => {
-            return Err(Failure("picture exceeds the preview input limit".into()));
+            return Err(Failure(
+                crate::app::image_message(koru_i18n::Key::ImagePreviewTooLarge).into(),
+            ));
         }
         ImageSource::Copy(_) => {
             return Err(Failure("a scoped copy needs the attachment route".into()));
@@ -508,7 +510,9 @@ fn prepare_shared(
                 Failure(error.to_string())
             }
         })?
-        .ok_or_else(|| Failure("the image could not be verified".into()))?;
+        .ok_or_else(|| {
+            Failure(crate::app::image_message(koru_i18n::Key::SharedImageInvalid).into())
+        })?;
     let (width, height) = pixels.natural;
     drop(pixels);
     let bytes: Arc<[u8]> = bytes.into();

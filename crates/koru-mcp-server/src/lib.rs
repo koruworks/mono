@@ -1115,10 +1115,26 @@ impl WorkspaceToolExecutor {
             }
         }
 
-        if tool == "copy_image" && !context.capabilities.is_device() {
-            return Err(ToolError::permission_denied(
-                "copy_image requires a local device",
-            ));
+        if tool == "copy_image" {
+            if !context.capabilities.is_device() || !context.has_scope(Scope::ReadDocuments) {
+                return Err(ToolError::permission_denied(
+                    "copy_image requires a local device with the document read scope",
+                ));
+            }
+            let raw = arguments
+                .get("source_workspace_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid("source_workspace_id is required"))?;
+            let source = workspace(raw)?;
+            if let Some(pending) = current.pending_for(source) {
+                return Err(access::pending(tool, raw, pending));
+            }
+            if !current.access.allows(source) {
+                return Err(ToolError::permission_denied(
+                    "this chat is not allowed to read that source workspace",
+                )
+                .with_details(json!({ "tool": tool, "workspace_id": raw })));
+            }
         }
         if matches!(tool, "add_image" | "replace_image") && !context.capabilities.is_device() {
             let claim_ids = claim_id_list(&arguments);
@@ -2734,7 +2750,8 @@ impl LocalBackend {
         context: &RequestContext,
         a: AddImageRequest,
     ) -> Result<Value, ToolError> {
-        let image = self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
+        let (image, original) =
+            self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
         let (node_id, created) = local_ids::resolve_single(a.node_id)?;
         let ws = workspace(&a.workspace_id)?;
         let doc_id = document(&a.document_id)?;
@@ -2754,8 +2771,9 @@ impl LocalBackend {
             }
             return Ok(answer);
         }
-        let mut answer = self.edit_document(
+        let mut answer = self.commit_image_edit(
             call,
+            original.as_ref(),
             EditDocumentRequest {
                 workspace_id: a.workspace_id,
                 document_id: a.document_id,
@@ -2787,7 +2805,8 @@ impl LocalBackend {
         context: &RequestContext,
         a: ReplaceImageRequest,
     ) -> Result<Value, ToolError> {
-        let image = self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
+        let (image, original) =
+            self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
         let ws = workspace(&a.workspace_id)?;
         let doc_id = document(&a.document_id)?;
         self.ensure_readable(ws, doc_id, "document_id")?;
@@ -2808,8 +2827,9 @@ impl LocalBackend {
                 .and_then(|id| doc.read(id).ok())
                 .and_then(|node| node.meta.name)
         });
-        let mut answer = self.edit_document(
+        let mut answer = self.commit_image_edit(
             call,
+            original.as_ref(),
             EditDocumentRequest {
                 workspace_id: a.workspace_id,
                 document_id: a.document_id,
@@ -2860,6 +2880,9 @@ impl LocalBackend {
         }
         let (_, source) = self.join(source_ws, source_doc)?;
         let source_node = source.read(node(&a.source_node_id)?)?;
+        if source_node.kind != Kind::Image {
+            return Err(ToolError::invalid("source_node_id must name a picture"));
+        }
         let koru_core::Content::Blob {
             hash,
             mime,
@@ -2933,8 +2956,9 @@ impl LocalBackend {
         let mut answer = if replayed {
             image_upload::image_result(&target, &node_id, &image, true)
         } else {
-            self.edit_document(
+            self.commit_image_edit(
                 call,
+                target_standing.as_ref(),
                 EditDocumentRequest {
                     workspace_id: a.workspace_id,
                     document_id: a.document_id,
@@ -2965,16 +2989,18 @@ impl LocalBackend {
         workspace_id: &str,
         document_id: &str,
         upload_id: &str,
-    ) -> Result<VerifiedImage, ToolError> {
+    ) -> Result<(VerifiedImage, Option<SharedUploadTarget>), ToolError> {
         let ws = workspace(workspace_id)?;
         if self.upload_origin.is_none()
             && let Some(store) = &self.embedded
         {
-            return store.verified_image_upload(ws, &context.tenant, &context.principal, upload_id);
+            return store
+                .verified_image_upload(ws, &context.tenant, &context.principal, upload_id)
+                .map(|image| (image, None));
         }
         let target =
             self.image_upload_target(workspace(workspace_id)?, Some(document(document_id)?))?;
-        self.uploads.verified_for_target(
+        let image = self.uploads.verified_for_target(
             &image_upload::UploadScope {
                 workspace_id: workspace_id.to_owned(),
                 tenant: context.tenant.clone(),
@@ -2983,7 +3009,117 @@ impl LocalBackend {
             upload_id,
             koru_store_core::model::Timestamp::now().millis(),
             target.as_ref(),
-        )
+        )?;
+        Ok((image, target))
+    }
+
+    fn commit_image_edit(
+        &self,
+        call: &Call,
+        original: Option<&SharedUploadTarget>,
+        mut request: EditDocumentRequest,
+    ) -> Result<Value, ToolError> {
+        let Some(original) = original else {
+            return self.edit_document(call, request);
+        };
+        let workspace = workspace(&request.workspace_id)?;
+        let document = document(&request.document_id)?;
+        if original.attachment.workspace != workspace || original.attachment.document != document {
+            return Err(ToolError::permission_denied(
+                "the upload was completed for another document",
+            ));
+        }
+        let (session, mut doc) = self.join(workspace, document)?;
+        let DocumentSession::Remote(mut session) = session else {
+            return Err(ToolError::permission_denied(
+                "this host has no shared attachment publication",
+            ));
+        };
+        session.pin_attachment_writer(&original.basis)?;
+        validate_base(&doc, &request.base_revision)?;
+        let _attributed = call.label(doc.doc());
+        stamp_ids(&mut doc, workspace, document)?;
+        let [operation] = request.operations.as_mut_slice() else {
+            return Err(ToolError::invalid(
+                "a scoped image operation must place one image",
+            ));
+        };
+        let image = |hash: &str, mime: &str, width, height| VerifiedImage {
+            upload_id: String::new(),
+            hash: hash.into(),
+            mime: mime.into(),
+            width,
+            height,
+            size: 0,
+            filename: None,
+            expires_at_ms: 0,
+        };
+        match operation {
+            EditOperation::InsertImage {
+                node_id,
+                parent_id,
+                after_node_id,
+                hash,
+                mime,
+                width,
+                height,
+                caption,
+            } => {
+                image_upload::write_insert(
+                    &mut doc,
+                    node_id,
+                    parent_id,
+                    after_node_id.as_deref(),
+                    &image(hash, mime, *width, *height),
+                    caption.as_deref(),
+                )?;
+            }
+            EditOperation::ReplaceImage {
+                node_id,
+                hash,
+                mime,
+                width,
+                height,
+                caption,
+            } => {
+                image_upload::write_replace(
+                    &mut doc,
+                    node_id,
+                    &image(hash, mime, *width, *height),
+                    caption.as_deref(),
+                )?;
+            }
+            _ => {
+                return Err(ToolError::invalid(
+                    "only a picture can use this publication",
+                ));
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut batch = None;
+        loop {
+            if batch.is_none() {
+                batch = session.publish(&doc)?;
+            }
+            if batch.is_some_and(|batch| session.is_durable(batch)) {
+                return Ok(json!({"revision": revision(&doc)}));
+            }
+            if session.is_held() {
+                return Err(ToolError::permission_denied(
+                    "the original writer can no longer publish this image",
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(ToolError {
+                    code: "durability_timeout".into(),
+                    message: "the Store did not acknowledge the image edit within ten seconds"
+                        .into(),
+                    details: None,
+                });
+            }
+            session.drain(&mut doc)?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Move blocks into another document, leaving a link pill behind.

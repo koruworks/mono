@@ -835,7 +835,11 @@ impl View for BuiltInDocument {
 
     fn take_wants_scoped_picture_paste(
         &mut self,
-    ) -> Option<(PasteTarget, Vec<koru_workspace_host::ScopedPictureCopy>)> {
+    ) -> Option<(
+        koru_core::DocumentId,
+        PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
         let draft = self.editor.view_mut().wants_scoped_picture_paste.take()?;
         let sources = draft
             .pictures
@@ -856,6 +860,7 @@ impl View for BuiltInDocument {
             })
             .collect::<Option<Vec<_>>>()?;
         Some((
+            draft.document,
             PasteTarget {
                 anchor: draft.anchor,
                 replacing: draft.replacing,

@@ -1875,6 +1875,13 @@ impl View for ManagerView {
         }
     }
 
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
+        match self {
+            Self::Container(view) => view.image_placement_document(),
+            Self::Document(_) => None,
+        }
+    }
+
     fn tab_presence(&self, document: koru_core::DocumentId) -> koru_workspace_host::TabPresence {
         match self {
             Self::Container(v) => v.tab_presence(document),

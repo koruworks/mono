@@ -698,13 +698,18 @@ pub fn spawn_upload_server(
 ) -> std::io::Result<std::net::SocketAddr> {
     let addr = listener.local_addr()?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
+    let requests = Arc::new(tokio::sync::Semaphore::new(4));
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((socket, _)) => {
+                    let Ok(permit) = requests.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let uploads = uploads.clone();
                     let store = store.clone();
                     tokio::spawn(async move {
+                        let _permit = permit;
                         if let Err(error) = serve_one(socket, uploads, store).await {
                             tracing::debug!(error = %error, "image upload connection closed");
                         }
@@ -731,7 +736,18 @@ async fn serve_one(
     } else {
         match path.strip_prefix(UPLOAD_PATH_PREFIX) {
             Some(id) if uuid::Uuid::parse_str(id).is_ok() => {
-                uploads.complete(id, &token, &body, Timestamp::now().millis(), store.as_ref())
+                let id = id.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    uploads.complete(
+                        &id,
+                        &token,
+                        &body,
+                        Timestamp::now().millis(),
+                        store.as_ref(),
+                    )
+                })
+                .await
+                .map_err(|error| error.to_string())?
             }
             _ => Err(upload_not_found()),
         }
