@@ -66,13 +66,19 @@ impl MainView {
         };
     }
 
+    fn presence_input_blocked(&self) -> bool {
+        self.profile_wait_visible()
+            || self.blockers() != Blockers::None
+            || self.quick_switch.is_some()
+    }
+
     fn steer_presence(&mut self, workspace: &Workspace) {
         let documents = if self.profile_wait_visible() {
             Vec::new()
         } else {
             self.presence_documents()
         };
-        let blocked = self.profile_wait_visible() || self.blockers() != Blockers::None;
+        let blocked = self.presence_input_blocked();
         let tab = self
             .panes
             .group(self.panes.focused_path())
@@ -139,7 +145,7 @@ impl MainView {
     }
 
     pub(super) fn capture_focused_presence(&mut self, workspace: &Workspace) {
-        if self.profile_wait_visible() || self.blockers() != Blockers::None {
+        if self.presence_input_blocked() {
             if let Some(owner) = &mut self.presence {
                 owner.clear_location();
             }

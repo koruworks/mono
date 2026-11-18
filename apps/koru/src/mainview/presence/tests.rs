@@ -79,6 +79,27 @@ fn a_private_draft_or_a_non_document_tab_never_takes_part() {
 }
 
 #[test]
+fn quick_switch_blocks_the_underlying_documents_presence_until_dismissed() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let (mut v, mut w) = on_document();
+    let second = a_document(&mut w.ws, "Second");
+    v.open_node(&w.ws, second);
+    assert!(!v.presence_input_blocked());
+
+    assert!(View::cycle_tab(&mut v, 1));
+    assert!(v.presence_input_blocked());
+
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty(),
+    ));
+    assert!(!v.presence_input_blocked());
+}
+
+#[test]
 fn the_avatar_strip_takes_its_slot_from_the_tab_lane_not_the_document() {
     let (mut v, _w) = on_document();
     let root = PanePath::root();
