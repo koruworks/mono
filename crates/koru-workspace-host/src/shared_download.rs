@@ -2,45 +2,18 @@
 
 //! Materialize exactly one shared attachment to a user-selected destination.
 use koru_store_core::{Code, Error, Result};
-use koru_store_wire::{AttachmentDemand, AttachmentScope, AttachmentStatus};
+use koru_store_wire::AttachmentScope;
 use koru_workspace::store::StoreBlobs;
 use std::{
     fs::{self, OpenOptions},
     path::Path,
-    time::{Duration, Instant},
 };
 
-const WAIT_LIMIT: Duration = Duration::from_secs(180);
+pub(crate) struct Saved {
+    pub(crate) mark_available: bool,
+}
 
-pub(crate) fn save(
-    blobs: &StoreBlobs,
-    scope: &AttachmentScope,
-    demand: AttachmentDemand,
-    to: &Path,
-) -> Result<()> {
-    let deadline = Instant::now() + WAIT_LIMIT;
-    let mut update = blobs.request_attachment(scope, demand)?;
-    let size = loop {
-        match update.status {
-            AttachmentStatus::Available { size } => break size,
-            AttachmentStatus::Queued | AttachmentStatus::Arriving => {
-                if Instant::now() >= deadline {
-                    return Err(Error::bare(Code::BlobWaitingForPeer));
-                }
-                update = blobs.wait_attachment_status(scope, update.revision)?;
-            }
-            AttachmentStatus::LargePicture { .. } => {
-                return Err(Error::bare(Code::PayloadTooLarge));
-            }
-            AttachmentStatus::Unavailable => return Err(Error::bare(Code::BlobNotFound)),
-            AttachmentStatus::WorkspaceBudget | AttachmentStatus::FreeSpace => {
-                return Err(Error::bare(Code::StorageFailed));
-            }
-        }
-    };
-    if size > koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT {
-        return Err(Error::bare(Code::PayloadTooLarge));
-    }
+pub(crate) fn save(blobs: &StoreBlobs, scope: &AttachmentScope, to: &Path) -> Result<Saved> {
     let part = to.with_file_name(format!(".koru-attachment-{}.part", uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -48,18 +21,14 @@ pub(crate) fn save(
         .open(&part)
         .map_err(storage_failed)?;
     let result = (|| {
-        if blobs.write_shared_attachment(scope, size, &mut file)? != size {
-            return Err(Error::bare(Code::CorruptState));
-        }
+        // Store owns fetching and streaming under the same captured permit.
+        // It verifies the guarded EOF before this staged file may be published.
+        blobs.write_shared_attachment(scope, &mut file)?;
         file.sync_all().map_err(storage_failed)?;
         drop(file);
-        // A local status is not a retained membership permit. Reauthorize
-        // the pair once more immediately before publishing the output.
-        if blobs.request_attachment(scope, demand)?.status != (AttachmentStatus::Available { size })
-        {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        crate::export::replace(&part, to).map_err(storage_failed)
+        let mark_available = mark_downloaded(&part).is_ok();
+        crate::export::replace(&part, to).map_err(storage_failed)?;
+        Ok(Saved { mark_available })
     })();
     if result.is_err() {
         let _ = fs::remove_file(part);
@@ -69,4 +38,16 @@ pub(crate) fn save(
 
 fn storage_failed(_: std::io::Error) -> Error {
     Error::bare(Code::StorageFailed)
+}
+
+#[cfg(windows)]
+pub(crate) fn mark_downloaded(path: &Path) -> std::io::Result<()> {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    std::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(not(windows))]
+pub(crate) fn mark_downloaded(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }

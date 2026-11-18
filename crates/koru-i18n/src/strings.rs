@@ -2855,6 +2855,12 @@ pub enum Key {
     ImageAttachmentFreeSpace,
     ImageAttachmentShow,
     ImageAttachmentSave,
+    SharedAttachmentSaveFailed,
+    SharedAttachmentSaveDetail,
+    SharedAttachmentSaved,
+    SharedAttachmentSavedUnmarked,
+    SharedAttachmentSaveBusy,
+    SharedAttachmentPictureName,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3751,7 +3757,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2652] = [
+    pub const ALL: [Key; 2658] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5765,6 +5771,12 @@ impl Key {
         Key::ImageAttachmentFreeSpace,
         Key::ImageAttachmentShow,
         Key::ImageAttachmentSave,
+        Key::SharedAttachmentSaveFailed,
+        Key::SharedAttachmentSaveDetail,
+        Key::SharedAttachmentSaved,
+        Key::SharedAttachmentSavedUnmarked,
+        Key::SharedAttachmentSaveBusy,
+        Key::SharedAttachmentPictureName,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17200,6 +17212,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImageAttachmentFreeSpace, en: "Free up disk space to get this picture.", es: "Libera espacio en disco para obtener esta imagen.", pt_br: "Libere espaço em disco para obter esta imagem.", de: "Gib Speicherplatz frei, um dieses Bild zu laden.", fr: "Libérez de l’espace disque pour recevoir cette image.", ar: "حرّر مساحة على القرص لتنزيل هذه الصورة.", zh_hans: "请释放磁盘空间以获取此图片。", ja: "この画像を取得するには、ディスクの空き容量を増やしてください。" },
     Row { key: Key::ImageAttachmentShow, en: "Show", es: "Mostrar", pt_br: "Mostrar", de: "Anzeigen", fr: "Afficher", ar: "عرض", zh_hans: "显示", ja: "表示" },
     Row { key: Key::ImageAttachmentSave, en: "Save", es: "Guardar", pt_br: "Salvar", de: "Speichern", fr: "Enregistrer", ar: "حفظ", zh_hans: "保存", ja: "保存" },
+    Row { key: Key::SharedAttachmentSaveFailed, en: "Couldn’t save the attachment.", es: "No se pudo guardar el adjunto.", pt_br: "Não foi possível salvar o anexo.", de: "Der Anhang konnte nicht gespeichert werden.", fr: "Impossible d’enregistrer la pièce jointe.", ar: "تعذّر حفظ المرفق.", zh_hans: "无法保存附件。", ja: "添付ファイルを保存できませんでした。" },
+    Row { key: Key::SharedAttachmentSaveDetail, en: "The destination file was left as it was.", es: "El archivo de destino se dejó como estaba.", pt_br: "O arquivo de destino foi mantido como estava.", de: "Die Zieldatei wurde unverändert gelassen.", fr: "Le fichier de destination a été laissé tel quel.", ar: "بقي الملف الهدف على حاله.", zh_hans: "目标文件保持原样。", ja: "保存先のファイルはそのままです。" },
+    Row { key: Key::SharedAttachmentSaved, en: "Saved {}.", es: "Se guardó {}.", pt_br: "{} foi salvo.", de: "{} wurde gespeichert.", fr: "{} a été enregistré.", ar: "تم حفظ {}.", zh_hans: "已保存 {}。", ja: "{} を保存しました。" },
+    Row { key: Key::SharedAttachmentSavedUnmarked, en: "Saved {} without the downloaded-file mark.", es: "Se guardó {} sin la marca de archivo descargado.", pt_br: "{} foi salvo sem a marca de arquivo baixado.", de: "{} wurde ohne Downloadmarkierung gespeichert.", fr: "{} a été enregistré sans la marque de fichier téléchargé.", ar: "تم حفظ {} من دون علامة الملف المُنزَّل.", zh_hans: "已保存 {}，但未添加下载文件标记。", ja: "{} をダウンロード元のマークなしで保存しました。" },
+    Row { key: Key::SharedAttachmentSaveBusy, en: "Another attachment is being saved.", es: "Se está guardando otro adjunto.", pt_br: "Outro anexo está sendo salvo.", de: "Ein anderer Anhang wird gerade gespeichert.", fr: "Une autre pièce jointe est en cours d’enregistrement.", ar: "يجري حفظ مرفق آخر.", zh_hans: "正在保存另一个附件。", ja: "別の添付ファイルを保存中です。" },
+    Row { key: Key::SharedAttachmentPictureName, en: "Picture", es: "Imagen", pt_br: "Imagem", de: "Bild", fr: "Image", ar: "صورة", zh_hans: "图片", ja: "画像" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

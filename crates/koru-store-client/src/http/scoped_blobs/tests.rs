@@ -101,3 +101,33 @@ fn actual_stream_is_bounded_without_trusting_absent_or_false_length() {
     assert!(read_scoped_body(&mut body, resource, &hash, "application/octet-stream", 5).is_err());
     assert_eq!(body.read, 0);
 }
+
+#[test]
+fn attachment_batch_refuses_unsolicited_duplicate_and_stale_revisions() {
+    use koru_store_wire::{
+        AttachmentRevision, AttachmentScope, AttachmentStatus, AttachmentStatusUpdate,
+    };
+    let scope = AttachmentScope {
+        workspace: WorkspaceId::new(),
+        genesis: koru_store_core::collaboration::FactId([4; 32]),
+        document: DocumentId::new(),
+        hash: koru_store_core::shared_blobs::canonical_hash(&format!("b3:{}", "ab".repeat(32)))
+            .unwrap(),
+    };
+    let revision = AttachmentRevision {
+        instance: uuid::Uuid::from_u128(7),
+        sequence: 9,
+    };
+    let expected = || [(scope.clone(), revision)].into_iter().collect();
+    let mut result = AttachmentStatusUpdate {
+        scope: scope.clone(),
+        revision,
+        status: AttachmentStatus::Available { size: 8 },
+    };
+    assert!(verify_status_batch(expected(), &[result.clone()]).is_err());
+    result.revision.sequence += 1;
+    assert!(verify_status_batch(expected(), &[result.clone()]).is_ok());
+    assert!(verify_status_batch(expected(), &[result.clone(), result.clone()]).is_err());
+    result.scope.document = DocumentId::new();
+    assert!(verify_status_batch(expected(), &[result]).is_err());
+}

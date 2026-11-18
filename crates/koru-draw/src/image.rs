@@ -69,6 +69,7 @@ pub enum ImageViewScope {
 pub enum PictureTransferAction {
     Show,
     Save,
+    Retry,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,6 +87,7 @@ impl PictureTransferAction {
             match self {
                 Self::Show => Key::ImageAttachmentShow,
                 Self::Save => Key::ImageAttachmentSave,
+                Self::Retry => Key::TryAgain,
             },
         )
     }
@@ -534,6 +536,9 @@ impl ImageCache {
         match self.hold(hash)? {
             "shared_attachment_show" => Some(PictureTransferAction::Show),
             "shared_attachment_save" => Some(PictureTransferAction::Save),
+            "shared_attachment_workspace_budget" | "shared_attachment_free_space" => {
+                Some(PictureTransferAction::Retry)
+            }
             _ => None,
         }
     }

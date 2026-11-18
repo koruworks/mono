@@ -213,6 +213,7 @@ impl ImageLoader {
         self.retry_due
             .into_iter()
             .chain(self.shared_retry.values().copied())
+            .chain(self.transfers.retry_due())
             .min()
     }
 
@@ -449,11 +450,6 @@ impl ImageLoader {
             let update = match status {
                 Ok(update) => update,
                 Err(error) => {
-                    if job.lane == attachments::Watch::Standby {
-                        // A failed status wait does not turn a passive watch
-                        // into a fetch or erase its last known policy reason.
-                        continue;
-                    }
                     if !scoped_refusal_is_final(error.code())
                         && self.shared_retry.len() < MAX_DEMAND
                     {
@@ -486,6 +482,7 @@ impl ImageLoader {
                 }
             }
         }
+        self.transfers.start_watch(Instant::now());
         changed
     }
 
@@ -685,6 +682,9 @@ fn preview_feedback(
 ) -> Option<(&'static str, Option<u64>, Option<attachments::Watch>)> {
     use attachments::Watch;
     Some(match status {
+        AttachmentStatus::Available { size } if size > INPUT_LIMIT as u64 => {
+            ("shared_attachment_save", Some(size), None)
+        }
         AttachmentStatus::Available { .. } => return None,
         AttachmentStatus::Queued | AttachmentStatus::Arriving => {
             ("shared_attachment_arriving", None, Some(Watch::Active))

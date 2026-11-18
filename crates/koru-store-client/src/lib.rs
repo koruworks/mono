@@ -47,7 +47,8 @@ pub use koru_store_wire::{
     WorkspaceRejoin,
 };
 pub use koru_store_wire::{
-    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus, AttachmentStatusUpdate,
+    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus,
+    AttachmentStatusUpdate, WaitAttachmentStatus,
 };
 pub mod sync;
 

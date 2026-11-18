@@ -143,7 +143,7 @@ pub use koru_store_client::{
 };
 pub use koru_store_client::{
     AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus,
-    AttachmentStatusUpdate, InvitationDraft,
+    AttachmentStatusUpdate, InvitationDraft, WaitAttachmentStatus,
 };
 pub use koru_store_client::{
     ChangeMember, ConnectedMember, DocumentNotSyncing, ListNotSyncing, MemberAction,

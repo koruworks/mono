@@ -1208,6 +1208,11 @@ enum ImportMessage {
         destination: PathBuf,
         result: Result<(), String>,
     },
+    SharedAttachmentSaved {
+        name: String,
+        destination: PathBuf,
+        result: Result<crate::shared_download::Saved, String>,
+    },
     /// An item's reading was fetched for the debug-only *Save reading*: the
     /// suggested file name and the text, ready for the dialog.
     ReadingFetchedForSave {
@@ -7431,7 +7436,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for transfer in picture_transfers {
             use koru_draw::image::PictureTransferAction;
             match transfer.action {
-                PictureTransferAction::Show => {
+                PictureTransferAction::Show | PictureTransferAction::Retry => {
                     pasted |= self.image_loader.show_shared(
                         &self.runtime.workspace,
                         transfer.scope,
@@ -7730,11 +7735,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn save_shared_picture(&mut self, request: koru_draw::image::PictureTransferIntent) {
+        use koru_i18n::{Key, current, t};
+        let lang = current();
         if self
             .shared_picture_save
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
+            self.notice(t(lang, Key::SharedAttachmentSaveBusy).to_owned());
             return;
         }
         let Some(scope) = crate::images::attachment_scope(&(request.scope, request.hash)) else {
@@ -7748,9 +7756,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(blobs) = workspace.image_blobs_for_document(document) else {
             return;
         };
+        let suggested = format!("{}.bin", t(lang, Key::SharedAttachmentPictureName));
         let Some(destination) = crate::dialogs::pick_save_file(
-            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ImageAttachmentSave),
-            "picture",
+            t(lang, Key::ImageAttachmentSave),
+            &suggested,
             &[],
             self.runtime.settings.last_export_dir.as_deref(),
             None,
@@ -7760,20 +7769,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let name = destination
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "picture".to_owned());
+            .unwrap_or(suggested);
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         match std::thread::Builder::new()
             .name("koru-save-shared-picture".into())
             .spawn(move || {
-                let result = crate::shared_download::save(
-                    &blobs,
-                    &scope,
-                    koru_store_wire::AttachmentDemand::ShowPicture,
-                    &destination,
-                )
-                .map_err(|error| error.to_string());
-                let _ = tx.send(ImportMessage::FileSaved {
+                let result = crate::shared_download::save(&blobs, &scope, &destination)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(ImportMessage::SharedAttachmentSaved {
                     name,
                     destination,
                     result,
@@ -7783,8 +7787,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             Ok(worker) => self.shared_picture_save = Some(worker),
             Err(error) => self.report(
                 ErrorReport::new(
-                    "The file could not be saved",
-                    "The workspace was not changed.",
+                    t(lang, Key::SharedAttachmentSaveFailed),
+                    t(lang, Key::SharedAttachmentSaveDetail),
                 )
                 .with_details(error.to_string()),
             ),
@@ -11523,6 +11527,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .with_details(error),
                 ),
             },
+            ImportMessage::SharedAttachmentSaved { name, destination, result } => {
+                use koru_i18n::{Key, current, fill, t};
+                match result {
+                    Ok(saved) => {
+                        let key = if saved.mark_available {
+                            Key::SharedAttachmentSaved
+                        } else {
+                            Key::SharedAttachmentSavedUnmarked
+                        };
+                        self.notice_reveal(fill(t(current(), key), &[&name]), destination);
+                    }
+                    Err(error) => self.report(ErrorReport::new(
+                        t(current(), Key::SharedAttachmentSaveFailed),
+                        t(current(), Key::SharedAttachmentSaveDetail),
+                    ).with_details(error)),
+                }
+            }
             ImportMessage::FileImageOpened { source, file, name, image } => {
                 if let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.show_file_image(file, name, image)

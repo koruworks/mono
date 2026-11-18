@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Scoped attachment requests and status waits are independent of decoding.
+//! Active fetch requests and one batched status wait, independent of decoding.
 use super::*;
 use koru_store_core::{collaboration::FactId, shared_blobs::canonical_hash};
 use koru_store_wire::{
     AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatusUpdate,
+    WaitAttachmentStatus,
 };
 use koru_workspace::store::StoreBlobs;
 use std::sync::{Arc, Mutex};
 
 const MAX_ACTIVE: usize = 32;
-const MAX_STANDBY: usize = MAX_DEMAND;
-pub(super) const MAX_TRANSFERS: usize = MAX_ACTIVE + MAX_STANDBY;
+const MAX_WATCHES: usize = koru_store_wire::MAX_ATTACHMENT_STATUS_BATCH;
+pub(super) const MAX_TRANSFERS: usize = MAX_ACTIVE + MAX_WATCHES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Watch {
@@ -19,6 +20,7 @@ pub(super) enum Watch {
     Standby,
 }
 
+#[derive(Clone)]
 pub(super) struct Job {
     pub key: Key,
     pub epoch: u64,
@@ -27,51 +29,51 @@ pub(super) struct Job {
     scope: AttachmentScope,
     blobs: StoreBlobs,
     demand: AttachmentDemand,
-    after: Option<AttachmentRevision>,
-    pub(super) lane: Watch,
+}
+
+#[derive(Clone)]
+struct WatchEntry {
+    job: Job,
+    after: AttachmentRevision,
+    kind: Watch,
 }
 
 type Completion = (Job, Result<AttachmentStatusUpdate, Error>);
+type BatchReply = Result<Vec<(Job, AttachmentStatusUpdate)>, Error>;
 
 pub(super) struct Transfers {
     active: Option<mpsc::SyncSender<Job>>,
-    standby: Option<mpsc::SyncSender<Job>>,
-    rx: mpsc::Receiver<Completion>,
+    replies: mpsc::Receiver<Completion>,
+    watch: Option<mpsc::SyncSender<Vec<WatchEntry>>>,
+    watched: mpsc::Receiver<BatchReply>,
+    watch_in_flight: bool,
+    retry_at: Option<Instant>,
+    ready: VecDeque<Completion>,
     serial: u64,
-    pending: HashMap<Key, (u64, AttachmentDemand, Watch)>,
+    pending: HashMap<Key, (u64, AttachmentDemand)>,
+    held: HashMap<Key, WatchEntry>,
 }
 
-fn spawn_pool(
-    name: &str,
-    capacity: usize,
-    workers: usize,
+fn spawn_requests(
     results: &mpsc::SyncSender<Completion>,
     proxy: &EventLoopProxy<Wake>,
 ) -> Option<mpsc::SyncSender<Job>> {
-    let (tx, requests) = mpsc::sync_channel::<Job>(capacity);
+    let (tx, requests) = mpsc::sync_channel::<Job>(MAX_ACTIVE);
     let requests = Arc::new(Mutex::new(requests));
     let mut started = 0;
-    for index in 0..workers {
+    for index in 0..3 {
         let requests = requests.clone();
         let results = results.clone();
         let proxy = proxy.clone();
         let worker = std::thread::Builder::new()
-            .name(format!("koru-attachment-{name}-{index}"))
+            .name(format!("koru-attachment-request-{index}"))
             .spawn(move || {
                 loop {
-                    let Ok(request) = requests.lock().unwrap_or_else(|p| p.into_inner()).recv()
-                    else {
+                    let Ok(job) = requests.lock().unwrap_or_else(|p| p.into_inner()).recv() else {
                         break;
                     };
-                    let status = match request.after {
-                        Some(revision) => request
-                            .blobs
-                            .wait_attachment_status(&request.scope, revision),
-                        None => request
-                            .blobs
-                            .request_attachment(&request.scope, request.demand),
-                    };
-                    if results.send((request, status)).is_err() {
+                    let status = job.blobs.request_attachment(&job.scope, job.demand);
+                    if results.send((job, status)).is_err() {
                         break;
                     }
                     let _ = proxy.send_event(Wake::Store);
@@ -84,28 +86,89 @@ fn spawn_pool(
     (started != 0).then_some(tx)
 }
 
+fn spawn_watcher(
+    results: mpsc::SyncSender<BatchReply>,
+    proxy: &EventLoopProxy<Wake>,
+) -> Option<mpsc::SyncSender<Vec<WatchEntry>>> {
+    let (tx, batches) = mpsc::sync_channel::<Vec<WatchEntry>>(1);
+    let proxy = proxy.clone();
+    let worker = std::thread::Builder::new()
+        .name("koru-attachment-watch".to_owned())
+        .spawn(move || {
+            while let Ok(batch) = batches.recv() {
+                let Some(first) = batch.first() else {
+                    continue;
+                };
+                let requests: Vec<_> = batch
+                    .iter()
+                    .map(|entry| WaitAttachmentStatus {
+                        scope: entry.job.scope.clone(),
+                        after: entry.after,
+                    })
+                    .collect();
+                let response =
+                    first
+                        .job
+                        .blobs
+                        .wait_attachment_status_batch(&requests)
+                        .map(|updates| {
+                            let mut expected: HashMap<_, _> = batch
+                                .into_iter()
+                                .map(|entry| (entry.job.scope.clone(), entry.job))
+                                .collect();
+                            updates
+                                .into_iter()
+                                .filter_map(|update| {
+                                    expected.remove(&update.scope).map(|job| (job, update))
+                                })
+                                .collect()
+                        });
+                if results.send(response).is_err() {
+                    break;
+                }
+                let _ = proxy.send_event(Wake::Store);
+            }
+        });
+    worker.is_ok().then_some(tx)
+}
+
 impl Transfers {
     pub fn spawn(proxy: &EventLoopProxy<Wake>) -> Self {
-        let (results, rx) = mpsc::sync_channel(MAX_TRANSFERS);
+        let (results, replies) = mpsc::sync_channel(MAX_ACTIVE);
+        let (batch_results, watched) = mpsc::sync_channel(1);
+        Self::new(
+            spawn_requests(&results, proxy),
+            replies,
+            spawn_watcher(batch_results, proxy),
+            watched,
+        )
+    }
+
+    fn new(
+        active: Option<mpsc::SyncSender<Job>>,
+        replies: mpsc::Receiver<Completion>,
+        watch: Option<mpsc::SyncSender<Vec<WatchEntry>>>,
+        watched: mpsc::Receiver<BatchReply>,
+    ) -> Self {
         Self {
-            active: spawn_pool("active", MAX_ACTIVE, 3, &results, proxy),
-            standby: spawn_pool("ready", MAX_STANDBY, 2, &results, proxy),
-            rx,
+            active,
+            replies,
+            watch,
+            watched,
+            watch_in_flight: false,
+            retry_at: None,
+            ready: VecDeque::new(),
             serial: 0,
             pending: HashMap::new(),
+            held: HashMap::new(),
         }
     }
 
     #[cfg(test)]
     pub(super) fn disabled() -> Self {
-        let (_, rx) = mpsc::channel();
-        Self {
-            active: None,
-            standby: None,
-            rx,
-            serial: 0,
-            pending: HashMap::new(),
-        }
+        let (_, replies) = mpsc::channel();
+        let (_, watched) = mpsc::channel();
+        Self::new(None, replies, None, watched)
     }
 
     pub fn begin(
@@ -116,58 +179,112 @@ impl Transfers {
         blobs: StoreBlobs,
         demand: AttachmentDemand,
     ) -> bool {
-        if let Some((_, active, lane)) = self.pending.get(&key)
-            && (demand == AttachmentDemand::BackgroundPicture
-                || (*active == demand && *lane == Watch::Active))
+        if self
+            .pending
+            .get(&key)
+            .is_some_and(|(_, active)| *active == demand)
+            || (demand == AttachmentDemand::BackgroundPicture
+                && (self.held.contains_key(&key) || self.pending.contains_key(&key)))
         {
             return true;
+        }
+        if self.pending.len() >= MAX_ACTIVE && !self.pending.contains_key(&key) {
+            return false;
         }
         let Some(scope) = attachment_scope(&key) else {
             return false;
         };
         self.serial = self.serial.wrapping_add(1);
-        self.schedule(Job {
-            key,
+        let job = Job {
+            key: key.clone(),
             epoch,
             access_epoch,
             serial: self.serial,
             scope,
             blobs,
             demand,
-            after: None,
-            lane: Watch::Active,
-        })
-    }
-
-    pub fn wait(&mut self, mut job: Job, after: AttachmentRevision, lane: Watch) -> bool {
-        job.after = Some(after);
-        job.lane = lane;
-        self.schedule(job)
-    }
-
-    fn schedule(&mut self, job: Job) -> bool {
-        let key = job.key.clone();
-        let pending = (job.serial, job.demand, job.lane);
-        let (tx, limit) = match job.lane {
-            Watch::Active => (&self.active, MAX_ACTIVE),
-            Watch::Standby => (&self.standby, MAX_STANDBY),
         };
-        let held = self
-            .pending
-            .iter()
-            .filter(|(other, (_, _, lane))| *other != &key && *lane == job.lane)
-            .count();
-        if held < limit && tx.as_ref().is_some_and(|tx| tx.try_send(job).is_ok()) {
-            self.pending.insert(key, pending);
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(job).is_ok())
+        {
+            self.held.remove(&key);
+            self.pending.insert(key, (self.serial, demand));
             true
         } else {
             false
         }
     }
 
+    pub fn wait(&mut self, job: Job, after: AttachmentRevision, kind: Watch) -> bool {
+        if self.watch.is_none() {
+            return false;
+        }
+        if self.held.len() >= MAX_WATCHES && !self.held.contains_key(&job.key) {
+            // Preserve active progress before long-held unavailable pictures.
+            // A newly seen visible pair gets a slot, never a queue of waits.
+            let Some(evict) = self
+                .held
+                .values()
+                .min_by_key(|entry| (entry.kind == Watch::Active, entry.job.serial))
+                .map(|entry| entry.job.key.clone())
+            else {
+                return false;
+            };
+            self.held.remove(&evict);
+        }
+        self.held
+            .insert(job.key.clone(), WatchEntry { job, after, kind });
+        true
+    }
+
+    pub fn start_watch(&mut self, now: Instant) {
+        if self.watch_in_flight
+            || self.held.is_empty()
+            || self.retry_at.is_some_and(|due| now < due)
+        {
+            return;
+        }
+        self.retry_at = None;
+        if let Some(tx) = &self.watch {
+            let batch = self.held.values().cloned().collect();
+            self.watch_in_flight = tx.try_send(batch).is_ok();
+        }
+    }
+
+    pub fn retry_due(&self) -> Option<Instant> {
+        self.retry_at
+    }
+
     pub fn receive(&mut self) -> Option<Completion> {
-        while let Ok((job, status)) = self.rx.try_recv() {
-            if self.pending.get(&job.key) == Some(&(job.serial, job.demand, job.lane)) {
+        if let Ok(response) = self.watched.try_recv() {
+            self.watch_in_flight = false;
+            match response {
+                Ok(updates) => {
+                    for (job, update) in updates {
+                        if self
+                            .held
+                            .get(&job.key)
+                            .is_some_and(|held| held.job.serial == job.serial)
+                        {
+                            self.held.remove(&job.key);
+                            self.ready.push_back((job, Ok(update)));
+                        }
+                    }
+                }
+                Err(_) if !self.held.is_empty() => {
+                    // Access errors from a passive watch never enqueue a transfer.
+                    self.retry_at = Some(Instant::now() + IMAGE_RETRY_EVERY);
+                }
+                Err(_) => {}
+            }
+        }
+        if let Some(completion) = self.ready.pop_front() {
+            return Some(completion);
+        }
+        while let Ok((job, status)) = self.replies.try_recv() {
+            if self.pending.get(&job.key) == Some(&(job.serial, job.demand)) {
                 self.pending.remove(&job.key);
                 return Some((job, status));
             }
@@ -180,15 +297,26 @@ impl Transfers {
     }
 
     pub fn has_scope(&self, scope: ImageViewScope) -> bool {
-        self.pending.keys().any(|(pending, _)| *pending == scope)
+        self.pending
+            .keys()
+            .chain(self.held.keys())
+            .any(|(pending, _)| *pending == scope)
     }
 
     pub fn invalidate(&mut self, scope: ImageViewScope) {
         self.pending.retain(|(pending, _), _| *pending != scope);
+        self.held.retain(|(pending, _), _| *pending != scope);
+        self.ready.retain(|(job, _)| job.key.0 != scope);
+        if self.held.is_empty() {
+            self.retry_at = None;
+        }
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.held.clear();
+        self.ready.clear();
+        self.retry_at = None;
     }
 }
 
@@ -210,30 +338,4 @@ pub(crate) fn attachment_scope(key: &Key) -> Option<AttachmentScope> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attachment_scope_preserves_exact_ready_generation_and_parent() {
-        let hash = format!("b3:{}", "cd".repeat(32));
-        let a = ImageViewScope::Shared {
-            workspace: 1,
-            document: 2,
-            genesis: [b'a'; 64],
-        };
-        let b = ImageViewScope::Shared {
-            workspace: 1,
-            document: 3,
-            genesis: [b'a'; 64],
-        };
-        let first = attachment_scope(&(a, hash.clone())).unwrap();
-        let other = attachment_scope(&(b, hash.clone())).unwrap();
-        assert_eq!(first.workspace.as_uuid().as_u128(), 1);
-        assert_eq!(first.document.as_uuid().as_u128(), 2);
-        assert_eq!(first.genesis.0, [0xaa; 32]);
-        assert_eq!(first.hash, other.hash);
-        assert_ne!(first, other);
-        assert!(attachment_scope(&(ImageViewScope::Private(1), hash)).is_none());
-        assert!(attachment_scope(&(a, "b3:abcd".into())).is_none());
-    }
-}
+mod tests;
