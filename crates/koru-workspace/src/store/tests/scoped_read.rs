@@ -8,6 +8,7 @@ use super::super::read_whole_scoped;
 use koru_store_core::errors::{Code, Error};
 use koru_store_core::model::BlobHash;
 use koru_store_core::shared_blobs::MAX_RANGE;
+const LIMIT: usize = MAX_RANGE * 4;
 
 fn address(bytes: &[u8]) -> BlobHash {
     BlobHash::from_digest("b3", &koru_store_core::checksum(bytes)).unwrap()
@@ -31,7 +32,7 @@ fn ranges<'a>(
 fn a_picture_larger_than_one_range_is_read_whole_and_checked() {
     let picture: Vec<u8> = (0..MAX_RANGE * 2 + 17).map(|i| (i % 251) as u8).collect();
     let mut asked = Vec::new();
-    let read = read_whole_scoped(&address(&picture), ranges(&picture, &mut asked)).unwrap();
+    let read = read_whole_scoped(&address(&picture), LIMIT, ranges(&picture, &mut asked)).unwrap();
     assert_eq!(read, picture);
     assert_eq!(
         asked,
@@ -50,7 +51,8 @@ fn a_picture_larger_than_one_range_is_read_whole_and_checked() {
 fn an_exact_multiple_of_the_range_and_an_empty_object_end_on_an_empty_range() {
     for picture in [vec![7u8; MAX_RANGE], Vec::new()] {
         let mut asked = Vec::new();
-        let read = read_whole_scoped(&address(&picture), ranges(&picture, &mut asked)).unwrap();
+        let read =
+            read_whole_scoped(&address(&picture), LIMIT, ranges(&picture, &mut asked)).unwrap();
         assert_eq!(read, picture);
         assert_eq!(asked.last(), Some(&(picture.len() as u64, MAX_RANGE)));
     }
@@ -63,7 +65,8 @@ fn bytes_that_do_not_match_their_address_are_refused() {
     let picture = b"the picture the page names".to_vec();
     let other = b"some other bytes entirely".to_vec();
     let mut asked = Vec::new();
-    let error = read_whole_scoped(&address(&picture), ranges(&other, &mut asked)).unwrap_err();
+    let error =
+        read_whole_scoped(&address(&picture), LIMIT, ranges(&other, &mut asked)).unwrap_err();
     assert_eq!(error.code(), Code::CorruptState);
 }
 
@@ -74,7 +77,7 @@ fn bytes_that_do_not_match_their_address_are_refused() {
 fn a_refused_range_is_the_answer() {
     for code in [Code::Forbidden, Code::BlobNotFound] {
         let mut calls = 0;
-        let error = read_whole_scoped(&address(b"x"), |_, _| {
+        let error = read_whole_scoped(&address(b"x"), LIMIT, |_, _| {
             calls += 1;
             Err(Error::bare(code))
         })
@@ -88,6 +91,16 @@ fn a_refused_range_is_the_answer() {
 /// picture.
 #[test]
 fn a_range_longer_than_asked_is_refused() {
-    let error = read_whole_scoped(&address(b"x"), |_, length| Ok(vec![0; length + 1])).unwrap_err();
+    let error =
+        read_whole_scoped(&address(b"x"), LIMIT, |_, length| Ok(vec![0; length + 1])).unwrap_err();
     assert_eq!(error.code(), Code::CorruptState);
+}
+
+#[test]
+fn a_scoped_reply_stops_at_the_inline_limit() {
+    let bytes = vec![23; 19];
+    let mut asked = Vec::new();
+    let error = read_whole_scoped(&address(&bytes), 18, ranges(&bytes, &mut asked)).unwrap_err();
+    assert_eq!(error.code(), Code::PayloadTooLarge);
+    assert_eq!(asked.len(), 1);
 }

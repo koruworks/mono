@@ -44,6 +44,7 @@ pub mod environment;
 pub mod events_host;
 pub mod export;
 pub mod formats;
+pub mod image_decode;
 mod image_import;
 pub mod images;
 mod inspector;

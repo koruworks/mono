@@ -2257,21 +2257,55 @@ impl Client {
     /// The bytes behind a hash, verified by the store against the address they
     /// are filed under.
     pub fn get_blob(&self, workspace: WorkspaceId, hash: &BlobHash) -> Result<Vec<u8>> {
+        self.get_blob_response(workspace, hash, None)?
+            .bytes()
+            .map(|b| b.to_vec())
+            .map_err(|e| Error::new(Code::StorageFailed, format!("blob body: {e}")))
+    }
+
+    pub fn get_blob_limited(
+        &self,
+        workspace: WorkspaceId,
+        hash: &BlobHash,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        use std::io::Read as _;
+        let response =
+            self.get_blob_response(workspace, hash, Some(std::time::Duration::from_secs(5)))?;
+        let mut bytes = Vec::new();
+        response
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error::new(Code::StorageFailed, format!("blob body: {e}")))?;
+        if bytes.len() > limit {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        Ok(bytes)
+    }
+
+    fn get_blob_response(
+        &self,
+        workspace: WorkspaceId,
+        hash: &BlobHash,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<reqwest::blocking::Response> {
         let response = self.send_with_retry(|discovery| {
-            self.hydration_http
+            let request = self
+                .hydration_http
                 .get(format!(
                     "{}/v1/workspaces/{}/blobs/{}",
                     discovery.base_url(),
                     workspace.to_storage(),
                     hash.as_str()
                 ))
-                .bearer_auth(&discovery.token)
+                .bearer_auth(&discovery.token);
+            if let Some(timeout) = timeout {
+                request.timeout(timeout)
+            } else {
+                request
+            }
         })?;
-        let response = self.check(response)?;
-        response
-            .bytes()
-            .map(|b| b.to_vec())
-            .map_err(|e| Error::new(Code::StorageFailed, format!("blob body: {e}")))
+        self.check(response)
     }
 
     /// Associate `target` with a blob `source` holds, before publishing CRDT

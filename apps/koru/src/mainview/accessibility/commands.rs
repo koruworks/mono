@@ -71,14 +71,17 @@ fn project(cx: &Shell, menu: &CommandMenu, panel: Rect) -> SemanticNode {
         );
     }
     children.extend(menu.visible_controls(panel.w).map(|(command, rect)| {
-        SemanticNode::new(
+        let reason = command_menu::disabled(command, &menu.allows);
+        let mut node = SemanticNode::new(
             cx.instance(KIND, menu.instance, ControlPart::new(command.name())),
             Role::MenuItem,
         )
         .with_label(command.label())
         .with_bounds(translated(panel, rect))
         .with_action(Action::Click)
-        .disabled(command_menu::disabled(command, &menu.allows).is_some())
+        .disabled(reason.is_some());
+        node.description = reason.map(str::to_owned);
+        node
     }));
     SemanticNode::new(
         cx.instance(KIND, menu.instance, ControlPart::ROOT),
@@ -117,7 +120,7 @@ pub(super) fn revise(view: &MainView, rev: &mut Revision) {
     }
     for command in &menu.hits {
         rev.str(command.name())
-            .bool(command_menu::disabled(*command, &menu.allows).is_some());
+            .str(command_menu::disabled(*command, &menu.allows).unwrap_or_default());
     }
 }
 

@@ -33,6 +33,7 @@ use std::path::PathBuf;
 pub enum Command {
     /// Run the worker. What the Store launches.
     Serve,
+    DecodeImage,
     Help,
     Version,
 }
@@ -63,6 +64,13 @@ struct Flag {
 
 /// The single table. Parsing reads it and so does the help.
 const FLAGS: &[Flag] = &[
+    Flag {
+        name: "--decode-image",
+        short: None,
+        takes_value: false,
+        args: "--decode-image",
+        help: "decode one bounded image over inherited stdin and stdout",
+    },
     Flag {
         name: "--root",
         short: None,
@@ -118,6 +126,7 @@ pub enum Why {
     Unknown { did_you_mean: Option<&'static str> },
     MissingValue,
     Repeated,
+    Incompatible,
 }
 
 impl Rejected {
@@ -128,6 +137,7 @@ impl Rejected {
             } => format!("unknown argument `{}` — did you mean `{near}`?", self.arg),
             Why::Unknown { did_you_mean: None } => format!("unknown argument `{}`", self.arg),
             Why::MissingValue => format!("`{}` needs a value", self.arg),
+            Why::Incompatible => "--decode-image must be used by itself".to_owned(),
             Why::Repeated => format!("`{}` is given twice", self.arg),
         }
     }
@@ -214,6 +224,16 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, Reje
                 });
             }
         } else {
+            if flag.name == "--decode-image" {
+                if inline.is_some() || tokens.len() != 1 {
+                    return Err(Rejected {
+                        arg: name,
+                        why: Why::Incompatible,
+                    });
+                }
+                invocation.command = Command::DecodeImage;
+                return Ok(invocation);
+            }
             match flag.name {
                 "--supervised" => invocation.supervised = true,
                 "--console" => invocation.console = true,

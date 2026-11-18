@@ -22,11 +22,11 @@ mod store_open;
 use store_open::require_live_manifest;
 pub mod open;
 pub mod pages;
+pub mod presence;
 pub mod profile;
 pub mod seed;
 pub mod session;
 pub mod shared;
-pub mod presence;
 pub mod store;
 pub mod syncstats;
 pub mod system;
@@ -103,6 +103,7 @@ pub struct StoreTrouble {
 /// between them: a document carries whichever address its own workspace uses,
 /// and an old workspace's pictures are re-put by the import rather than
 /// reinterpreted.
+#[derive(Clone)]
 pub enum Blobs {
     Folder(BlobStore),
     Store(store::StoreBlobs),
@@ -3136,8 +3137,17 @@ impl Workspace {
         {
             return Some(Blobs::Folder(session.blobs()));
         }
+        self.image_blobs_in(self.active_workspace()?)
+    }
+
+    pub fn image_blobs_in(&self, workspace: koru_core::WorkspaceId) -> Option<Blobs> {
+        if let Some(session) = self.session.as_ref()
+            && self.manifest.is_none()
+            && self.active_workspace() == Some(workspace)
+        {
+            return Some(Blobs::Folder(session.blobs()));
+        }
         let (_segment, _root) = self.store.as_ref()?;
-        let workspace = self.active_workspace()?;
         let client = self.client.clone()?;
         Some(Blobs::Store(store::StoreBlobs::new(
             client,

@@ -40,20 +40,62 @@
 //! picture shared by two workspaces is decoded once rather than once per
 //! switch.
 //!
-//! **Nothing is evicted**, which is the cost of that and is stated rather than
-//! discovered: the cache holds what a session has actually displayed, where it
-//! used to hold what the current workspace had displayed. The existing note on
-//! `mips` — that an LRU here is a decision about the masters — is the same
-//! decision, now slightly larger, and still not taken.
+//! Shared previews retain bounded masters and display mips across panes,
+//! keyed by the exact shared resource. Private previews keep their existing
+//! cache policy.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 
 /// A workspace id as a plain integer, so this crate stays free of the store's
 /// types. See [`ImageCache::UNSCOPED`] for the one value that is not one.
 pub type Scope = u128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageViewScope {
+    Private(Scope),
+    Shared {
+        workspace: Scope,
+        document: u128,
+        genesis: [u8; 64],
+    },
+    Hidden,
+}
+
+impl Default for ImageViewScope {
+    fn default() -> Self {
+        Self::Private(ImageCache::UNSCOPED)
+    }
+}
+
+const MASTER_COUNT: usize = 512;
+const SHARED_BYTES: usize = 384 * 1024 * 1024;
+const VISIBLE_GRACE: Duration = Duration::from_millis(500);
+const DEMAND_LIMIT: usize = 128;
+const HOLDS_PER_SCOPE: usize = 128;
+const HOLD_SCOPES: usize = 32;
+
+struct SharedImage {
+    brush: Arc<ImageBrush>,
+    mip: Option<Arc<ImageBrush>>,
+    used: Mutex<Instant>,
+    bytes: usize,
+}
+
+struct SharedHold {
+    reason: &'static str,
+    retry_cost: Option<usize>,
+}
+
+#[derive(Default)]
+struct Demands {
+    queue: VecDeque<(ImageViewScope, String)>,
+    keys: HashSet<(ImageViewScope, String)>,
+    check_room: VecDeque<((ImageViewScope, String), Instant)>,
+}
 
 /// Decoded images by blob hash, plus what is known about the ones still
 /// missing. Filled by the shell once a blob is decoded; read by views at draw
@@ -84,7 +126,13 @@ pub struct ImageCache {
     /// only after a read returned those bytes for it.
     authorized: HashMap<String, HashSet<Scope>>,
     /// Whose associations govern what may be drawn right now.
-    scope: Scope,
+    scope: Mutex<ImageViewScope>,
+    shared_pixels: HashMap<ImageViewScope, HashMap<String, SharedImage>>,
+    shared_holds: HashMap<ImageViewScope, HashMap<String, SharedHold>>,
+    demands: Mutex<Demands>,
+    demand_private: bool,
+    shared_bytes: usize,
+    shared_count: usize,
 }
 
 impl ImageCache {
@@ -96,6 +144,13 @@ impl ImageCache {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn for_workspace() -> Self {
+        Self {
+            demand_private: true,
+            ..Self::default()
+        }
     }
 
     /// Record a decoded image under its hash, and that `scope` was allowed to
@@ -130,7 +185,286 @@ impl ImageCache {
     /// workspace, so there is no window in which the cache answers for a
     /// workspace that is no longer the one being drawn.
     pub fn set_scope(&mut self, scope: Scope) {
-        self.scope = scope;
+        self.set_view_scope(ImageViewScope::Private(scope));
+    }
+
+    pub fn set_view_scope(&mut self, scope: ImageViewScope) {
+        let old = std::mem::replace(
+            self.scope.get_mut().unwrap_or_else(|p| p.into_inner()),
+            scope,
+        );
+        if old != scope {
+            self.pending.clear();
+            self.holds.clear();
+            // A deliberate focus change may retire an inactive memo group.
+            // A steady pane never repeatedly reopens its exhausted group.
+            if matches!(scope, ImageViewScope::Shared { .. })
+                && !self.shared_holds.contains_key(&scope)
+                && self.shared_holds.len() >= HOLD_SCOPES
+                && let Some(inactive) = self.shared_holds.keys().find(|key| **key != old).copied()
+            {
+                self.shared_holds.remove(&inactive);
+            }
+        }
+    }
+
+    pub fn view_scope(&self) -> ImageViewScope {
+        *self.scope.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Paint a pane using its own authority even if another pane has focus.
+    pub fn in_view_scope(&self, scope: ImageViewScope) -> impl Drop + '_ {
+        struct Restore<'a>(&'a Mutex<ImageViewScope>, ImageViewScope);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap_or_else(|p| p.into_inner()) = self.1;
+            }
+        }
+        let mut current = self.scope.lock().unwrap_or_else(|p| p.into_inner());
+        Restore(&self.scope, std::mem::replace(&mut *current, scope))
+    }
+
+    /// Stage only visible demand, coalesced across frames and bounded before
+    /// the host can turn it into a Store request.
+    fn demand(&self, scope: ImageViewScope, hash: &str) {
+        if matches!(scope, ImageViewScope::Shared { .. }) && !self.has_memo_space(scope, hash) {
+            return;
+        }
+        let hold = self
+            .shared_holds
+            .get(&scope)
+            .and_then(|holds| holds.get(hash));
+        if hold.is_some_and(|hold| hold.retry_cost.is_none()) {
+            return;
+        }
+        let now = Instant::now();
+        let waits_for_room = hold
+            .and_then(|hold| hold.retry_cost)
+            .is_some_and(|cost| !self.shared_room(cost, now));
+        let mut pending = self.demands.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (scope, hash.to_owned());
+        if waits_for_room {
+            if pending.check_room.len() < DEMAND_LIMIT
+                && !pending
+                    .check_room
+                    .iter()
+                    .any(|(waiting, _)| waiting == &key)
+            {
+                pending.check_room.push_back((key, now + VISIBLE_GRACE));
+            }
+        } else if pending.queue.len() < DEMAND_LIMIT && pending.keys.insert(key.clone()) {
+            pending.queue.push_back(key);
+        }
+    }
+
+    fn has_memo_space(&self, scope: ImageViewScope, hash: &str) -> bool {
+        self.shared_holds
+            .get(&scope)
+            .map_or(self.shared_holds.len() < HOLD_SCOPES, |group| {
+                group.contains_key(hash) || group.len() < HOLDS_PER_SCOPE
+            })
+    }
+
+    pub fn needs_preview(&self, scope: ImageViewScope, hash: &str) -> bool {
+        self.needs_preview_at(scope, hash, Instant::now())
+    }
+
+    fn needs_preview_at(&self, scope: ImageViewScope, hash: &str, now: Instant) -> bool {
+        match scope {
+            ImageViewScope::Shared { .. } => {
+                self.has_memo_space(scope, hash)
+                    && !self
+                        .shared_pixels
+                        .get(&scope)
+                        .is_some_and(|group| group.contains_key(hash))
+                    && self
+                        .shared_holds
+                        .get(&scope)
+                        .and_then(|holds| holds.get(hash))
+                        .is_none_or(|hold| {
+                            hold.retry_cost
+                                .is_some_and(|cost| self.shared_room(cost, now))
+                        })
+            }
+            ImageViewScope::Private(home) => !self.authorized(home, hash),
+            ImageViewScope::Hidden => false,
+        }
+    }
+
+    /// Call when an authenticated attachment becomes ready or member state
+    /// is refreshed. A scope-wide reset cannot release another pane's memo.
+    pub fn invalidate_shared_previews(
+        &mut self,
+        scope: ImageViewScope,
+        hash: Option<&str>,
+    ) -> bool {
+        if let Some(hash) = hash {
+            let Some(group) = self.shared_holds.get_mut(&scope) else {
+                return false;
+            };
+            let changed = group.remove(hash).is_some();
+            if group.is_empty() {
+                self.shared_holds.remove(&scope);
+            }
+            changed
+        } else {
+            self.shared_holds.remove(&scope).is_some()
+        }
+    }
+
+    pub fn preview_deadline(&self) -> Option<Instant> {
+        self.demands
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .check_room
+            .front()
+            .map(|(_, due)| *due)
+    }
+
+    pub fn take_demands(&mut self, now: Instant) -> VecDeque<(ImageViewScope, String)> {
+        let pending = self.demands.get_mut().unwrap_or_else(|p| p.into_inner());
+        let mut due = Vec::new();
+        while pending
+            .check_room
+            .front()
+            .is_some_and(|(_, due)| *due <= now)
+        {
+            if let Some((key, _)) = pending.check_room.pop_front() {
+                due.push(key);
+            }
+        }
+        pending.keys.clear();
+        let mut queue = std::mem::take(&mut pending.queue);
+        for key in due {
+            if queue.len() < DEMAND_LIMIT
+                && self.needs_preview_at(key.0, &key.1, now)
+                && !queue.contains(&key)
+            {
+                queue.push_back(key);
+            }
+        }
+        queue
+    }
+
+    fn shared_room(&self, needed: usize, now: Instant) -> bool {
+        if needed > SHARED_BYTES {
+            return false;
+        }
+        if self.shared_count < MASTER_COUNT && self.shared_bytes + needed <= SHARED_BYTES {
+            return true;
+        }
+        let mut count = self.shared_count;
+        let mut bytes = self.shared_bytes;
+        for image in self.shared_pixels.values().flat_map(|group| group.values()) {
+            let used = *image.used.lock().unwrap_or_else(|p| p.into_inner());
+            if now.saturating_duration_since(used) >= VISIBLE_GRACE {
+                count -= 1;
+                bytes -= image.bytes;
+                if count < MASTER_COUNT && bytes + needed <= SHARED_BYTES {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Place a checked shared image in its exact workspace/document/genesis
+    /// slot. Recent draw access pins visible images. If they already fill
+    /// the budget, remember how much room this image needs before retrying.
+    pub fn insert_shared(
+        &mut self,
+        scope: ImageViewScope,
+        hash: &str,
+        brush: ImageBrush,
+        mip: Option<ImageBrush>,
+    ) -> bool {
+        if !matches!(scope, ImageViewScope::Shared { .. }) {
+            return false;
+        }
+        if self
+            .shared_pixels
+            .get(&scope)
+            .is_some_and(|group| group.contains_key(hash))
+        {
+            return false;
+        }
+        let bytes = brush.image.data.data().len()
+            + mip.as_ref().map_or(0, |mip| mip.image.data.data().len());
+        if !self.shared_room(bytes, Instant::now()) {
+            return self.set_shared_hold(scope, hash, "shared_preview_budget", Some(bytes));
+        }
+        while self.shared_count >= MASTER_COUNT || self.shared_bytes + bytes > SHARED_BYTES {
+            let Some((old_scope, old_hash)) = self
+                .shared_pixels
+                .iter()
+                .flat_map(|(scope, group)| {
+                    group.iter().map(move |(hash, image)| {
+                        (
+                            *scope,
+                            hash,
+                            *image.used.lock().unwrap_or_else(|p| p.into_inner()),
+                        )
+                    })
+                })
+                .min_by_key(|(_, _, used)| *used)
+                .map(|(scope, hash, _)| (scope, hash.clone()))
+            else {
+                return false;
+            };
+            let group = self
+                .shared_pixels
+                .get_mut(&old_scope)
+                .expect("selected group");
+            let old = group.remove(&old_hash).expect("selected image");
+            self.shared_bytes -= old.bytes;
+            self.shared_count -= 1;
+            if group.is_empty() {
+                self.shared_pixels.remove(&old_scope);
+            }
+        }
+        self.shared_pixels.entry(scope).or_default().insert(
+            hash.to_owned(),
+            SharedImage {
+                brush: Arc::new(brush),
+                mip: mip.map(Arc::new),
+                used: Mutex::new(Instant::now()),
+                bytes,
+            },
+        );
+        self.shared_bytes += bytes;
+        self.shared_count += 1;
+        if let Some(group) = self.shared_holds.get_mut(&scope) {
+            group.remove(hash);
+            if group.is_empty() {
+                self.shared_holds.remove(&scope);
+            }
+        }
+        true
+    }
+
+    pub fn set_shared_hold(
+        &mut self,
+        scope: ImageViewScope,
+        hash: &str,
+        reason: &'static str,
+        retry_cost: Option<usize>,
+    ) -> bool {
+        if self
+            .shared_holds
+            .get(&scope)
+            .and_then(|group| group.get(hash))
+            .is_some_and(|hold| hold.reason == reason && hold.retry_cost == retry_cost)
+        {
+            return false;
+        }
+        if !self.has_memo_space(scope, hash) {
+            return false;
+        }
+        self.shared_holds
+            .entry(scope)
+            .or_default()
+            .insert(hash.to_owned(), SharedHold { reason, retry_cost });
+        true
     }
 
     /// Whether a read of this hash has been proved for `scope`.
@@ -153,15 +487,49 @@ impl ImageCache {
     /// person content that is not in the workspace they are looking at, which
     /// is a correctness bug rather than a cache hit.
     pub fn contains(&self, hash: &str) -> bool {
-        self.pixels.contains_key(hash) && self.authorized(self.scope, hash)
+        let scope = self.view_scope();
+        match scope {
+            ImageViewScope::Private(scope) => {
+                self.pixels.contains_key(hash) && self.authorized(scope, hash)
+            }
+            ImageViewScope::Shared { .. } => self
+                .shared_pixels
+                .get(&scope)
+                .is_some_and(|group| group.contains_key(hash)),
+            ImageViewScope::Hidden => false,
+        }
     }
 
     /// The decoded image for this hash, if it has been decoded here and the
     /// current scope is associated with it.
     pub fn get(&self, hash: &str) -> Option<&Arc<ImageBrush>> {
-        self.authorized(self.scope, hash)
-            .then(|| self.pixels.get(hash))
-            .flatten()
+        let scope = self.view_scope();
+        match scope {
+            ImageViewScope::Private(home) => {
+                if self.authorized(home, hash) {
+                    self.pixels.get(hash)
+                } else {
+                    if self.demand_private && !self.holds.contains_key(hash) {
+                        self.demand(scope, hash);
+                    }
+                    None
+                }
+            }
+            ImageViewScope::Shared { .. } => {
+                let image = self
+                    .shared_pixels
+                    .get(&scope)
+                    .and_then(|group| group.get(hash));
+                if let Some(image) = image {
+                    *image.used.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+                    Some(&image.brush)
+                } else {
+                    self.demand(scope, hash);
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The image for `hash` resampled so its larger axis is no more than
@@ -176,6 +544,18 @@ impl ImageCache {
     /// the cache; a master yields at most `log2(native)` entries.
     pub fn scaled(&self, hash: &str, wanted: u32) -> Option<Arc<ImageBrush>> {
         let full = self.get(hash)?.clone();
+        // Shared pixels are already bounded and scaled by the helper. Do not
+        // do a new allocation-heavy resample on the window thread.
+        let scope = self.view_scope();
+        if matches!(scope, ImageViewScope::Shared { .. }) {
+            let mip = self
+                .shared_pixels
+                .get(&scope)
+                .and_then(|group| group.get(hash))
+                .and_then(|image| image.mip.as_ref())
+                .filter(|mip| wanted <= mip.image.width.max(mip.image.height));
+            return Some(mip.cloned().unwrap_or(full));
+        }
         let Some(size) = mip_size(&full, wanted) else {
             return Some(full);
         };
@@ -223,7 +603,11 @@ impl ImageCache {
 
     /// The devices a missing image is known to be waiting on, if any.
     pub fn pending(&self, hash: &str) -> Option<&[String]> {
-        self.pending.get(hash).map(Vec::as_slice)
+        if matches!(self.view_scope(), ImageViewScope::Private(_)) {
+            self.pending.get(hash).map(Vec::as_slice)
+        } else {
+            None
+        }
     }
 
     /// **Record why blob transfer is holding this hash** — the Store's own
@@ -247,7 +631,19 @@ impl ImageCache {
 
     /// Why blob transfer is holding this hash, if the Store has said.
     pub fn hold(&self, hash: &str) -> Option<&str> {
-        self.holds.get(hash).map(String::as_str)
+        let scope = self.view_scope();
+        match scope {
+            ImageViewScope::Shared { .. } => self
+                .shared_holds
+                .get(&scope)
+                .and_then(|group| group.get(hash))
+                .map(|hold| hold.reason)
+                .or_else(|| {
+                    (!self.has_memo_space(scope, hash)).then_some("shared_preview_unavailable")
+                }),
+            ImageViewScope::Private(_) => self.holds.get(hash).map(String::as_str),
+            ImageViewScope::Hidden => None,
+        }
     }
 }
 
@@ -279,7 +675,7 @@ pub fn downscale(full: &ImageBrush, size: u32) -> Option<ImageBrush> {
     } else {
         (((iw as u64 * size as u64) / ih as u64).max(1) as u32, size)
     };
-    let rgba = image::RgbaImage::from_raw(iw, ih, full.image.data.data().to_vec())?;
+    let rgba = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(iw, ih, full.image.data.data())?;
     let small = image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3);
     Some(ImageBrush::new(ImageData {
         data: Blob::new(Arc::new(small.into_raw())),
@@ -293,6 +689,110 @@ pub fn downscale(full: &ImageBrush, size: u32) -> Option<ImageBrush> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared_scope(document: u128, epoch: u8) -> ImageViewScope {
+        ImageViewScope::Shared {
+            workspace: 4,
+            document,
+            genesis: [epoch; 64],
+        }
+    }
+
+    #[test]
+    fn shared_images_require_the_exact_pane_and_activation() {
+        let mut cache = ImageCache::for_workspace();
+        cache.insert(4, "same", brush(4, 4));
+        let a = shared_scope(10, 1);
+        let b = shared_scope(11, 1);
+        assert!(cache.insert_shared(a, "same", brush(2, 2), None));
+        assert!(cache.insert_shared(b, "same", brush(3, 3), None));
+        for (scope, expected) in [
+            (a, Some(2)),
+            (b, Some(3)),
+            (shared_scope(10, 2), None),
+            (ImageViewScope::Private(4), Some(4)),
+        ] {
+            let _scope = cache.in_view_scope(scope);
+            assert_eq!(cache.get("same").map(|b| b.image.width), expected);
+        }
+    }
+
+    #[test]
+    fn demand_is_coalesced_and_limited_and_an_arrival_releases_only_its_own_hold() {
+        let mut cache = ImageCache::for_workspace();
+        let a = shared_scope(10, 1);
+        let b = shared_scope(11, 1);
+        for scope in [a, b] {
+            cache.set_shared_hold(scope, "missing", "shared_preview_missing", None);
+        }
+        assert!(cache.invalidate_shared_previews(a, Some("missing")));
+        assert!(cache.needs_preview(a, "missing"));
+        assert!(!cache.needs_preview(b, "missing"));
+        {
+            let _scope = cache.in_view_scope(a);
+            for number in 0..(DEMAND_LIMIT * 2) {
+                let hash = number.to_string();
+                assert!(cache.get(&hash).is_none());
+                assert!(cache.get(&hash).is_none());
+            }
+        }
+        let queued = cache.take_demands(Instant::now());
+        assert_eq!(queued.len(), DEMAND_LIMIT);
+        assert_eq!(queued.iter().collect::<HashSet<_>>().len(), DEMAND_LIMIT);
+    }
+
+    #[test]
+    fn near_budget_preserves_recent_images_then_replaces_an_offscreen_image() {
+        let mut cache = ImageCache::for_workspace();
+        let a = shared_scope(10, 1);
+        assert!(cache.insert_shared(a, "first", brush(2, 2), None));
+        cache.shared_bytes = SHARED_BYTES;
+        assert!(cache.insert_shared(a, "second", brush(2, 2), None));
+        assert!(
+            !cache.needs_preview(a, "second"),
+            "a visible image is pinned"
+        );
+        {
+            let _scope = cache.in_view_scope(a);
+            assert!(cache.get("second").is_none());
+        }
+        let due = cache.preview_deadline().unwrap();
+        assert!(
+            cache
+                .take_demands(due - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(
+            cache.take_demands(due).into_iter().collect::<Vec<_>>(),
+            [(a, "second".to_owned())]
+        );
+        let image = cache
+            .shared_pixels
+            .get_mut(&a)
+            .unwrap()
+            .get_mut("first")
+            .unwrap();
+        *image.used.get_mut().unwrap() = Instant::now() - VISIBLE_GRACE;
+        assert!(cache.needs_preview(a, "second"));
+        assert!(cache.insert_shared(a, "second", brush(2, 2), None));
+        let _scope = cache.in_view_scope(a);
+        assert!(cache.get("first").is_none());
+        assert!(cache.get("second").is_some());
+    }
+
+    #[test]
+    fn a_full_refusal_group_does_not_forget_its_failures_and_retry_every_frame() {
+        let mut cache = ImageCache::for_workspace();
+        let a = shared_scope(10, 1);
+        for index in 0..HOLDS_PER_SCOPE {
+            cache.set_shared_hold(a, &index.to_string(), "shared_preview_missing", None);
+        }
+        assert!(!cache.set_shared_hold(a, "new", "shared_preview_missing", None));
+        assert!(!cache.needs_preview(a, "0"));
+        assert!(!cache.needs_preview(a, "new"));
+        assert!(cache.invalidate_shared_previews(a, None));
+        assert!(cache.needs_preview(a, "new"));
+    }
 
     /// A mip built off the draw thread is the one the draw uses: the first
     /// `scaled` at that size hands back the filed entry rather than resampling
