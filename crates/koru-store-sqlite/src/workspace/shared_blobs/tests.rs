@@ -226,6 +226,39 @@ fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves
     }
 }
 
+/// **The Share panel's count reads a private document as stored**, through
+/// the read activation captures, and nothing else: an id the manifest does
+/// not list is refused, and once the workspace is shared the read is gone,
+/// so it can never become a way into a shared workspace's content.
+#[test]
+fn private_content_capture_reads_a_listed_document_and_closes_once_shared() {
+    let mut f = fixture();
+    let (_, doc) = f
+        .store
+        .capture_private_content(f.basis.workspace, f.document)
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(doc.get_text("body").to_string(), "content");
+    assert_eq!(
+        f.store
+            .capture_private_content(f.basis.workspace, DocumentId::new())
+            .err()
+            .map(|error| error.code()),
+        Some(Code::Forbidden)
+    );
+    let prepared = prepare(&mut f);
+    f.store
+        .commit_sealed_activation(&prepared, &Evidence)
+        .unwrap();
+    assert!(
+        f.store
+            .capture_private_content(f.basis.workspace, f.document)
+            .is_err(),
+        "a shared workspace's content is not read by the private path"
+    );
+}
+
 #[test]
 fn changed_head_or_pending_append_after_capture_refuses_without_partial_activation() {
     for pending in [false, true] {

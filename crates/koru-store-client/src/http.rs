@@ -1356,6 +1356,20 @@ impl Client {
         ))
     }
 
+    /// The pictures and files a private workspace names whose bytes are not
+    /// on this device, asked before sharing it
+    /// (`koru_store_wire::SharingAbsentFiles`). A Store older than this route
+    /// answers not found; a shared workspace is refused.
+    pub fn sharing_absent_files(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<koru_store_wire::SharingAbsentFiles> {
+        self.get(&format!(
+            "/v1/workspaces/{}/sharing/absent-files",
+            workspace.to_storage()
+        ))
+    }
+
     /// Take this device offline in a shared workspace, or bring it back
     /// (`koru_store_wire::SetWorkingOffline`), and answer how its work then
     /// stands. In the Store's memory only: a Store restart brings it back.

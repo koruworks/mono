@@ -3,7 +3,9 @@
 //! First-share orchestration belongs to the host's bounded worker port.
 use super::*;
 use koru_store_core::collaboration::AppearanceChange;
-use koru_store_wire::{ChangeMember, MemberChanged, ShareWorkspace, WorkspaceSharing};
+use koru_store_wire::{
+    ChangeMember, MemberChanged, ShareWorkspace, SharingAbsentFiles, WorkspaceSharing,
+};
 use std::{future::Future, pin::Pin};
 
 pub type SharingFuture<'a> =
@@ -12,6 +14,8 @@ pub type MemberFuture<'a> =
     Pin<Box<dyn Future<Output = koru_store_core::Result<MemberChanged>> + Send + 'a>>;
 pub type AppearanceFuture<'a> =
     Pin<Box<dyn Future<Output = koru_store_core::Result<()>> + Send + 'a>>;
+pub type AbsentFilesFuture<'a> =
+    Pin<Box<dyn Future<Output = koru_store_core::Result<SharingAbsentFiles>> + Send + 'a>>;
 pub trait SharingService: Send + Sync {
     fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_>;
     fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_>;
@@ -36,6 +40,15 @@ pub trait SharingService: Send + Sync {
     ) -> AppearanceFuture<'_> {
         let _ = (workspace, change);
         Box::pin(async { Err(koru_store_core::shared_local::Refused::Appearance.error()) })
+    }
+    /// The pictures and files a private workspace names whose bytes are not
+    /// on this device: what the Share panel offers to fetch before sharing.
+    /// Read from the same references sharing seals, so the count is the
+    /// seal's. A service that cannot read them refuses, as does a shared
+    /// workspace.
+    fn absent_files(&self, workspace: WorkspaceId) -> AbsentFilesFuture<'_> {
+        let _ = workspace;
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
 }
 
@@ -130,6 +143,21 @@ pub async fn status(
         .sharing_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
     Ok(Json(service.status(workspace).await?))
+}
+
+/// The pictures and files a private workspace names whose bytes are not on
+/// this device, asked by the Share panel before sharing. A read, on
+/// `read_documents` like the status beside it; nothing is fetched by it.
+pub async fn absent_files(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<WorkspaceId>,
+) -> ApiResult<Json<SharingAbsentFiles>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .sharing_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.absent_files(workspace).await?))
 }
 
 /// How this device's work in a shared workspace stands with the other

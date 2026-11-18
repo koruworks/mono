@@ -147,6 +147,52 @@ pub struct DelegateRequest {
     pub objective: String,
 }
 
+/// **Why a picture or a file cannot be added here right now**
+/// ([`ViewState::images_blocked`]). The host decides which; the editor only
+/// says it.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ImagesBlocked {
+    /// The Store that would keep the bytes cannot be reached. It comes and
+    /// goes; once the Store answers again, pictures can be added.
+    Offline,
+    /// The document is in a shared workspace, where adding pictures and
+    /// files is not built yet (the shared-files proposal, phase 6). The
+    /// Store refuses the upload; this is the same answer said up front.
+    SharedWorkspace,
+}
+
+impl ImagesBlocked {
+    /// The reason for a document, given the two conditions the host knows.
+    ///
+    /// **Shared wins over offline.** In a shared workspace a picture cannot
+    /// be added even once the Store is back, so "Offline" would promise
+    /// something that reconnecting does not deliver.
+    pub fn of(shared: bool, offline: bool) -> Option<Self> {
+        if shared {
+            Some(Self::SharedWorkspace)
+        } else if offline {
+            Some(Self::Offline)
+        } else {
+            None
+        }
+    }
+
+    /// The words a dimmed menu row prints beside Image and Attachment.
+    ///
+    /// "Offline" is still the English word it always was, like the menu's
+    /// other rows; the shared reason is new, so it ships in every language
+    /// from the start.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Offline => "Offline",
+            Self::SharedWorkspace => koru_i18n::t(
+                koru_i18n::current(),
+                koru_i18n::Key::ImagesNotInSharedWorkspaces,
+            ),
+        }
+    }
+}
+
 /// Where a document the user asked to open should appear.
 ///
 /// A view can only *ask* — opening a tab needs the tab set and opening a window
@@ -1035,7 +1081,7 @@ pub struct ViewState {
     /// Whether this document may be changed at all.
     ///
     /// **A capability of the view, like [`images_enabled`], not a condition like
-    /// [`images_offline`].** It is set once when the view is opened and never
+    /// [`images_blocked`].** It is set once when the view is opened and never
     /// toggled: a page that could become editable halfway through would need
     /// every affordance to appear and disappear, and nothing wants that.
     ///
@@ -1052,7 +1098,7 @@ pub struct ViewState {
     /// what a real read-only mode would be — see `docs/contributing/techdebt/README.md`.
     ///
     /// [`images_enabled`]: Self::images_enabled
-    /// [`images_offline`]: Self::images_offline
+    /// [`images_blocked`]: Self::images_blocked
     pub read_only: bool,
     /// The workspace tag table, resolved for display: `TagId` → name + accent
     /// token. Pushed by the host whenever the system document changes and read
@@ -1080,8 +1126,15 @@ pub struct ViewState {
     pub workspace: Option<koru_core::WorkspaceId>,
     /// Whether this view offers `/image` — images belong in prose.
     pub images_enabled: bool,
-    /// Whether images cannot be stored **right now**, because the store is
-    /// unreachable.
+    /// Why images cannot be added here **right now**, or `None` when they
+    /// can: the Store is unreachable, or the document is in a shared
+    /// workspace, where adding pictures and files is not built yet.
+    ///
+    /// **One field carrying the reason**, not a flag per reason: every gate
+    /// that refuses a picture (the menu row, an image paste, a rich paste)
+    /// asks this one question, and only what it *says* differs. It was a
+    /// `bool` that both conditions set, so a shared page said "Offline"
+    /// while the Store was answering perfectly well.
     ///
     /// **Deliberately not folded into [`images_enabled`]**, which answers a
     /// different question. That one is a *capability* of the view — prose takes
@@ -1098,7 +1151,7 @@ pub struct ViewState {
     /// after the fact.
     ///
     /// [`images_enabled`]: Self::images_enabled
-    pub images_offline: bool,
+    pub images_blocked: Option<ImagesBlocked>,
     /// Whether this view offers dividers (`/divider` and the `---` shorthand) —
     /// prose furniture, and offered where prose is.
     pub dividers_enabled: bool,
@@ -1303,7 +1356,7 @@ impl Default for ViewState {
             lists: crate::chips::ListLookup::default(),
             workspace: None,
             images_enabled: false,
-            images_offline: false,
+            images_blocked: None,
             dividers_enabled: false,
             quotes_enabled: false,
             headings_enabled: false,

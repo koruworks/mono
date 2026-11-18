@@ -218,3 +218,204 @@ async fn object_error_is_passed_into_the_actual_worker_publication_callback_once
     assert!(matches!(result,Err(error) if error.code()==Code::Internal));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+/// **The sharer's image loader, over the actual route.** A picture sealed
+/// with the page is read whole in bounded ranges, ending on the short one;
+/// the private picture's fingerprint, written into the shared page after
+/// sharing, is refused although its bytes are in the object store and the
+/// workspace's `blobs` table holds a row for it (Q11). The ordinary route
+/// stays closed for the shared workspace, and the scoped one is refused for
+/// a private workspace, which keeps its own read.
+#[tokio::test]
+async fn the_sharer_reads_a_sealed_picture_whole_and_a_later_fingerprint_is_refused_though_present()
+{
+    let mut f = fixture();
+    let (receipt, _) = activate(&f).await;
+    install(&f);
+    let whole = request(
+        &f,
+        Some(f.document),
+        &format!("mode=range&offset=0&length={MAX_RANGE}"),
+        &f.hash,
+    )
+    .await;
+    assert_eq!(whole.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(whole.into_body(), MAX_RANGE)
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"initial attachment");
+    let end = request(
+        &f,
+        Some(f.document),
+        &format!("mode=range&offset={}&length={MAX_RANGE}", bytes.len()),
+        &f.hash,
+    )
+    .await;
+    assert_eq!(end.status(), axum::http::StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(end.into_body(), 1)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a range at the end is empty, which is how a whole read knows it has finished"
+    );
+
+    // A writer writes the private picture's fingerprint into the page.
+    use koru_core::{
+        node::{BlobHash as AppHash, Node},
+        schema::Parent,
+    };
+    f.page
+        .insert(
+            Parent::Root,
+            Node::image(AppHash(f.private_hash.to_string()), "image/png", None, None).unwrap(),
+        )
+        .unwrap();
+    let mut writer = context(&f, &receipt, f.document);
+    writer.ceiling = Ceiling::Write;
+    f.client
+        .commit_shared_content(
+            writer.target,
+            writer,
+            ContentBatch {
+                frames: vec![
+                    f.page
+                        .doc()
+                        .export(loro::ExportMode::all_updates())
+                        .unwrap(),
+                ],
+                reported_author: None,
+            },
+            at(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        f.objects
+            .bytes
+            .lock()
+            .unwrap()
+            .contains_key(f.private_hash.as_str()),
+        "the bytes are on this device"
+    );
+    let reads = f.objects.calls.load(Ordering::SeqCst);
+    for mode in ["mode=presence", "mode=range&offset=0&length=8"] {
+        assert_eq!(
+            request(&f, Some(f.document), mode, &f.private_hash)
+                .await
+                .status(),
+            axum::http::StatusCode::FORBIDDEN,
+            "{mode}"
+        );
+    }
+    assert_eq!(
+        f.objects.calls.load(Ordering::SeqCst),
+        reads,
+        "nothing was read for a pair the seal does not hold"
+    );
+}
+
+/// **The Share panel's count before sharing** reads the references sharing
+/// seals, from content: the page, its Trash copy and the file's note all name
+/// one picture, counted once. The workspace still has a row for the moved
+/// picture, which counts only in the sibling once the moved page has a valid
+/// stored version. This memory Store has no object store, so the pictures
+/// count as absent. Once shared, the count is refused.
+#[tokio::test]
+async fn absent_files_counts_what_sharing_would_seal_and_is_refused_once_shared() {
+    let f = fixture();
+    let before = absent_files(&f.client, f.basis.workspace).await.unwrap();
+    assert_eq!(before.referenced, 1);
+    assert_eq!(before.absent, vec![f.hash.clone()]);
+    assert_eq!(before.unread, 0);
+    // Transfer writes a snapshot with an empty version vector. The same
+    // strict capture used by sharing counts it as unread until opening
+    // the page repairs the missing position.
+    let sibling = absent_files(&f.client, f.sibling).await.unwrap();
+    assert_eq!(sibling.referenced, 0);
+    assert!(sibling.absent.is_empty());
+    assert_eq!(sibling.unread, 1);
+
+    let (workspace, moved) = (f.sibling, f.moved);
+    f.client
+        .with_store_async(move |store| store.snapshot(workspace, moved))
+        .await
+        .unwrap()
+        .unwrap();
+    let sibling = absent_files(&f.client, f.sibling).await.unwrap();
+    assert_eq!(sibling.referenced, 1);
+    assert_eq!(sibling.absent, vec![f.private_hash.clone()]);
+    assert_eq!(sibling.unread, 0);
+
+    activate(&f).await;
+    assert_eq!(
+        absent_files(&f.client, f.basis.workspace)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::SharedWorkspaceUnsupported
+    );
+}
+
+#[test]
+fn absent_private_blobs_offers_legacy_objects_until_private_promotion() {
+    let objects = Arc::new(MemoryBlobStore::default());
+    let hash = objects.insert(b"legacy attachment");
+    BlobStore::release(objects.as_ref(), &hash).unwrap();
+    let catalog = koru_sqlite::MemoryName::fresh("private-blob-presence");
+    let backend = SqliteBackend::in_memory();
+    let mut store = koru_store_core::service::Store::open(
+        SqliteCatalog::in_named_memory(&catalog).unwrap(),
+        SetupBackend {
+            sql: &backend,
+            objects,
+            legacy: Some((hash.clone(), b"legacy attachment".to_vec())),
+        },
+    )
+    .unwrap();
+    let profile = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap();
+    let workspace = store.create_workspace(profile.id, "A", at()).unwrap().id;
+    let bystander = store.create_workspace(profile.id, "B", at()).unwrap().id;
+    store
+        .finish_blob_upload(
+            workspace,
+            CompletedBlobUpload {
+                hash: hash.clone(),
+                size: 17,
+            },
+            "image/png",
+            None,
+            at(),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .absent_private_blobs(workspace, vec![hash.clone()])
+            .unwrap(),
+        vec![hash.clone()],
+        "the shared read cannot serve a legacy file and the count does not promote it"
+    );
+    assert!(!store.object_present(&hash).unwrap());
+
+    // The private presence check uses the same promotion as get_blob, the
+    // fetch called by the Share panel.
+    assert!(store.workspace_has_blob(workspace, &hash).unwrap());
+    assert!(
+        store
+            .absent_private_blobs(workspace, vec![hash.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .absent_private_blobs(bystander, vec![hash.clone()])
+            .unwrap(),
+        vec![hash.clone()],
+        "a confirmed object cannot stand in for a workspace's association"
+    );
+}

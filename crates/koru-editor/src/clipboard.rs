@@ -1804,6 +1804,12 @@ fn taken_label(t: &Taken) -> &'static str {
     }
 }
 
+/// The one notice a paste into a shared page gives when it carried pictures or
+/// files that cannot land there yet.
+fn shared_images_not_pasted() -> &'static str {
+    koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ImagesNotPastedShared)
+}
+
 /// Arm `wants_paste_image` when a paste found nothing usable but the system
 /// clipboard looks like it holds an image or copied files. `has_non_text` is
 /// passed in rather than read here so the decision is unit-testable without the
@@ -1817,13 +1823,24 @@ fn offer_image_paste<E: Editing + ?Sized>(
     ws: &WorkspaceDoc,
     has_non_text: bool,
 ) -> bool {
-    // **`images_offline` too, and this is the route that matters most.**
+    // **`images_blocked` too, and this is the route that matters most.**
     // Pasting is how a picture usually arrives; the slash command is the rarer
     // one. The bytes go to the store through `put_blob`, so with the store
     // unreachable there is nowhere to put them — and a paste that appeared to
     // work and left a broken picture is worse than one that does nothing.
-    if !has_non_text || !e.view().images_enabled || e.view().images_offline {
+    if !has_non_text || !e.view().images_enabled {
         return false;
+    }
+    match e.view().images_blocked {
+        None => {}
+        // A shared page says why, once: the menu row says it too, but a
+        // paste has no row to read, and nothing at all happening is the
+        // silence the dimmed row exists to avoid.
+        Some(crate::ImagesBlocked::SharedWorkspace) => {
+            e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
+            return true;
+        }
+        Some(crate::ImagesBlocked::Offline) => return false,
     }
     let Some(target) = deferred_block_paste_target(e, ws) else {
         return false;
@@ -1843,9 +1860,11 @@ fn offer_rich_paste<E: Editing + ?Sized>(
     e: &mut E,
     ws: &WorkspaceDoc,
 ) -> Option<(NodeId, Vec<NodeId>)> {
-    // Offline, the pictures in a rich paste cannot be stored — so the text is
-    // pasted plainly rather than deferred to a shell that would drop them.
-    if !e.view().images_enabled || e.view().images_offline {
+    // Offline, or in a shared workspace, the pictures in a rich paste cannot
+    // be stored — so the text is pasted plainly rather than deferred to a
+    // shell that would drop them. Nothing is said: whether the clipboard
+    // carried a picture at all is only known to the shell's read.
+    if !e.view().images_enabled || e.view().images_blocked.is_some() {
         return None;
     }
     // A code block — a diagram's text included — takes text and nothing
@@ -2134,6 +2153,31 @@ fn paste_rows<E: Editing + ?Sized>(
     if rows.is_empty() {
         return false;
     }
+    // **A picture row does not land in a shared page yet**, wherever it was
+    // copied from. Its node would name a fingerprint the workspace's sealed
+    // list never had, which every later Join refuses (the shared-files
+    // proposal's fault 4), and no Store call vouches for it here: the node
+    // is written straight into the document. The rest of the paste stands,
+    // and the person is told once.
+    let kept: Vec<CopiedRow>;
+    let rows = if e.view().images_blocked == Some(crate::ImagesBlocked::SharedWorkspace)
+        && rows.iter().any(|row| row.image.is_some())
+    {
+        e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
+        kept = rows
+            .iter()
+            .filter(|row| row.image.is_none())
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            // Handled: what was asked for was said, and nothing else may
+            // take the paste in its place.
+            return true;
+        }
+        &kept[..]
+    } else {
+        rows
+    };
     let flat = e.body().flat;
     let rebuild_lists = flat && rows.iter().any(|r| r.list.is_some());
     // A callout is meaningful wherever quotes are. A view that offers
@@ -4166,6 +4210,137 @@ mod tests {
             .filter_map(|r| r.image.as_ref().map(|i| i.hash.0.as_str()))
             .collect();
         assert_eq!(imgs, ["h1"]);
+    }
+
+    /// A paragraph, a copied picture row and another paragraph: what a copy
+    /// of three rows of a page with a picture in the middle carries.
+    fn text_picture_text() -> Vec<CopiedRow> {
+        vec![
+            CopiedRow {
+                runs: vec![plain_run("a".into())],
+                kind: Kind::Paragraph,
+                ..empty()
+            },
+            CopiedRow {
+                kind: Kind::Image,
+                image: Some(CopiedImage {
+                    hash: "h1".into(),
+                    mime: "image/png".into(),
+                    width: Some(1),
+                    height: Some(1),
+                    name: None,
+                }),
+                ..empty()
+            },
+            CopiedRow {
+                runs: vec![plain_run("b".into())],
+                kind: Kind::Paragraph,
+                ..empty()
+            },
+        ]
+    }
+
+    /// A page of a workspace in `blocked`'s state, focused on one paragraph.
+    fn page_with_images_blocked(
+        blocked: Option<crate::ImagesBlocked>,
+    ) -> (WorkspaceDoc, Editor, NodeId) {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("D").unwrap())
+            .unwrap();
+        let p = ws
+            .insert(Parent::Node(doc), Node::paragraph("hi").unwrap())
+            .unwrap();
+        let mut e = Editor::rooted_at(&ws, doc, true);
+        e.view_mut().images_enabled = true;
+        e.view_mut().images_blocked = blocked;
+        e.body.focus_on(p);
+        (ws, e, doc)
+    }
+
+    fn picture_nodes(ws: &WorkspaceDoc, doc: NodeId) -> usize {
+        ws.children(Parent::Node(doc))
+            .unwrap()
+            .into_iter()
+            .filter(|id| ws.read(*id).is_ok_and(|n| n.kind == Kind::Image))
+            .count()
+    }
+
+    /// **A picture row copied from a Koru page does not land in a shared
+    /// page**: its node would name a fingerprint the sealed list never had,
+    /// and every later Join refuses that. The text around it lands, and the
+    /// person is told once, in every language's words for it.
+    #[test]
+    fn a_picture_row_pasted_into_a_shared_page_is_refused_and_the_text_lands() {
+        let (mut ws, mut e, doc) =
+            page_with_images_blocked(Some(crate::ImagesBlocked::SharedWorkspace));
+        assert!(paste_rows(&mut e, &mut ws, &text_picture_text(), None));
+        assert_eq!(picture_nodes(&ws, doc), 0, "no picture node was written");
+        assert!(e.body.rows.iter().all(|row| row.image.is_none()));
+        let texts: Vec<_> = e.body.rows.iter().map(|row| row.text.as_str()).collect();
+        assert!(texts.contains(&"a") && texts.contains(&"b"), "{texts:?}");
+        assert_eq!(
+            e.view_mut().wants_toast.take().as_deref(),
+            Some(koru_i18n::t(
+                koru_i18n::current(),
+                koru_i18n::Key::ImagesNotPastedShared
+            ))
+        );
+    }
+
+    /// Only pictures: nothing is written, the paste is still handled (no
+    /// other route takes it instead), and the person is told.
+    #[test]
+    fn a_lone_picture_row_pasted_into_a_shared_page_writes_nothing() {
+        let (mut ws, mut e, doc) =
+            page_with_images_blocked(Some(crate::ImagesBlocked::SharedWorkspace));
+        let before = ws.children(Parent::Node(doc)).unwrap();
+        let picture = text_picture_text().swap_remove(1);
+        assert!(paste_rows(&mut e, &mut ws, &[picture], None));
+        assert_eq!(
+            ws.children(Parent::Node(doc)).unwrap(),
+            before,
+            "the page is untouched"
+        );
+        assert!(e.view().wants_toast.is_some());
+    }
+
+    /// The refusal is the shared workspace's, not the Store's: an offline
+    /// private page still takes the copied picture (its bytes are already
+    /// filed), and a reachable one says nothing.
+    #[test]
+    fn a_private_page_still_takes_a_copied_picture_row_offline_or_not() {
+        for blocked in [None, Some(crate::ImagesBlocked::Offline)] {
+            let (mut ws, mut e, doc) = page_with_images_blocked(blocked);
+            assert!(paste_rows(&mut e, &mut ws, &text_picture_text(), None));
+            assert_eq!(picture_nodes(&ws, doc), 1, "{blocked:?}");
+            assert!(e.view().wants_toast.is_none(), "{blocked:?}");
+        }
+    }
+
+    /// A screenshot pasted into a shared page is not handed to the shell to
+    /// store: the person is told instead, where an offline page stays as
+    /// quiet as it always was.
+    #[test]
+    fn an_image_paste_into_a_shared_page_says_why_instead_of_arming() {
+        let (ws, mut e, _) = page_with_images_blocked(Some(crate::ImagesBlocked::SharedWorkspace));
+        assert!(offer_image_paste(&mut e, &ws, true));
+        assert!(e.view().wants_paste_image.is_none());
+        assert!(e.view().wants_toast.is_some());
+
+        let (ws, mut e, _) = page_with_images_blocked(Some(crate::ImagesBlocked::Offline));
+        assert!(!offer_image_paste(&mut e, &ws, true));
+        assert!(e.view().wants_paste_image.is_none());
+        assert!(e.view().wants_toast.is_none());
+
+        // Either way a rich paste is plain text, never deferred to the shell.
+        for blocked in [
+            crate::ImagesBlocked::SharedWorkspace,
+            crate::ImagesBlocked::Offline,
+        ] {
+            let (ws, mut e, _) = page_with_images_blocked(Some(blocked));
+            assert!(offer_rich_paste(&mut e, &ws).is_none(), "{blocked:?}");
+        }
     }
 
     // ------------------------------------------- a block's own attributes

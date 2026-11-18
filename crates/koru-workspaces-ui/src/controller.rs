@@ -216,6 +216,15 @@ impl WorkspacesController {
         }
     }
 
+    /// Before sharing, fetch the pictures and files the Store counted as not
+    /// on this computer, on this window's management worker. Nothing is asked
+    /// while the panel is busy or when nothing is missing.
+    pub fn fetch_absent_files(&mut self) {
+        if let Some(command) = self.sharing.fetch_absent() {
+            self.links.sharing(command);
+        }
+    }
+
     /// A role change, a removal or the local member's Leave, asked of the
     /// Store as the active sharing draft's member.
     pub fn change_member(&mut self, action: koru_api_client::MemberAction) {

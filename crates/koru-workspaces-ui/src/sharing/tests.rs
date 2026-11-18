@@ -3,6 +3,7 @@
 use super::*;
 use koru_api_client::SharingEligibility;
 
+mod absent_files;
 mod delivery;
 mod delivery_mark;
 
@@ -110,6 +111,7 @@ fn observation(profile: ProfileId) -> Observation {
         color: Some("blue".into()),
         capable: true,
         change: None,
+        absent: None,
     }
 }
 

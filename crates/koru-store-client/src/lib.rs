@@ -91,8 +91,8 @@ pub use koru_store_wire::{
 pub use koru_store_wire::{
     ChangeMember, ConnectedMember, DocumentNotSyncing, ListNotSyncing, MemberAction,
     MemberChangeOutcome, MemberChanged, MemberRefusal, MemberRole, MembershipEnded,
-    NotSyncingDirection, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceDelivery,
-    WorkspaceMember, WorkspaceSharing,
+    NotSyncingDirection, ShareWorkspace, SharedStanding, SharingAbsentFiles, SharingEligibility,
+    WorkspaceDelivery, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_wire::{
     CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,

@@ -13976,9 +13976,10 @@ impl View for MainView {
                     _ => None,
                 };
                 if let Some((l, document)) = leaf {
-                    l.set_images_offline(
-                        offline || document.is_some_and(|id| shared_documents.contains(&id)),
-                    );
+                    l.set_images_blocked(koru_editor::ImagesBlocked::of(
+                        document.is_some_and(|id| shared_documents.contains(&id)),
+                        offline,
+                    ));
                 }
             }
         }

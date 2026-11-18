@@ -5518,7 +5518,7 @@ pub trait Editing {
             // the emoji and the five attribute commands and nothing else.
             let allows = command_menu::Allows {
                 image: self.view().images_enabled,
-                image_offline: self.view().images_offline,
+                image_blocked: self.view().images_blocked,
                 divider: self.view().dividers_enabled,
                 quote: self.view().quotes_enabled,
                 headings: self.view().headings_enabled,
@@ -7484,7 +7484,7 @@ pub trait Editing {
         view.active = true;
         let allows = command_menu::Allows {
             image: view.images_enabled,
-            image_offline: view.images_offline,
+            image_blocked: view.images_blocked,
             divider: view.dividers_enabled,
             quote: view.quotes_enabled,
             headings: view.headings_enabled,

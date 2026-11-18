@@ -25,15 +25,16 @@ use koru_draw::theme;
 #[derive(Copy, Clone, Debug)]
 pub struct Allows {
     pub image: bool,
-    /// `/image` is offered here but cannot work at the moment, because the store
-    /// that would hold the bytes is unreachable.
+    /// `/image` is offered here but cannot work at the moment, and why: the
+    /// store that would hold the bytes is unreachable, or this is a shared
+    /// workspace, where pictures cannot be added yet.
     ///
     /// **Listed and dim, not filtered out.** `image` above says whether images
     /// belong in this view at all; this says whether one could be stored right
     /// now. Hiding the command would answer "why is /image missing" with
     /// silence, and it is the sort of question somebody asks once and then stops
     /// trusting the menu over. See [`disabled`].
-    pub image_offline: bool,
+    pub image_blocked: Option<crate::ImagesBlocked>,
     pub divider: bool,
     pub quote: bool,
     pub headings: bool,
@@ -82,7 +83,7 @@ pub struct Allows {
     /// wherever attributes are (`attrs`), because task-ness *is* node state —
     /// `/due` creates a task through the same gate. What a non-capable kind
     /// gets is the [`disabled`] reason printed where the hint goes, which is
-    /// this menu's house rule and the same answer `image_offline` gets. The
+    /// this menu's house rule and the same answer `image_blocked` gets. The
     /// model refuses underneath either way: `koru_core::tasks::ensure_task`
     /// calls `require_capable`, so a bypassed menu changes nothing.
     ///
@@ -94,7 +95,7 @@ pub struct Allows {
     pub task: bool,
     /// Whether this installation offers dictation at all.
     ///
-    /// **Absent, not dimmed**, when it does not: `image_offline`'s row is
+    /// **Absent, not dimmed**, when it does not: `image_blocked`'s row is
     /// listed-and-dim because images *are* a thing here and one is temporarily
     /// unstorable, whereas `KORU_VOICE_DISABLED` means the feature is not part
     /// of this installation and a row explaining an environment variable is
@@ -590,12 +591,14 @@ pub fn product_shows(command: Command) -> bool {
 /// and that is this menu's house rule rather than a preference: a quote and a
 /// code block are places somebody will reasonably try to make a task, and
 /// answering that with a row that is not there is the same silence
-/// `image_offline` exists to avoid. The model refuses underneath in either
+/// `image_blocked` exists to avoid. The model refuses underneath in either
 /// case — `koru_core::tasks::ensure_task` calls `require_capable` — so the dim
 /// row is an explanation, never the enforcement.
 pub fn disabled(command: Command, allows: &Allows) -> Option<&'static str> {
-    if matches!(command, Command::Image | Command::Attachment) && allows.image_offline {
-        return Some("Offline");
+    if matches!(command, Command::Image | Command::Attachment)
+        && let Some(why) = allows.image_blocked
+    {
+        return Some(why.label());
     }
     if matches!(command, Command::Task | Command::TaskList) && !allows.task_capable {
         return Some("Can't be a task");
@@ -1073,7 +1076,7 @@ mod tests {
     /// and turn that one off, which reads better than eight positional `bool`s.
     const ALL_ALLOWED: Allows = Allows {
         image: true,
-        image_offline: false,
+        image_blocked: None,
         divider: true,
         quote: true,
         headings: true,
@@ -1502,7 +1505,7 @@ mod tests {
             Trigger::at_start(),
             Allows {
                 image: true,
-                image_offline: false,
+                image_blocked: None,
                 divider: true,
                 quote: true,
                 headings: true,
@@ -1785,7 +1788,7 @@ mod tests {
     #[test]
     fn an_offline_image_command_is_listed_rather_than_hidden() {
         let offline = Allows {
-            image_offline: true,
+            image_blocked: Some(crate::ImagesBlocked::Offline),
             ..ALL_ALLOWED
         };
         assert!(
@@ -1807,7 +1810,7 @@ mod tests {
     #[test]
     fn being_offline_disables_blob_commands_and_nothing_else() {
         let offline = Allows {
-            image_offline: true,
+            image_blocked: Some(crate::ImagesBlocked::Offline),
             ..ALL_ALLOWED
         };
         for command in matching("", &offline) {
@@ -1820,13 +1823,67 @@ mod tests {
         }
     }
 
+    /// **A shared workspace says so, not "Offline".** The two reasons used to
+    /// be one flag, so a page in a shared workspace told its person the Store
+    /// was away while it was answering. Same rows dimmed, same rows left
+    /// alone; only the words differ, and they are the string table's in every
+    /// language.
+    #[test]
+    fn a_shared_workspace_dims_blob_commands_with_its_own_reason() {
+        let shared = Allows {
+            image_blocked: Some(crate::ImagesBlocked::SharedWorkspace),
+            ..ALL_ALLOWED
+        };
+        assert!(matching("", &shared).contains(&Command::Image));
+        assert!(matching("", &shared).contains(&Command::Attachment));
+        for lang in koru_i18n::Lang::ALL {
+            koru_i18n::with_current(lang, || {
+                let reason = koru_i18n::t(lang, koru_i18n::Key::ImagesNotInSharedWorkspaces);
+                for command in matching("", &shared) {
+                    let why = disabled(command, &shared);
+                    if matches!(command, Command::Image | Command::Attachment) {
+                        assert_eq!(why, Some(reason), "{lang:?}");
+                        assert_ne!(why, Some("Offline"), "{lang:?}");
+                    } else {
+                        assert_eq!(why, None, "{command:?} was disabled by sharing");
+                    }
+                }
+            });
+        }
+        assert_eq!(
+            koru_i18n::t(
+                koru_i18n::Lang::En,
+                koru_i18n::Key::ImagesNotInSharedWorkspaces
+            ),
+            "Not in shared workspaces yet"
+        );
+    }
+
+    /// Shared wins over offline: a shared workspace cannot take a picture
+    /// even once the Store is back, so "Offline" would promise what
+    /// reconnecting does not deliver.
+    #[test]
+    fn the_shared_reason_outranks_the_offline_one() {
+        use crate::ImagesBlocked;
+        assert_eq!(ImagesBlocked::of(false, false), None);
+        assert_eq!(ImagesBlocked::of(false, true), Some(ImagesBlocked::Offline));
+        assert_eq!(
+            ImagesBlocked::of(true, false),
+            Some(ImagesBlocked::SharedWorkspace)
+        );
+        assert_eq!(
+            ImagesBlocked::of(true, true),
+            Some(ImagesBlocked::SharedWorkspace)
+        );
+    }
+
     /// **Choosing it does nothing, and does not close the menu.** Closing would
     /// read as the command having run, which is exactly the confusion the dim
     /// row exists to prevent — the explanation stays on screen instead.
     #[test]
     fn choosing_a_disabled_command_neither_runs_nor_closes() {
         let (mut engine, mut m) = menu_allowing(Allows {
-            image_offline: true,
+            image_blocked: Some(crate::ImagesBlocked::Offline),
             ..ALL_ALLOWED
         });
         typed(&mut engine, &mut m, "image");

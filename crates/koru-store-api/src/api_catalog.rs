@@ -379,6 +379,19 @@ pub const ROUTES: &[Route] = &[
         returns: "whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored",
     },
     Route {
+        method: "GET",
+        // The Share panel's own read before sharing, like the delivery
+        // beside it: no compatibility promise while its shape grows.
+        audience: Audience::Internal,
+        path: "/v1/workspaces/{id}/sharing/absent-files",
+        handler: || get(routes::workspaces::sharing::absent_files),
+        request: None,
+        response: Some(|g| g.subschema_for::<koru_store_wire::SharingAbsentFiles>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Before sharing: the pictures and files a private workspace names whose bytes are not on this device",
+        returns: "how many distinct pictures and files the documents name (what sharing would seal), the addresses of those this workspace cannot read on this device, and how many documents could not be read for references. A read: nothing is fetched, stored or sealed. A shared workspace is refused",
+    },
+    Route {
         method: "PUT",
         // The hand test's switch for one copy of the app (W14): internal,
         // in memory, and no promise about its shape.

@@ -738,7 +738,7 @@ mod tests {
     /// they are about the *frame*, not about what it lists.
     const ALL: command_menu::Allows = command_menu::Allows {
         image: true,
-        image_offline: false,
+        image_blocked: None,
         divider: true,
         quote: true,
         headings: true,

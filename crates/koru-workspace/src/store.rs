@@ -2085,6 +2085,33 @@ impl StoreBlobs {
         self.client.get_blob(self.workspace, &parsed)
     }
 
+    /// The bytes behind an address **a shared document names**, read through
+    /// the Store's scoped route: document and address together, answered
+    /// only for a pair on the workspace's sealed list, from this device's own
+    /// copy, never fetched from anywhere.
+    ///
+    /// [`get`](Self::get) is refused for every shared workspace, and opening
+    /// that route is not the answer: a fingerprint written into a shared page
+    /// is never by itself a right to bytes (Q11), and `get` would answer for
+    /// any fingerprint the workspace's `blobs` table holds. The pair is what
+    /// grants the read here, and the Store checks it on every range.
+    ///
+    /// Read in the route's bounded ranges and checked against the address
+    /// before anything is returned: a scoped range is not an integrity claim.
+    pub fn get_shared(
+        &self,
+        document: koru_core::DocumentId,
+        hash: &koru_core::node::BlobHash,
+    ) -> Result<Vec<u8>, Error> {
+        let parsed = koru_store_core::model::BlobHash::parse(&hash.0)?;
+        let resource = crate::explore::store_document(document);
+        read_whole_scoped(&parsed, |offset, length| {
+            self.client
+                .store()
+                .shared_blob_range(self.workspace, resource, &parsed, offset, length)
+        })
+    }
+
     /// Whether this workspace holds an address already.
     ///
     /// A `get` that throws its bytes away, deliberately: the store has no
@@ -2093,6 +2120,49 @@ impl StoreBlobs {
     pub fn contains(&self, hash: &koru_core::node::BlobHash) -> bool {
         self.get(hash).is_ok()
     }
+}
+
+/// **One whole object from bounded scoped ranges**, checked against its
+/// address: ranges are asked for in [`MAX_RANGE`] steps until one comes back
+/// short (the Store's range read is short only at the end), and the bytes are
+/// returned only when they hash to `hash`.
+///
+/// Bounded by the largest object the Store accepts, so a Store that kept
+/// answering full ranges could not grow this without end.
+///
+/// [`MAX_RANGE`]: koru_store_core::shared_blobs::MAX_RANGE
+pub(crate) fn read_whole_scoped(
+    hash: &koru_store_core::model::BlobHash,
+    mut range: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
+) -> Result<Vec<u8>, Error> {
+    use koru_store_core::errors::Code;
+    let step = koru_store_core::shared_blobs::MAX_RANGE;
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = range(bytes.len() as u64, step)?;
+        if chunk.len() > step {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let last = chunk.len() < step;
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() as u64 > koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        if last {
+            break;
+        }
+    }
+    let actual = koru_store_core::model::BlobHash::from_digest(
+        "b3",
+        &koru_store_core::lifecycle::checksum(&bytes),
+    )?;
+    if actual != *hash {
+        return Err(Error::new(
+            Code::CorruptState,
+            "scoped blob bytes do not match their address",
+        ));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

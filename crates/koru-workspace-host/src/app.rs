@@ -2898,6 +2898,12 @@ struct App<H: Host> {
     /// prevents decoded bytes from one workspace masking a missing local copy
     /// in another.
     image_scope: Option<(WorkspaceId, koru_core::DocumentId)>,
+    /// Whether the last scan read its pictures as a shared document's
+    /// ([`decode_missing_images`](Self::decode_missing_images)). The window
+    /// learns a workspace is shared from the Store a moment after it opens;
+    /// when that answer arrives the pictures are asked for again by the
+    /// scoped route, rather than left at the ordinary route's refusal.
+    image_reads_shared: bool,
     /// The workspace tag table as last read from the system document —
     /// pushed into every pane so attribute chips and the tag chooser resolve
     /// ids without a view ever reaching the store. Refreshed when
@@ -6192,6 +6198,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             primary: None,
             images_dirty: true,
             image_scope: None,
+            image_reads_shared: false,
             tag_table: Vec::new(),
             list_table: Vec::new(),
             last_context_poll: None,
@@ -6646,6 +6653,39 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.report_image_failures(import.window, !images.is_empty(), &failures);
         }
         true
+    }
+
+    /// Whether the document in front is in a shared workspace, where pictures
+    /// and files cannot be added yet (the shared-files proposal, phase 6).
+    ///
+    /// A question about this window's own standing, answered from memory: no
+    /// Store call, so it is safe on the event loop. The Store refuses the
+    /// upload either way; this only says so before a placeholder appears.
+    fn files_refused_as_shared(&self) -> bool {
+        self.runtime.workspace.active().is_some_and(|document| {
+            self.runtime
+                .workspace
+                .shared_for_document(document)
+                .is_some()
+        })
+    }
+
+    /// Say, in the words the slash menu's dimmed row uses, that a picture or a
+    /// file cannot be added to a shared workspace yet.
+    fn report_files_refused_as_shared(&mut self, window: WindowId) {
+        use koru_i18n::{Key, t};
+        let lang = koru_i18n::current();
+        let error = ErrorReport::new(
+            t(lang, Key::ImagesNotInSharedWorkspaces),
+            t(lang, Key::ImagesNotAddedSharedBody),
+        );
+        if let Some(pane) = self.panes.get_mut(&window)
+            && pane.view.report_error(error.clone())
+        {
+            pane.window.request_redraw();
+            return;
+        }
+        self.report(error);
     }
 
     /// Say that a picture could not be added, in the window that asked.
@@ -7377,6 +7417,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .collect();
         let n_image_req = requests.len();
         for (id, node) in requests {
+            // The slash menu dims `/image` in a shared page, but a canvas's
+            // *Insert image* asks through here with no menu in between: no
+            // picker for a picture that cannot be kept.
+            if self.files_refused_as_shared() {
+                self.report_files_refused_as_shared(id);
+                continue;
+            }
             if let Some(path) = pick_image_file() {
                 self.import_image(id, Some(node), path);
             }
@@ -7706,6 +7753,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn decode_missing_images(&mut self) -> bool {
         self.sync_image_scope();
+        // A shared document's pictures are read as that document's: the
+        // Store answers only for a pair on the sealed list, which is what
+        // lets the person who shared see their own pictures again without
+        // opening the workspace-wide read every member would then have.
+        let shared = self.runtime.workspace.active().filter(|document| {
+            self.runtime
+                .workspace
+                .shared_for_document(*document)
+                .is_some()
+        });
+        if shared.is_some() != self.image_reads_shared {
+            // One field compare a tick; a scan only when the answer moved.
+            // The loads in flight were asked the other way, so their
+            // addresses are forgotten and asked again, not deduplicated
+            // against an answer that will be the wrong route's.
+            self.image_reads_shared = shared.is_some();
+            self.image_loader.clear();
+            self.images_dirty = true;
+        }
         let dirty = self.images_dirty.then(|| {
             self.images_dirty = false;
             self.runtime
@@ -7724,7 +7790,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .unwrap_or(self.runtime.current);
         let blobs = self.runtime.workspace.active_blobs();
         self.image_loader
-            .decode_missing(workspace, &mut self.images, dirty, blobs.as_ref())
+            .decode_missing(workspace, &mut self.images, dirty, blobs.as_ref(), shared)
     }
 
     /// Re-scope image work when the selected tab changes.
@@ -19696,6 +19762,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let format = dropped_content_format(&path);
                 if let Some(format) = format {
                     queue_content_drop(&mut self.pending_content_drops, id, format, path);
+                } else if self.files_refused_as_shared() {
+                    // A picture or a plain file, which would land as an
+                    // image row or an attachment: said up front, before a
+                    // placeholder appears for an upload the Store refuses.
+                    self.report_files_refused_as_shared(id);
                 } else if dropped_image(&path) {
                     // Lands later, through the image service, which marks
                     // the document touched and adopts it everywhere.

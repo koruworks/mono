@@ -12,6 +12,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/workspaces/{id}/invitations/{instance}` — Read retained invitation definitions as a current workspace member (Public)
 - GET `/v1/workspaces/{id}/sharing` — Read local sharing eligibility and current authorized members (Public)
 - GET `/v1/workspaces/{id}/sharing/delivery` — Read how this device's work in a shared workspace is reaching the other members (Internal)
+- GET `/v1/workspaces/{id}/sharing/absent-files` — Before sharing: the pictures and files a private workspace names whose bytes are not on this device (Internal)
 - PUT `/v1/workspaces/{id}/sharing/offline` — Take this device offline in a shared workspace, or bring it back (Internal)
 - POST `/v1/workspaces/{id}/sharing` — Share a creation-sealed workspace as its current local Owner (Public)
 - POST `/v1/workspaces/{id}/sharing/members` — Change a member's role, remove a member, or leave, as the local member (Public)

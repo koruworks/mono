@@ -128,3 +128,55 @@ fn a_failure_with_no_hold_clears_the_last_one() {
     assert!(loader.receive_for_test(workspace, "h", Err(plain), workspace, &mut images));
     assert_eq!(images.hold("h"), None);
 }
+
+/// **A shared document's scoped read is not retried on a refusal.** A pair
+/// outside the sealed list stays refused, and bytes this device does not
+/// hold do not arrive by asking again: nothing hydrates behind the scoped
+/// route. Remembering either would re-ask every few seconds for good.
+#[test]
+fn a_refused_scoped_read_is_not_retried_and_the_placeholder_stays() {
+    for code in [
+        Code::Forbidden,
+        Code::BlobNotFound,
+        Code::ApiVersionUnsupported,
+        Code::CorruptState,
+    ] {
+        let mut loader = ImageLoader::for_test();
+        let mut images = ImageCache::new();
+        let workspace = WorkspaceId::new();
+        let error = koru_store_core::errors::Error::bare(code);
+        assert!(!loader.receive_scoped_for_test(
+            workspace,
+            "h",
+            true,
+            Err(error),
+            workspace,
+            &mut images
+        ));
+        assert!(loader.retry.is_empty(), "{code:?} left a retry behind");
+        assert!(!images.contains("h"), "{code:?}");
+    }
+}
+
+/// A Store that could not be answered is still asked again, scoped or not.
+#[test]
+fn an_unreachable_store_is_retried_for_a_scoped_read_too() {
+    let mut loader = ImageLoader::for_test();
+    let mut images = ImageCache::new();
+    let workspace = WorkspaceId::new();
+    let error = koru_store_core::errors::Error::bare(Code::StoreUnreachable);
+    loader.receive_scoped_for_test(workspace, "h", true, Err(error), workspace, &mut images);
+    assert!(loader.retry.contains(&(workspace, "h".to_string())));
+}
+
+/// A private workspace's read is unchanged: a miss is remembered for the
+/// reconnect retry, as it always was.
+#[test]
+fn a_private_miss_is_still_remembered_for_the_retry() {
+    let mut loader = ImageLoader::for_test();
+    let mut images = ImageCache::new();
+    let workspace = WorkspaceId::new();
+    let error = koru_store_core::errors::Error::bare(Code::BlobNotFound);
+    loader.receive_for_test(workspace, "h", Err(error), workspace, &mut images);
+    assert!(loader.retry.contains(&(workspace, "h".to_string())));
+}

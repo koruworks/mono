@@ -65,6 +65,104 @@ impl ReferenceExtractor for KoruReferences {
     }
 }
 
+/// **The pictures and files this private workspace could not read after
+/// sharing**: what the Share panel counts and offers to fetch while the
+/// private read still can.
+///
+/// The references are the ones sharing would seal: the same captured read
+/// and the same [`KoruReferences`] extraction, one document per worker turn
+/// with the decode and the extraction between turns, as activation does, so
+/// a large workspace never holds the Store for the whole walk. A document
+/// whose references cannot be read is counted as unread, not as a failure:
+/// the count is advice, and sharing makes its own decision.
+///
+/// Read-only: nothing is fetched, associated or sealed here.
+pub(super) async fn absent_files(
+    client: &StoreWorkerClient,
+    workspace: koru_store_core::WorkspaceId,
+) -> Result<koru_store_wire::SharingAbsentFiles> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let gone = |_| Error::new(Code::StorageFailed, "store worker unavailable");
+    let entries = client
+        .with_store_async(move |store| {
+            if store.has_shared_authority(workspace)? {
+                return Err(koru_store_core::shared_local::Refused::Blobs.error());
+            }
+            store.documents(workspace)
+        })
+        .await
+        .map_err(gone)??;
+    // Every listed document and every file's note, each once, with the kind
+    // its references are read by: activation's own list.
+    let mut kinds: BTreeMap<DocumentId, String> = BTreeMap::new();
+    for entry in entries {
+        if let Some(note) = entry.note {
+            kinds
+                .entry(note)
+                .or_insert_with(|| koru_core::explore::KIND_NOTE.to_owned());
+        }
+        kinds.entry(entry.id).or_insert(entry.kind);
+    }
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut unread = 0u32;
+    for (document, kind) in kinds {
+        let captured = match client
+            .with_store_async(move |store| store.capture_private_content(workspace, document))
+            .await
+            .map_err(gone)?
+        {
+            Ok(captured) => captured,
+            // Shared since the walk began: the question no longer applies.
+            Err(error) if error.code() == Code::SharedWorkspaceUnsupported => return Err(error),
+            Err(_) => {
+                unread += 1;
+                continue;
+            }
+        };
+        let hashes = tokio::task::spawn_blocking(move || {
+            let (_, doc) = captured.decode()?;
+            KoruReferences.extract(&kind, doc)
+        })
+        .await
+        .map_err(|_| Error::bare(Code::Internal))?;
+        match hashes {
+            Ok(hashes) => referenced.extend(hashes),
+            Err(_) => unread += 1,
+        }
+    }
+    let hashes: Vec<BlobHash> = referenced
+        .iter()
+        .filter_map(|hash| BlobHash::parse(hash).ok())
+        .collect();
+    let count = u32::try_from(hashes.len()).unwrap_or(u32::MAX);
+    // Keep metadata reads bounded per Store turn too. Legacy files are not
+    // in the object store used by shared reads, so offer to make them
+    // available through the panel's separate private fetch.
+    let mut absent = Vec::new();
+    for batch in hashes.chunks(32) {
+        let batch = batch.to_vec();
+        absent.extend(
+            client
+                .with_store_async(move |store| store.absent_private_blobs(workspace, batch))
+                .await
+                .map_err(gone)??,
+        );
+    }
+    // Even without any hashes, sharing may have committed during extraction.
+    if client
+        .with_store_async(move |store| store.has_shared_authority(workspace))
+        .await
+        .map_err(gone)??
+    {
+        return Err(koru_store_core::shared_local::Refused::Blobs.error());
+    }
+    Ok(koru_store_wire::SharingAbsentFiles {
+        referenced: count,
+        absent,
+        unread,
+    })
+}
+
 pub(super) enum Command {
     Begin {
         basis: ActivationBasis,

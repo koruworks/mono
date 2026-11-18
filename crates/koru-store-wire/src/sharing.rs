@@ -58,6 +58,29 @@ impl std::fmt::Debug for WorkspaceMember {
     }
 }
 
+/// **The pictures and files a private workspace names whose bytes are not on
+/// this device**, asked before sharing it.
+///
+/// Sharing seals every picture and file the documents name, from their
+/// content and not from the bytes, and once shared nothing fetches a missing
+/// one: the private read that would is refused for a shared workspace, and
+/// Koru Cloud does not carry shared workspaces. So the Share panel asks
+/// first and offers to fetch them through the private read while it still
+/// works. A read; nothing is stored, fetched or sealed by it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SharingAbsentFiles {
+    /// Distinct pictures and files the workspace's documents name, in their
+    /// content, a bin or the Trash: what sharing would seal.
+    pub referenced: u32,
+    /// Of those, each one this workspace cannot read on this device (it has
+    /// no record of it, or the bytes are not here), once, in address order.
+    pub absent: Vec<koru_store_core::BlobHash>,
+    /// Documents whose references could not be read, so their pictures are
+    /// not counted: a kind sharing does not know, or damaged content.
+    pub unread: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceSharing {

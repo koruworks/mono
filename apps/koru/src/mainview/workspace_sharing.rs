@@ -37,6 +37,10 @@ const FORMER_COPY_PARTS: [(&str, Words); 2] = [
 /// the app (W14).
 const OFFLINE_BUTTON: &str = "Working offline switch";
 const OFFLINE_PART: &str = "working-offline";
+/// Get them first: before sharing, fetch the pictures and files the
+/// workspace names whose bytes are not on this computer.
+const FETCH_BUTTON: &str = "Fetch absent files";
+const FETCH_PART: &str = "fetch-absent";
 const INPUT: &str = "Public name input";
 const CLOSE: &str = "Cancel sharing";
 const ACCEPT: &str = "Confirm sharing";
@@ -159,6 +163,23 @@ fn offline_switch(draft: &ShareDraft) -> Option<Words> {
     }
 }
 
+/// What the panel says, before sharing, about the pictures and files the
+/// workspace names whose bytes are not on this computer, or nothing
+/// ([`ShareDraft::absent_line`]). Counts are the locale's numbers.
+fn absent_line(draft: &ShareDraft) -> Option<String> {
+    use koru_workspaces_ui::sharing::AbsentLine as Line;
+    let count = |n: usize| koru_i18n::number::decimal(crate::format::lang(), n as u64);
+    Some(match draft.absent_line()? {
+        Line::Absent(1) => words(Words::SharingFilesAbsentOne).to_owned(),
+        Line::Absent(n) => koru_i18n::fill(words(Words::SharingFilesAbsent), &[&count(n)]),
+        Line::StillAbsent(1) => words(Words::SharingFilesStillAbsentOne).to_owned(),
+        Line::StillAbsent(n) => {
+            koru_i18n::fill(words(Words::SharingFilesStillAbsent), &[&count(n)])
+        }
+        Line::AllHere => words(Words::SharingFilesFetched).to_owned(),
+    })
+}
+
 /// The accessibility id of a member row: the Profile's two halves folded.
 fn member_id(profile: koru_store_core::ProfileId) -> u64 {
     let id = profile.as_uuid().as_u128();
@@ -206,7 +227,9 @@ fn may_publish(draft: &ShareDraft) -> bool {
 fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -> Words {
     use koru_api_client::SharingEligibility as E;
     if draft.busy {
-        return if draft.attempt.is_some() {
+        return if draft.fetching {
+            Words::SharingFetchingFiles
+        } else if draft.attempt.is_some() {
             Words::SharingWorking
         } else {
             Words::SharingChecking
@@ -359,6 +382,9 @@ impl SharePanel {
     fn primary(draft: &ShareDraft) -> Words {
         if invitations::may_invite(draft) {
             Words::InvitePeople
+        } else if draft.fetching {
+            // Dimmed while the fetch runs, and still the Share it will be.
+            Words::SharingShare
         } else if draft.busy {
             Words::SharingWorking
         } else if draft.attempt.is_some() {
@@ -461,6 +487,17 @@ impl SharePanel {
                 OFFLINE_BUTTON,
                 OFFLINE_PART,
                 label,
+                draft.busy,
+            )));
+        }
+        if let Some(line) = absent_line(draft) {
+            tree = tree.child(text(line).role(roles::HINT).wrap().id(key("absent-files")));
+        }
+        if draft.offers_fetch() {
+            tree = tree.child(row("Fetch absent files row").child(action(
+                FETCH_BUTTON,
+                FETCH_PART,
+                Words::SharingFetchFiles,
                 draft.busy,
             )));
         }
@@ -704,6 +741,18 @@ impl SharePanel {
                     } else {
                         button.draw(canvas, root, engine, node.rect, false);
                     }
+                }
+            }
+            FETCH_BUTTON => {
+                let button = ActionButton::new(
+                    words(Words::SharingFetchFiles),
+                    ActionStyle::Secondary,
+                    None,
+                );
+                if node.disabled {
+                    button.draw_disabled(canvas, root, engine, node.rect);
+                } else {
+                    button.draw(canvas, root, engine, node.rect, false);
                 }
             }
             OFFLINE_BUTTON => {
@@ -1070,6 +1119,9 @@ impl MainView {
             if let Some(label) = offline_switch(&draft) {
                 member_buttons.push((OFFLINE_PART, label));
             }
+            if draft.offers_fetch() {
+                member_buttons.push((FETCH_PART, Words::SharingFetchFiles));
+            }
             for (part, label) in member_buttons {
                 if let Some(bounds) = frame
                     .node(el::Key::surface(SURFACE, part))
@@ -1109,6 +1161,10 @@ impl MainView {
             ))
         );
         for line in delivery_lines(&draft) {
+            label.push(' ');
+            label.push_str(&line);
+        }
+        if let Some(line) = absent_line(&draft) {
             label.push(' ');
             label.push_str(&line);
         }
@@ -1205,6 +1261,8 @@ impl MainView {
                 for line in delivery_lines(draft) {
                     rev.str(&line);
                 }
+                rev.str(&absent_line(draft).unwrap_or_default())
+                    .bool(draft.offers_fetch());
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part))
                     .bool(panel.confirming.and_then(members::tells) == Some(false))
@@ -1255,6 +1313,9 @@ impl MainView {
         }
         if target.part == ControlPart::new(OFFLINE_PART) {
             return action == accesskit::Action::Click && self.working_offline_switch();
+        }
+        if target.part == ControlPart::new(FETCH_PART) {
+            return action == accesskit::Action::Click && self.fetch_absent_files();
         }
         for part in [
             "member-make-admin",
@@ -1662,6 +1723,26 @@ impl MainView {
         true
     }
 
+    /// Get them first, from the pointer or accessibility: before sharing,
+    /// the pictures and files not on this computer are fetched through the
+    /// private read, off the drawing thread, and the panel then says what is
+    /// still missing. Sharing never waits for it. Refused, answering `false`,
+    /// unless the panel is offering it right now.
+    fn fetch_absent_files(&mut self) -> bool {
+        let offered = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .is_some_and(ShareDraft::offers_fetch);
+        if !offered {
+            return false;
+        }
+        self.workspace_controller.borrow_mut().fetch_absent_files();
+        self.arm_workspaces_poll();
+        true
+    }
+
     /// Export copy or Remove copy on a former member's copy, from the pointer
     /// or accessibility. Both close the panel and hand the work to the paths
     /// every workspace already uses: Export to the host's export (its file
@@ -1919,6 +2000,9 @@ impl MainView {
             Some(OFFLINE_PART) => {
                 self.working_offline_switch();
             }
+            Some(FETCH_PART) => {
+                self.fetch_absent_files();
+            }
             Some(part) if part == "member" || part.starts_with("member-") => {
                 let profile = match hit.map(|key| key.object) {
                     Some(el::Object::Model(id)) => Some(id),
@@ -2021,9 +2105,7 @@ impl MainView {
             document
                 .filter(|_| read_only)
                 .and_then(|id| owner.shared_for_document(id))
-                .and_then(|shared| {
-                    accessibility::persistence::SharedReadOnly::of(&shared.state)
-                })
+                .and_then(|shared| accessibility::persistence::SharedReadOnly::of(&shared.state))
         };
         self.shared_documents.clear();
         self.known_documents.clear();
@@ -2042,10 +2124,10 @@ impl MainView {
                 match (document, view) {
                     (Some(document), TabView::Leaf(leaf)) => {
                         leaf.set_shared_read_only(!owner.may_edit_quietly(document));
-                        leaf.set_images_offline(
-                            owner.shared_for_document(document).is_some()
-                                || owner.store_trouble().is_some(),
-                        );
+                        leaf.set_images_blocked(koru_editor::ImagesBlocked::of(
+                            owner.shared_for_document(document).is_some(),
+                            owner.store_trouble().is_some(),
+                        ));
                     }
                     (_, TabView::Tasks(tasks)) => {
                         let document = tasks.page_document();
@@ -2057,10 +2139,10 @@ impl MainView {
                         }
                         if let (Some(document), Some(leaf)) = (document, tasks.body_leaf_mut()) {
                             leaf.set_shared_read_only(!owner.may_edit_quietly(document));
-                            leaf.set_images_offline(
-                                owner.shared_for_document(document).is_some()
-                                    || owner.store_trouble().is_some(),
-                            );
+                            leaf.set_images_blocked(koru_editor::ImagesBlocked::of(
+                                owner.shared_for_document(document).is_some(),
+                                owner.store_trouble().is_some(),
+                            ));
                         }
                     }
                     _ => {}
