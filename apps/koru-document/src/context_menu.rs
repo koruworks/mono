@@ -1290,7 +1290,7 @@ mod tests {
             None,
             koru_i18n::Lang::En,
         );
-        assert_eq!(full.len(), 22);
+        assert_eq!(full.len(), 23);
         assert!(matches!(full[19], menu::Row::Divider));
         assert_eq!(
             label_of(&full[20]),
@@ -1307,8 +1307,8 @@ mod tests {
         );
         assert_eq!(
             super::full_choice_at(22, PillContext::None, None, false, true),
-            None,
-            "nothing of the diagram's group on a picture"
+            Some(Choice::ViewPictureText),
+            "the private rendering filters the shared-only row"
         );
         // Not offered: the full list without its Read again row.
         let full: Vec<menu::Row> = full[..21].to_vec();
@@ -1351,6 +1351,42 @@ mod tests {
             assert_eq!(drawn, plain, "no rule left behind");
             assert_eq!(super::choice_at(19, PillContext::None, None, picture), None);
         }
+    }
+
+    #[test]
+    fn shared_picture_menu_maps_extracted_text_without_private_reading_actions() {
+        let picture = Some(BlockContext::Picture {
+            read_again: true,
+            shared: true,
+        });
+        let drawn = super::rows(
+            true,
+            true,
+            false,
+            TaskContext::Open,
+            true,
+            None,
+            picture,
+            PillContext::None,
+            None,
+            koru_i18n::Lang::En,
+        );
+        let index = drawn.len() - 1;
+        assert_eq!(
+            label_of(&drawn[index]),
+            Some(koru_i18n::t(
+                koru_i18n::Lang::En,
+                koru_i18n::Key::ReadingViewText
+            ))
+        );
+        assert_eq!(
+            super::choice_at(index, PillContext::None, None, picture),
+            Some(Choice::ViewPictureText)
+        );
+        assert!(drawn.iter().all(|row| !matches!(
+            label_of(row),
+            Some("Read again") | Some(koru_workspace_host::reading_file::LABEL)
+        )));
     }
 
     /// ***Read again* on a picture is shown exactly when the Store offers it**
