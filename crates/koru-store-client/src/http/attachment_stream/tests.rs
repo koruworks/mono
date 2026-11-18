@@ -106,3 +106,58 @@ fn guarded_stream_does_not_rediscover_after_ambiguous_transport_failure() {
     server.join().unwrap();
     assert_eq!(rediscoveries.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn one_gibibyte_stream_uses_bounded_reads_and_writes() {
+    const SIZE: u64 = 1024 * 1024 * 1024;
+    struct Generated {
+        left: u64,
+        biggest: usize,
+    }
+    impl Read for Generated {
+        fn read(&mut self, requested: &mut [u8]) -> std::io::Result<usize> {
+            assert!(requested.len() <= BUFFER);
+            let size = self.left.min(requested.len() as u64) as usize;
+            requested[..size].fill(0x5a);
+            self.left -= size as u64;
+            self.biggest = self.biggest.max(size);
+            Ok(size)
+        }
+    }
+    #[derive(Default)]
+    struct Counted {
+        total: u64,
+        biggest: usize,
+    }
+    impl Write for Counted {
+        fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+            assert!(chunk.len() <= BUFFER);
+            self.total += chunk.len() as u64;
+            self.biggest = self.biggest.max(chunk.len());
+            Ok(chunk.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut digest = blake3::Hasher::new();
+    let pattern = [0x5a; BUFFER];
+    for _ in 0..SIZE / BUFFER as u64 {
+        digest.update(&pattern);
+    }
+    let expected = BlobHash::from_digest("b3", digest.finalize().to_hex().as_str()).unwrap();
+    let mut generated = Generated {
+        left: SIZE,
+        biggest: 0,
+    };
+    let mut counted = Counted::default();
+    assert_eq!(
+        write_complete(&mut generated, &mut counted, SIZE, &expected).unwrap(),
+        SIZE
+    );
+    assert_eq!(generated.left, 0);
+    assert_eq!(counted.total, SIZE);
+    assert_eq!(generated.biggest, BUFFER);
+    assert_eq!(counted.biggest, BUFFER);
+}

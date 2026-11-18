@@ -115,7 +115,7 @@ fn attachment_batch_refuses_unsolicited_duplicate_and_stale_revisions() {
             .unwrap(),
     };
     let revision = AttachmentRevision {
-        instance: uuid::Uuid::from_u128(7),
+        instance: scope.workspace.as_uuid(),
         sequence: 9,
     };
     let expected = || [(scope.clone(), revision)].into_iter().collect();
