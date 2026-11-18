@@ -568,6 +568,8 @@ impl CollaboratorSession {
     }
 
     /// The next frame from the remote; `Ok(None)` once it finished sending.
+    /// Cancel-safe: partial bytes are kept in this session decoder, and the
+    /// only await is the cancel-safe byte-channel receive.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, CollaboratorError> {
         loop {
             if let Some(frame) = self.decoder.next_frame()? {

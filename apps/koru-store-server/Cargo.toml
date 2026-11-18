@@ -139,7 +139,11 @@ windows-sys = { workspace = true, features = [
 [build-dependencies]
 koru-winres = { path = "../../crates/koru-winres" }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus"] }
+
 [dev-dependencies]
+koru-network-iroh = { path = "../../crates/koru-network-iroh", features = ["test-support"] }
 koru-network-bridge = { path = "../../crates/koru-network-bridge" }
 koru-relay-test-support = { path = "../../crates/koru-relay-test-support" }
 iroh = { workspace = true }

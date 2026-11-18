@@ -26,6 +26,10 @@ fn attachment_frames_round_trip_with_strict_envelopes() {
         },
         Frame::Done { transfer: 9 },
         Frame::Unavailable,
+        Frame::Progress {
+            transfer: 9,
+            staged: CHUNK_LIMIT as u64,
+        },
     ] {
         let encoded = frame.encode().unwrap();
         assert_eq!(Frame::decode(&encoded).unwrap(), frame);
@@ -87,4 +91,34 @@ fn availability_pulses_coalesce_jitter_and_preserve_broadcast_overflow() {
     assert_eq!(pulse.deadline(), Some(now + Duration::from_secs(1)));
     assert!(pulse.take_due(now + Duration::from_secs(1)));
     assert!(!pulse.take_due(now + Duration::from_secs(2)));
+}
+
+#[test]
+fn progress_rejects_replay_ahead_of_sender_wrong_transfer_and_final_offsets() {
+    let chunk = CHUNK_LIMIT as u64;
+    let mut progress = HolderProgress::new(chunk * 4);
+    progress.sent = chunk * 2;
+    let frame = |transfer, staged| Frame::Progress { transfer, staged };
+    assert!(progress.record(frame(TRANSFER + 1, chunk)).is_err());
+    assert!(progress.record(frame(TRANSFER, 0)).is_err());
+    assert!(progress.record(frame(TRANSFER, chunk - 1)).is_err());
+    assert!(progress.record(frame(TRANSFER, chunk * 3)).is_err());
+    assert!(progress.record(frame(TRANSFER, chunk)).is_ok());
+    assert!(progress.record(frame(TRANSFER, chunk)).is_err());
+    assert!(progress.record(frame(TRANSFER, chunk * 2)).is_ok());
+    progress.sent = progress.size;
+    assert!(progress.record(frame(TRANSFER, progress.size)).is_err());
+}
+
+#[test]
+fn progress_requires_new_staged_bytes_and_keeps_final_eof_distinct() {
+    let start = Instant::now();
+    let size = PROGRESS_BYTES * 3;
+    let chunk = CHUNK_LIMIT as u64;
+    let mut progress = ReceiveProgress::new(start);
+    assert!(!progress.advance(chunk, size, start));
+    assert!(progress.advance(chunk * 2, size, start + PROGRESS_TIME));
+    assert!(!progress.advance(chunk * 2, size, start + PROGRESS_TIME * 2));
+    assert!(progress.advance(PROGRESS_BYTES * 2, size, start + PROGRESS_TIME * 2));
+    assert!(!progress.advance(size, size, start + PROGRESS_TIME * 3));
 }

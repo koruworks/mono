@@ -16,11 +16,12 @@ use koru_network_bridge::wire::signer::{Anchors, Purpose, Refusal, SignError, Si
 use koru_network_bridge::wire::{Link, Side};
 use koru_network_edge::CollaboratorAddress;
 use koru_network_edge::collaborator::{CollaboratorSession, EdgeCollaboratorPort};
-use koru_network_iroh::{IrohNetworkConfig, RelayProviderConfig, RuntimeHandle};
+use koru_network_iroh::{IrohNetworkConfig, RuntimeHandle};
 use koru_store_api::signer::{RecordSigner, SignerFuture, SigningError, SigningPurpose};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+mod attachment_performance;
 mod delivery;
 mod load;
 mod mcp_pictures;
@@ -150,6 +151,15 @@ impl LiveNode {
     }
 
     async fn create_with(root: &std::path::Path, seed: u8, auto: bool) -> Self {
+        Self::create_config(root, seed, auto, IrohNetworkConfig::isolated()).await
+    }
+
+    async fn create_config(
+        root: &std::path::Path,
+        seed: u8,
+        auto: bool,
+        config: IrohNetworkConfig,
+    ) -> Self {
         let mut store = open_store(root);
         let profile = store
             .create_profile("Work", None, None, Locale::default(), at())
@@ -171,7 +181,7 @@ impl LiveNode {
             persona.identity(),
             &DeviceSigningKey::from_secret_bytes(persona.key),
         );
-        Self::open(root, store, persona, auto).await
+        Self::open_with_config(root, store, persona, auto, config).await
     }
 
     async fn reopen(root: &std::path::Path, persona: Persona) -> Self {
@@ -188,14 +198,18 @@ impl LiveNode {
         persona: Persona,
         auto: bool,
     ) -> Self {
+        Self::open_with_config(root, store, persona, auto, IrohNetworkConfig::isolated()).await
+    }
+
+    async fn open_with_config(
+        root: &std::path::Path,
+        store: crate::WorkerStore,
+        persona: Persona,
+        auto: bool,
+        config: IrohNetworkConfig,
+    ) -> Self {
         let ingress = Arc::new(Ingress::default());
-        let runtime = RuntimeHandle::spawn_with_opaque_ingress(
-            IrohNetworkConfig {
-                relay_provider: RelayProviderConfig::Disabled,
-                ..IrohNetworkConfig::isolated()
-            },
-            ingress.clone(),
-        );
+        let runtime = RuntimeHandle::spawn_with_opaque_ingress(config, ingress.clone());
         runtime.set_collaborator_loopback(true);
         runtime.provision_endpoint(persona.endpoint);
         eventually(|| runtime.endpoint_addr().is_some()).await;
@@ -273,6 +287,10 @@ impl LiveNode {
     }
 
     async fn stop(self) -> Persona {
+        self.stop_with_store_drain(false).await
+    }
+
+    async fn stop_with_store_drain(self, drain: bool) -> Persona {
         tokio::time::timeout(BOUND, self.listener.stop())
             .await
             .unwrap()
@@ -285,7 +303,11 @@ impl LiveNode {
         let _ = self.pump.await;
         self.runtime.clear();
         eventually(|| self.runtime.endpoint_addr().is_none()).await;
-        drop(self.fixture.stop().await);
+        if drain {
+            drop(self.fixture.stop_with_store_drain(true).await);
+        } else {
+            drop(self.fixture.stop().await);
+        }
         self.persona
     }
 
