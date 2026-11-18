@@ -56,6 +56,7 @@ pub const RUNG1_TOOLS: &[&str] = &[
     "list_documents",
     "search_documents",
     "read_document",
+    "read_attachment_text",
     "create_document",
     "edit_document",
     "create_image_upload",

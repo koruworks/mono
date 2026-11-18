@@ -224,6 +224,7 @@ pub struct BuiltInDocument {
     /// its blob address, drained by `View::take_wants_save_reading`. The shell
     /// fetches the reading, asks where it goes and writes it.
     wants_save_reading: Option<String>,
+    wants_picture_reading: Option<(koru_core::DocumentId, String)>,
     /// What the Store last said may be asked of each picture's reading, by
     /// blob address (OCR Plan 3.2, `koru_workspace_host::reading_requests`):
     /// a picture's menu opens from this and never fetches. Pushed by the shell
@@ -470,6 +471,7 @@ impl BuiltInDocument {
                     viewer_lift: None,
                     wants_copy_diagram: None,
                     wants_save_reading: None,
+                    wants_picture_reading: None,
                     reading_offers: std::collections::HashMap::new(),
                     wants_reading_offers: None,
                     wants_read_again: None,
@@ -557,6 +559,7 @@ impl BuiltInDocument {
             viewer_lift: None,
             wants_copy_diagram: None,
             wants_save_reading: None,
+            wants_picture_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
             wants_read_again: None,
@@ -613,6 +616,7 @@ impl BuiltInDocument {
             viewer_lift: None,
             wants_copy_diagram: None,
             wants_save_reading: None,
+            wants_picture_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
             wants_read_again: None,
@@ -863,6 +867,13 @@ impl BuiltInDocument {
         }
         self.focused_picture_hash()
             .map(|hash| context_menu::BlockContext::Picture {
+                shared: self
+                    .editor
+                    .view()
+                    .clipboard_picture_origin
+                    .is_some_and(|(_, scope)| {
+                        matches!(scope, koru_draw::image::ImageViewScope::Shared { .. })
+                    }),
                 read_again: koru_workspace_host::reading_requests::entries(
                     self.reading_offers.get(&hash).copied(),
                     true,
@@ -2941,6 +2952,15 @@ impl BuiltInDocument {
                     // The view only names the picture's bytes; the fetch,
                     // the dialog and the write are the shell's. Drained by
                     // `View::take_wants_save_reading`.
+                    Some(context_menu::Choice::ViewPictureText) => {
+                        if let Some((parent, koru_draw::image::ImageViewScope::Shared { .. })) =
+                            self.editor.view().clipboard_picture_origin
+                            && let Some(hash) = self.focused_picture_hash()
+                        {
+                            self.wants_picture_reading = Some((parent, hash));
+                        }
+                        None
+                    }
                     Some(context_menu::Choice::SaveReading) => {
                         self.wants_save_reading = self.focused_picture_hash();
                         None

@@ -1290,7 +1290,9 @@ enum ImportMessage {
     },
     ReadingInspected {
         source: WindowId,
-        file: koru_core::DocumentId,
+        target: crate::reading_details::InspectTarget,
+        scope: Option<(koru_draw::image::ImageViewScope, u64)>,
+        _permit: Option<FileActionPermit>,
         result: Result<crate::reading_details::ReadingDetails, String>,
     },
     /// What the Store says may be asked of one item's reading now, for its
@@ -3005,6 +3007,7 @@ struct App<H: Host> {
     /// set of known misses retried when a device reconnects.
     image_loader: crate::images::ImageLoader,
     file_action_busy: Arc<AtomicBool>,
+    reading_inspection_busy: Arc<AtomicBool>,
     shared_file_viewers: crate::shared_attachment_file::ViewerBudget,
     clipboard_image_tx: mpsc::Sender<ClipboardImageResult>,
     clipboard_image_rx: mpsc::Receiver<ClipboardImageResult>,
@@ -6408,6 +6411,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             selection_moves_in_flight: HashSet::new(),
             image_loader,
             file_action_busy: Arc::new(AtomicBool::new(false)),
+            reading_inspection_busy: Arc::new(AtomicBool::new(false)),
             shared_file_viewers: crate::shared_attachment_file::ViewerBudget::default(),
             clipboard_image_tx,
             clipboard_image_rx,
@@ -11022,7 +11026,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
             PaneRequest::SaveFiles(ids) => self.save_files(ids),
             PaneRequest::SaveReading(target) => self.save_reading(target),
-            PaneRequest::InspectFileReading(file) => self.inspect_file_reading(source, file),
+            PaneRequest::InspectFileReading(file) => {
+                self.inspect_reading(source, crate::reading_details::InspectTarget::File(file))
+            }
+            PaneRequest::InspectPictureReading { parent, hash } => self.inspect_reading(
+                source,
+                crate::reading_details::InspectTarget::Picture { parent, hash },
+            ),
             PaneRequest::ReadingOffers(target) => self.fetch_reading_offers(target),
             PaneRequest::ReadRequest(target, kind) => self.request_reading(target, kind),
             PaneRequest::RescanWorkspaceFiles(workspace) => self.rescan_workspace_files(workspace),
@@ -12087,12 +12097,29 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     }
                 }
             }
-            ImportMessage::ReadingInspected { source, file, result } => {
-                if let Some(pane) = self.panes.get_mut(&source)
-                    && pane.view.show_file_reading(file, result)
-                {
-                    pane.needs_frame.set(true);
-                    pane.window.request_redraw();
+            ImportMessage::ReadingInspected { source, target, scope, _permit, mut result } => {
+                let workspace = &self.runtime.workspace;
+                let parent = target.parent();
+                let current = crate::image_decode::view_scope(workspace, parent);
+                if let Some((issued, epoch)) = scope {
+                    if issued != current || workspace.attachment_access_epoch(parent) != Some(epoch) {
+                        return;
+                    }
+                } else if matches!(current, koru_draw::image::ImageViewScope::Shared { .. }) && result.is_ok() {
+                    return;
+                }
+                if let Ok(details) = &mut result {
+                    details.configure_reader = details.shared && workspace.attachment_write_basis(parent).is_some();
+                }
+                if let Some(pane) = self.panes.get_mut(&source) {
+                    let shown = match target {
+                        crate::reading_details::InspectTarget::File(file) => pane.view.show_file_reading(file, result),
+                        crate::reading_details::InspectTarget::Picture { parent, hash } => pane.view.show_picture_reading(parent, &hash, result),
+                    };
+                    if shown {
+                        pane.needs_frame.set(true);
+                        pane.window.request_redraw();
+                    }
                 }
             }
             ImportMessage::ReadingRescanFinished(result) => {
@@ -12381,41 +12408,126 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Reading details and View extracted text are available in normal builds.
     /// Fetch on a worker, then show the result in the requesting window.
-    fn inspect_file_reading(&mut self, source: WindowId, file: koru_core::DocumentId) {
+    fn inspect_reading(&mut self, source: WindowId, target: crate::reading_details::InspectTarget) {
+        use crate::reading_details::{InspectTarget, format, format_shared};
+        use koru_draw::image::ImageViewScope;
+        let parent = target.parent();
+        let workspace = &self.runtime.workspace;
+        let view = crate::image_decode::view_scope(workspace, parent);
+        let scope = match view {
+            ImageViewScope::Shared { .. } => workspace
+                .attachment_access_epoch(parent)
+                .map(|epoch| (view, epoch)),
+            _ => None,
+        };
+        let permit = if scope.is_some() {
+            let Some(permit) = FileActionPermit::acquire(&self.reading_inspection_busy) else {
+                self.notice(image_message(koru_i18n::Key::SharedReadingBusy).into());
+                return;
+            };
+            Some(permit)
+        } else {
+            None
+        };
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let lang = crate::accessibility::ui_lang();
+        let requested = target.clone();
         let spawned = std::thread::Builder::new()
             .name("koru-inspect-reading".into())
             .spawn(move || {
                 let result = (|| {
-                    let target = crate::reading_file::ReadingTarget::File(file);
-                    let (client, ws, hash, name) =
-                        locate_reading_item(&segment, root.as_deref(), &target, None)?;
-                    let answer = client.reading(ws, &hash).map_err(|e| e.to_string())?;
-                    let mut details = crate::reading_details::format(
-                        name.unwrap_or_default(),
-                        answer.as_ref(),
-                        lang,
-                    );
-                    details.target = Some((ws, hash));
-                    Ok(details)
+                    match &requested {
+                        InspectTarget::File(file) => {
+                            let (client, ws, hash, name) = locate_reading_item(
+                                &segment,
+                                root.as_deref(),
+                                &crate::reading_file::ReadingTarget::File(*file),
+                                None,
+                            )?;
+                            let name = name.unwrap_or_default();
+                            if let Some((view, _)) = scope {
+                                let exact =
+                                    crate::images::attachment_scope(&(view, hash.as_str().into()))
+                                        .filter(|exact| {
+                                            exact.workspace == ws
+                                                && exact.document.as_uuid() == file.as_uuid()
+                                        })
+                                        .ok_or_else(|| {
+                                            "the file's shared reading scope changed".to_owned()
+                                        })?;
+                                let answer = client
+                                    .store()
+                                    .shared_reading(&exact)
+                                    .map_err(|error| error.to_string())?;
+                                return Ok(format_shared(name, &answer, lang));
+                            }
+
+                            // The legacy read is allowed only under a current
+                            // private statement. A late Share cannot use it.
+                            let probe = client
+                                .store()
+                                .probe_local_pending(
+                                    ws,
+                                    &koru_api_client::LocalPendingProbeRequest {
+                                        branches: Vec::new(),
+                                    },
+                                )
+                                .map_err(|error| error.to_string())?;
+                            if probe.sharing.is_some() || probe.refusal.is_some() {
+                                return Err(
+                                    "the file has no confirmed private reading scope".into()
+                                );
+                            }
+                            let answer = client
+                                .reading(ws, &hash)
+                                .map_err(|error| error.to_string())?;
+                            let mut details = format(name, answer.as_ref(), lang);
+                            details.target = Some((ws, hash));
+                            Ok(details)
+                        }
+                        InspectTarget::Picture { parent, hash } => {
+                            let exact = scope
+                                .and_then(|(view, _)| {
+                                    crate::images::attachment_scope(&(view, hash.clone()))
+                                })
+                                .filter(|exact| exact.document.as_uuid() == parent.as_uuid())
+                                .ok_or_else(|| {
+                                    "the picture has no current shared reading scope".to_owned()
+                                })?;
+                            let client = client_at_segment(&segment, root.as_deref())
+                                .map_err(|error| error.to_string())?;
+                            let answer = client
+                                .store()
+                                .shared_reading(&exact)
+                                .map_err(|error| error.to_string())?;
+                            Ok(format_shared(
+                                image_message(koru_i18n::Key::SharedAttachmentPictureName).into(),
+                                &answer,
+                                lang,
+                            ))
+                        }
+                    }
                 })();
                 let _ = tx.send(ImportMessage::ReadingInspected {
                     source,
-                    file,
+                    target: requested,
+                    scope,
+                    _permit: permit,
                     result,
                 });
                 let _ = proxy.send_event(Wake::Import);
             });
         if let Err(error) = spawned {
-            if let Some(pane) = self.panes.get_mut(&source) {
-                pane.view.show_file_reading(file, Err(error.to_string()));
-                pane.needs_frame.set(true);
-                pane.window.request_redraw();
-            }
+            self.handle_import_message(ImportMessage::ReadingInspected {
+                source,
+                target,
+                scope,
+                _permit: None,
+                result: Err(error.to_string()),
+            });
         }
     }
 

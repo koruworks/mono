@@ -40,3 +40,26 @@ fn reading_diagnostics_distinguishes_unread_from_empty_and_preserves_words() {
     );
     assert!(details.lines.iter().all(|line| line.chars().count() <= 120));
 }
+
+#[test]
+fn member_supplied_reading_keeps_words_without_a_private_correction_target() {
+    let answer = koru_store_wire::readings::SharedReadingAnswer {
+        reading: Some(
+            serde_json::from_value(serde_json::json!({
+                "workspace": koru_store_core::WorkspaceId::new(),
+                "document": koru_store_core::DocumentId::new(),
+                "hash": "b3:fixture", "generation": 1, "status": "read",
+                "pages": [{ "page": 1, "text": "Member’s words" }]
+            }))
+            .unwrap(),
+        ),
+        member_supplied: true,
+    };
+    let details = format_shared("scan.pdf".into(), &answer, Lang::En);
+    assert!(details.shared);
+    assert!(details.member_supplied);
+    assert_eq!(details.target, None);
+    assert_eq!(details.lines[0], "Member-supplied text");
+    assert_eq!(details.extracted_text, "Member’s words");
+    assert!(!details.configure_reader);
+}

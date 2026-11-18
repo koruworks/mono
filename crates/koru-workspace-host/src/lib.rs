@@ -1956,6 +1956,15 @@ pub trait View {
         false
     }
 
+    fn show_picture_reading(
+        &mut self,
+        _parent: koru_core::DocumentId,
+        _hash: &str,
+        _details: Result<reading_details::ReadingDetails, String>,
+    ) -> bool {
+        false
+    }
+
     /// Deliver a decoded image only to the pane that requested it.
     fn show_file_image(
         &mut self,
@@ -1969,6 +1978,10 @@ pub trait View {
     /// Blob hash of a picture whose reading the person asked to save — the
     /// `KORU_READ_DEBUG` entry on a picture ([`reading_file`]). The shell owns
     /// the fetch, the dialog and the write, as it does an image's *Copy*.
+    fn take_wants_picture_reading(&mut self) -> Option<(koru_core::DocumentId, String)> {
+        None
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         None
     }
@@ -3117,6 +3130,10 @@ pub enum PaneRequest {
     /// person chooses — the `KORU_READ_DEBUG` entry ([`reading_file`]).
     SaveReading(reading_file::ReadingTarget),
     InspectFileReading(koru_core::DocumentId),
+    InspectPictureReading {
+        parent: koru_core::DocumentId,
+        hash: String,
+    },
     /// Ask the Store what may be asked of one item's reading now (*Read all
     /// pages*, *Read again*), for its right-click menu. The answer comes back
     /// through [`View::set_reading_offers`] (OCR Plan 3.2).
@@ -3324,6 +3341,7 @@ impl PaneRequest {
             Self::SaveFiles(..) => "request.save_files",
             Self::SaveReading(..) => "request.save_reading",
             Self::InspectFileReading(..) => "request.inspect_file_reading",
+            Self::InspectPictureReading { .. } => "request.inspect_picture_reading",
             Self::ReadingOffers(..) => "request.reading_offers",
             Self::ReadRequest(..) => "request.read_request",
             Self::OpenFileExternally(..) => "request.open_file_externally",

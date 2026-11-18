@@ -768,6 +768,12 @@ sent, so a request that left its ids out replays as itself, and the replay's
 
 An image is two steps, and neither step puts the file in the model's context.
 
+To read extracted words, call `read_attachment_text` with the shared
+workspace and standalone file document, or with the picture’s parent
+document and `node_id`. This uses the exact shared attachment. A Viewer
+can read already supplied text without downloading the attachment.
+The result labels those words `member_supplied` in structured and text output.
+
 For a shared workspace, include `document_id` in `create_image_upload`.
 The grant belongs to that document and the current Writer membership.
 The local bridge verifies the picture in the contained reader. The Store

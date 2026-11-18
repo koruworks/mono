@@ -36,6 +36,7 @@ enum Action {
     Refresh,
     Export,
     Version,
+    ReaderSettings,
 }
 impl Action {
     fn label(self) -> Label {
@@ -47,6 +48,7 @@ impl Action {
             Self::Refresh => Label::OcrRefresh,
             Self::Export => Label::OcrExport,
             Self::Version => Label::OcrVersion,
+            Self::ReaderSettings => Label::SettingsReaderTitle,
         }
     }
     fn key(self) -> el::Key {
@@ -60,6 +62,7 @@ impl Action {
                 Self::Refresh => "refresh",
                 Self::Export => "export",
                 Self::Version => "version",
+                Self::ReaderSettings => "reader-settings",
             },
         )
     }
@@ -93,6 +96,7 @@ impl el::Leaf for Button {
 
 pub struct OcrView {
     pub file: DocumentId,
+    pub picture: Option<String>,
     pub workspace: Option<WorkspaceId>,
     details: Option<ReadingDetails>,
     document: Option<ResultDocument>,
@@ -109,6 +113,7 @@ pub struct OcrView {
     keep_draft: bool,
     version: usize,
     request: Option<koru_workspace_host::PaneRequest>,
+    reader_settings: bool,
 }
 
 impl OcrView {
@@ -144,10 +149,16 @@ impl OcrView {
         }
         revision.str(self.focused_control().unwrap_or(""));
         revision.str(self.notice.map_or("", |key| t(crate::format::lang(), key)));
+        revision.bool(
+            self.details
+                .as_ref()
+                .is_some_and(|details| details.member_supplied),
+        );
     }
     pub fn new(file: DocumentId, workspace: Option<WorkspaceId>) -> Self {
         Self {
             file,
+            picture: None,
             workspace,
             details: None,
             document: None,
@@ -164,6 +175,7 @@ impl OcrView {
             keep_draft: false,
             version: 0,
             request: None,
+            reader_settings: false,
         }
     }
     fn editing(&self) -> bool {
@@ -188,6 +200,10 @@ impl OcrView {
             false
         }
     }
+    pub(super) fn take_reader_settings(&mut self) -> bool {
+        std::mem::take(&mut self.reader_settings)
+    }
+
     pub fn receive(&mut self, details: Result<ReadingDetails, String>) {
         // Reopening the menu must never replace a draft or a pending save.
         if self.editing() || self.receiver.is_some() {
@@ -210,7 +226,7 @@ impl OcrView {
         }
         self.notice = if keep_draft {
             Some(Label::OcrDraftRetained)
-        } else if details.corrections.versions.len() > 1 {
+        } else if !details.shared && details.corrections.versions.len() > 1 {
             Some(Label::OcrConflict)
         } else {
             None
@@ -221,6 +237,13 @@ impl OcrView {
     fn actions(&self) -> Vec<Action> {
         if self.receiver.is_some() || self.details.is_none() {
             return vec![];
+        }
+        if let Some(details) = self.details.as_ref().filter(|details| details.shared) {
+            let mut actions = vec![Action::Refresh];
+            if details.configure_reader {
+                actions.push(Action::ReaderSettings);
+            }
+            return actions;
         }
         if self.editing() {
             vec![Action::Save, Action::Cancel, Action::Refresh]
@@ -248,6 +271,7 @@ impl OcrView {
             return;
         }
         match action {
+            Action::ReaderSettings => self.reader_settings = true,
             Action::Edit => {
                 if let Some(details) = &self.details {
                     self.document = ResultDocument::of(&details.snapshot, true);
@@ -271,6 +295,15 @@ impl OcrView {
                 }
             }
             Action::Reset => self.request(Some(None)),
+            Action::Refresh if self.details.as_ref().is_some_and(|details| details.shared) => {
+                self.request = Some(match &self.picture {
+                    Some(hash) => koru_workspace_host::PaneRequest::InspectPictureReading {
+                        parent: self.file,
+                        hash: hash.clone(),
+                    },
+                    None => koru_workspace_host::PaneRequest::InspectFileReading(self.file),
+                });
+            }
             Action::Refresh => self.request(None),
             Action::Export => {
                 self.request = Some(koru_workspace_host::PaneRequest::SaveReading(
@@ -429,18 +462,31 @@ impl OcrView {
             .as_ref()
             .and_then(|d| d.corrections.versions.get(self.version))
             .is_some_and(|v| v.text.is_some());
-        let status = self.notice.unwrap_or(if corrected {
-            Label::OcrCorrected
-        } else {
-            Label::OcrOriginal
-        });
-        el::col("OCR text tab").child(
-            el::col("OCR toolbar")
-                .pad(Space::S4)
-                .gap(Space::S2)
-                .child(buttons)
-                .child(el::text(t(lang, status)).role(theme::roles::HINT).wrap()),
-        )
+        let supplied = self
+            .details
+            .as_ref()
+            .is_some_and(|details| details.member_supplied);
+        let status = self
+            .notice
+            .or(supplied.then_some(Label::SharedReadingMemberSupplied))
+            .unwrap_or(if corrected {
+                Label::OcrCorrected
+            } else {
+                Label::OcrOriginal
+            });
+        let mut toolbar = el::col("OCR toolbar")
+            .pad(Space::S4)
+            .gap(Space::S2)
+            .child(buttons)
+            .child(el::text(t(lang, status)).role(theme::roles::HINT).wrap());
+        if supplied && status != Label::SharedReadingMemberSupplied {
+            toolbar = toolbar.child(
+                el::text(t(lang, Label::SharedReadingMemberSupplied))
+                    .role(theme::roles::HINT)
+                    .wrap(),
+            );
+        }
+        el::col("OCR text tab").child(toolbar)
     }
 }
 

@@ -5230,7 +5230,7 @@ impl MainView {
                     MenuAction::ViewExtractedText if files.len() == 1 => {
                         let workspace = self.current_workspace();
                         let existing = self.tabs().iter().position(|tab| {
-                            matches!(&tab.view, TabView::Ocr(view) if view.file == files[0] && view.workspace == workspace)
+                            matches!(&tab.view, TabView::Ocr(view) if view.file == files[0] && view.picture.is_none() && view.workspace == workspace)
                         });
                         if let Some(index) = existing {
                             self.select(index);
@@ -13303,13 +13303,35 @@ impl View for MainView {
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
-        self.pane_requests.pop_front().or_else(|| {
-            if let TabView::Ocr(view) = &mut self.tabs_mut().active_mut().view {
-                View::take_pane_request(view)
-            } else {
-                None
+        if let Some(request) = self.pane_requests.pop_front() {
+            return Some(request);
+        }
+        if let TabView::Ocr(view) = &mut self.tabs_mut().active_mut().view {
+            if view.take_reader_settings() {
+                self.open_reader_settings();
+                return None;
             }
-        })
+            return View::take_pane_request(view);
+        }
+        let (parent, hash) = self
+            .active_editing_leaf()
+            .and_then(|leaf| View::take_wants_picture_reading(leaf))?;
+        if self.image_placement_document() != Some(parent) {
+            return None;
+        }
+        let workspace = self.current_workspace();
+        let existing = self.tabs().iter().position(|tab| matches!(&tab.view,
+            TabView::Ocr(view) if view.file == parent && view.workspace == workspace && view.picture.as_deref() == Some(&hash)));
+        if let Some(index) = existing {
+            self.select(index);
+        } else {
+            self.tabs_mut()
+                .push(Tab::picture_reading(parent, workspace, hash.clone()));
+            self.slides_mut().clear();
+            self.relayout();
+            self.select(self.tabs().len() - 1);
+        }
+        Some(PaneRequest::InspectPictureReading { parent, hash })
     }
 
     fn create_document_failed(&mut self) {
@@ -15471,10 +15493,38 @@ impl View for MainView {
         for (_, group) in self.panes.iter_groups_mut() {
             let found = group.tabs().iter().position(|tab| {
                 matches!(&tab.view,
-                TabView::Ocr(view) if view.file == file && view.workspace == current)
+                TabView::Ocr(view) if view.file == file && view.picture.is_none() && view.workspace == current)
             });
             if let Some(index) = found {
                 let tab = group.tabs_mut().get_mut(index).expect("existing OCR tab");
+                if let Ok(details) = &details {
+                    tab.label = format!("ocr:{}", details.name);
+                }
+                if let TabView::Ocr(view) = &mut tab.view {
+                    view.receive(details);
+                }
+                group.widths_stale = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn show_picture_reading(
+        &mut self,
+        parent: koru_core::DocumentId,
+        hash: &str,
+        details: Result<koru_workspace_host::reading_details::ReadingDetails, String>,
+    ) -> bool {
+        let current = self.current_workspace();
+        for (_, group) in self.panes.iter_groups_mut() {
+            let existing = group.tabs().iter().position(|tab| matches!(&tab.view,
+                TabView::Ocr(view) if view.file == parent && view.workspace == current && view.picture.as_deref() == Some(hash)));
+            if let Some(index) = existing {
+                let tab = group
+                    .tabs_mut()
+                    .get_mut(index)
+                    .expect("existing picture reading tab");
                 if let Ok(details) = &details {
                     tab.label = format!("ocr:{}", details.name);
                 }

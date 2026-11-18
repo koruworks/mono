@@ -1052,6 +1052,11 @@ impl View for Leaf {
         }
     }
 
+    fn take_wants_picture_reading(&mut self) -> Option<(koru_core::DocumentId, String)> {
+        let Self::Document(document) = self;
+        View::take_wants_picture_reading(document)
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         match self {
             Self::Document(d) => View::take_wants_save_reading(d),
