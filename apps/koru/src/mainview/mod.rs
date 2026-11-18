@@ -749,6 +749,8 @@ pub struct MainView {
     /// worker thread, and nothing at all while the rail is not showing.
     task_counts: taskcounts::TaskCountsPanel,
     task_events: task_events::TaskEvents,
+    task_access: std::collections::HashMap<WorkspaceId, (Option<u64>, bool, bool)>,
+    task_client: Option<(u64, koru_api_client::Client)>,
     document_appearances: document_appearance::DocumentAppearances,
     /// **The one place the local date is watched.** Every bucket is a function
     /// of *today*, so midnight — and waking on the other side of one — makes all
@@ -1980,6 +1982,8 @@ impl MainView {
             cloud_images: (0, Vec::new()),
             task_counts: taskcounts::TaskCountsPanel::default(),
             task_events: task_events::TaskEvents::default(),
+            task_access: Default::default(),
+            task_client: None,
             document_appearances: document_appearance::DocumentAppearances::default(),
             tasks_day: crate::tasks_view::query::DayWatch::default(),
             context_tasks_stale: true,
@@ -16356,8 +16360,11 @@ impl View for MainView {
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
         let current_task_workspace = self.current_workspace();
-        let task_rail_workspace = current_task_workspace
-            .filter(|&id| ws.shared_in(id).is_none() || ws.shared_task_read_epoch(id).is_some());
+        let task_rail_workspace = current_task_workspace.filter(|&id| {
+            self.task_access
+                .get(&id)
+                .is_none_or(|(epoch, _, _)| epoch.is_some())
+        });
         let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
         let appearances_changed = self.document_appearances.maintain(
             !self.shared_workspace_current
@@ -16369,27 +16376,35 @@ impl View for MainView {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
         }
-        let epoch = task_rail_workspace.and_then(|id| ws.shared_task_read_epoch(id));
+        let epoch = task_rail_workspace
+            .and_then(|id| self.task_access.get(&id).and_then(|(epoch, _, _)| *epoch));
         // One watch: the focused Tasks pane uses its actual home; the
         // rail and other visible panes retain their ordinary refresh timer.
-        let active = self.tabs().active();
-        let focused_tasks = match &active.view {
-            TabView::Tasks(tasks) => active
-                .home_workspace()
-                .or(tasks.panel().workspace())
-                .or(current_task_workspace),
-            TabView::Home(_) => current_task_workspace,
-            _ => None,
-        };
+        let focused_tasks = self
+            .tabs()
+            .get(self.tabs().active())
+            .and_then(|active| match &active.view {
+                TabView::Tasks(tasks) => active
+                    .home_workspace()
+                    .or(tasks.panel().workspace())
+                    .or(current_task_workspace),
+                TabView::Home(_) => current_task_workspace,
+                _ => None,
+            });
         let watched = focused_tasks
             .or(task_rail_workspace.filter(|_| rail_visible))
-            .filter(|id| ws.shared_in(*id).is_none() || ws.shared_task_read_epoch(*id).is_some());
-        let watched_epoch = watched.and_then(|id| ws.shared_task_read_epoch(id));
+            .filter(|id| {
+                self.task_access
+                    .get(id)
+                    .is_none_or(|(epoch, _, _)| epoch.is_some())
+            });
+        let watched_epoch =
+            watched.and_then(|id| self.task_access.get(&id).and_then(|(epoch, _, _)| *epoch));
         if let Some(changed) = self.task_events.maintain(
             watched,
             watched_epoch,
-            ws.store_client_epoch(),
-            ws.store_client(),
+            self.task_client.as_ref().map_or(0, |(epoch, _)| *epoch),
+            self.task_client.as_ref().map(|(_, client)| client.clone()),
         ) {
             self.tasks_changed_in(changed);
         }
@@ -16431,18 +16446,13 @@ impl View for MainView {
                 let home = tab.home_workspace();
                 if let TabView::Tasks(t) = &mut tab.view {
                     let target_workspace = home.or(t.panel().workspace()).or(workspace);
-                    let shared = target_workspace.and_then(|id| ws.shared_in(id));
-                    let epoch = target_workspace.and_then(|id| ws.shared_task_read_epoch(id));
-                    let writable = shared.is_none_or(|shared| shared.state.is_writable())
-                        && (shared.is_none() || epoch.is_some());
-                    page_changed |= t.set_task_access(shared.is_some(), epoch, writable);
-                    if shared.is_some() && epoch.is_none() {
-                        let key = if shared.is_some_and(|shared| {
-                            matches!(
-                                shared.state,
-                                koru_workspace::shared::SharedState::Refused { ended: true, .. }
-                            )
-                        }) {
+                    let access = target_workspace.and_then(|id| self.task_access.get(&id).copied());
+                    let epoch = access.and_then(|(epoch, _, _)| epoch);
+                    let writable =
+                        access.is_none_or(|(epoch, writable, _)| epoch.is_some() && writable);
+                    page_changed |= t.set_task_access(access.is_some(), epoch, writable);
+                    if let Some((None, _, ended)) = access {
+                        let key = if ended {
                             koru_i18n::Key::SharingNoLongerShared
                         } else {
                             koru_i18n::Key::SharingChecking

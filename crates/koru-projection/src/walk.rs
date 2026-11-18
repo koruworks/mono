@@ -110,7 +110,7 @@ pub(crate) fn project_tasks(
     document: DocumentId,
     source_revision: Vec<u8>,
 ) -> Result<DocumentProjection, String> {
-    use koru_core::tasks::{TaskFields, is_task};
+    use koru_core::tasks::{TaskFields, is_task, task_capable};
 
     let (order, repeats) = ws
         .walk_with_trash_checked()
@@ -136,7 +136,7 @@ pub(crate) fn project_tasks(
         if trash_depth.is_none() && node.kind == Kind::Trash {
             trash_depth = Some(depth);
         }
-        let task = is_task(&TaskFields::of(&node));
+        let task = task_capable(node.kind) && is_task(&TaskFields::of(&node));
         if task {
             for &index in ancestors.iter().rev() {
                 if required[index] {
