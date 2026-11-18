@@ -1303,7 +1303,7 @@ pub trait WorkspaceRepo {
         _after: Option<&(DocumentId, BlobHash)>,
         _limit: usize,
     ) -> Result<Vec<(DocumentId, BlobHash)>> {
-        Err(Error::bare(Code::Forbidden))
+        Err(crate::Error::bare(crate::Code::Forbidden))
     }
     fn shared_attachment_size(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))

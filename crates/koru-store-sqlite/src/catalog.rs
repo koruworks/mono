@@ -1278,13 +1278,10 @@ impl Catalog for SqliteCatalog {
         let rows = statement
             .query_map(params![after, limit.min(64)], |row| {
                 let id: String = row.get(0)?;
-                Ok(id)
+                Ok(WorkspaceId::parse(&id).ok_or_else(|| Error::bare(Code::CorruptState)))
             })
             .map_err(sql_failed)?;
-        collect(rows)?
-            .into_iter()
-            .map(|id| WorkspaceId::parse(&id).ok_or_else(|| Error::bare(Code::CorruptState)))
-            .collect()
+        collect(rows)
     }
 
     fn workspaces_including_deleted(&self) -> Result<Vec<Workspace>> {

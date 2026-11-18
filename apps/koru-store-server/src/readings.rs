@@ -1208,6 +1208,11 @@ pub(crate) fn run_shared_reading_stub(
             break;
         }
     }
+    assert!(
+        coordinator.stats.last_error.is_none(),
+        "{:?}",
+        coordinator.stats.last_error
+    );
     let recorded = requests.lock().unwrap().clone();
     recorded
 }

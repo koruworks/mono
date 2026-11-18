@@ -1828,6 +1828,8 @@ impl Coordinator {
         if let Some(why) = write_error {
             if writer.scoped.is_none() {
                 self.commit_failed(pair, now, why);
+            } else {
+                self.stats.last_error = Some(why);
             }
             return Processed::Done;
         }
@@ -2045,7 +2047,7 @@ impl Coordinator {
                 self.debug_line(job.0, pair, outcome, words)
             }
             Err(why) if writer.scoped.is_none() => self.commit_failed(pair, now, why),
-            Err(_) => {}
+            Err(why) => self.stats.last_error = Some(why),
         }
         Processed::Done
     }

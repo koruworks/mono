@@ -1303,7 +1303,7 @@ async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
     assert!(absent.reading.is_none());
     let retired = viewer
         .shared_reading(koru_store_wire::AttachmentScope {
-            hash: retired,
+            hash: retired.clone(),
             ..scope
         })
         .await;
@@ -1483,6 +1483,13 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     assert_eq!(blob_rows(root_a.path(), workspace), 1);
     assert!(grants(root_a.path(), workspace).is_empty());
 
+    join(&a, &b, MemberRole::Viewer).await;
+    let viewer = b.fixture.state.invitation_service().unwrap();
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
     // Exercise both stale-read cuts against a real, derived hidden leaf.
     let target = Target {
         workspace,
@@ -1531,6 +1538,29 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     let answer = writer.shared_reading(scoped.clone()).await.unwrap();
     assert!(answer.member_supplied);
     assert_eq!(answer.reading.unwrap().pages[0].text, "scoped worker words");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(answer) = viewer.shared_reading(scoped.clone()).await
+                && answer.member_supplied
+                && answer.reading.is_some_and(|reading| {
+                    reading
+                        .pages
+                        .iter()
+                        .any(|p| p.text == "scoped worker words")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the connected Viewer should receive the first hidden OCR leaf");
+    assert!(
+        !holds_object(root_b.path(), &scoped.hash),
+        "words arrive independently of the file"
+    );
+
     assert!(
         a.fixture
             .state
@@ -1593,8 +1623,6 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
             .is_err()
     );
 
-    join(&a, &b, MemberRole::Viewer).await;
-    let viewer = b.fixture.state.invitation_service().unwrap();
     let shared = AttachmentCopyEndpoint {
         workspace,
         document: created.document,
@@ -1656,11 +1684,6 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     assert_eq!(node.kind, koru_core::node::Kind::File);
     assert_eq!(blob_rows(root_b.path(), workspace), 0);
 
-    a.host
-        .start_live(workspace, b.profile(), b.address().await)
-        .unwrap();
-    one_session(&a, &b).await;
-    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
     let scope = AttachmentScope {
         workspace,
         genesis,

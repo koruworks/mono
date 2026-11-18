@@ -709,7 +709,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             let staged = self.open[&workspace].manifest.staged(&bytes)?;
             let added = self.manifest_change(workspace, &staged, None)?;
-            refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
+            refuse_unshared_kind(&self.open[&workspace].manifest, &staged, None)?;
             let open = self.open.get_mut(&workspace).expect("opened");
             open.manifest.import(&bytes)?;
             open.local.pending.extend(added);
@@ -1141,7 +1141,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             (staged, delta)
         };
         let added = self.manifest_change(workspace, &staged, create.as_ref().map(|new| new.id))?;
-        refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
+        // The ordinary local kind gate keeps readings hidden. This internal
+        // seed can name only the derived leaf checked above and in the SQL commit.
+        let derived_reading = reading.and_then(|_| create.as_ref().map(|new| new.id));
+        refuse_unshared_kind(&self.open[&workspace].manifest, &staged, derived_reading)?;
         if let Some(new) = &create
             && !added.contains(&new.id)
         {
@@ -1508,11 +1511,16 @@ fn kinds_listed(manifest: &Manifest) -> Vec<(DocumentId, String)> {
 /// device: a peer's list change is never refused for its kind (that would
 /// stop every later list change, Q63), and an entry a peer already listed is
 /// carried through this device's later changes unchanged.
-fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
+fn refuse_unshared_kind(
+    current: &Manifest,
+    staged: &Manifest,
+    derived_reading: Option<DocumentId>,
+) -> Result<()> {
     let before: BTreeSet<(DocumentId, String)> = kinds_listed(current).into_iter().collect();
     for (id, kind) in kinds_listed(staged) {
         if !crate::bootstrap::is_locally_visible_shared_kind(&kind)
             && !before.contains(&(id, kind.clone()))
+            && !(derived_reading == Some(id) && kind == crate::shared_blobs::READING_KIND)
         {
             return Err(Refused::DocumentKind.error());
         }
