@@ -8297,9 +8297,9 @@ mod tests {
             .tool_router
             .list_all()
             .into_iter()
-            .map(|tool| tool.name.to_string())
+            .map(|tool| tool.name.into_owned())
             .collect();
-        for expected in [
+        let expected = [
             "get_documentation",
             "list_workspaces",
             "list_documents",
@@ -8327,10 +8327,11 @@ mod tests {
             "list_chats",
             "search_chats",
             "read_chat",
-        ] {
-            assert!(names.contains(expected), "missing MCP tool {expected}");
-        }
-        assert_eq!(names.len(), 25);
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(names, expected);
     }
 
     fn an_arg(key: &str, op: &str, values: &[&str], kinds: &[&str]) -> AttrFilterArg {
