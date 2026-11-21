@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Internal own-Profile proof resolver over binding references of both kinds
-//! (`koru_store_core::profile_units::binding`): a device chain from the
+//! (`koru_auth_core::binding`): a device chain from the
 //! Profile's origin device, checked against retained signed trust records, or
 //! the Koru account's signed statement for the device, checked against the
 //! build's service keys.
@@ -33,13 +33,14 @@ use std::fmt;
 
 use crate::vouch::{VouchError, VouchKeys, VouchedDevice, verify_vouch};
 use crate::{DeviceDescriptorV1, DevicePublicKey, TrustView};
-use koru_store_core::collaboration::{Actor, BindingEvidenceId};
-use koru_store_core::profile_units::binding::{
+use koru_auth_core::binding::{
     BindingBasis, BindingCodecError, BindingKind, BindingReference, DeviceIdentity, EdgeReference,
     GrantKind,
 };
-use koru_store_core::profile_units::vouch::{DeviceVouchId, DeviceVouchV1};
-use koru_store_core::{Code, Error, ProfileId};
+use koru_auth_core::vouch::{DeviceVouchId, DeviceVouchV1};
+use koru_auth_core::{BindingEvidenceId, ProfileId};
+use koru_store_core::collaboration::Actor;
+use koru_store_core::{Code, Error};
 
 /// Trusted input, not a serializable credential. Only an authenticated host
 /// context may choose this exact own-Profile anchor (the Profile's origin

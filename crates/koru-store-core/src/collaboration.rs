@@ -368,14 +368,7 @@ pub struct Actor {
     pub binding: BindingEvidenceId,
 }
 
-/// The blake3 hash of a binding reference's canonical bytes
-/// (`profile_units::binding`). In governance format 3 the reference itself
-/// travels in the unit's reference map under this id, and each membership
-/// pins one. Never a local trust revision, new participant identity, or a
-/// claim that workspace custody proves Profile trust.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct BindingEvidenceId(pub [u8; 32]);
+pub use koru_auth_core::BindingEvidenceId;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

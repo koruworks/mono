@@ -8,6 +8,7 @@ publish = false
 description = "Koru device identity, signed trust records, and authorization policy."
 
 [dependencies]
+koru-auth-core = { path = "../koru-auth-core" }
 ed25519-dalek.workspace = true
 koru-store-core = { path = "../koru-store-core" }
 rand_core.workspace = true

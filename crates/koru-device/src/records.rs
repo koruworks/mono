@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use ed25519_dalek::{Signature, Verifier};
-use koru_store_core::ProfileId;
+use koru_auth_core::ProfileId;
 use serde::{Deserialize, Serialize};
 use uuid::{Variant, Version};
 

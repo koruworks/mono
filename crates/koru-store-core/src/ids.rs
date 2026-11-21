@@ -114,13 +114,10 @@ macro_rules! id_type {
     };
 }
 
-id_type!(
-    /// A profile — a persona, not a folder. "Steven — Work", "Steven — Personal".
-    /// Created entirely offline; an account may be attached later and is not
-    /// this id ([`crate::model::Profile::account`]).
-    ProfileId,
-    "prof"
-);
+// The neutral identity contract owns this nominal type; legacy Store paths
+// keep exporting that same type, including its schema implementation.
+pub use koru_auth_core::ProfileId;
+
 id_type!(
     /// A workspace: the unit of export, backup and (later) sharing.
     ///

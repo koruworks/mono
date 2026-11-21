@@ -28,9 +28,10 @@ publish = false
 # embeds core never turns it on.
 [features]
 default = []
-schema = ["dep:schemars"]
+schema = ["dep:schemars", "koru-auth-core/schema"]
 
 [dependencies]
+koru-auth-core = { path = "../koru-auth-core" }
 koru-collab-governance = { path = "../koru-collab-governance" }
 koru-env = { path = "../koru-env" }
 tracing = { workspace = true }

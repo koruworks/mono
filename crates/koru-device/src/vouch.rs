@@ -2,7 +2,7 @@
 
 //! Checks the Koru account's statement that a device speaks for a Profile,
 //! and the service's withdrawal of one, against a trust root the host hands
-//! in. The bytes are [`koru_store_core::profile_units::vouch`]'s.
+//! in. The bytes are [`koru_auth_core::vouch`]'s.
 //!
 //! **A verified statement authorizes nothing by itself.** The hosted service
 //! attaches any ProfileId nobody has attached yet to whichever account asks
@@ -28,7 +28,7 @@ use std::fmt;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
-pub use koru_store_core::profile_units::vouch::{
+pub use koru_auth_core::vouch::{
     DEVICE_VOUCH_BYTES, DEVICE_VOUCH_DOMAIN, DEVICE_VOUCH_SIGNING_BYTES,
     DEVICE_VOUCH_WITHDRAWAL_BYTES, DEVICE_VOUCH_WITHDRAWAL_DOMAIN,
     DEVICE_VOUCH_WITHDRAWAL_SIGNING_BYTES, DeviceVouchId, DeviceVouchV1, DeviceVouchWithdrawalId,
@@ -257,7 +257,7 @@ impl VerifiedVouch {
         self.record.statement_id
     }
 
-    pub fn profile(&self) -> koru_store_core::ProfileId {
+    pub fn profile(&self) -> koru_auth_core::ProfileId {
         self.record.profile
     }
 
