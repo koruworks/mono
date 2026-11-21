@@ -903,6 +903,9 @@ impl MainView {
     }
 
     pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
+        if self.blocked_mini_app_task_menu(subject) {
+            return true;
+        }
         if let MenuSubject::Workspace(workspace) = subject {
             // The name, icon and color are the Owner's to change: their
             // signed governance fact, which reaches every member.
@@ -958,6 +961,34 @@ impl MainView {
             self.shared_document_current
         };
         context_menu::closed_shared_feature(action, self.shared_workspace_current, shared_document)
+    }
+
+    fn blocked_mini_app_task_menu(&self, subject: &MenuSubject) -> bool {
+        matches!(
+            subject,
+            MenuSubject::Task { .. } | MenuSubject::Tasks { .. }
+        ) && matches!(&self.tabs().active_tab().view, TabView::MiniApp(app) if app.shared_blocked)
+    }
+
+    pub(super) fn retire_blocked_mini_app_task_menu(&mut self) -> bool {
+        let blocked = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| self.blocked_mini_app_task_menu(&menu.subject))
+            || self
+                .submenu
+                .as_ref()
+                .is_some_and(|(_, menu)| self.blocked_mini_app_task_menu(&menu.subject))
+            || self
+                .nested
+                .as_ref()
+                .is_some_and(|(_, menu)| self.blocked_mini_app_task_menu(&menu.subject));
+        if blocked {
+            self.menu = None;
+            self.submenu = None;
+            self.nested = None;
+        }
+        blocked
     }
     pub(super) fn sharing_paste_text(&mut self, text: &str) -> bool {
         if !self.sharing_is_top() {
@@ -2181,6 +2212,14 @@ impl MainView {
                                 .is_some_and(koru_workspace::StoreTrouble::is_offline),
                         );
                     }
+                    (_, TabView::MiniApp(app)) => {
+                        let shared = owner.shared_in(app.workspace).is_some();
+                        app.set_shared_blocked(shared);
+                        if let Some(leaf) = app.leaf_mut() {
+                            leaf.set_shared_read_only(shared);
+                            leaf.set_image_access(shared, false);
+                        }
+                    }
                     (_, TabView::Ocr(reading)) => {
                         let parent = reading.file;
                         let view = koru_workspace_host::image_decode::view_scope(owner, parent);
@@ -2220,5 +2259,6 @@ impl MainView {
                 }
             }
         }
+        self.retire_blocked_mini_app_task_menu();
     }
 }

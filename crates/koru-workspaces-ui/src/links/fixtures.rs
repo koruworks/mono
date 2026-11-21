@@ -32,6 +32,7 @@ impl WorkspaceLinks {
                 awaiting: RefCell::default(),
                 started: Started::default(),
                 reopen: None,
+                busy: Arc::default(),
                 _inert_orders: None,
                 _inert_answers: None,
             }),

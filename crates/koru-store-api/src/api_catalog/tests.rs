@@ -270,6 +270,20 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // branch it owns can be held; only a credential that may edit
             // advances anything, which the handler decides, not a scope.
             _ if route.path == LOCAL_PENDING_PROBE => {}
+            // Scope-bound attachment acquisition/read requests and watches
+            // do not edit workspace content. Copy/create remain edit-scoped.
+            _ if matches!(
+                route.path,
+                "/v1/shared-attachments/request"
+                    | "/v1/shared-attachments/status"
+                    | "/v1/shared-attachments/status-batch"
+                    | "/v1/shared-attachments/stream"
+                    | "/v1/workspaces/{id}/documents/{document}/shared-attachments"
+                    | "/v1/own-copy/attachment/range"
+                    | "/v1/own-copy/attachment/stream"
+                    | "/v1/shared-attachments/reading"
+                    | "/v1/tasks/watch"
+            ) => {}
             other => panic!(
                 "{} {} writes but requires {other:?}",
                 route.method, route.path
@@ -482,9 +496,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // together, over 113 rows and 91 paths they share: 150 rows over 124
     // paths. The Share panel's count of pictures and files not on this
     // device before sharing (`…/sharing/absent-files`) is one more internal
-    // read on a path of its own: 151 rows over 125 paths.
-    assert_eq!(ROUTES.len(), 151, "a row was added or removed");
-    assert_eq!(paths.len(), 125, "a path was added or removed");
+    // read on a path of its own: 151 rows over 125 paths. Restore-to and account-live Trash add three
+    // public rows and paths: 154 rows over 128 paths. Ten scoped attachment
+    // adapters and the task watch add eleven internal rows and paths.
+    assert_eq!(ROUTES.len(), 165, "a row was added or removed");
+    assert_eq!(paths.len(), 139, "a path was added or removed");
 }
 
 #[test]
@@ -643,6 +659,17 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             // that the Share panel offers to fetch first (shared-files
             // proposal, phase 1). The panel's own read, like delivery.
             "/v1/workspaces/{id}/sharing/absent-files",
+            // Scoped attachment and own-copy adapters, not public blob APIs.
+            "/v1/shared-attachments/request",
+            "/v1/shared-attachments/status",
+            "/v1/shared-attachments/status-batch",
+            "/v1/shared-attachments/stream",
+            "/v1/workspaces/{id}/documents/{document}/shared-attachments",
+            "/v1/own-copy/attachment/range",
+            "/v1/own-copy/attachment/stream",
+            "/v1/shared-attachments/reading",
+            "/v1/shared-attachments/copy",
+            "/v1/workspaces/{id}/shared-files",
             "/v1/workspaces/{id}/sharing/offline",
             "/v1/internal/profiles/lifecycle-inventory",
             "/v1/internal/profiles/{id}/account-provisioning",
@@ -676,6 +703,7 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             "/v1/profiles/{id}/transport-mode",
             "/v1/profiles/{id}/transport-default",
             "/v1/workspaces/{id}/transport-mode",
+            "/v1/tasks/watch",
             // Ours: the reader that finds words in pictures, on this computer
             // (OCR Plan 2.4) — a model on this machine and this machine's
             // answer to an offer, which promise a third party nothing.

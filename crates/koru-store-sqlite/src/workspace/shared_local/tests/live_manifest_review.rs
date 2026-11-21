@@ -186,18 +186,10 @@ fn review_a_note_link_to_an_existing_page_is_refused_and_the_workspace_stays_joi
     capture(&f).expect("the workspace stays joinable");
 }
 
-/// Finding, made visible and recorded as owed: a change this device refuses
-/// for a reason of its own (here, an id another workspace on this device
-/// holds, which another member's device accepts) is answered as a refusal,
-/// not as malformed, so the session goes on. Every later change from any
-/// sender whose Manifest holds that change is carried with it and refused
-/// too: this device receives no further create, rename or trash in this
-/// workspace from that side. The session records it on both sides as the
-/// document list not syncing
-/// (`live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_both_sides`);
-/// accepting such an entry as "unavailable on this device" is owed.
+/// Schema 21 keeps a colliding entry unavailable on this device without
+/// stalling subsequent Manifest changes or exposing the private document.
 #[test]
-fn review_one_change_this_device_refuses_for_its_own_reasons_stops_every_later_change() {
+fn review_local_collision_stays_unavailable_while_later_manifest_changes_arrive() {
     let mut f = Fixture::format_three();
     let (editor, grant) = f.member(Role::Editor);
     let peer = context(&mut f, editor, grant);
@@ -212,30 +204,45 @@ fn review_one_change_this_device_refuses_for_its_own_reasons_stops_every_later_c
         .create_document(private, "Elsewhere", "page", None, None, at())
         .unwrap()
         .0;
+    let private_bytes = f.store.local_client().snapshot(private, foreign).unwrap();
     let mut replica = f.manifest_client(909);
     let held = replica.version();
     replica
         .add_document(foreign, "Named here too", "page", None)
         .unwrap();
-    let first = receive(&mut f, &peer, &replica, &held).err().unwrap();
-    assert_eq!(
-        first.code(),
-        Code::Forbidden,
-        "a refusal (the session goes on, the sender stops sending the Manifest), not malformed: {first:?}"
-    );
-    // The sender's next, honest change: a rename. What this side holds has
-    // not moved, so the change carries the refused create with it.
-    replica.rename_document(f.page, "Renamed later").unwrap();
-    let second = receive(&mut f, &peer, &replica, &held).err();
+    receive(&mut f, &peer, &replica, &held).unwrap();
+    let genesis = f.genesis.id().unwrap();
     assert!(
-        second.is_some(),
-        "the owed limit: a later change carries the refused one and is refused with it"
+        f.repo()
+            .shared_resource_unavailable(genesis, foreign)
+            .unwrap()
     );
+    // Repeating the earlier create with a subsequent rename must retain
+    // the local disposition and still advance the Manifest.
+    replica.rename_document(f.page, "Renamed later").unwrap();
+    receive(&mut f, &peer, &replica, &held).unwrap();
     assert!(
         listed(&mut f)
             .iter()
-            .any(|entry| entry.id == f.page && entry.title == "Page"),
-        "the rename never lands here"
+            .any(|entry| entry.id == f.page && entry.title == "Renamed later")
+    );
+    assert!(
+        f.repo()
+            .shared_resource_unavailable(genesis, foreign)
+            .unwrap()
+    );
+    assert!(f.descriptor(foreign).is_none());
+    assert!(f.repo().document(foreign).unwrap().is_none());
+    assert_eq!(f.store.locate(foreign).unwrap(), Some(private));
+    assert!(
+        f.store
+            .local_client()
+            .snapshot(f.workspace, foreign)
+            .is_err()
+    );
+    assert_eq!(
+        f.store.local_client().snapshot(private, foreign).unwrap(),
+        private_bytes
     );
 }
 

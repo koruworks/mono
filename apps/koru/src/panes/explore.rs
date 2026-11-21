@@ -443,6 +443,12 @@ pub enum PopoverRow {
     UnassignedMove(usize),
     /// Only for a workspace from a deleted Profile this device can restore.
     UnassignedRestore(usize),
+    /// **In the Trash here, still in the account** (trash-recovery): an
+    /// index into the controller's list for this window's Profile. The row
+    /// says what it is and does nothing; its one action follows it.
+    TrashedInAccount(usize),
+    /// *Restore to {Profile}*: the controller's question, then the restore.
+    TrashedRestoreTo(usize),
     /// Workspace heading with a separate Manage workspaces target.
     WorkspacesHeading,
     /// The one line an empty Profile's list shows (§3.10): furniture, like
@@ -635,6 +641,8 @@ pub enum ExploreChromeFocus {
     /// The `…` under the workspace squares.
     WorkspaceMenu,
     App(usize),
+    Pin(koru_settings::pins::PinId),
+    PinOverflow,
     RailHelp,
     RailSettings,
     RailProfile,
@@ -724,6 +732,12 @@ pub struct ExploreView {
     rail_order: RailOrder,
     /// A view's square held by the pointer.
     rail_drag: Option<apps_rail_drag::RailDrag>,
+    pub(crate) mini_app_pins: Vec<koru_settings::pins::Pin>,
+    pub(crate) pins_busy: bool,
+    pub(crate) pins_menu_needed: bool,
+    pin_drag: Option<apps_rail_drag::PinDrag>,
+    pin_slides: TabSlides,
+    pin_move: Option<(koru_settings::pins::PinId, koru_settings::pins::Placement)>,
     workspace_drag: Option<apps_rail_drag::workspaces::WorkspaceDrag>,
     workspace_slides: TabSlides,
     /// The slide the rail's views ride when the order changes under them —
@@ -982,6 +996,10 @@ pub struct ExploreView {
     quick_input: Option<koru_ui::text_input::TextInput>,
     /// Whether typing in the sidebar goes to the quick filter.
     quick_armed: bool,
+    /// The filter holds the keyboard when no row can: nothing matched, so
+    /// there is nowhere to land the focus ring, and Escape still has to be
+    /// able to put the filter away.
+    quick_holds_keyboard: bool,
     /// Rows the filter kept only because a match is inside them.
     quick_dim: HashSet<NodeId>,
     quick_matches: usize,
@@ -1646,6 +1664,11 @@ impl ExploreView {
     /// Whether the tree holds the keyboard — and therefore whether the arrows
     /// and Enter belong to it rather than to the document.
     pub fn has_focus(&self) -> bool {
+        // A filter with nothing under it still holds the keyboard, so Escape
+        // reaches it. Cleared with the filter and with every other give-back.
+        if self.quick_holds_keyboard && self.quick.is_some() {
+            return true;
+        }
         // The artifacts column holds the keyboard on its own terms — its
         // rows are not `self.rows` — and *the column has the keyboard* is
         // one question however the mode answers it.
@@ -1692,6 +1715,8 @@ impl ExploreView {
     /// decide whether the press that did it was worth a repaint.
     pub fn clear_focus(&mut self) -> bool {
         self.focus_parked = None;
+        let filter_had = self.quick_holds_keyboard;
+        self.quick_holds_keyboard = false;
         let artifacts = self.mode == NavigatorMode::Artifacts
             && self.artifacts.key(
                 Rect::new(0.0, 0.0, 1.0, 1.0),
@@ -1707,7 +1732,7 @@ impl ExploreView {
         });
         let rail_had_focus = self.rail.clear_queue_focus();
         let tree_had_focus = self.focus.take().is_some();
-        tree_had_focus || artifacts || chats || socials || rail_had_focus
+        tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
     }
 
     /// Take the keyboard, landing on the row that is already open if one is —
@@ -1731,15 +1756,21 @@ impl ExploreView {
         // list holds it, else the newest.
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            return self.chats.focus_first(area, top) || self.chats.has_keyboard();
+            if self.chats.focus_first(area, top) || self.chats.has_keyboard() {
+                return true;
+            }
+            return self.hold_keyboard_for_filter();
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
             self.focus = None;
-            return self.rail.focus_queues(area, top);
+            if self.rail.focus_queues(area, top) {
+                return true;
+            }
+            return self.hold_keyboard_for_filter();
         }
         if self.rows.is_empty() {
-            return false;
+            return self.hold_keyboard_for_filter();
         }
         let landing = self
             .selected
@@ -1748,6 +1779,25 @@ impl ExploreView {
         self.focus = Some(self.rows[landing].node);
         self.scroll_into_view(area, landing);
         true
+    }
+
+    /// No row can take the keyboard, but a showing filter still has to, so
+    /// Escape can put it away. `false` when there is no filter.
+    fn hold_keyboard_for_filter(&mut self) -> bool {
+        if self.quick.is_none() {
+            return false;
+        }
+        self.quick_holds_keyboard = true;
+        true
+    }
+
+    /// A press on empty ground while a filter is showing: the pane takes the
+    /// keyboard, the way a press on a row does, so the next Escape clears it.
+    fn take_quick_filter_keyboard(&mut self, area: Rect) {
+        if self.quick.is_none() || self.has_focus() {
+            return;
+        }
+        let _ = self.focus_tree(area);
     }
 
     /// Which row the keyboard is on, as an index into the visible rows.
@@ -3419,6 +3469,24 @@ impl ExploreView {
         Some((crate::manage::workspaces::app_profile(former), deletion))
     }
 
+    /// The workspaces in this device's Trash that the account still keeps
+    /// under **this window's Profile** (trash-recovery PLAN.final P2) — the
+    /// only Profile's menu they are listed in, because it is where *Restore*
+    /// puts them. Empty without a controller or a Profile.
+    pub(crate) fn trashed_in_account_rows(&self) -> Vec<koru_workspaces_ui::TrashedInAccountRow> {
+        let (Some(controller), Some(profile)) =
+            (self.workspace_controller.as_ref(), self.current_profile)
+        else {
+            return Vec::new();
+        };
+        controller
+            .borrow()
+            .trashed_in_account_of(crate::manage::workspaces::catalog_profile(profile))
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn set_workspace_controller(&mut self, controller: crate::manage::SharedWorkspaces) {
         self.workspace_controller = Some(controller);
     }
@@ -3779,6 +3847,12 @@ impl ExploreView {
                     if self.unassigned_restorable(row).is_some() {
                         out.push(PopoverRow::UnassignedRestore(i));
                     }
+                }
+                // Then what is in the Trash here while the account still
+                // keeps it under this Profile: the row and its one action.
+                for i in 0..self.trashed_in_account_rows().len() {
+                    out.push(PopoverRow::TrashedInAccount(i));
+                    out.push(PopoverRow::TrashedRestoreTo(i));
                 }
                 out.push(PopoverRow::WorkspacesHeading);
                 // **Pinned first, archived not at all — except the one you are
@@ -4228,6 +4302,9 @@ impl ExploreView {
             // so the row it is about stays lit.
             PopoverRow::UnassignedMove(_) => true,
             PopoverRow::Unassigned(_) | PopoverRow::UnassignedRestore(_) => false,
+            // The row is words; its action closes the page for the question.
+            PopoverRow::TrashedInAccount(_) => true,
+            PopoverRow::TrashedRestoreTo(_) => false,
             PopoverRow::WorkspacesHeading => part != PopoverPart::Gear,
             PopoverRow::ProfilesHeading => part != PopoverPart::Gear,
             // The foot's words do nothing; each button is a destination —
@@ -4291,6 +4368,15 @@ impl ExploreView {
                 .and_then(|row| self.unassigned_restorable(row))
             {
                 Some((profile, deletion)) => Outcome::RestoreProfile { profile, deletion },
+                None => Outcome::Consumed,
+            },
+            PopoverRow::TrashedInAccount(_) => Outcome::Consumed,
+            // Into the Profile the row names, which is this window's.
+            PopoverRow::TrashedRestoreTo(i) => match self.trashed_in_account_rows().get(i) {
+                Some(row) => Outcome::RestoreWorkspaceTo {
+                    workspace: crate::manage::workspaces::app_workspace(row.id),
+                    profile: crate::manage::workspaces::app_profile(row.profile),
+                },
                 None => Outcome::Consumed,
             },
             PopoverRow::Workspace(i) => {
@@ -4749,6 +4835,13 @@ impl ExploreView {
                     Outcome::Consumed
                 }
             }
+            Some(apps_rail::Hit::Pin(id)) => {
+                if let Some((_, square)) = rects.pins.iter().find(|(pin, _)| *pin == id) {
+                    self.begin_pin_drag(id, *square, y);
+                }
+                Outcome::OpenMiniAppPin(id)
+            }
+            Some(apps_rail::Hit::PinOverflow) => Outcome::OpenMiniAppPins,
             Some(apps_rail::Hit::Overflow) => Outcome::OpenRailOverflow,
             Some(apps_rail::Hit::Help) => Outcome::OpenHelp,
             Some(apps_rail::Hit::Settings) => {
@@ -5292,7 +5385,13 @@ impl ExploreView {
             // A queue or a list opens a page with nothing to type in: the
             // next letters are the filter's.
             self.quick_armed = true;
-            return match self.rail.mouse_down(area, top, x, y, mods.ctrl, mods.shift) {
+            let request = self.rail.mouse_down(area, top, x, y, mods.ctrl, mods.shift);
+            // Nothing matched: the press is on empty ground, and that is
+            // still activating the pane.
+            if request.is_none() {
+                self.take_quick_filter_keyboard(area);
+            }
+            return match request {
                 Some(request) => Outcome::Tasks(request),
                 None => Outcome::Consumed,
             };
@@ -5331,7 +5430,14 @@ impl ExploreView {
             }
             // A press on a chat row is being in the sidebar too.
             self.quick_armed = true;
+            // A press off every row is the pane's empty ground. A press on a
+            // row keeps the meaning it already had and does not also pull the
+            // keyboard off the chat it just opened.
+            let on_row = self.chats.chat_at(area, top, x, y).is_some();
             self.chats.mouse_down_with(area, top, x, y, ctrl, shift);
+            if !on_row {
+                self.take_quick_filter_keyboard(area);
+            }
             return self.chats_outcome();
         }
 
@@ -5363,7 +5469,9 @@ impl ExploreView {
 
         let Some(i) = self.row_at(area, x, y) else {
             // Still ours — a press on the column's background must not fall
-            // through to whatever is behind it.
+            // through to whatever is behind it. While a filter is showing,
+            // that press is also how the pane takes the keyboard.
+            self.take_quick_filter_keyboard(area);
             return Outcome::Consumed;
         };
         // Pointing at a row is also how the tree takes the keyboard, so the
@@ -6224,6 +6332,7 @@ impl ExploreView {
             || self.hold_reveal_pending()
             || self.rail.animating()
             || self.rail_slides.animating()
+            || self.pin_slides.animating()
             || self.workspace_slides.animating()
             || self.runs_turning()
     }
@@ -6278,6 +6387,7 @@ impl ExploreView {
         let mut moved = self.slides.advance(now)
             | self.rail.advance(now)
             | self.rail_slides.advance(now)
+            | self.pin_slides.advance(now)
             | self.workspace_slides.advance(now);
         if !self.drag_armed() {
             self.drag_tick = Some(now);

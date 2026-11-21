@@ -751,3 +751,79 @@ fn missing_storage_without_private_retry_receipt_is_retained_and_never_recreated
         koru_store_core::service::WorkspaceRetentionInspection::Missing
     ));
 }
+
+#[test]
+fn restore_to_keeps_shared_copy_identity_and_refuses_reparenting_before_mutation() {
+    let mut f = Root::new();
+    let profile = f.cloud_profile("Owner");
+    let workspace = f
+        .store
+        .create_workspace(profile, "Shared", at())
+        .unwrap()
+        .id;
+    let elsewhere = f.profile("Elsewhere");
+    let receipt = activate(&mut f, profile, workspace);
+    let deletion = DeletionId::new();
+    f.remote_unit_edit(workspace, |unit| {
+        unit.record_deletion(deletion, &DeletionRecord::new(at().millis(), None))
+            .unwrap();
+    });
+    f.catalog()
+        .set_workspace_deleted(workspace, Some(at()), &[])
+        .unwrap();
+    let before = f.workspace_unit(workspace).version();
+    assert!(f.store.restore_workspace_to(workspace, elsewhere).is_err());
+    assert_eq!(f.row(workspace).owner, profile);
+    assert!(f.row(workspace).deleted_at.is_some());
+    assert_eq!(f.workspace_unit(workspace).version(), before);
+
+    let restored = f.store.restore_workspace_to(workspace, profile).unwrap();
+    assert_eq!(restored.owner, profile);
+    assert!(restored.deleted_at.is_none());
+    assert!(f.workspace_unit(workspace).active_deletions().is_empty());
+    assert_eq!(
+        f.backend
+            .open_workspace(workspace)
+            .unwrap()
+            .shared_activation()
+            .unwrap(),
+        Some(receipt)
+    );
+}
+
+#[test]
+fn pending_placement_never_reparents_shared_or_unclassifiable_storage() {
+    for shared in [true, false] {
+        let mut f = Root::new();
+        let profile = f.cloud_profile("Owner");
+        let workspace = f
+            .store
+            .create_workspace(profile, "Retained", at())
+            .unwrap()
+            .id;
+        let later = Profile::new("Later", Locale::default(), at()).unwrap();
+        if shared {
+            activate(&mut f, profile, workspace);
+        } else {
+            f.backend
+                .open_workspace(workspace)
+                .unwrap()
+                .connection
+                .execute_batch("PRAGMA user_version = 999;")
+                .unwrap();
+        }
+        f.remote_unit_edit(workspace, |unit| {
+            unit.set_placement(Some(later.id), uuid::Uuid::new_v4())
+                .unwrap();
+        });
+        let before = f.workspace_unit(workspace).version();
+        let result = f.store.provision_replica_profile(&later);
+        if shared {
+            result.unwrap();
+        } else {
+            assert!(result.is_err(), "unknown authority must not become private");
+        }
+        assert_eq!(f.row(workspace).owner, profile);
+        assert_eq!(f.workspace_unit(workspace).version(), before);
+    }
+}

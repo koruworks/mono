@@ -1489,31 +1489,76 @@ fn a_leading_title_emoji_becomes_the_tab_icon() {
     assert_eq!(tab.label, "Craft.do Pricing");
 }
 
-/// **A row's `+` makes a document inside the row** (the review's note): the
-/// same name prompt, and the shell is asked to place the document as the
-/// row's last child, the row unfolded so it shows where it lands.
+/// **A row's `+` makes a child draft** (the review's note), no name prompt:
+/// like Ctrl+T's draft, but the shell is asked to place it as the row's last
+/// child. The name is typed into the draft's own title, and Escape cancels it
+/// outright as it cancels any draft.
 #[test]
-fn a_rows_plus_prompts_for_a_document_inside_the_row() {
+fn a_rows_plus_makes_a_child_draft() {
     let (mut v, mut workspace) = container();
     let parent = NodeId::new();
+    let parent_id = koru_core::DocumentId::from_uuid(parent.as_uuid());
+    let tabs = v.tabs().len();
     assert!(v.apply(
         &mut workspace.ws,
         crate::panes::Outcome::NewChildDocument(parent)
     ));
-    assert!(v.new_document.is_some(), "the name prompt is open");
-    assert!(v.key(&mut workspace.ws, &ch("Inside"), Some("Inside"), NONE,));
+    assert!(v.new_document.is_none(), "no name prompt");
+    assert_eq!(v.tabs().len(), tabs + 1, "a draft tab opened");
+    assert!(
+        v.tabs()
+            .active_tab()
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.child_of == Some(parent_id)),
+        "it is a child draft"
+    );
+
+    // The first character promotes it, placed under the parent with no title
+    // yet — the name is what the person typed into the draft.
+    assert!(v.key(&mut workspace.ws, &ch("H"), Some("H"), NONE));
+    assert!(matches!(
+        koru_workspace_host::View::take_pane_request(&mut v),
+        Some(koru_workspace_host::PaneRequest::CreateDocumentIn { parent, title })
+            if parent == parent_id && title.is_empty()
+    ));
+}
+
+/// Escape on a fresh child draft cancels it, exactly as it cancels Ctrl+T's.
+#[test]
+fn escape_cancels_a_child_draft() {
+    let (mut v, mut workspace) = container();
+    let tabs = v.tabs().len();
+    assert!(v.apply(
+        &mut workspace.ws,
+        crate::panes::Outcome::NewChildDocument(NodeId::new())
+    ));
+    assert_eq!(v.tabs().len(), tabs + 1);
     assert!(v.key(
         &mut workspace.ws,
-        &Key::Named(winit::keyboard::NamedKey::Enter),
+        &Key::Named(winit::keyboard::NamedKey::Escape),
         None,
         NONE,
     ));
-    assert!(v.new_document.is_none(), "commit closes the modal");
-    assert!(matches!(
-        koru_workspace_host::View::take_pane_request(&mut v),
-        Some(koru_workspace_host::PaneRequest::CreateDocumentIn { parent: p, title })
-            if title == "Inside" && p == koru_core::DocumentId::from_uuid(parent.as_uuid())
+    assert_eq!(v.tabs().len(), tabs, "Escape closes the draft");
+}
+
+/// Pressing `+` was a sidebar press, which took the keyboard; the new draft is
+/// what you want to type into, so the keyboard moves to the document.
+#[test]
+fn a_rows_plus_moves_the_keyboard_to_the_document() {
+    let (mut v, mut workspace) = on_document();
+    // Give the sidebar its rows and the keyboard, as a press on a row would.
+    View::adopt(&mut v, &workspace.ws);
+    v.refresh_explore(&workspace.ws, true);
+    assert!(v.explore.focus_tree(v.regions.sidebar));
+    assert!(v.explore.has_focus(), "the sidebar holds the keyboard");
+
+    assert!(v.apply(
+        &mut workspace.ws,
+        crate::panes::Outcome::NewChildDocument(NodeId::new())
     ));
+    assert!(!v.explore.has_focus(), "the keyboard moved to the document");
 }
 
 #[test]
@@ -1725,14 +1770,18 @@ fn closing_the_active_tab_returns_to_the_previously_shown_tab() {
 }
 
 #[test]
-fn ctrl_w_closes_and_ctrl_t_opens() {
+fn ctrl_t_opens_the_new_menu_and_ctrl_w_closes_a_tab() {
     let (mut v, mut workspace) = container();
     let ws = &mut workspace.ws;
-    let before = v.tabs().len();
+    // Ctrl+T opens the New menu — the strip's `+` — not a document.
     assert!(v.key(ws, &ch("t"), Some("t"), PRIMARY));
-    assert_eq!(v.tabs().len(), before + 1);
+    assert!(v.menu.is_some(), "Ctrl+T opens the New menu");
+    v.menu = None;
+    // A document made through the menu, then closed by Ctrl+W.
+    assert!(v.new_tab());
+    let before = v.tabs().len();
     assert!(v.key(ws, &ch("w"), Some("w"), PRIMARY));
-    assert_eq!(v.tabs().len(), before);
+    assert_eq!(v.tabs().len(), before - 1);
 }
 
 /// **Ctrl+N opens the New… launcher**; Ctrl+Shift+A,
@@ -2166,8 +2215,8 @@ fn a_stale_active_document_does_not_make_a_welcome_tab_savable() {
 #[test]
 fn ctrl_s_does_nothing_on_a_draft_tab() {
     let (mut v, mut workspace) = on_a_savable_document();
-    // Ctrl+T opens a draft, which is how the app makes one.
-    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
+    // A draft is how the app makes a page before it is named.
+    assert!(v.new_tab());
     assert!(
         v.tabs().active_tab().draft.is_some(),
         "the new tab is a draft"
@@ -2278,11 +2327,11 @@ fn ctrl_digits_select_rail_workspaces_and_leave_tab_selection_alone() {
 /// Ctrl+Tab reaches the container as a direction, because the shell is the only
 /// place that can tell it apart from Ctrl+I. See `keys::tests`.
 ///
-/// It stands the quick switch up, and the list stays until something is
-/// chosen: letting go of Control does nothing, Enter goes to the highlighted
-/// tab, Escape leaves everything where it was.
+/// It stands the quick switch up, and **letting go of Control goes to the
+/// highlighted tab** — hold to cycle, release to switch. Enter also goes;
+/// Escape leaves everything where it was.
 #[test]
-fn ctrl_tab_is_the_quick_switch_and_stays_until_chosen() {
+fn ctrl_tab_is_hold_to_cycle_and_release_to_switch() {
     let (mut v, w) = on_document();
     let mut w = w;
     let named = |key| Key::Named(key);
@@ -2290,37 +2339,27 @@ fn ctrl_tab_is_the_quick_switch_and_stays_until_chosen() {
     v.select(0);
     v.set_mods(ModifiersState::CONTROL);
     assert!(v.cycle_tab(1));
+    assert_eq!(v.tabs().active(), 0, "the list is up, nothing chosen yet");
     v.set_mods(ModifiersState::empty());
     assert_eq!(
         v.tabs().active(),
-        0,
-        "letting go of Control chooses nothing"
+        1,
+        "letting go of Control goes to the highlighted tab"
     );
-    assert!(v.key(
-        &mut w.ws,
-        &named(winit::keyboard::NamedKey::Enter),
-        None,
-        ModifiersState::empty()
-    ));
-    assert_eq!(v.tabs().active(), 1, "Enter goes to the highlighted tab");
 
-    // Tab walks on, and wraps back to the tab in front.
+    // Enter goes while the list is still up.
+    v.set_mods(ModifiersState::CONTROL);
     assert!(v.cycle_tab(1));
     assert!(v.key(
         &mut w.ws,
-        &named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(v.key(
-        &mut w.ws,
         &named(winit::keyboard::NamedKey::Enter),
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(v.tabs().active(), 1);
+    assert_eq!(v.tabs().active(), 0, "Enter goes to the highlighted tab");
 
     // Escape puts it away and goes nowhere.
+    v.set_mods(ModifiersState::CONTROL);
     assert!(v.cycle_tab(1));
     assert!(v.key(
         &mut w.ws,
@@ -2328,7 +2367,7 @@ fn ctrl_tab_is_the_quick_switch_and_stays_until_chosen() {
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(v.tabs().active(), 1);
+    assert_eq!(v.tabs().active(), 0);
     assert!(v.cycle_tab(1), "and it opens again afterwards");
 }
 
@@ -3282,6 +3321,79 @@ fn dragging_a_tab_to_the_right_edge_splits_the_pane() {
         .collect();
     assert!(all_labels.contains(&"Second".to_string()));
     assert!(all_labels.contains(&"Notes".to_string()));
+}
+
+/// The `+` menu's *Move*: the active document moves into a new pane split off
+/// on the chosen side, leaving the rest of its group behind.
+#[test]
+fn moving_the_active_tab_to_the_right_splits_the_pane() {
+    let (mut v, workspace) = two_document_tabs();
+    let active = v.tabs().active_tab().label.clone();
+    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
+    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split");
+    let labels: Vec<String> = v
+        .panes
+        .iter_groups()
+        .flat_map(|(_, g)| g.iter_tabs().map(|t| t.label.clone()))
+        .collect();
+    assert!(labels.contains(&active), "the moved tab is still open");
+    assert!(
+        labels.contains(&"Notes".to_string()),
+        "the other tab stayed"
+    );
+    let _ = workspace;
+}
+
+/// The Move flyout's arms answer the arrow that names them: Right selects the
+/// Right arm, and so on — no need to step the highlight first.
+#[test]
+fn the_move_flyout_selects_its_arm_with_the_matching_arrow() {
+    let (mut v, workspace) = two_document_tabs();
+    assert!(v.open_new_tab_menu());
+    // 'm' is Move's mnemonic: it opens the flyout.
+    assert!(v.menu_key(&ch("m")));
+    assert!(v.submenu.is_some(), "the Move flyout is open");
+    // ArrowRight chooses the Right arm.
+    assert!(v.menu_key(&Key::Named(winit::keyboard::NamedKey::ArrowRight)));
+    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split right");
+    let _ = workspace;
+}
+
+/// Ctrl+T while the + menu stands moves it to the next pane's `+`, cycling the
+/// split panes' create points.
+#[test]
+fn ctrl_t_cycles_the_new_menu_through_the_panes() {
+    let (mut v, mut workspace) = two_document_tabs();
+    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
+    assert_eq!(v.panes.iter_groups().count(), 2);
+    // First press opens the menu for the focused pane.
+    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
+    assert!(v.menu.is_some());
+    let first = v.panes.focused_path().clone();
+    // Second press moves the menu to the next pane.
+    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
+    assert!(v.menu.is_some(), "still a + menu");
+    assert_ne!(
+        v.panes.focused_path(),
+        &first,
+        "focus moved to the next pane"
+    );
+}
+
+/// *Move* is dimmed when the focused pane has a single tab — there is nothing
+/// to split it away from.
+#[test]
+fn move_is_disabled_when_there_is_one_tab() {
+    let (mut v, _workspace) = container();
+    assert!(v.open_new_tab_menu());
+    let menu = v.menu.as_ref().expect("the + menu");
+    let enabled = v.enabled_items(menu);
+    let at = menu
+        .items()
+        .iter()
+        .position(|a| *a == MenuAction::Move)
+        .expect("Move is in the menu");
+    assert!(!enabled[at], "Move is dimmed with a single tab");
 }
 
 /// Drag a tab to the left edge of the view to create a vertical split with the
@@ -4695,6 +4807,73 @@ fn selecting_manage_asks_the_shell_for_nothing_and_does_not_arm_an_idle_poll() {
     assert!(v.workspaces_poll_due.is_none(), "no command is pending");
 }
 
+/// **The notice** (trash-recovery P4): a workspace in the Trash here that
+/// the account still has is said once by a toast naming it; the toast's
+/// action opens the question and restores nothing by itself; and a toast
+/// already on screen is not replaced — the row waits to be said.
+#[test]
+fn a_workspace_trashed_here_but_live_in_the_account_is_announced_once_and_its_action_asks() {
+    use koru_workspaces_ui::{Authorization, ProfileRow, Recovery, TrashedInAccountRow};
+    let (mut v, _workspace) = container();
+    let work = koru_store_core::ids::ProfileId::new();
+    let pm = koru_store_core::ids::WorkspaceId::new();
+    {
+        let mut c = v.workspace_controller.borrow_mut();
+        c.set_authorization(Authorization::Vouched);
+        c.adopt_profiles(&[ProfileRow {
+            id: work,
+            name: "Work".into(),
+        }]);
+        c.fixture_recovery(Recovery {
+            trashed_in_account: vec![TrashedInAccountRow {
+                id: pm,
+                name: "PM".into(),
+                icon: None,
+                color: None,
+                profile: work,
+                acknowledged: false,
+            }],
+            ..Recovery::default()
+        });
+    }
+
+    // Something else is being said: the row is not taken, so not lost.
+    assert!(View::show_notice(&mut v, "Saved".into()));
+    v.poll_manage_workspaces();
+    assert_eq!(
+        v.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some("Saved")
+    );
+
+    v.toast = None;
+    assert!(v.poll_manage_workspaces());
+    let (toast, payload) = v.toast.as_ref().expect("the notice");
+    assert_eq!(
+        toast.message(),
+        "PM is in the Trash on this device but still in your Koru account."
+    );
+    assert_eq!(toast.action(), Some("Restore"));
+    assert!(matches!(
+        payload,
+        ToastPayload::RestoreWorkspaceTo { workspace, profile }
+            if *workspace == pm && *profile == work
+    ));
+
+    // Once: put away, the next poll says nothing more.
+    v.toast = None;
+    v.poll_manage_workspaces();
+    assert!(v.toast.is_none());
+
+    // The action opens the question; the press alone restores nothing.
+    assert!(v.ask_restore_workspace_to(pm, work));
+    let controller = v.workspace_controller.borrow();
+    assert_eq!(
+        controller.dialog().map(|dialog| dialog.title().to_owned()),
+        Some("Restore PM to Work?".to_owned())
+    );
+    assert!(!controller.has_pending());
+}
+
 #[test]
 fn confirmation_scrim_owns_pointer_and_cursor() {
     let (mut v, _workspace) = on_document();
@@ -5512,6 +5691,566 @@ fn typing_while_the_document_is_being_created_keeps_the_letters_in_order() {
         "First",
         "the caret was not carried across the swap"
     );
+}
+
+/// A Store-shaped creation answer, without the old harness's extra Shift
+/// key. The real host stamps the new document and delivers its completion
+/// only to the source view; later ready drains use the same mutable callback.
+fn answer_draft_without_next_key(v: &mut MainView, ws: &mut WorkspaceDoc) -> NodeId {
+    let root = answer_draft_before_frame(v, ws);
+    v.size_visible_groups();
+    root
+}
+
+fn answer_draft_before_frame(v: &mut MainView, ws: &mut WorkspaceDoc) -> NodeId {
+    assert!(matches!(
+        v.take_pane_request(),
+        Some(PaneRequest::CreateDocument(_))
+    ));
+    let scope = ws.id().unwrap();
+    let (profile, workspace) = v.draft_scope().unwrap();
+    let cutting = v
+        .draft_document_content(profile, Some(workspace))
+        .unwrap()
+        .unwrap();
+    *ws = WorkspaceDoc::create(scope, "fixture").unwrap();
+    let document = koru_core::DocumentId::new();
+    ws.stamp_document_id(document).unwrap();
+    let root = koru_workspace::initialize_document_from_cutting(ws, &cutting, "").unwrap();
+    assert!(v.created_document(ws, document));
+    root
+}
+
+#[test]
+fn draft_atomic_input_is_adopted_without_another_key() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let original = workspace.ws.version();
+    assert!(v.key(
+        &mut workspace.ws,
+        &ch("A2UI Alpha"),
+        Some("A2UI Alpha"),
+        NONE
+    ));
+    assert_eq!(
+        workspace.ws.version(),
+        original,
+        "typing belongs to the private draft"
+    );
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "A2UI Alpha");
+    let TabView::Leaf(leaf) = &v.tabs().active_tab().view else {
+        panic!("document")
+    };
+    assert_eq!(leaf.caret_spot(), Some((0, "A2UI Alpha".len())));
+    assert!(v.tabs().active_tab().draft.is_none());
+    assert!(v.take_pane_request().is_none(), "exactly one creation");
+}
+
+#[test]
+fn draft_adoption_defers_metadata_layout_and_first_input_restores_the_caret() {
+    for native in [false, true] {
+        let (mut v, mut workspace) = container();
+        v.new_tab();
+        v.key(&mut workspace.ws, &ch("First"), Some("First"), NONE);
+        // Changed presentation context used to trigger construction-time reflow.
+        v.entity_titles
+            .insert("fixture-entity".into(), "Fixture title".into());
+        let root = answer_draft_before_frame(&mut v, &mut workspace.ws);
+        let tab = v.tabs().active_tab();
+        assert!(tab.sized.is_none());
+        let TabView::Leaf(leaf) = &tab.view else {
+            panic!("document")
+        };
+        assert_eq!(
+            leaf.view().reflows,
+            0,
+            "adoption does not shape hidden rows"
+        );
+        // Deliberately no frame/size helper between adoption and this event.
+        if native {
+            let target = v.ime_target().unwrap().id;
+            assert!(v.ime(
+                &mut workspace.ws,
+                target,
+                &winit::event::Ime::Commit(" next".into())
+            ));
+        } else {
+            v.key(&mut workspace.ws, &ch(" next"), Some(" next"), NONE);
+        }
+        assert_eq!(koru_workspace::name_of(&workspace.ws, root), "First next");
+    }
+}
+
+#[test]
+fn draft_runtime_scope_is_checked_before_the_host_creates_anything() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("Kept"), Some("Kept"), NONE);
+    let scope = v.draft_scope().unwrap();
+    assert!(matches!(
+        v.take_pane_request(),
+        Some(PaneRequest::CreateDocument(_))
+    ));
+    assert!(
+        v.draft_document_content(scope.0, Some(scope.1))
+            .unwrap()
+            .is_ok()
+    );
+    assert!(
+        v.draft_document_content(ProfileId::new(), Some(scope.1))
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        v.draft_document_content(scope.0, Some(WorkspaceId::new()))
+            .unwrap()
+            .is_err()
+    );
+    assert!(v.draft_document_content(scope.0, None).unwrap().is_err());
+    v.create_document_failed();
+    v.pane_context.as_mut().unwrap().1 = ProfileId::new();
+    v.promote_draft();
+    assert_eq!(
+        v.queued_drafts.front().unwrap().scope,
+        Some(scope),
+        "a retry retains the original scope"
+    );
+    assert!(v.take_pane_request().is_none());
+    assert!(!v.prepare_document_creation_close());
+    assert_eq!(
+        v.tabs().active_tab().draft.as_ref().unwrap().origin_scope,
+        Some(scope)
+    );
+}
+
+#[test]
+fn draft_requires_a_real_workspace_before_accepting_editable_input() {
+    let (mut v, _) = container();
+    v.pane_context.as_mut().unwrap().3 = None;
+    let count = v.tabs().len();
+    v.new_tab();
+    assert_eq!(v.tabs().len(), count);
+    assert!(v.tabs().active_tab().draft.is_none());
+}
+
+#[test]
+fn draft_native_commit_stays_private_then_adopts_without_another_key() {
+    use winit::event::Ime;
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let target = v.ime_target().unwrap().id;
+    let global = workspace.ws.version();
+    let private = v
+        .tabs()
+        .active_tab()
+        .draft
+        .as_ref()
+        .unwrap()
+        .workspace
+        .ws
+        .version();
+    assert!(v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit("仮".into(), Some((3, 3)))
+    ));
+    assert_eq!(
+        v.tabs()
+            .active_tab()
+            .draft
+            .as_ref()
+            .unwrap()
+            .workspace
+            .ws
+            .version(),
+        private
+    );
+    assert!(
+        v.take_pane_request().is_none(),
+        "preedit does not create content"
+    );
+    assert!(v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit(String::new(), None)
+    ));
+    assert!(v.ime(&mut workspace.ws, target, &Ime::Commit("題名".into())));
+    assert_eq!(
+        workspace.ws.version(),
+        global,
+        "the real document was not edited"
+    );
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "題名");
+    let TabView::Leaf(leaf) = &v.tabs().active_tab().view else {
+        panic!("document")
+    };
+    assert_eq!(leaf.caret_spot(), Some((0, "題名".len())));
+    assert_ne!(leaf.native_ime_owner(), target.owner);
+    assert!(v.take_pane_request().is_none());
+}
+
+#[test]
+fn draft_creation_waits_for_preedit_and_preserves_latest_commit() {
+    use winit::event::Ime;
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("A"), Some("A"), NONE);
+    let target = v.ime_target().unwrap().id;
+    assert!(v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit("仮".into(), Some((3, 3)))
+    ));
+    let created = workspace.ws.version();
+    v.maintain(&mut workspace.ws, Instant::now());
+    assert!(v.take_pane_request().is_none());
+    assert_eq!(v.ime_target().unwrap().id, target);
+    assert_eq!(workspace.ws.version(), created);
+    // An empty preedit still owns the replacement anchor until Commit.
+    assert!(v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit(String::new(), None)
+    ));
+    v.maintain(&mut workspace.ws, Instant::now());
+    assert!(v.take_pane_request().is_none());
+    assert_eq!(v.ime_target().unwrap().id, target);
+    assert!(v.ime(&mut workspace.ws, target, &Ime::Commit("確定".into())));
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "A確定");
+    assert!(v.tabs().active_tab().draft.is_none());
+}
+
+#[test]
+fn draft_native_cancel_after_tab_switch_uses_original_private_document() {
+    use winit::event::Ime;
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let original_tab = v.tabs().active();
+    let target = v.ime_target().unwrap().id;
+    let global = workspace.ws.version();
+    assert!(v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit("仮".into(), Some((3, 3)))
+    ));
+    v.new_tab();
+    assert!(v.ime(&mut workspace.ws, target, &Ime::Disabled));
+    let TabView::Leaf(leaf) = &v.tabs().get(original_tab).unwrap().view else {
+        panic!("draft")
+    };
+    assert!(leaf.body().composition().is_none());
+    assert_eq!(leaf.body().rows[0].text, "");
+    assert_eq!(workspace.ws.version(), global);
+    assert!(v.take_pane_request().is_none());
+}
+
+#[test]
+fn draft_adoption_after_tab_switch_keeps_the_original_tab() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let original_tab = v.tabs().active();
+    v.key(&mut workspace.ws, &ch("Original"), Some("Original"), NONE);
+    v.new_tab();
+    let focused = v.tabs().active_tab().id;
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "Original");
+    assert_eq!(v.tabs().active_tab().id, focused);
+    assert!(v.tabs().active_tab().draft.is_some());
+    assert!(v.tabs().get(original_tab).unwrap().draft.is_none());
+}
+
+#[test]
+fn draft_two_windows_and_unrelated_completions_keep_their_origins() {
+    use winit::event::Ime;
+    let (mut a, mut global) = container();
+    let (mut b, _) = container();
+    b.pane_context = a.pane_context.clone();
+    a.new_tab();
+    b.new_tab();
+    a.key(&mut global.ws, &ch("A"), Some("A"), NONE);
+    b.key(&mut global.ws, &ch("B"), Some("B"), NONE);
+    let owner = a.ime_target().unwrap().id;
+    assert!(a.ime(
+        &mut global.ws,
+        owner,
+        &Ime::Preedit("仮".into(), Some((3, 3)))
+    ));
+    assert!(a.take_pane_request().is_none());
+    assert!(a.promoting.is_none());
+    let root_b = answer_draft_without_next_key(&mut b, &mut global.ws);
+    let id_b = global.ws.stamped_document_id().unwrap();
+    assert!(!a.show_active_document(&global.ws, Some(id_b)));
+    assert!(
+        !a.created_document(&mut global.ws, id_b),
+        "unrelated/Agent completion has no dispatched draft"
+    );
+    let global_before = global.ws.version();
+    assert!(a.ime(&mut global.ws, owner, &Ime::Commit("確定".into())));
+    assert_eq!(global.ws.version(), global_before);
+    assert_eq!(koru_workspace::name_of(&global.ws, root_b), "B");
+    assert_eq!(global.ws.version(), global_before);
+    let root_a = answer_draft_without_next_key(&mut a, &mut global.ws);
+    let id_a = global.ws.stamped_document_id().unwrap();
+    assert_ne!(id_a, id_b);
+    assert_eq!(koru_workspace::name_of(&global.ws, root_a), "A確定");
+    assert_eq!(a.tabs().active_tab().document, Some(id_a));
+    assert_eq!(b.tabs().active_tab().document, Some(id_b));
+    assert!(a.take_pane_request().is_none());
+}
+
+#[test]
+fn draft_second_atomic_input_is_rearmed_after_first_creation() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let first = v.tabs().active();
+    v.key(&mut workspace.ws, &ch("First"), Some("First"), NONE);
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("Second"), Some("Second"), NONE);
+    assert_eq!(v.queued_drafts.len(), 2);
+    let first_root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, first_root), "First");
+    assert!(v.tabs().get(first).unwrap().draft.is_none());
+    let second_root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(
+        koru_workspace::name_of(&workspace.ws, second_root),
+        "Second"
+    );
+    assert!(v.tabs().active_tab().draft.is_none());
+    assert!(v.take_pane_request().is_none());
+}
+
+#[test]
+fn draft_creation_refuses_changed_profile_or_workspace() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("Kept"), Some("Kept"), NONE);
+    let original_scope = v.pane_context.clone();
+    assert!(matches!(
+        v.take_pane_request(),
+        Some(PaneRequest::CreateDocument(_))
+    ));
+    let id = koru_core::DocumentId::new();
+    let mut other = WorkspaceDoc::create(WorkspaceId::new(), "other").unwrap();
+    let root = other
+        .insert(Parent::Root, Node::document("").unwrap())
+        .unwrap();
+    other.stamp_document_id(id).unwrap();
+    let before = other.version();
+    assert!(
+        v.created_document(&mut other, id),
+        "the dispatched result is consumed but refused"
+    );
+    assert_eq!(other.version(), before);
+    assert!(v.tabs().active_tab().draft.as_ref().unwrap().authored);
+    v.promote_draft();
+    assert!(matches!(
+        v.take_pane_request(),
+        Some(PaneRequest::CreateDocument(_))
+    ));
+    v.pane_context.as_mut().unwrap().1 = ProfileId::new();
+    other
+        .stamp_workspace_id(workspace.ws.id().unwrap())
+        .unwrap();
+    let before = other.version();
+    assert!(v.created_document(&mut other, id));
+    assert_eq!(other.version(), before);
+    assert_eq!(koru_workspace::name_of(&other, root), "Untitled");
+    v.pane_context = original_scope;
+    v.promote_draft();
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "Kept");
+}
+
+#[test]
+fn draft_plain_paste_uses_private_authority_and_promotes_without_a_key() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    let before = workspace.ws.version();
+    View::paste_text(&mut v, &mut workspace.ws, "Pasted title");
+    assert_eq!(workspace.ws.version(), before);
+    assert!(v.tabs().active_tab().draft.as_ref().unwrap().authored);
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "Pasted title");
+}
+
+#[test]
+fn draft_rich_paste_preserves_marks_nesting_and_blank_rows() {
+    use koru_workspace_host::{RichBlock, RichTextBlock, RichTextRun};
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &enter(), None, NONE);
+    let before = workspace.ws.version();
+    let blocks = vec![
+        RichBlock::CalloutStart {
+            icon: None,
+            tint: Some("red".into()),
+        },
+        RichBlock::Text(RichTextBlock {
+            text: "Bold".into(),
+            runs: vec![RichTextRun {
+                start: 0,
+                end: 4,
+                marks: koru_core::MarkSet {
+                    bold: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        }),
+        RichBlock::Text(RichTextBlock::from_text("")),
+        RichBlock::CalloutEnd,
+        RichBlock::Text(RichTextBlock::from_text("After")),
+    ];
+    View::paste_rich(&mut v, &mut workspace.ws, None, &blocks);
+    assert_eq!(workspace.ws.version(), before);
+    fn tree(
+        ws: &WorkspaceDoc,
+        id: NodeId,
+    ) -> Vec<(usize, koru_core::node::Node, Vec<koru_core::TextRun>)> {
+        fn walk(
+            ws: &WorkspaceDoc,
+            id: NodeId,
+            depth: usize,
+            out: &mut Vec<(usize, koru_core::node::Node, Vec<koru_core::TextRun>)>,
+        ) {
+            let node = ws.read(id).unwrap();
+            let runs = if node.content.as_text().is_some() {
+                ws.runs(id).unwrap()
+            } else {
+                Vec::new()
+            };
+            out.push((depth, node, runs));
+            for child in ws.children(Parent::Node(id)).unwrap() {
+                walk(ws, child, depth + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(ws, id, 0, &mut out);
+        out
+    }
+    let tab = v.tabs().active_tab();
+    let TabView::Leaf(leaf) = &tab.view else {
+        panic!("draft")
+    };
+    let expected = tree(
+        &tab.draft.as_ref().unwrap().workspace.ws,
+        leaf.document_root().unwrap(),
+    );
+    assert!(
+        expected
+            .iter()
+            .any(|(_, _, runs)| runs.iter().any(|run| run.bold))
+    );
+    assert!(expected.iter().any(|(depth, _, _)| *depth > 1));
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    let actual = tree(&workspace.ws, root);
+    assert_eq!(actual.len(), expected.len());
+    for ((ad, a, ar), (ed, e, er)) in actual.iter().zip(&expected) {
+        assert_eq!(ad, ed);
+        assert_eq!(a.kind, e.kind);
+        assert_eq!(a.content, e.content);
+        assert_eq!(a.meta, e.meta);
+        assert_eq!(ar, er);
+        assert_ne!(a.id, e.id, "private identities are reminted");
+    }
+}
+
+#[test]
+fn draft_ordinary_creation_ahead_of_it_cannot_claim_the_private_source() {
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("Private"), Some("Private"), NONE);
+    v.pane_requests
+        .push_back(PaneRequest::CreateDocument("Ordinary".into()));
+    assert!(
+        matches!(v.take_pane_request(), Some(PaneRequest::CreateDocument(name)) if name == "Ordinary")
+    );
+    assert!(v.promoting.is_none());
+    let id = koru_core::DocumentId::new();
+    assert!(!v.created_document(&mut workspace.ws, id));
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "Private");
+}
+
+#[test]
+fn draft_failed_creation_retains_authored_work_and_teardown_retries_after_cancel() {
+    use winit::event::Ime;
+    let (mut v, mut workspace) = container();
+    v.new_tab();
+    v.key(&mut workspace.ws, &ch("Kept"), Some("Kept"), NONE);
+    assert!(matches!(
+        v.take_pane_request(),
+        Some(PaneRequest::CreateDocument(_))
+    ));
+    v.create_document_failed();
+    assert!(v.promoting.is_none());
+    assert!(v.queued_drafts.is_empty());
+    let target = v.ime_target().unwrap().id;
+    v.ime(
+        &mut workspace.ws,
+        target,
+        &Ime::Preedit("provisional".into(), Some((11, 11))),
+    );
+    let count = v.tabs().len();
+    assert!(!v.prepare_document_creation_close());
+    assert_eq!(v.tabs().len(), count);
+    assert!(!v.is_poppable(v.tabs().active()));
+    let TabView::Leaf(leaf) = &v.tabs().active_tab().view else {
+        panic!("draft")
+    };
+    assert!(leaf.body().composition().is_none());
+    assert_eq!(leaf.body().rows[0].text, "Kept");
+    assert_eq!(v.queued_drafts.len(), 1);
+    assert!(!v.prepare_document_creation_close());
+    assert_eq!(v.queued_drafts.len(), 1);
+    let root = answer_draft_without_next_key(&mut v, &mut workspace.ws);
+    assert_eq!(koru_workspace::name_of(&workspace.ws, root), "Kept");
+    assert!(v.prepare_document_creation_close());
+}
+
+#[test]
+fn draft_authored_work_survives_individual_and_bulk_tab_close_paths() {
+    for action in 0..6 {
+        let (mut v, mut workspace) = container();
+        v.new_tab();
+        let draft_index = v.tabs().active();
+        v.key(&mut workspace.ws, &ch("Kept"), Some("Kept"), NONE);
+        let draft_id = v.tabs().active_tab().id;
+        v.new_tab();
+        let right = v.tabs().active();
+        let count = v.tabs().len();
+        match action {
+            0 => {
+                v.close(draft_index);
+            }
+            1 => {
+                v.close_requested(draft_index);
+            }
+            2 => {
+                v.close_all();
+            }
+            3 => {
+                v.close_others(right);
+            }
+            4 => {
+                v.close_left(right);
+            }
+            _ => {
+                v.close_right(draft_index - 1);
+            }
+        }
+        assert_eq!(v.tabs().len(), count, "close route {action}");
+        let tab = v.tabs().iter().find(|tab| tab.id == draft_id).unwrap();
+        assert!(tab.draft.as_ref().unwrap().authored);
+        let TabView::Leaf(leaf) = &tab.view else {
+            panic!("draft")
+        };
+        assert_eq!(leaf.body().rows[0].text, "Kept");
+        assert_eq!(v.queued_drafts.len(), 1);
+    }
 }
 
 /// The same guarantee one row down: a caret in the *body* of a draft is a caret
@@ -9020,13 +9759,37 @@ fn no_tooltip_shows_while_a_rail_view_is_carried() {
 }
 
 #[test]
-fn the_plus_tooltip_names_new_without_claiming_the_launcher_shortcut() {
-    let (v, _workspace) = container();
+fn the_plus_tooltip_names_new_tab_and_teaches_its_chord() {
+    let (mut v, _workspace) = container();
+    // Point at the + button so the tooltip anchors to it.
+    let slot = tabs::new_tab(v.strip(), v.tab_widths(), v.tab_scroll());
+    v.pointer = (slot.x + slot.w * 0.5, slot.y + slot.h * 0.5);
     let tip = v
         .caption_tooltip(Hit::NewTab)
         .expect("the visible plus has a tooltip");
-    assert_eq!(tip.label, "New…");
-    assert_eq!(tip.shortcut, None);
+    assert_eq!(
+        tip.label,
+        koru_keys::registry::get(koru_keys::ShortcutId::NewTab).label
+    );
+    assert_eq!(
+        tip.shortcut,
+        koru_keys::show_hint(koru_keys::ShortcutId::NewTab, koru_keys::Section::Tooltip)
+    );
+}
+
+/// A plain letter opens the flyout whose mnemonic it matches — Ctrl+T, then D
+/// opens Documents, the way the launcher's letters choose its tiles.
+#[test]
+fn a_letter_opens_the_flyout_whose_mnemonic_it_matches() {
+    let (mut v, _workspace) = container();
+    assert!(v.open_new_tab_menu());
+    assert!(v.menu_key(&ch("d")));
+    let (_, sub) = v.submenu.as_ref().expect("the Documents flyout");
+    assert_eq!(
+        sub.items(),
+        context_menu::document_plus_items().as_slice(),
+        "the letter opened Documents"
+    );
 }
 
 #[test]
@@ -14458,17 +15221,16 @@ fn the_help_rows_open_their_destinations() {
     let (mut v, _w) = container();
     while View::take_pane_request(&mut v).is_some() {}
     for (action, uri) in [
-        (
-            Action::Releases,
-            "https://github.com/koruworks/mono/releases",
-        ),
-        (Action::GitHub, "https://github.com/koruworks/mono"),
-        (Action::X, "https://x.com/korudotdo"),
+        (Action::Releases, "releases"),
+        (Action::GitHub, "github"),
+        (Action::X, "x"),
     ] {
         assert!(v.help_action(action));
         assert_eq!(
             View::take_pane_request(&mut v),
-            Some(PaneRequest::OpenUri(uri)),
+            Some(PaneRequest::OpenWebsite(crate::whatsnew::app_link(
+                uri, None
+            ))),
             "{action:?}"
         );
         assert!(
@@ -14495,7 +15257,7 @@ fn the_help_rows_open_their_destinations() {
     );
     assert_eq!(
         View::take_pane_request(&mut v),
-        Some(PaneRequest::OpenWebsite(crate::whatsnew::release_url(
+        Some(PaneRequest::OpenWebsite(crate::whatsnew::release_link(
             koru_channel::build_info().version,
             koru_channel::ReleaseChannel::of_this_build(),
         )))

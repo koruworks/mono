@@ -11,6 +11,7 @@ description = "Iroh endpoint and QUIC adapter for Koru's device network edge."
 test-support = []
 
 [dependencies]
+koru-account-core = { path = "../koru-account-core" }
 koru-account-session = { path = "../koru-account-session" }
 rand_core.workspace = true
 blake3.workspace = true
@@ -33,7 +34,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-koru-account-core = { path = "../koru-account-core" }
 ed25519-dalek.workspace = true
 koru-relay-test-support = { path = "../koru-relay-test-support" }
 tempfile.workspace = true

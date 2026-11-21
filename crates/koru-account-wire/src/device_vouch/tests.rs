@@ -479,7 +479,7 @@ fn the_four_routes_are_appended_with_their_paths_and_access() {
     // Appended after the last route that existed before them.
     assert_eq!(
         RouteId::IssueDeviceVouch as usize,
-        RouteId::DiscoverCloudCatalog as usize + 1
+        RouteId::ReadCloudUsageDocuments as usize + 1
     );
     assert_eq!(RouteId::RevokeDevice as usize, crate::ROUTES.len() - 1);
     for invalid in [

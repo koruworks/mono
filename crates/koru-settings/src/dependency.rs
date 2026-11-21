@@ -134,6 +134,9 @@ fn preferences_conf_has_one_locator_outside_the_authority() {
         // The roaming *directory*, for a data-locations menu item. It never
         // opens the file.
         "apps/koru-agent/src/paths.rs",
+        // A negative source check forbids this locator in UI Lab code.
+        // The test names the symbol as data and never resolves preferences.
+        "apps/koru/src/ui_lab/tests.rs",
         // This test, and the note in `paths.rs` recording that the resolver it
         // replaces could take no root — survey note 3.
         "crates/koru-settings/src/dependency.rs",

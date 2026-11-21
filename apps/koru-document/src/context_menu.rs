@@ -142,6 +142,10 @@ pub enum Choice {
     /// Store says it would be accepted (`koru_workspace_host::reading_requests`);
     /// the request is the shell's.
     ReadAgain,
+    /// *Copy text*: put the words read out of the picture (OCR) on the
+    /// clipboard, as plain text. Shown only when the view has them; nothing
+    /// is fetched when it is chosen.
+    CopyPictureText,
 }
 
 /// Which pill, if any, the context menu was opened on.
@@ -333,11 +337,12 @@ pub struct DiagramContext {
 pub enum BlockContext {
     /// A `mermaid` code block.
     Diagram(DiagramContext),
-    /// A picture. Its rows are *Save reading to file…*, which only
-    /// `KORU_READ_DEBUG` shows ([`Choice::SaveReading`]), and *Read again*,
-    /// shown when `read_again` — the Store's answer for these bytes (OCR Plan
-    /// 3.2). With neither, the group is filtered away whole, rule and all.
-    Picture { read_again: bool, shared: bool },
+    /// Image actions and reading actions; private OCR and shared member text stay distinct.
+    Picture {
+        read_again: bool,
+        shared: bool,
+        copy_text: bool,
+    },
 }
 
 /// The spelling rows' input: what the snapshot holds for the clicked word.
@@ -542,6 +547,7 @@ pub fn rows(
         picture,
         read_again_offered(block),
         matches!(block, Some(BlockContext::Picture { shared: true, .. })),
+        copy_text_offered(block),
     )
     .into_iter()
     .map(|index| full[index].clone())
@@ -554,7 +560,8 @@ pub fn rows(
 /// whether `full` carries the table group, which decides where the rows after
 /// it sit ([`choice_at_edit`]); `picture` whether the block group there is a
 /// picture's rather than a diagram's; `read_again` whether the Store offers
-/// *Read again* on that picture (OCR Plan 3.2).
+/// *Read again* on that picture (OCR Plan 3.2); `copy_text` whether the view
+/// holds words read out of it.
 fn kept(
     full: &[menu::Row],
     pill: PillContext,
@@ -563,11 +570,13 @@ fn kept(
     picture: bool,
     read_again: bool,
     shared_picture: bool,
+    copy_text: bool,
 ) -> Vec<usize> {
     let shown = |index: usize| {
         full_choice_at(index, pill, spell, has_table, picture).is_none_or(|choice| {
             choice.shown_in_product()
                 && match choice {
+                    Choice::CopyPictureText => copy_text && !shared_picture,
                     Choice::ViewPictureText => shared_picture,
                     Choice::SaveReading => !shared_picture,
                     Choice::ReadAgain => read_again && !shared_picture,
@@ -948,9 +957,16 @@ fn full_rows(
     //
     // *Read again* follows it (OCR Plan 3.2), always in the full list so the
     // map below has one shape; `kept` drops it unless the Store offers it.
+    //
+    // *Copy text* leads the group, kept only when the view holds the words
+    // read out of the picture. First, so that *Read again*, which the Store's
+    // answer can add while the menu is open, is still the row that appears
+    // at the end rather than one that pushes others down.
     if let Some(BlockContext::Picture { .. }) = block {
         rows.extend([
             menu::Row::Divider,
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ReadingCopyText))
+                .with_icon(icons::COPY),
             menu::Row::item(koru_workspace_host::reading_file::LABEL)
                 .with_icon(icons::FILE_ARROW_UP),
             menu::Row::item(koru_workspace_host::reading_requests::label(
@@ -1039,6 +1055,7 @@ pub fn choice_at(
         picture,
         read_again_offered(block),
         matches!(block, Some(BlockContext::Picture { shared: true, .. })),
+        copy_text_offered(block),
     )
     .get(index)?;
     full_choice_at(full, pill, spell, has_table, picture)
@@ -1050,6 +1067,17 @@ fn read_again_offered(block: Option<BlockContext>) -> bool {
         block,
         Some(BlockContext::Picture {
             read_again: true,
+            ..
+        })
+    )
+}
+
+/// Whether the menu's block is a picture whose read words the view holds.
+fn copy_text_offered(block: Option<BlockContext>) -> bool {
+    matches!(
+        block,
+        Some(BlockContext::Picture {
+            copy_text: true,
             ..
         })
     )
@@ -1192,7 +1220,8 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
         28 if has_table => Some(Choice::Table(koru_editor::table::Edit::DeleteColumn)),
         // The diagram group: after the table group when the shape has one,
         // in its place when it does not. Its divider is the first index. A
-        // picture's group sits in the same place: Save reading, Read again.
+        // picture's group sits in the same place: Copy text, Save reading,
+        // Read again.
         _ => {
             let start = if has_table {
                 BLOCK_GROUP_START + TABLE_GROUP_LEN
@@ -1200,12 +1229,13 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
                 BLOCK_GROUP_START
             };
             match index.checked_sub(start)? {
-                1 if picture => Some(Choice::SaveReading),
-                2 if picture => Some(Choice::ReadAgain),
-                3 if picture => Some(Choice::ViewPictureText),
-                4 if picture => Some(Choice::PictureOpen),
-                5 if picture => Some(Choice::PictureRename),
-                6 if picture => Some(Choice::PictureStoreFile),
+                1 if picture => Some(Choice::CopyPictureText),
+                2 if picture => Some(Choice::SaveReading),
+                3 if picture => Some(Choice::ReadAgain),
+                4 if picture => Some(Choice::ViewPictureText),
+                5 if picture => Some(Choice::PictureOpen),
+                6 if picture => Some(Choice::PictureRename),
+                7 if picture => Some(Choice::PictureStoreFile),
                 _ if picture => None,
                 1 => Some(Choice::DiagramEditText),
                 2 => Some(Choice::DiagramOpen),
@@ -1293,6 +1323,8 @@ mod tests {
             let picture = Some(BlockContext::Picture {
                 read_again: false,
                 shared,
+
+                copy_text: false,
             });
             let drawn = super::rows(
                 true,
@@ -1329,6 +1361,8 @@ mod tests {
         let picture = Some(BlockContext::Picture {
             read_again: true,
             shared: true,
+
+            copy_text: false,
         });
         let drawn = super::rows(
             true,
@@ -1386,6 +1420,7 @@ mod tests {
                 Some(BlockContext::Picture {
                     read_again,
                     shared: false,
+                    copy_text: false,
                 }),
                 PillContext::None,
                 None,
@@ -1414,7 +1449,8 @@ mod tests {
                 None,
                 Some(BlockContext::Picture {
                     read_again: true,
-                    shared: false
+                    shared: false,
+                    copy_text: false,
                 })
             ),
             Some(Choice::ReadAgain)
@@ -1443,6 +1479,7 @@ mod tests {
                 Some(BlockContext::Picture {
                     read_again: true,
                     shared: false,
+                    copy_text: false,
                 }),
                 PillContext::None,
                 None,
@@ -1454,6 +1491,82 @@ mod tests {
                     koru_workspace_host::reading_requests::ReadRequestKind::ReadAgain,
                     lang
                 ))
+            );
+        }
+    }
+
+    /// ***Copy text* on a picture is shown exactly when the view holds words
+    /// read out of it**: first in the picture's group, mapped to
+    /// [`Choice::CopyPictureText`] alone or beside *Read again*, and absent
+    /// otherwise. In every language, the words the file preview's *Copy
+    /// text* already uses.
+    #[test]
+    fn copy_text_on_a_picture_is_shown_only_with_read_words() {
+        let menu_for = |read_again: bool, copy_text: bool, lang: koru_i18n::Lang| {
+            let block = Some(BlockContext::Picture {
+                read_again,
+                copy_text,
+
+                shared: false,
+            });
+            let drawn = super::rows(
+                true,
+                true,
+                false,
+                TaskContext::Open,
+                true,
+                None,
+                block,
+                PillContext::None,
+                None,
+                lang,
+            );
+            (drawn, block)
+        };
+        let en = koru_i18n::Lang::En;
+
+        let (with, block) = menu_for(false, true, en);
+        let at = with
+            .iter()
+            .position(|row| label_of(row) == Some("Copy text"))
+            .expect("shown with read words");
+        assert!(
+            matches!(with[at - 1], menu::Row::Divider),
+            "first in the picture's group"
+        );
+        assert_eq!(
+            super::choice_at(at, PillContext::None, None, block),
+            Some(Choice::CopyPictureText)
+        );
+
+        let (without, _) = menu_for(false, false, en);
+        assert!(
+            without.iter().all(|row| label_of(row) != Some("Copy text")),
+            "no reading, no row"
+        );
+        assert_eq!(with.len(), without.len() + 1);
+
+        let (both, block) = menu_for(true, true, en);
+        let last = both
+            .iter()
+            .position(|row| label_of(row) == Some("Read again"))
+            .unwrap();
+        assert_eq!(label_of(&both[at]), Some("Copy text"));
+        assert_eq!(
+            super::choice_at(at, PillContext::None, None, block),
+            Some(Choice::CopyPictureText)
+        );
+        assert_eq!(
+            super::choice_at(last, PillContext::None, None, block),
+            Some(Choice::ReadAgain)
+        );
+
+        for lang in koru_i18n::Lang::ALL {
+            let (rows, _) = menu_for(false, true, lang);
+            let label = koru_i18n::t(lang, koru_i18n::Key::ReadingCopyText);
+            assert!(
+                rows.iter().any(|row| label_of(row) == Some(label)),
+                "{lang:?}"
             );
         }
     }

@@ -61,6 +61,7 @@ fn creation_uses_the_real_queue_while_the_window_processes_another_event() {
             &orders,
             &answers,
             &worker_started,
+            &Busy::default(),
             &|| {
                 let _ = wake.send(());
             },
@@ -213,6 +214,7 @@ fn only_the_command_a_dying_worker_had_begun_is_uncertain() {
             &orders,
             &answers,
             &worker_started,
+            &Busy::default(),
             &|| {},
             |command| match command {
                 Command::Create(_) => panic!("the worker dies mid-publication"),
@@ -587,4 +589,30 @@ fn a_shared_appearance_refusal_is_told_for_what_it_is() {
         classify_appearance(&Error::bare(Code::Forbidden)),
         crate::REFUSAL_UNAVAILABLE
     );
+}
+
+/// What the log names: the request the worker is on, for how long, and how
+/// many presses wait behind it. A Keyed press is named by what it asks.
+#[test]
+fn the_worker_says_which_request_it_is_on_and_what_waits() {
+    let busy = Busy::default();
+    assert!(busy.running().is_none());
+    busy.queued.fetch_add(2, Ordering::Relaxed);
+    busy.start(Command::Catalog.kind());
+    assert_eq!(busy.queued.load(Ordering::Relaxed), 1);
+    assert_eq!(busy.running().map(|(kind, _)| kind), Some("catalog"));
+    assert!(busy.finish().is_some());
+    assert!(
+        busy.running().is_none(),
+        "a finished request is not running"
+    );
+    assert!(busy.finish().is_none());
+
+    let workspace = WorkspaceId::new();
+    let profile = ProfileId::new();
+    let keyed = Command::Keyed(
+        crate::CommandId(1),
+        Box::new(Command::RestoreWorkspaceTo(workspace, profile)),
+    );
+    assert_eq!(keyed.kind(), "restore_workspace_to");
 }

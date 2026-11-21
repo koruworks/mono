@@ -412,7 +412,7 @@ fn permission(outcome: &protocol::Outcome) -> Permission {
 }
 
 #[test]
-fn pending_room_auth_fences_unjoined_read_only_held_and_replaced_subscriptions() {
+fn pending_room_auth_rechecks_current_access_and_replaces_subscriptions() {
     use crate::routes::sync::handle_and_register;
     use koru_store_core::local_pending::*;
     let f = Fixture::new();
@@ -522,7 +522,8 @@ fn pending_room_auth_fences_unjoined_read_only_held_and_replaced_subscriptions()
     )
     .unwrap();
     assert_eq!(acked(&accepted), UpdateStatusCode::Ok);
-    f.store()
+    let held = f
+        .store()
         .local_client()
         .hold_registered_publication(
             f.workspace,
@@ -530,6 +531,47 @@ fn pending_room_auth_fences_unjoined_read_only_held_and_replaced_subscriptions()
             LocalPendingHoldReason::ObservedDenied,
         )
         .unwrap();
+    assert_eq!(
+        held.status,
+        LocalPendingStatus::Held(LocalPendingHoldReason::ObservedDenied)
+    );
+    let before = f
+        .store()
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
+    // A historical hold does not override the Owner's current write access.
+    // Rejoin keeps the exact capture identity and does not rewrite content.
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(auth.clone()),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    let rejoined = received.try_recv().unwrap();
+    assert!(matches!(
+        loro_protocol::encoding::try_decode(&rejoined),
+        Some(ProtocolMessage::JoinResponseOk {
+            permission: Permission::Write,
+            ..
+        })
+    ));
+    assert_eq!(publications.get(&room), Some(&publication));
+    assert_eq!(f.state.rooms.subscribers(&room), 1);
+    assert_eq!(
+        f.store()
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap(),
+        before
+    );
+    while received.try_recv().is_ok() {}
+    // Losing actual current binding authority must refuse that same rejoin
+    // and remove both the old read subscription and publication context.
+    f.keys.current.store(false, Ordering::SeqCst);
     let failed = handle_and_register(
         &f.state,
         &caller(),

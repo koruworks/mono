@@ -1035,7 +1035,12 @@ impl WorkspaceRepo for SqliteWorkspace {
     }
 
     fn seed_document(&mut self, seed: &SeedDocument) -> Result<SeededDocument> {
-        let tx = self.connection.transaction().map_err(sql_failed)?;
+        // Acquire the writer before reading activation: upgrading a deferred
+        // read transaction can fail immediately despite the busy timeout.
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
         if collaboration::activation(&tx)?.is_some() {
             return Err(Error::bare(Code::Forbidden));
         }

@@ -88,183 +88,24 @@
         "oneOf": [
           {
             "additionalProperties": false,
-            "description": "`pin` is the admitted member's binding evidence id, the device whose\nsignatures count for this membership generation: required in\ngovernance format 3, refused in formats 1 and 2, whose Grant bytes are\nunchanged because an absent pin is not encoded.",
             "properties": {
-              "Grant": {
-                "properties": {
-                  "expected": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/Expected"
-                      },
-                      {
-                        "enum": [
-                          null
-                        ],
-                        "nullable": true
-                      }
-                    ]
-                  },
-                  "pin": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/BindingEvidenceId"
-                      },
-                      {
-                        "enum": [
-                          null
-                        ],
-                        "nullable": true
-                      }
-                    ]
-                  },
-                  "role": {
-                    "$ref": "#/components/schemas/Role"
-                  },
-                  "target": {
-                    "$ref": "#/components/schemas/ProfileId"
-                  }
-                },
-                "required": [
-                  "target",
-                  "role"
+              "document": {
+                "$ref": "#/components/schemas/DocumentReference"
+              },
+              "target": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "SelectDocument"
                 ],
-                "type": "object"
+                "type": "string"
               }
             },
             "required": [
-              "Grant"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "SetRole": {
-                "properties": {
-                  "expected": {
-                    "$ref": "#/components/schemas/Expected"
-                  },
-                  "role": {
-                    "$ref": "#/components/schemas/Role"
-                  },
-                  "target": {
-                    "$ref": "#/components/schemas/ProfileId"
-                  }
-                },
-                "required": [
-                  "target",
-                  "expected",
-                  "role"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "SetRole"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "Remove": {
-                "properties": {
-                  "expected": {
-                    "$ref": "#/components/schemas/Expected"
-                  },
-                  "target": {
-                    "$ref": "#/components/schemas/ProfileId"
-                  }
-                },
-                "required": [
-                  "target",
-                  "expected"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "Remove"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "Leave": {
-                "properties": {
-                  "expected": {
-                    "$ref": "#/components/schemas/Expected"
-                  }
-                },
-                "required": [
-                  "expected"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "Leave"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "SetAppearance": {
-                "$ref": "#/components/schemas/Appearance"
-              }
-            },
-            "required": [
-              "SetAppearance"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Invitation policy by an Owner or Admin; invitation-capable governance\nonly. Never a membership change, never a predecessor or generation step.",
-            "properties": {
-              "Issue": {
-                "$ref": "#/components/schemas/InvitationPolicy"
-              }
-            },
-            "required": [
-              "Issue"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Owner or Admin; terminal for the instance; invitation-capable only.",
-            "properties": {
-              "Cancel": {
-                "properties": {
-                  "invitation": {
-                    "$ref": "#/components/schemas/AdmissionInvitationId"
-                  }
-                },
-                "required": [
-                  "invitation"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "Cancel"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "A member's own public name and color, for the other members. Never a\nmembership change: the membership model never sees it. It names no\ntarget, so it can only ever be about its signer. Format 3 only.",
-            "properties": {
-              "SetMemberProfile": {
-                "$ref": "#/components/schemas/MemberProfile"
-              }
-            },
-            "required": [
-              "SetMemberProfile"
+              "type",
+              "target",
+              "document"
             ],
             "type": "object"
           }
@@ -1439,6 +1280,15 @@
         ],
         "type": "object"
       },
+      "Align": {
+        "enum": [
+          "Start",
+          "Center",
+          "End",
+          "Stretch"
+        ],
+        "type": "string"
+      },
       "AmendmentRevision": {
         "description": "The monotonic amendment revision of a usage fact. A retry repeats it; a\ncorrection raises it.",
         "format": "uint32",
@@ -1959,6 +1809,13 @@
       "AttemptNotice": {
         "description": "A fact about the attempt the surface shows as one line and nothing\nstores.",
         "oneOf": [
+          {
+            "description": "This live reply continues as chat after its native tools were refused.",
+            "enum": [
+              "native_tools_unavailable"
+            ],
+            "type": "string"
+          },
           {
             "description": "The agent could not be reattached and a replacement was started with\nthe conversation so far.",
             "enum": [
@@ -3934,6 +3791,164 @@
           }
         ]
       },
+      "Component": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Action"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "arrangement": {
+            "nullable": true,
+            "type": "string"
+          },
+          "bucket": {
+            "nullable": true,
+            "type": "string"
+          },
+          "children": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "component": {
+            "type": "string"
+          },
+          "decoration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decoration"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentReference"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "ink": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ink"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Layout"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "list": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ListReference"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRole"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "space": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Space"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "text": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "component"
+        ],
+        "type": "object"
+      },
+      "ComponentUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/Component"
+            },
+            "type": "array"
+          },
+          "surfaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "surfaceId",
+          "components"
+        ],
+        "type": "object"
+      },
       "ConfirmCollaborationDisplayName": {
         "additionalProperties": false,
         "description": "An explicit confirmation; omission/empty text never invents a legacy name.",
@@ -4573,6 +4588,38 @@
             "default": null,
             "nullable": true,
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Decoration": {
+        "additionalProperties": false,
+        "properties": {
+          "radius": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Radius"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "surface": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Surface"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
           }
         },
         "type": "object"
@@ -5283,6 +5330,22 @@
           "document",
           "headings",
           "projected"
+        ],
+        "type": "object"
+      },
+      "DocumentReference": {
+        "additionalProperties": false,
+        "properties": {
+          "documentId": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "documentId"
         ],
         "type": "object"
       },
@@ -7738,6 +7801,42 @@
         ],
         "type": "object"
       },
+      "HostContext": {
+        "additionalProperties": false,
+        "description": "UI-minted, live-only provenance. None of this is a provider argument.",
+        "properties": {
+          "refinement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefinementTarget"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "renderer_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "renderer_id",
+          "request_id",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
       "IconPackChoice": {
         "description": "The in-app vector artwork, persisted as `icon_pack=`.",
         "enum": [
@@ -8038,6 +8137,15 @@
         "format": "uuid",
         "type": "string"
       },
+      "Ink": {
+        "enum": [
+          "Primary",
+          "Secondary",
+          "Hint",
+          "Accent"
+        ],
+        "type": "string"
+      },
       "InstantWindow": {
         "description": "A half-open instant window, `[after_ms, before_ms)`, in epoch milliseconds\nUTC. Absent means unbounded on that side.",
         "properties": {
@@ -8280,6 +8388,77 @@
           }
         ]
       },
+      "Layout": {
+        "additionalProperties": false,
+        "properties": {
+          "align": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Align"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Space"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "height": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sizing"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "padding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Space"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "width": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sizing"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Lifecycle": {
         "description": "Whether a hit's document is in the trash.\n\n**Not a property of a fragment.** Trash is a flag on the manifest entry\n([ADR-95](../../../docs/decisions/ADR-076-100.md#adr-95-trash--a-document-in-the-trash-is-a-flag-on-its-manifest-entry)), so it is a property\nof the *document*, resolved by joining the mirrored listing. Storing it on\nevery fragment is what used to let a hit and its own document title disagree\nabout whether they were binned.",
         "enum": [
@@ -8417,6 +8596,23 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "ListReference": {
+        "additionalProperties": false,
+        "properties": {
+          "listId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "listId"
         ],
         "type": "object"
       },
@@ -8563,7 +8759,7 @@
         "type": "string"
       },
       "LocalPendingProbeReply": {
-        "description": "Denial is returned as data only after the affected branches are durably\nHeld; persistence/identity failures instead fail the whole request.",
+        "description": "Branch states report current publication eligibility. Historical stored\nholds do not veto restored write access; capture identity stays immutable.",
         "properties": {
           "branches": {
             "items": {
@@ -8952,9 +9148,14 @@
       },
       "MemberProfile": {
         "additionalProperties": false,
-        "description": "What a member states about themselves to the other members: the confirmed\nperson name and the Profile's color token, exactly what\n`Store::profile_public_identity` projects, and nothing else of the Profile\n(no picture, no organizational label). Governance format 3 only.",
+        "description": "What a member states about themselves to the other members: the confirmed\nperson name and the Profile's color token and emoji, exactly what\n`Store::profile_public_identity` projects, and nothing else of the Profile\n(no picture, no organizational label). Governance format 3 only.",
         "properties": {
           "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "icon": {
+            "description": "Optional public emoji; absent fields retain the original signed bytes.",
             "nullable": true,
             "type": "string"
           },
@@ -9255,6 +9456,245 @@
         ],
         "type": "object"
       },
+      "MiniAppCapability": {
+        "description": "An expiring bearer, minted by the AI worker for one exact live attempt.\nDebug deliberately never prints it; it is not a workspace or tab identity.",
+        "maxLength": 46,
+        "minLength": 46,
+        "type": "string"
+      },
+      "MiniAppPin": {
+        "additionalProperties": false,
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/MiniAppPinId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "version",
+          "title"
+        ],
+        "type": "object"
+      },
+      "MiniAppPinId": {
+        "description": "Stable opaque UUID, represented without bringing another authority into\nthis leaf crate. The gateway also validates domain identifiers.",
+        "type": "string"
+      },
+      "MiniAppPinMutation": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "enum": [
+                  "add"
+                ],
+                "type": "string"
+              },
+              "pin": {
+                "$ref": "#/components/schemas/MiniAppPin"
+              }
+            },
+            "required": [
+              "operation",
+              "pin"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/MiniAppPinId"
+              },
+              "operation": {
+                "enum": [
+                  "remove"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/MiniAppPinId"
+              },
+              "operation": {
+                "enum": [
+                  "move"
+                ],
+                "type": "string"
+              },
+              "to": {
+                "$ref": "#/components/schemas/MiniAppPinPlacement"
+              }
+            },
+            "required": [
+              "operation",
+              "id",
+              "to"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MiniAppPinPlacement": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "placement": {
+                "enum": [
+                  "first"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "placement"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "placement": {
+                "enum": [
+                  "last"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "placement"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "neighbor": {
+                "$ref": "#/components/schemas/MiniAppPinId"
+              },
+              "placement": {
+                "enum": [
+                  "before"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "placement",
+              "neighbor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "neighbor": {
+                "$ref": "#/components/schemas/MiniAppPinId"
+              },
+              "placement": {
+                "enum": [
+                  "after"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "placement",
+              "neighbor"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MiniAppPinsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mutation": {
+            "$ref": "#/components/schemas/MiniAppPinMutation"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MiniAppPinsScope"
+          }
+        },
+        "required": [
+          "scope",
+          "mutation"
+        ],
+        "type": "object"
+      },
+      "MiniAppPinsScope": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "workspace"
+        ],
+        "type": "object"
+      },
+      "MiniAppToolRequest": {
+        "additionalProperties": false,
+        "description": "Desktop MCP delegates only these bounded calls to an exact live attempt.",
+        "properties": {
+          "arguments": {},
+          "call_id": {
+            "type": "string"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/MiniAppCapability"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "name",
+          "call_id",
+          "arguments"
+        ],
+        "type": "object"
+      },
+      "MiniAppToolResponse": {
+        "properties": {
+          "content": {},
+          "is_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "is_error"
+        ],
+        "type": "object"
+      },
       "Mode": {
         "enum": [
           "OneOff",
@@ -9276,6 +9716,11 @@
             "minimum": 0,
             "nullable": true,
             "type": "integer"
+          },
+          "native_tools": {
+            "default": false,
+            "description": "Registered native tool transport, not a guarantee of request success.\nLive validation only; never written to AI settings or chat history.",
+            "type": "boolean"
           },
           "reasoning": {
             "$ref": "#/components/schemas/ReasoningControl"
@@ -11063,8 +11508,94 @@
         "type": "string"
       },
       "PublicAiEvent": {
-        "description": "An event safe to expose across Koru's public AI boundary.\n\nProvider tool calls are deliberately absent: their arguments and reasoning\ncontinuity data remain inside the worker. Clients observe only the minimal\n[`ToolActivity`] projection: stable target ids and a bounded public failure\nsummary, never raw tool arguments or results.",
+        "description": "An event safe to expose across Koru's public AI boundary.\n\nProvider tool calls are deliberately absent: their arguments and reasoning\ncontinuity data remain inside the worker. Clients observe only the minimal\n[`ToolActivity`] projection: stable target ids and a bounded public failure\nsummary, never raw tool arguments or general tool results. The registered\nreference-only mini-app result has a separate bounded, transient variant.",
         "oneOf": [
+          {
+            "description": "A live-only arrangement proposal. Native revision ownership is external\nto the upstream A2UI envelope and must be rechecked before application.",
+            "properties": {
+              "attempt_id": {
+                "$ref": "#/components/schemas/InferenceAttemptId"
+              },
+              "call_id": {
+                "type": "string"
+              },
+              "chat_id": {
+                "$ref": "#/components/schemas/ChatId"
+              },
+              "envelope": {
+                "$ref": "#/components/schemas/UpdateEnvelope"
+              },
+              "host": {
+                "$ref": "#/components/schemas/HostContext"
+              },
+              "invocation_id": {
+                "$ref": "#/components/schemas/ToolInvocationId"
+              },
+              "profile_id": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "type": {
+                "enum": [
+                  "mini_app_updated"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "attempt_id",
+              "chat_id",
+              "profile_id",
+              "invocation_id",
+              "call_id",
+              "host",
+              "envelope"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Only the registered, validated mini-app result crosses this boundary.\nIt is transient, never reconstructed from transcript or tool activity.",
+            "properties": {
+              "attempt_id": {
+                "$ref": "#/components/schemas/InferenceAttemptId"
+              },
+              "call_id": {
+                "type": "string"
+              },
+              "chat_id": {
+                "$ref": "#/components/schemas/ChatId"
+              },
+              "envelope": {
+                "$ref": "#/components/schemas/Envelope"
+              },
+              "host": {
+                "$ref": "#/components/schemas/HostContext"
+              },
+              "invocation_id": {
+                "$ref": "#/components/schemas/ToolInvocationId"
+              },
+              "profile_id": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "type": {
+                "enum": [
+                  "mini_app_created"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "attempt_id",
+              "chat_id",
+              "profile_id",
+              "invocation_id",
+              "call_id",
+              "host",
+              "envelope"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "at": {
@@ -11502,6 +12033,18 @@
           "artifacts_retired"
         ],
         "type": "object"
+      },
+      "Radius": {
+        "enum": [
+          "None",
+          "S",
+          "M",
+          "L",
+          "XL",
+          "XXL",
+          "Full"
+        ],
+        "type": "string"
       },
       "RateRunRequest": {
         "description": "`POST /v1/runs/{run}/rate`: one gesture on a finished run (D44).\n\nThe note travels here because it lives in the run's own content and\nnowhere else — never an event attribute, never a metric. The event the\nworker publishes carries the rating and whether a note exists, and not\na byte of the note itself.",
@@ -11968,6 +12511,49 @@
           "id",
           "kind",
           "path"
+        ],
+        "type": "object"
+      },
+      "RefinementContext": {
+        "additionalProperties": false,
+        "description": "Transient model-visible placement metadata for an exact active native owner.\nNever place this in persisted chat, events, provider continuity or sessions.",
+        "properties": {
+          "declaration": {
+            "$ref": "#/components/schemas/Envelope"
+          },
+          "target": {
+            "$ref": "#/components/schemas/RefinementTarget"
+          }
+        },
+        "required": [
+          "target",
+          "declaration"
+        ],
+        "type": "object"
+      },
+      "RefinementTarget": {
+        "additionalProperties": false,
+        "description": "Native lifetime and optimistic revision, deliberately outside A2UI.",
+        "properties": {
+          "base_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "surface_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tab_id": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tab_id",
+          "surface_id",
+          "base_revision"
         ],
         "type": "object"
       },
@@ -12959,6 +13545,33 @@
           },
           "message_id": {
             "$ref": "#/components/schemas/MessageId"
+          },
+          "mini_app_host": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostContext"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "mini_app_refinement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefinementContext"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Exact captured declaration paired with the live target; never persisted."
           },
           "operation_id": {
             "type": "string"
@@ -15150,6 +15763,34 @@
           "markdown": {
             "type": "string"
           },
+          "mini_app_host": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HostContext"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Native host provenance for this live request only. Never persisted or\naccepted from a model tool argument."
+          },
+          "mini_app_refinement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefinementContext"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Exact captured declaration paired with the live target; never persisted."
+          },
           "operation_id": {
             "type": "string"
           },
@@ -16134,6 +16775,13 @@
         ],
         "type": "string"
       },
+      "Sizing": {
+        "enum": [
+          "Hug",
+          "Fill"
+        ],
+        "type": "string"
+      },
       "SnapshotRequest": {
         "properties": {
           "columns": {
@@ -16190,6 +16838,26 @@
           "title"
         ],
         "type": "object"
+      },
+      "Space": {
+        "enum": [
+          "S0",
+          "S0_5",
+          "S1",
+          "S1_5",
+          "S2",
+          "S2_5",
+          "S3",
+          "S3_5",
+          "S4",
+          "S5",
+          "S6",
+          "S7",
+          "S8",
+          "S10",
+          "S12"
+        ],
+        "type": "string"
       },
       "Status": {
         "description": "`GET /v1/status`.",
@@ -16918,6 +17586,41 @@
         },
         "required": [
           "expected_profile"
+        ],
+        "type": "object"
+      },
+      "Surface": {
+        "enum": [
+          "Ground",
+          "Raised",
+          "Chip"
+        ],
+        "type": "string"
+      },
+      "Surface2": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogId": {
+            "type": "string"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/Component"
+            },
+            "type": "array"
+          },
+          "sendDataModel": {
+            "type": "boolean"
+          },
+          "surfaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "surfaceId",
+          "catalogId",
+          "sendDataModel",
+          "components"
         ],
         "type": "object"
       },
@@ -18023,6 +18726,16 @@
         ],
         "type": "object"
       },
+      "TextRole": {
+        "enum": [
+          "Ui",
+          "Row",
+          "Hint",
+          "Meta",
+          "PopoverHeading"
+        ],
+        "type": "string"
+      },
       "ThemeChoice": {
         "description": "`theme=` in `preferences.conf`, and the terminal row's `theme=`.\n\nMatches `koru_draw::theme::ThemePreference`: case-sensitive, because\nthat is what the existing parser does and a file written in another\ncase has never been produced by any build.",
         "enum": [
@@ -18859,6 +19572,37 @@
         ],
         "type": "object"
       },
+      "TrashedInAccount": {
+        "description": "One Workspace that is in the Trash here and live in the account, as the\nrecovery surfaces list it.",
+        "properties": {
+          "acknowledged_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "first_seen_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            ],
+            "description": "The Profile the account keeps it under: where *Restore* puts it."
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": [
+          "workspace",
+          "profile",
+          "first_seen_ms"
+        ],
+        "type": "object"
+      },
       "TrashedRun": {
         "description": "One run in the trash, as the Trash tab draws it.",
         "properties": {
@@ -19140,6 +19884,22 @@
         "required": [
           "mode",
           "workspace_ids"
+        ],
+        "type": "object"
+      },
+      "UpdateEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "updateComponents": {
+            "$ref": "#/components/schemas/ComponentUpdate"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "updateComponents"
         ],
         "type": "object"
       },
@@ -25494,6 +26254,92 @@
         "summary": "Search non-private AI chats for a trusted tool caller"
       }
     },
+    "/v1/ai/tools/mini-app": {
+      "post": {
+        "description": "A validated result offered to the live native host; not a host acknowledgement.",
+        "operationId": "ai_mini_app_tool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniAppToolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MiniAppToolResponse"
+                }
+              }
+            },
+            "description": "A validated result offered to the live native host; not a host acknowledgement."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The request body or path identity is invalid"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The gateway bearer is absent or invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The bearer lacks the operation's declared AI scope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The operation conflicts with durable chat state"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFailure"
+                }
+              }
+            },
+            "description": "The AI worker is unavailable or saturated"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "ai.chat"
+            ]
+          }
+        ],
+        "summary": "Invoke a bounded mini-app tool for an exact live desktop attempt"
+      }
+    },
     "/v1/ai/usage": {
       "delete": {
         "description": "The number of text-free attempts and feedback events deleted. Chat history is unchanged.",
@@ -28226,6 +29072,110 @@
           }
         ],
         "summary": "Create a workspace with required retained issuer context"
+      }
+    },
+    "/v1/mini-app-pins": {
+      "get": {
+        "description": "Requires settings.read and store.read_documents. Ordered immutable artifact references. Unknown or unreadable files are refused and preserved.",
+        "operationId": "mini_app_pins_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MiniAppPin"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Requires settings.read and store.read_documents. Ordered immutable artifact references. Unknown or unreadable files are refused and preserved."
+          },
+          "400": {
+            "description": "Unsupported pin file or invalid mutation; bytes preserved"
+          },
+          "403": {
+            "description": "Scope or workspace authority refused"
+          },
+          "503": {
+            "description": "Authority unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "settings.read",
+              "store.read_documents"
+            ]
+          }
+        ],
+        "summary": "Read this device's mini-app pins for a profile/workspace"
+      },
+      "patch": {
+        "description": "Requires settings.write and store.read_documents; Add also requires artifacts.read. The authoritative ordered references after an idempotent mutation. Unpin never deletes artifacts.",
+        "operationId": "mini_app_pins_mutate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniAppPinsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MiniAppPin"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Requires settings.write and store.read_documents; Add also requires artifacts.read. The authoritative ordered references after an idempotent mutation. Unpin never deletes artifacts."
+          },
+          "400": {
+            "description": "Unsupported pin file or invalid mutation; bytes preserved"
+          },
+          "403": {
+            "description": "Scope or workspace authority refused"
+          },
+          "503": {
+            "description": "Authority unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "settings.write",
+              "store.read_documents"
+            ]
+          }
+        ],
+        "summary": "Add, remove or place one device-local mini-app pin"
       }
     },
     "/v1/openapi.json": {
@@ -38347,6 +39297,54 @@
         "summary": "Create a workspace and its manifest"
       }
     },
+    "/v1/workspaces/trashed-in-account": {
+      "get": {
+        "description": "each workspace that is in the trash here while the signed-in account lists it live under a profile on this device, with that profile, when this device first learned of it, and when the person was told. Its deletion cannot reach the account from this device, so it stays this way until somebody decides: restore-to with the named profile brings it back. Empty when there is none, and when no account is signed in",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TrashedInAccount"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "each workspace that is in the trash here while the signed-in account lists it live under a profile on this device, with that profile, when this device first learned of it, and when the person was told. Its deletion cannot reach the account from this device, so it stays this way until somebody decides: restore-to with the named profile brings it back. Empty when there is none, and when no account is signed in"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Workspaces in this device's trash that the account still holds live"
+      }
+    },
     "/v1/workspaces/unassigned": {
       "get": {
         "description": "each live workspace placed under nobody, under a deleted or absent Profile, or under a legacy holder, with its former Profile; moving one is the ordinary move, restoring its Profile is the batch restore",
@@ -40299,6 +41297,71 @@
         "summary": "Restore a soft-deleted workspace"
       }
     },
+    "/v1/workspaces/{id}/restore-to": {
+      "post": {
+        "description": "the workspace live under the named profile, restored and placed in one step: for a workspace whose own profile is no longer on this device, which restore refuses and move cannot reach. A sync mode nobody chose follows the new profile; one somebody chose is kept. A workspace that is not in the trash is simply moved. The scope restore takes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveWorkspace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "the workspace live under the named profile, restored and placed in one step: for a workspace whose own profile is no longer on this device, which restore refuses and move cannot reach. A sync mode nobody chose follows the new profile; one somebody chose is kept. A workspace that is not in the trash is simply moved. The scope restore takes"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "destroy_workspaces"
+            ]
+          }
+        ],
+        "summary": "Restore a soft-deleted workspace into a profile"
+      }
+    },
     "/v1/workspaces/{id}/sharing": {
       "get": {
         "description": "typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry",
@@ -40601,6 +41664,54 @@
           }
         ],
         "summary": "Move a document and its explore subtree into another workspace"
+      }
+    },
+    "/v1/workspaces/{id}/trashed-in-account/acknowledge": {
+      "post": {
+        "description": "null. The listing then carries when, so the notice is shown once per device. A workspace that is not listed is not an error",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "null. The listing then carries when, so the notice is shown once per device. A workspace that is not listed is not an error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Record that the person was told a trashed workspace is still in the account"
       }
     },
     "/v1/workspaces/{id}/versions/{version}/snapshot": {

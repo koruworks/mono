@@ -118,7 +118,7 @@ impl TabView {
             Self::AiChat(_) | Self::Session(_) | Self::Home(_) | Self::Reminders(_) => {
                 PresenceArm::Away(Private)
             }
-            Self::Ocr(_) => PresenceArm::Away(Private),
+            Self::Ocr(_) | Self::MiniApp(_) => PresenceArm::Away(Private),
         }
     }
 

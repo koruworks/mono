@@ -1003,6 +1003,8 @@ async fn review_the_sending_store_never_carries_a_foreign_document_id() {
     let state = Presence {
         navigator: None,
         view: View::Elsewhere { document: private },
+        task_caret: None,
+        viewport: None,
         pointer: None,
         following: None,
         selection: PresenceV1::OnlineOnly,
@@ -1133,6 +1135,8 @@ async fn the_sending_store_keeps_a_document_it_holds_in_the_workspace() {
                     view: View::Elsewhere {
                         document: held.as_uuid(),
                     },
+                    task_caret: None,
+                    viewport: None,
                     pointer: None,
                     following: None,
                     selection: PresenceV1::OnlineOnly,

@@ -44,7 +44,6 @@ fn journal(connection: &Connection) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
 #[test]
 fn schema_nineteen_preserves_private_and_shared_journals_and_refuses_older_open() {
     let nineteen = MIGRATIONS.iter().position(|step| step.to == 19).unwrap();
-    assert_eq!(nineteen + 1, MIGRATIONS.len());
     let old = &MIGRATIONS[..nineteen];
     for shared_journal in [false, true] {
         let mut connection = db::open_in_memory().unwrap();
@@ -69,8 +68,14 @@ fn schema_nineteen_preserves_private_and_shared_journals_and_refuses_older_open(
             .latest_sound_checkpoint(document)
             .unwrap()
             .unwrap();
-        let SqliteWorkspace { connection } = workspace;
-        let mut upgraded = SqliteWorkspace::from_connection(connection).unwrap();
+        let mut upgraded = workspace;
+        db::migrate(
+            &mut upgraded.connection,
+            "workspace.db",
+            &MIGRATIONS[..=nineteen],
+            19,
+        )
+        .unwrap();
         assert_eq!(upgraded.schema_version().unwrap(), 19);
         assert_eq!(shape(&upgraded.connection), original_shape);
         assert_eq!(journal(&upgraded.connection), original_journal);

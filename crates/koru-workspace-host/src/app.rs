@@ -7,6 +7,7 @@
 //! knows what a row is.
 
 mod attachment_download;
+mod child_document;
 mod creation_ownership;
 mod delegate_folder;
 mod file_paste;
@@ -14,6 +15,7 @@ mod image_file;
 mod inspector_window;
 mod key_release;
 mod modifiers;
+mod native_input;
 mod pending_close;
 mod profile_creation;
 mod profile_delivery;
@@ -1320,6 +1322,17 @@ enum ImportMessage {
         target: crate::reading_file::ReadingTarget,
         offers: Option<crate::reading_requests::ReadingOffers>,
     },
+    /// The words read out of pictures (OCR), by blob address, for in-page
+    /// find, *Copy text* and accessibility. `None`: the picture has no
+    /// reading. A picture whose reading could not be asked for is left out,
+    /// so a failed fetch never takes away words a view already has.
+    PictureTexts {
+        source: WindowId,
+        target: (koru_core::DocumentId, u64),
+        workspace: koru_core::WorkspaceId,
+        client_epoch: u64,
+        texts: Vec<(String, Option<String>)>,
+    },
     ReadingRescanFinished(Result<reading_rescan::Summary, ()>),
     FileOpened {
         name: String,
@@ -1395,6 +1408,24 @@ enum ImageWriteScope {
 pub(crate) fn image_message(key: koru_i18n::Key) -> &'static str {
     koru_i18n::t(koru_i18n::current(), key)
 }
+
+fn picture_text_matches(
+    target: (koru_core::DocumentId, u64),
+    current_target: Option<(koru_core::DocumentId, u64)>,
+    workspace: koru_core::WorkspaceId,
+    current_workspace: Option<koru_core::WorkspaceId>,
+    client_epoch: u64,
+    current_epoch: u64,
+    shared: bool,
+) -> bool {
+    !shared
+        && client_epoch == current_epoch
+        && current_workspace == Some(workspace)
+        && current_target == Some(target)
+}
+
+#[cfg(test)]
+mod picture_text_tests;
 
 fn image_placement_matches(
     expected: koru_core::DocumentId,
@@ -2097,13 +2128,22 @@ fn fetch_offers(
     target: &crate::reading_file::ReadingTarget,
     workspace: Option<koru_store_core::ids::WorkspaceId>,
 ) -> Option<crate::reading_requests::ReadingOffers> {
-    let (client, workspace, hash, _) =
-        locate_reading_item(segment, root, target, workspace).ok()?;
-    client
-        .reading(workspace, &hash)
+    fetch_reading(segment, root, target, workspace)
         .ok()
         .flatten()
         .map(|answer| answer.offers)
+}
+
+/// **One item's reading**, on a worker. `Ok(None)` when nothing has been
+/// read of it; `Err` when the Store could not be asked.
+fn fetch_reading(
+    segment: &str,
+    root: Option<&std::path::Path>,
+    target: &crate::reading_file::ReadingTarget,
+    workspace: Option<koru_store_core::ids::WorkspaceId>,
+) -> Result<Option<koru_api_client::ReadingAnswer>, String> {
+    let (client, workspace, hash, _) = locate_reading_item(segment, root, target, workspace)?;
+    client.reading(workspace, &hash).map_err(|e| e.to_string())
 }
 
 /// **Fetch one item's reading and turn it into the file's text**, on a
@@ -2480,6 +2520,7 @@ struct Pane<V> {
     /// window is still being activated; treating that as click-away would make
     /// the global shortcut flash and immediately disappear.
     focused_once: bool,
+    native_input: native_input::State,
     /// What the last `Focused` event said. Gates key-press dispatch: Windows
     /// delivers the trailing key of a window-switching chord — Alt+Tab's Tab —
     /// *after* the focus-loss event, when the modifier bookkeeping has already
@@ -2822,6 +2863,8 @@ struct App<H: Host> {
     /// Creation retry ownership and continuations taken under an older value
     /// are retired.
     creation_generation: creation_ownership::CreationGeneration,
+    child_loads: HashMap<WindowId, child_document::Pending>,
+    task_queue: child_document::TaskQueue,
     /// What makes a view. The one question the loop cannot answer itself.
     host: H,
     context: RenderContext,
@@ -6399,6 +6442,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             recording_tx,
             recording_rx,
             transfer_tx,
+            child_loads: HashMap::new(),
+            task_queue: child_document::TaskQueue::default(),
             transfer_rx,
             transfers_in_flight: HashSet::new(),
             selection_move_tx,
@@ -7612,61 +7657,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // the borrow, then served one at a time — `crate::tasks::serve` owns the
         // ordering and the activity attempt, so this stays a sweep rather than a
         // second copy of ADR-273.
-        let commands: Vec<crate::tasks::TaskCommand> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(_, pane)| pane.view.take_wants_task_commands())
-            .collect();
-        for command in commands {
-            edited = true;
-            let outcome = crate::tasks::serve(&mut self.runtime.workspace, &command);
-            match &outcome {
-                Ok(landed) if !landed.published => tracing::warn!(
-                    command = command.token(),
-                    "task command finished without successful publication"
-                ),
-                Err(error) => tracing::warn!(
-                    command = command.token(),
-                    reason = %error,
-                    "task command was refused"
-                ),
-                _ => {}
-            }
-            // **The switch says what it is documented to say.** `ENV.md` promises
-            // `KORU_TASKS_DEBUG` reports "task command outcomes and the desktop
-            // wrapper's coalesced counters", and until this line the only thing
-            // that ever printed was the content-burst flush — so the one
-            // question the switch exists to answer, *did the command run*, was
-            // the one it could not. Closed tokens and counts only: the command's
-            // shape, never a title, a date or a row's text.
-            tasks_debug_log(format_args!(
-                "served {} -> {} | {}",
-                command.token(),
-                match &outcome {
-                    Ok(landed) if landed.published => "ok".to_owned(),
-                    Ok(_) => "ok, unpublished".to_owned(),
-                    Err(error) => format!("refused: {error}"),
-                },
-                crate::tasks::counters().describe()
-            ));
-            // **Both halves of the return channel**, to every pane: a refusal
-            // gives a capture its typing back, and a receipt is what lets the
-            // Tasks surfaces ask the read model again *because* the write
-            // landed — after it, with its version in hand — rather than on
-            // the turn the command was merely queued.
-            match outcome {
-                Ok(landed) => {
-                    for pane in self.panes.values_mut() {
-                        pane.view.task_command_landed(&landed);
-                    }
-                }
-                Err(error) => {
-                    for pane in self.panes.values_mut() {
-                        pane.view.task_command_failed(&command, &error);
-                    }
-                }
-            }
-        }
+        self.collect_task_commands();
+        edited |= self.service_task_commands();
         // **The delegation's crumb** (D7, D8). Same sweep and same reason as
         // the task commands above: the document a delegation came from may not
         // be the one on screen, so the surface asks and the shell writes.
@@ -7874,6 +7866,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 crate::reading_file::ReadingTarget::Picture { hash },
                 crate::reading_requests::ReadRequestKind::ReadAgain,
             );
+        }
+        // The pictures whose read words a view has not had yet (OCR), for
+        // in-page find, *Copy text* and accessibility. Nothing to do, and no
+        // worker, when no view has anything new.
+        let mut picture_asks = Vec::new();
+        for (&source, pane) in &mut self.panes {
+            let Some(target) = pane.view.picture_text_target() else {
+                continue;
+            };
+            let Some(workspace) = self
+                .runtime
+                .workspace
+                .document(target.0)
+                .and_then(|doc| doc.id())
+            else {
+                continue;
+            };
+            if self.runtime.workspace.shared_in(workspace).is_some() {
+                pane.view.clear_picture_texts();
+                continue;
+            }
+            let hashes = pane.view.take_wants_picture_texts();
+            if !hashes.is_empty() {
+                picture_asks.push((source, target, workspace, hashes));
+            }
+        }
+        for (source, target, workspace, hashes) in picture_asks {
+            self.fetch_picture_texts(source, target, workspace, hashes);
         }
         // /attach and /image both open a native picker on the main thread,
         // matching each other: no parent window (a parented rfd dialog from
@@ -8882,6 +8902,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 zero_size: false,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
                 focused_once: false,
+                native_input: native_input::State::default(),
                 focused: false,
                 quarantine: Default::default(),
                 access,
@@ -12311,6 +12332,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .with_details(error),
                 ),
             },
+            ImportMessage::PictureTexts { source, target, workspace, client_epoch, texts } => {
+                let current_workspace = self.runtime.workspace.document(target.0).and_then(|doc| doc.id());
+                let current_epoch = self.runtime.workspace.store_client_epoch();
+                let shared = self.runtime.workspace.shared_in(workspace).is_some();
+                if let Some(pane) = self.panes.get_mut(&source)
+                    && picture_text_matches(target, pane.view.picture_text_target(), workspace, current_workspace, client_epoch, current_epoch, shared) {
+                    let mut changed = false;
+                    for (hash, text) in &texts { changed |= pane.view.set_picture_text(hash, text.as_deref()); }
+                    if changed { pane.needs_frame.set(true); pane.window.request_redraw(); }
+                }
+            }
             ImportMessage::ReadingOffers { target, offers } => {
                 for pane in self.panes.values_mut() {
                     if pane.view.set_reading_offers(&target, offers) {
@@ -12857,7 +12889,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let spawned = std::thread::Builder::new()
             .name("koru-reading-offers".into())
             .spawn(move || {
-                let offers = fetch_offers(&segment, root.as_deref(), &target, workspace);
+                let answer = fetch_reading(&segment, root.as_deref(), &target, workspace);
+                let offers = answer.ok().flatten().map(|answer| answer.offers);
                 let _ = tx.send(ImportMessage::ReadingOffers { target, offers });
                 let _ = proxy.send_event(Wake::Import);
             });
@@ -12905,6 +12938,58 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         if let Err(error) = spawned {
             tracing::debug!(%error, "a reading request could not be sent");
+        }
+    }
+
+    /// **Ask the Store for the words read out of pictures** (OCR), for in-page
+    /// find, *Copy text* and accessibility. One worker for the batch, which
+    /// asks for each in turn and answers once; the words reach every view
+    /// through `View::set_picture_text`.
+    fn fetch_picture_texts(
+        &mut self,
+        source: WindowId,
+        target: (koru_core::DocumentId, u64),
+        workspace: koru_core::WorkspaceId,
+        hashes: Vec<String>,
+    ) {
+        let client_epoch = self.runtime.workspace.store_client_epoch();
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let root = self.gateway_root.clone();
+        let segment = koru_workspace::fromstore::segment().to_owned();
+        let spawned = std::thread::Builder::new()
+            .name("koru-picture-texts".into())
+            .spawn(move || {
+                let Ok(client) = client_at_segment(&segment, root.as_deref()) else {
+                    return;
+                };
+                let texts: Vec<(String, Option<String>)> = hashes
+                    .into_iter()
+                    .filter_map(|hash| {
+                        let blob = koru_store_core::model::BlobHash::parse(&hash).ok()?;
+                        let answer = client
+                            .reading(
+                                koru_store_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+                                &blob,
+                            )
+                            .ok()?;
+                        let text = crate::reading_details::picture_text(answer.as_ref());
+                        Some((hash, text))
+                    })
+                    .collect();
+                if !texts.is_empty() {
+                    let _ = tx.send(ImportMessage::PictureTexts {
+                        source,
+                        target,
+                        workspace,
+                        client_epoch,
+                        texts,
+                    });
+                    let _ = proxy.send_event(Wake::Import);
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "the pictures' words could not be asked for");
         }
     }
 
@@ -14505,7 +14590,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// caret. It is not dropped on the floor: it is remembered and retried after
     /// the next open, which is the only moment it stops being active.
     fn release_document(&mut self, id: koru_core::DocumentId) {
-        if !self.runtime.workspace.close_document(id) && self.runtime.workspace.active() == Some(id)
+        if !self.runtime.workspace.close_document(id)
+            && self.runtime.workspace.document(id).is_some()
+            && !self.releasing.contains(&id)
         {
             self.releasing.push(id);
         }
@@ -14519,14 +14606,182 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// only moment it can be.
     fn opened_document(&mut self, id: koru_core::DocumentId) {
         self.releasing.retain(|&owed| owed != id);
+        self.retry_document_releases();
+    }
+
+    fn collect_task_commands(&mut self) {
+        let commands: Vec<_> = self
+            .panes
+            .iter_mut()
+            .flat_map(|(source, pane)| {
+                pane.view
+                    .take_wants_task_commands()
+                    .into_iter()
+                    .map(|command| (*source, command))
+            })
+            .collect();
+        let mut refused = Vec::new();
+        for (source, command) in commands {
+            if let Err(command) = self.task_queue.push_from(
+                Some(source),
+                self.runtime.profile_id(),
+                self.runtime.current,
+                command,
+            ) {
+                refused.push((source, command));
+            }
+        }
+        for (source, command) in refused.into_iter().rev() {
+            if let Some(pane) = self.panes.get_mut(&source) {
+                pane.view
+                    .task_command_rejected(&command, profile_switch::pending_tasks_reason());
+                pane.window.request_redraw();
+            }
+        }
+    }
+
+    fn may_leave_pending_tasks(&mut self) -> bool {
+        if !self.prepare_private_creation_close(None) {
+            return false;
+        }
+        self.collect_task_commands();
+        if !self.task_queue.has_pending() {
+            return true;
+        }
+        self.report(ErrorReport::new(
+            koru_i18n::t(
+                crate::accessibility::ui_lang(),
+                koru_i18n::Key::A11yTasksHeading,
+            ),
+            profile_switch::pending_tasks_reason(),
+        ));
+        false
+    }
+
+    pub(super) fn prepare_private_creation_close(&mut self, source: Option<WindowId>) -> bool {
+        let ids: Vec<_> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|id| source.is_none_or(|source| source == *id))
+            .collect();
+        let mut ready = true;
+        for id in ids {
+            self.interrupt_native_input(id);
+            if self.dictation_pane == Some(id) {
+                self.interrupt_dictation(Interruption::WindowClosed);
+            }
+            if let Some(pane) = self.panes.get_mut(&id)
+                && !pane.view.prepare_document_creation_close()
+            {
+                ready = false;
+                pane.window.request_redraw();
+            }
+        }
+        ready
+    }
+
+    fn service_task_commands(&mut self) -> bool {
+        let mut edited = false;
+        loop {
+            let source = self.task_queue.source();
+            let in_scope = self
+                .task_queue
+                .in_scope(self.runtime.profile_id(), self.runtime.current);
+            let Some((command, prepared)) = self.task_queue.poll(
+                self.runtime.profile_id(),
+                self.runtime.current,
+                &mut self.runtime.workspace,
+            ) else {
+                break;
+            };
+            // Replacement gates normally make this unreachable. An external
+            // scope change still gets a visible terminal refusal, without
+            // consuming a new scope's unrelated optimistic echo.
+            if !in_scope {
+                self.report(ErrorReport::new(
+                    koru_i18n::t(
+                        crate::accessibility::ui_lang(),
+                        koru_i18n::Key::A11yTasksHeading,
+                    ),
+                    koru_i18n::t(
+                        crate::accessibility::ui_lang(),
+                        koru_i18n::Key::MiniAppTaskFailed,
+                    ),
+                ));
+                continue;
+            }
+            // Canonical commands may have edited before a later failure.
+            edited |= prepared.is_ok();
+            let outcome =
+                prepared.and_then(|()| crate::tasks::serve(&mut self.runtime.workspace, &command));
+            // **The switch says what it is documented to say.** `ENV.md` promises
+            // `KORU_TASKS_DEBUG` reports "task command outcomes and the desktop
+            // wrapper's coalesced counters", and until this line the only thing
+            // that ever printed was the content-burst flush — so the one
+            // question the switch exists to answer, *did the command run*, was
+            // the one it could not. Closed tokens and counts only: the command's
+            // shape, never a title, a date or a row's text.
+            tasks_debug_log(format_args!(
+                "served {} -> {} | {}",
+                command.token(),
+                match &outcome {
+                    Ok(landed) if landed.published => "ok".to_owned(),
+                    Ok(_) => "ok, unpublished".to_owned(),
+                    Err(error) => format!("refused: {error}"),
+                },
+                crate::tasks::counters().describe()
+            ));
+            // **Both halves of the return channel**, to every pane: a refusal
+            // gives a capture its typing back, and a receipt is what lets the
+            // Tasks surfaces ask the read model again *because* the write
+            // landed — after it, with its version in hand — rather than on
+            // the turn the command was merely queued.
+            match outcome {
+                Ok(landed) => {
+                    for (id, pane) in self.panes.iter_mut() {
+                        let changed = if Some(*id) == source {
+                            pane.view.task_command_landed(&landed)
+                        } else {
+                            pane.view.task_command_observed(&landed)
+                        };
+                        if changed {
+                            pane.window.request_redraw();
+                        }
+                    }
+                }
+                Err(error) => {
+                    if let Some(pane) = source.and_then(|id| self.panes.get_mut(&id)) {
+                        if pane.view.task_command_failed(&command, &error) {
+                            pane.window.request_redraw();
+                        }
+                    } else {
+                        self.report(ErrorReport::new(
+                            koru_i18n::t(
+                                crate::accessibility::ui_lang(),
+                                koru_i18n::Key::A11yTasksHeading,
+                            ),
+                            koru_i18n::t(
+                                crate::accessibility::ui_lang(),
+                                koru_i18n::Key::MiniAppTaskFailed,
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        edited
+    }
+
+    fn retry_document_releases(&mut self) {
         if self.releasing.is_empty() {
             return;
         }
         for owed in std::mem::take(&mut self.releasing) {
-            if self.runtime.workspace.active() == Some(owed) {
+            if !self.runtime.workspace.close_document(owed)
+                && self.runtime.workspace.document(owed).is_some()
+            {
                 self.releasing.push(owed);
-            } else {
-                self.runtime.workspace.close_document(owed);
             }
         }
     }
@@ -14556,7 +14811,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.runtime.workspace.create_canvas(title)
         } else {
             let after = self.runtime.workspace.active();
-            self.runtime.workspace.create_document_after(title, after)
+            match self.panes.get(&source).and_then(|pane| {
+                pane.view
+                    .draft_document_content(self.runtime.profile_id(), Some(self.runtime.current))
+            }) {
+                Some(Ok(cutting)) => self
+                    .runtime
+                    .workspace
+                    .create_document_from_cutting_after(title, after, &cutting),
+                Some(Err(_)) => Err(koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::InvalidRequest,
+                    "the private draft could not be read for initialization",
+                )),
+                None => self.runtime.workspace.create_document_after(title, after),
+            }
         };
         self.settle_created_document(source, created, canvas);
     }
@@ -14571,7 +14839,22 @@ Nothing was written. The store starts on demand, so this usually means it could 
         parent: koru_core::DocumentId,
         title: &str,
     ) {
-        let created = self.runtime.workspace.create_document_in(title, parent);
+        // A draft made by the row's `+` is promoted here, with what was typed
+        // into it, exactly as `create_document` promotes any other draft.
+        let created = match self.panes.get(&source).and_then(|pane| {
+            pane.view
+                .draft_document_content(self.runtime.profile_id(), Some(self.runtime.current))
+        }) {
+            Some(Ok(cutting)) => self
+                .runtime
+                .workspace
+                .create_document_from_cutting_in(title, parent, &cutting),
+            Some(Err(_)) => Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::InvalidRequest,
+                "the private draft could not be read for initialization",
+            )),
+            None => self.runtime.workspace.create_document_in(title, parent),
+        };
         self.settle_created_document(source, created, false);
     }
 
@@ -14594,14 +14877,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         )
                         .with_details(e),
                     );
+                    if !canvas && let Some(pane) = self.panes.get_mut(&source) {
+                        pane.view.create_document_failed();
+                    }
+                    return;
                 }
                 self.opened_document(id);
                 // Creation changed the manifest locally. `workspace.tick()`
                 // reports imported changes, so waiting for it leaves Explore
                 // and document-id routing on the old list until a workspace
                 // switch rebuilds everything.
+                let before = self.runtime.workspace.ws.version();
+                // take_pane_request arms the exact draft origin only at
+                // dispatch. Complete it synchronously before exposing this
+                // new document or taking another view/Agent request.
+                let claimed = !canvas
+                    && self.panes.get_mut(&source).is_some_and(|pane| {
+                        pane.view
+                            .created_document(&mut self.runtime.workspace.ws, id)
+                    });
+                if self.runtime.workspace.ws.version() != before {
+                    self.runtime.workspace.touched();
+                }
                 self.push_entries();
-                self.show_active_document();
+                if !claimed {
+                    self.show_active_document();
+                }
                 self.sync_pane_context();
                 self.invalidate_everywhere();
             }
@@ -15720,6 +16021,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Replace the active Store workspace with a local, unsaved welcome state.
     fn show_empty_workspace(&mut self) -> Result<(), String> {
+        self.prepare_profile_replacement().map_err(str::to_owned)?;
         self.capture_geometry();
         self.runtime.settings.workspace = None;
         self.runtime.settings.save_all(
@@ -16385,6 +16687,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if self.runtime.profile.id() == Some(id) {
             return;
         }
+        // Gate this synchronous caller before the
+        // synchronous incoming open, so it cannot join a second authority for
+        // a document whose outgoing retirement still owns accepted edits.
+        if let Err(reason) = self.prepare_profile_replacement() {
+            self.report(ErrorReport::new("Couldn't switch profiles", reason));
+            return;
+        }
         let began = Instant::now();
         let opened = match koru_workspace::fromstore::open_from_store_profile_preferring_empty(
             koru_workspace::fromstore::segment(),
@@ -16444,7 +16753,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 &self.instance.slot,
                 &mut self.runtime.written,
             );
-            self.runtime.workspace.save();
+            // switch_profile_inner already saved and checked accepted work
+            // before opening the incoming profile.
         }
         let outgoing_profile = self.runtime.profile.id();
         let outgoing_workspace = self.runtime.current;
@@ -16544,6 +16854,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 trace_profile(self.runtime.profile.id()),
                 id.to_storage(),
             );
+            return;
+        }
+        if !self.may_leave_pending_tasks() {
             return;
         }
         // Re-armed here rather than after the swap, so the span covers the save
@@ -16956,6 +17269,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// machine can be shut down from, and "I put it in the tray last night" must
     /// not be how a day's work is lost.
     fn hide_to_tray(&mut self) -> bool {
+        // A handled refusal keeps the window visible. Returning false here
+        // would ask callers to fall back to destroying it.
+        if !self.prepare_private_creation_close(None) {
+            return true;
+        }
         // **The Agent says whether it has an icon**, rather than this build
         // assuming one from its platform: Linux's comes and goes with its
         // StatusNotifierItem host, and an icon can fail to appear anywhere. A
@@ -17001,6 +17319,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if !pane.view.visible_after_restore() {
                 continue;
             }
+            pane.view.adopt(&self.runtime.workspace.ws);
             pane.window.set_visible(true);
             pane.view.window_shown();
             if let Some(native) = pane.inspector_window.as_ref() {
@@ -17064,6 +17383,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn close_pane(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        if !self.prepare_private_creation_close(Some(id)) {
+            return;
+        }
+        self.collect_task_commands();
+        if self.panes.len() == 1 && !self.may_leave_pending_tasks() {
+            return;
+        }
         self.pending_closes.cancel(&id);
         self.profile_waits.leave(id);
         if self
@@ -17157,6 +17483,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if !self.panes.contains_key(&id) {
             return;
         }
+        if !self.prepare_private_creation_close(Some(id)) {
+            return;
+        }
+        self.collect_task_commands();
         // Before the veto question, deliberately: whether the window survives
         // or not, nothing may commit into a document somebody is closing.
         if self.dictation_pane == Some(id) {
@@ -17184,6 +17514,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .values()
             .filter(|pane| !pane.view.is_auxiliary())
             .count();
+        let mut notify_last_close = false;
         if !closing_auxiliary
             && last_window_close_asks_about_the_tray(documents, self.closing_for_update)
         {
@@ -17237,7 +17568,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
                 // With no tray, "keep running in the background" is a quit too.
                 if !background || !self.host.agent_has_notification_area() {
-                    self.host.last_window_closing();
+                    notify_last_close = true;
                 }
             }
         }
@@ -17259,6 +17590,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.request_redraw(id);
             return;
         }
+        if notify_last_close {
+            self.host.last_window_closing();
+        }
         self.close_pane_with_restore(event_loop, id);
     }
 
@@ -17274,6 +17608,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// still owed rather than what was owed a moment ago — and so that a person
     /// who quits without reading has already had their work written down.
     fn may_close_with_unsent_work(&mut self, id: WindowId) -> bool {
+        if !self.may_leave_pending_tasks() {
+            return false;
+        }
         self.runtime.workspace.buffer_everything_owed();
         let unconfirmed = self.runtime.workspace.unconfirmed();
         let work = pending_close::work(&unconfirmed, self.runtime.workspace.is_preserving());
@@ -17334,6 +17671,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     "{} that could not be sent to the Koru Store, and could not be saved on \
                      this computer either.\n\n{why}\n\nClose Koru anyway?",
                     unconfirmed.describe(),
+                    why = profile_switch::saving_reason(why, crate::accessibility::ui_lang()),
                 ))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show(),
@@ -18221,6 +18559,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         id: WindowId,
         resolved: &crate::accessibility::Resolved,
     ) -> bool {
+        self.interrupt_native_input(id);
+        self.restore_window_document(id);
         let document_before = self.runtime.workspace.ws.version();
         let Some(pane) = self.panes.get_mut(&id) else {
             return false;
@@ -20033,7 +20373,36 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if self.inspector_event(event_loop, id, &event) {
             return;
         }
+        if !matches!(&event, WindowEvent::Ime(_)) {
+            self.sync_native_input(id);
+        }
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && event.state == ElementState::Pressed
+            && self.native_key_in_flight(id)
+            && !is_modifier_key(event.physical_key, &event.logical_key)
+        {
+            if self.mods.control_key()
+                || self.mods.super_key()
+                || event.logical_key == Key::Named(NamedKey::Escape)
+            {
+                self.interrupt_native_input(id);
+            } else {
+                // Candidate navigation and confirmation belong to the native
+                // composition. Only its committed string writes authored text.
+                return;
+            }
+        }
+        if matches!(
+            &event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } | WindowEvent::Focused(false)
+        ) {
+            self.interrupt_native_input(id);
+        }
         match event {
+            WindowEvent::Ime(event) => self.native_input(id, &event),
             WindowEvent::CloseRequested => self.initiate_close(event_loop, id),
 
             WindowEvent::Focused(focused) => {
@@ -20057,6 +20426,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.focused = focused;
                     pane.view.set_window_focused(focused);
+                }
+                if focused {
+                    self.restore_window_document(id);
                 }
                 self.show_appearance_change(&was_shown);
                 // **The tie-break between two windows on one workspace.** The
@@ -21269,6 +21641,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
             return;
         }
+        self.service_child_documents();
+        for id in self.panes.keys().copied().collect::<Vec<_>>() {
+            self.sync_native_input(id);
+        }
         // The connected-Profile worker wakes this loop after every filesystem
         // boundary. Only this drain advances to the hosted acknowledgement.
         self.service_embedded_profile_restores();
@@ -22086,6 +22462,15 @@ pub fn run_with_args<H: Host, I: IntoIterator<Item = String>>(host: H, name: &st
         Ok(cli::Command::Envs) => {
             print!("{}", koru_env::table());
             return;
+        }
+        Ok(cli::Command::Ui(_)) => {
+            // The UI Lab is not a workspace window, so this function has
+            // nothing to open for it. The binary that hosts the Lab takes
+            // `--ui` before it gets here; any other binary on this parser is
+            // refusing a flag it cannot honour, exactly as it would a typo,
+            // rather than opening its ordinary window as if nothing was said.
+            cli::Rejected::ui_unsupported().report(&program);
+            std::process::exit(2);
         }
         Err(bad) => {
             bad.report(&program);

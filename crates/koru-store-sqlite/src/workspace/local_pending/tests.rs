@@ -5,7 +5,11 @@ use super::*;
 #[test]
 fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refuses() {
     let mut connection = crate::db::open_in_memory().unwrap();
-    let steps = &super::super::MIGRATIONS[..super::super::MIGRATIONS.len() - 1];
+    let eighteen = super::super::MIGRATIONS
+        .iter()
+        .position(|step| step.to == 18)
+        .unwrap();
+    let steps = &super::super::MIGRATIONS[..eighteen];
     crate::db::migrate(&mut connection, "workspace.db", steps, 17).unwrap();
     let mut old = SqliteWorkspace { connection };
     let document = DocumentId::new();
@@ -25,7 +29,14 @@ fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refus
     })
     .unwrap();
     let before = old.document(document).unwrap().unwrap();
-    let mut upgraded = SqliteWorkspace::from_connection(old.connection).unwrap();
+    let mut upgraded = old;
+    crate::db::migrate(
+        &mut upgraded.connection,
+        "workspace.db",
+        &super::super::MIGRATIONS[..=eighteen],
+        18,
+    )
+    .unwrap();
     assert_eq!(upgraded.schema_version().unwrap(), 18);
     let after = upgraded.document(document).unwrap().unwrap();
     assert_eq!(after.version_vector, before.version_vector);

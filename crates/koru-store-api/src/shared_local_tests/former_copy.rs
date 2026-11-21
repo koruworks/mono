@@ -633,14 +633,17 @@ async fn a_current_member_a_never_member_and_a_non_local_caller_cannot_export() 
         f.store().export_workspace(f.workspace, at()).is_err(),
         "a caller that is not a local client exported"
     );
-    let (status, _) = status_and_body(
+    let (status, body) = status_and_body(
         &f.state,
         "POST",
         format!("/v1/workspaces/{}/export", f.workspace.to_storage()),
         None,
     )
     .await;
-    assert!(status.is_success(), "the former member's own export route");
+    // This fixture has no guarded own-copy stream service. Even an entitled
+    // former member must not fall back to an unguarded shared bundle.
+    assert!(f.state.invitation_service().is_none());
+    assert_refused(status, &body, Refused::Export);
 }
 
 /// **The daemon's former-copy pass touches former copies and nothing

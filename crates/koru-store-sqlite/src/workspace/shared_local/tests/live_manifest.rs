@@ -384,6 +384,7 @@ fn a_manifest_change_cannot_delete_for_good_nor_take_another_workspaces_document
     let error = receive(&mut f, &peer, &replica, &before).err().unwrap();
     assert_eq!(error.code(), Code::Forbidden, "{error:?}");
     assert!(listed(&mut f).iter().any(|entry| entry.id == f.page));
+    assert_eq!(manifest_version(&mut f), version);
 
     // An id another workspace on this device holds: not moved by naming it.
     let other = f
@@ -397,16 +398,32 @@ fn a_manifest_change_cannot_delete_for_good_nor_take_another_workspaces_document
         .create_document(other, "Elsewhere", "page", None, None, at())
         .unwrap()
         .0;
+    let private_bytes = f.store.local_client().snapshot(other, foreign).unwrap();
     let mut replica = peer_replica(&mut f);
     let before = replica.version();
     replica
         .add_document(foreign, "Taken", "page", None)
         .unwrap();
-    let error = receive(&mut f, &peer, &replica, &before).err().unwrap();
-    assert_eq!(error.code(), Code::Forbidden, "{error:?}");
+    receive(&mut f, &peer, &replica, &before).unwrap();
+    assert!(
+        f.repo()
+            .shared_resource_unavailable(f.genesis.id().unwrap(), foreign)
+            .unwrap()
+    );
     assert!(f.descriptor(foreign).is_none());
+    assert!(f.repo().document(foreign).unwrap().is_none());
     assert_eq!(f.store.locate(foreign).unwrap(), Some(other));
-    assert_eq!(manifest_version(&mut f), version);
+    assert!(
+        f.store
+            .local_client()
+            .snapshot(f.workspace, foreign)
+            .is_err()
+    );
+    assert_eq!(
+        f.store.local_client().snapshot(other, foreign).unwrap(),
+        private_bytes
+    );
+    assert_ne!(manifest_version(&mut f), version);
 }
 
 /// What an older build could do before Q55: delete a document of a shared

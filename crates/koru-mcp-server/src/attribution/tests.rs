@@ -179,9 +179,12 @@ fn only_attribution_labels_a_commit() {
         "subscribe_pre_commit",
         ".commit_msg(",
     ];
-    const ALLOWED: [&str; 2] = [
+    const ALLOWED: [&str; 3] = [
         "crates/koru-mcp-server/src/attribution.rs",
         "crates/koru-store-core/src/manifest.rs",
+        // Declared only under cfg(test) in lifecycle.rs; messages separate
+        // fixture changes for causal-piece measurements, never product edits.
+        "crates/koru-store-core/src/lifecycle/causal_pieces.rs",
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = Vec::new();

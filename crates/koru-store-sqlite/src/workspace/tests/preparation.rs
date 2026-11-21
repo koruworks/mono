@@ -73,6 +73,9 @@ impl Backend for FaultBackend {
     ) -> koru_store_core::service::WorkspaceRetentionInspection {
         self.0.backend.inspect_workspace_retention(id)
     }
+    fn inspect_workspace_authority(&self, id: WorkspaceId) -> Result<bool> {
+        self.0.backend.inspect_workspace_authority(id)
+    }
     fn open_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         self.0.backend.open_workspace(id)
     }

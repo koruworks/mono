@@ -66,15 +66,18 @@ pub use capabilities::{HostCapabilities, RUNG1_READ_TOOLS, RUNG1_TOOLS};
 pub use chat_tools::CHAT_TOOL_NAMES;
 use chat_tools::{ListChatsToolRequest, ReadChatToolRequest, SearchChatsToolRequest};
 use effects::{EffectKind, Ledger, Recovery};
+use revision::{revision, validate_base};
 
 mod image_upload;
 mod local_ids;
 mod published_schema;
+mod revision;
 mod shared_surface;
 pub use shared_surface::{
     documentation_resource_templates, documentation_resources, read_documentation_resource,
     server_instructions,
 };
+mod mini_apps;
 pub mod tasks;
 mod tool_pages;
 mod toolsets;
@@ -919,7 +922,7 @@ fn tool_policy(name: &str) -> Option<ToolPolicy> {
             workspace: WorkspaceTarget::None,
             domain: ToolDomain::Workspace,
         },
-        "list_chats" | "search_chats" | "read_chat" => ToolPolicy {
+        "mini_app_tool" | "list_chats" | "search_chats" | "read_chat" => ToolPolicy {
             scope: None,
             workspace: WorkspaceTarget::None,
             domain: ToolDomain::Chat,
@@ -3956,6 +3959,16 @@ impl Backend for LocalBackend {
     ) -> Result<Value, ToolError> {
         let call = Call::new(context);
         match tool {
+            "mini_app_tool" => {
+                let request: koru_ai_wire::MiniAppToolRequest = from(arguments)?;
+                let result = self.ai(|client| client.ai().mini_app_tool(&request))?;
+                if result.is_error {
+                    return Err(ToolError::invalid(
+                        "The mini-app arguments were refused. Use the bounded tool schema and current workspace references.",
+                    ));
+                }
+                Ok(result.content)
+            }
             "list_chats" => {
                 let request: ListChatsToolRequest = from(arguments)?;
                 serde_json::to_value(self.ai(|client| client.ai().tool_list_chats(&request))?)
@@ -7352,37 +7365,6 @@ fn run_json(run: &koru_core::TextRun) -> Value {
         "pill_attribute_id":run.pill.map(|value| value.to_storage()),
     })
 }
-fn revision(doc: &WorkspaceDoc) -> String {
-    hex(&doc.version().encode())
-}
-fn validate_base(doc: &WorkspaceDoc, encoded: &str) -> Result<(), ToolError> {
-    let bytes = unhex(encoded)?;
-    let base = loro::VersionVector::decode(&bytes)
-        .map_err(|e| ToolError::invalid(format!("invalid base_revision: {e}")))?;
-    if !doc.version().includes_vv(&base) {
-        return Err(ToolError {
-            code: "revision_conflict".into(),
-            message: "base_revision is not in this document's history".into(),
-            details: None,
-        });
-    }
-    Ok(())
-}
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-fn unhex(s: &str) -> Result<Vec<u8>, ToolError> {
-    if !s.len().is_multiple_of(2) {
-        return Err(ToolError::invalid("revision is not hexadecimal"));
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16)
-                .map_err(|_| ToolError::invalid("revision is not hexadecimal"))
-        })
-        .collect()
-}
 fn workspace(s: &str) -> Result<StoreWorkspaceId, ToolError> {
     StoreWorkspaceId::parse(s).ok_or_else(|| ToolError::invalid("workspace_id is not a UUID"))
 }
@@ -7460,6 +7442,23 @@ pub struct KoruMcp {
     toolsets: Toolsets,
 }
 impl KoruMcp {
+    fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
+        if let Some(refusal) = self.toolsets.refusal(name) {
+            return refusal;
+        }
+        match mini_apps::request(name, arguments) {
+            Ok(request) => self.call("mini_app_tool", request),
+            Err(error) => {
+                CallToolResult::structured_error(json!({"code":error.code,"message":error.message}))
+            }
+        }
+    }
+    /// In-memory bridge seam: identical parser/authorization/backend dispatch
+    /// as tools/call, without starting a transport or opening a Store.
+    #[cfg(feature = "test-support")]
+    pub fn mini_app_call_for_test(&self, name: &str, arguments: Value) -> CallToolResult {
+        self.mini_app_call(name, arguments)
+    }
     pub fn new(backend: Arc<dyn Backend>, context: RequestContext) -> Self {
         let mut tool_router = Self::tool_router();
         published_schema::compact_router(&mut tool_router);
@@ -7483,6 +7482,9 @@ impl KoruMcp {
     pub fn with_toolsets(mut self, toolsets: Toolsets) -> Self {
         for set in Toolset::ALL {
             for tool in set.tools() {
+                if mini_apps::NAMES.contains(tool) {
+                    continue;
+                }
                 if toolsets.contains(set) {
                     self.tool_router.enable_route(tool);
                 } else {
@@ -7741,12 +7743,7 @@ impl KoruMcp {
     #[tool(
         title = "Read extracted text from a shared attachment",
         description = "Read extracted words for a shared standalone file or picture. Pass workspace_id and document_id, plus the picture's node_id if reading a picture. Current workspace read access is required, but attachment bytes need not be on this device. Results label shared words member_supplied. No words may be available yet.",
-        annotations(
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn read_attachment_text(
         &self,
@@ -7917,6 +7914,13 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(refusal));
         }
+        if mini_apps::NAMES.contains(&request.name.as_ref()) {
+            let result = self.mini_app_call(
+                &request.name,
+                Value::Object(request.arguments.unwrap_or_default()),
+            );
+            return Ok(rmcp::model::CallToolResponse::Complete(result));
+        }
         // A view tool is in no router: it runs as the tool it presents
         // (`apps`), and is served with that tool's toolset.
         if let (Some(runs_as), Some(listed_with)) = (
@@ -7975,6 +7979,11 @@ impl ServerHandler for KoruMcp {
     ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
         let cursor = request.and_then(|request| request.cursor);
         let mut tools = self.tool_router.list_all();
+        tools.extend(
+            mini_apps::tools()
+                .into_iter()
+                .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+        );
         // The view tools, each listed while the tool it is listed with is.
         // Kept in the router's order, by name, so the pages stay the same
         // pages.
@@ -8539,6 +8548,7 @@ mod tests {
     fn every_tool_publishes_a_title_and_safety_hints_and_no_output_schema() {
         let server = KoruMcp::new(Arc::new(Fake), RequestContext::local());
         let read_only = [
+            "read_attachment_text",
             "get_documentation",
             "list_workspaces",
             "list_documents",
@@ -8667,10 +8677,10 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The complete router and the three view tools (`apps`).
+        // The complete router plus the view and live mini-app tools.
         assert_eq!(
             listed.tools.len(),
-            KoruMcp::tool_router().list_all().len() + 3
+            KoruMcp::tool_router().list_all().len() + 3 + crate::mini_apps::tools().len()
         );
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
@@ -8686,7 +8696,14 @@ mod tests {
             let schema = Value::Object(tool.input_schema.as_ref().clone());
             let mut found = Vec::new();
             keywords(&schema, false, &mut found);
+            // The native mini-app catalog keeps its local `$defs`: inlined,
+            // `create_task_document_app` alone outgrows one page of the
+            // paged list (MCP.md, What `tools/list` publishes).
+            let mini_app = crate::mini_apps::NAMES.contains(&tool.name.as_ref());
             for banned in ["$ref", "$defs", "$schema", "title"] {
+                if mini_app && matches!(banned, "$ref" | "$defs") {
+                    continue;
+                }
                 assert!(
                     !found.iter().any(|k| k == banned),
                     "{} publishes {banned}",
@@ -8789,10 +8806,11 @@ mod tests {
             .list_all()
             .into_iter()
             .chain(apps::app_tools())
+            .chain(mini_apps::tools())
             .map(|tool| tool.name.to_string())
             .collect();
         expected.sort();
-        assert_eq!(expected.len(), 28);
+        assert_eq!(expected.len(), 33);
         assert_eq!(seen, expected, "each tool once, in the router's order");
     }
 
@@ -8975,7 +8993,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 27);
         let routed: HashSet<String> = KoruMcp::new(Arc::new(Fake), RequestContext::local())
             .tool_router
             .list_all()
@@ -13533,7 +13551,7 @@ mod tests {
             .await
             .expect("tools/list over stdio");
 
-        assert_eq!(tools.len(), 28);
+        assert_eq!(tools.len(), 33);
         assert!(
             tools
                 .iter()
@@ -15111,15 +15129,9 @@ mod tests {
             .unwrap();
         assert_eq!(read["document_id"], made["document_id"]);
         assert_eq!(read["root_node_id"], made["root_node_id"]);
-        // Equal version vectors can encode their peer entries in different
-        // orders after a snapshot reload. Compare the causal state, not bytes.
-        let decoded_revision = |value: &Value| {
-            loro::VersionVector::decode(&unhex(value.as_str().unwrap()).unwrap()).unwrap()
-        };
-        assert_eq!(
-            decoded_revision(&read["revision"]),
-            decoded_revision(&placed["revision"])
-        );
+        // Tool revisions encode version-vector peers in canonical order,
+        // so the same causal state stays identical after a snapshot reload.
+        assert_eq!(read["revision"], placed["revision"]);
         let nodes = read["nodes"].as_array().unwrap();
         assert!(
             nodes
@@ -15134,7 +15146,7 @@ mod tests {
         let before = WorkspaceDoc::from_snapshot(&created_snapshot).unwrap();
         let after =
             WorkspaceDoc::from_snapshot(&store.snapshots.lock().unwrap()[&document]).unwrap();
-        assert_eq!(before.version(), decoded_revision(&made["revision"]));
+        assert_eq!(revision(&before), made["revision"].as_str().unwrap());
         assert!(
             after.doc().oplog_vv().includes_vv(&before.doc().oplog_vv()),
             "the creation's history is a prefix of the document's, not a new lineage"

@@ -63,3 +63,56 @@ fn member_supplied_reading_keeps_words_without_a_private_correction_target() {
     assert_eq!(details.extracted_text, "Member’s words");
     assert!(!details.configure_reader);
 }
+
+#[test]
+fn a_pictures_text_is_its_pages_or_the_selected_correction() {
+    assert_eq!(picture_text(None), None, "no reading, no text");
+    let mut answer: ReadingAnswer = serde_json::from_value(serde_json::json!({
+        "workspace": koru_store_core::ids::WorkspaceId::new(),
+        "document": koru_store_core::ids::DocumentId::new(),
+        "hash": "b3:picture", "generation": 1, "status": "read", "pages": []
+    }))
+    .unwrap();
+    assert_eq!(picture_text(Some(&answer)), None, "read, but nothing in it");
+    answer.pages = vec![
+        koru_api_client::ReadingPage {
+            page: 1,
+            text: "TOTAL 42\nThank you\n".into(),
+        },
+        koru_api_client::ReadingPage {
+            page: 2,
+            text: "  \n".into(),
+        },
+        koru_api_client::ReadingPage {
+            page: 3,
+            text: "Mikaël 李".into(),
+        },
+    ];
+    assert_eq!(
+        picture_text(Some(&answer)).as_deref(),
+        Some("TOTAL 42\nThank you\n\nMikaël 李"),
+        "pages in order, a blank line between, blank pages skipped"
+    );
+    answer.corrections = koru_store_wire::readings::ReadingCorrections {
+        selected: Some("b".into()),
+        versions: vec![
+            koru_store_wire::readings::ReadingCorrectionVersion {
+                id: "a".into(),
+                text: Some("not this one".into()),
+            },
+            koru_store_wire::readings::ReadingCorrectionVersion {
+                id: "b".into(),
+                text: Some("TOTAL 24".into()),
+            },
+        ],
+    };
+    assert_eq!(picture_text(Some(&answer)).as_deref(), Some("TOTAL 24"));
+    answer.corrections.versions[1].text = None;
+    assert_eq!(
+        picture_text(Some(&answer)).as_deref(),
+        Some("TOTAL 42\nThank you\n\nMikaël 李"),
+        "a correction reset to the generated words"
+    );
+    answer.corrections.versions[1].text = Some(" ".into());
+    assert_eq!(picture_text(Some(&answer)), None, "corrected to blank");
+}

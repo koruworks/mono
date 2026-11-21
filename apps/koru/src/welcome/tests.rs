@@ -373,7 +373,7 @@ fn the_hidden_rows_and_chat_are_not_on_the_page() {
             RowId::Feedback
         ]
     );
-    assert_eq!(Section::Devices.rows(), [RowId::Computer]);
+    assert_eq!(Section::Devices.rows(), [RowId::Computer, RowId::Join]);
     assert_eq!(
         Section::Further.rows(),
         [RowId::TerminalAgent, RowId::Mcp],
@@ -660,8 +660,8 @@ fn a_line_of_agents_wider_than_the_row_scrolls_sideways() {
 }
 
 /// **The pairing square is a pointer, not the code**: no taller than the
-/// row beside it, so the card is one row tall, and pressed it opens *Link
-/// another device* as before.
+/// device rows beside it, and pressed it opens *Link another device* as
+/// before. Joining a workspace remains a separate row in the same card.
 #[test]
 fn the_pairing_square_fits_its_row_and_opens_link_device() {
     let mut view = page();
@@ -671,17 +671,29 @@ fn the_pairing_square_fits_its_row_and_opens_link_device() {
         .find(|s| s.section == Section::Devices)
         .expect("Connect your devices");
     let square = devices.qr.expect("the pairing square");
-    let [row] = devices.rows.as_slice() else {
-        panic!("one device row")
-    };
-    let row = row.rect;
-    assert!((devices.card.h - row.h).abs() < 0.5, "one row tall");
+    let row = devices
+        .rows
+        .iter()
+        .find(|row| row.id == RowId::Computer)
+        .expect("link another device")
+        .rect;
+    let join = devices
+        .rows
+        .iter()
+        .find(|row| row.id == RowId::Join)
+        .expect("join a workspace")
+        .rect;
+    assert!(
+        join.y >= row.y + row.h,
+        "joining stays a separate row below pairing"
+    );
+    assert!((devices.card.h - row.h - join.h).abs() < 0.5);
     assert!(square.h <= row.h && square.h <= layout::QR);
     assert!((square.w - square.h).abs() < 0.01, "square");
-    assert!(square.y >= row.y && square.y + square.h <= row.y + row.h);
+    assert!(square.y >= devices.card.y && square.y + square.h <= devices.card.y + devices.card.h);
     assert!(
-        (square.centre().1 - row.centre().1).abs() < 0.5,
-        "centred on the row"
+        (square.centre().1 - devices.card.centre().1).abs() < 0.5,
+        "centred on the device card"
     );
     assert_eq!(rect_of(&mut view, Target::PairQr), square);
     assert!(press(&mut view, square));
@@ -858,8 +870,8 @@ fn the_inspector_shows_one_named_tree_with_no_loose_primitives() {
     assert_eq!(count("KoruTextTitle"), 0, "no header, so no greeting");
     assert_eq!(
         count("Welcome row"),
-        8,
-        "every row of all three sections but the six hidden for now"
+        9,
+        "the visible rows include both Link another device and Join a workspace"
     );
     assert_eq!(count("Welcome command"), 1, "the MCP command");
     assert_eq!(count("Welcome agents"), 1, "the MCP row's line of agents");

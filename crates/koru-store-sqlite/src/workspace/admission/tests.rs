@@ -1247,7 +1247,8 @@ fn schema_seventeen_upgrade_creates_empty_admission_tables_only() {
         .position(|migration| migration.to == 17)
         .unwrap();
     crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..sixteen], 16).unwrap();
-    let repo = SqliteWorkspace::from_connection(connection).unwrap();
+    crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..=sixteen], 17).unwrap();
+    let repo = SqliteWorkspace { connection };
     assert_eq!(repo.schema_version().unwrap(), 17);
     for table in [
         "admission_resource_fence",

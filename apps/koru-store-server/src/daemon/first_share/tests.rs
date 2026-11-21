@@ -1575,7 +1575,8 @@ async fn first_share_commits_pinned_genesis_name_and_both_fences_and_retries_exa
     let shared = f.share(attempt.clone()).await.unwrap();
     assert!(shared.shared && shared.complete);
     assert_eq!(shared.local_role, Some(MemberRole::Owner));
-    assert_eq!(shared.members[0].display_name.as_deref(), Some("Person"));
+    // Confirmation enables sharing; signed appearance uses the Profile name.
+    assert_eq!(shared.members[0].display_name.as_deref(), Some("Work"));
     let receipt = f.receipt();
     assert!(receipt.genesis.body.issues_invitations());
     assert_eq!(receipt.genesis.body.governance, attempt.governance);
@@ -1793,7 +1794,7 @@ async fn first_share_replays_every_partial_fence_boundary_without_a_new_genesis(
             .store
             .lock()
             .unwrap()
-            .set_profile_collaboration_display_name(f.profile, "Changed while pending")
+            .rename_profile(f.profile, "Changed while pending")
             .unwrap();
         let (device, identity, profile, workspace) = (f.device, f.identity, f.profile, f.workspace);
         assert_eq!(calls, 2);
@@ -1802,7 +1803,7 @@ async fn first_share_replays_every_partial_fence_boundary_without_a_new_genesis(
         let reopened = Fixture::start(store, device, identity, profile, workspace).await;
         let status = reopened.share(attempt).await.unwrap();
         assert!(status.complete);
-        assert_eq!(status.members[0].display_name.as_deref(), Some("Person"));
+        assert_eq!(status.members[0].display_name.as_deref(), Some("Work"));
         assert_eq!(reopened.receipt(), receipt);
         assert_eq!(reopened.signer.calls.load(Ordering::SeqCst), 0);
         reopened.stop().await;
@@ -2095,11 +2096,11 @@ async fn first_share_completed_retry_does_not_republish_a_later_profile_name() {
         .store
         .lock()
         .unwrap()
-        .set_profile_collaboration_display_name(f.profile, "Changed later")
+        .rename_profile(f.profile, "Changed later")
         .unwrap();
     let status = f.share(attempt).await.unwrap();
     assert!(status.complete);
-    assert_eq!(status.members[0].display_name.as_deref(), Some("Person"));
+    assert_eq!(status.members[0].display_name.as_deref(), Some("Work"));
     assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls);
     assert_eq!(f.receipt(), receipt);
     assert_eq!(

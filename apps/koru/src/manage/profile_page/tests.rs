@@ -285,66 +285,6 @@ fn a_synced_profile_lists_its_google_accounts_and_the_account_actions() {
     );
 }
 
-/// **A shared workspace says what it is and offers no sync choice** (Q64):
-/// its row reads "Shared with members. Not synced through Cloud.", none of
-/// Off, P2P or Cloud is placed for it, and the controller's gate refuses
-/// each mode for it (`sync_mode_enabled`, which `choose_sync_mode` asks
-/// before anything is sent; the send itself is not driven here, since this
-/// fixture holds no Store client); a private workspace beside it keeps its
-/// choices.
-#[test]
-fn sync_modes_a_shared_workspace_is_labelled_and_offers_no_choice() {
-    use koru_store_core::TransportMode;
-    let synced = profile("Synced", Some(IDENTITY));
-    let mut view = manage(std::slice::from_ref(&synced));
-    signed_in(&mut view, &synced, vec![identity(1, "one@example.test")]);
-    view.c.set_cloud_status(profiles::CloudStatus::Manage);
-    view.delegate(|_| ());
-    let (shared, private) = (
-        koru_store_core::ids::WorkspaceId::new(),
-        koru_store_core::ids::WorkspaceId::new(),
-    );
-    let row = |id: koru_store_core::ids::WorkspaceId, name: &str, shared: bool| {
-        koru_store_wire::WorkspaceTransportSettings {
-            id: id.to_storage(),
-            name: name.into(),
-            mode: "cloud".into(),
-            explicit_choice: false,
-            revision: 1,
-            shared,
-        }
-    };
-    view.c
-        .set_sync_settings_for_test(koru_store_wire::ProfileTransportSettings {
-            mode: "cloud".into(),
-            explicit_choice: false,
-            revision: 1,
-            workspaces: vec![row(shared, "Team", true), row(private, "Mine", false)],
-        });
-    view.delegate(|_| ());
-    let placed = controls(&view);
-    for mode in [
-        TransportMode::LocalOnly,
-        TransportMode::P2p,
-        TransportMode::Cloud,
-    ] {
-        assert!(!placed.contains(&Control::SyncMode(Some(shared), mode)));
-        assert!(!view.c.sync_mode_enabled(Some(shared), mode));
-    }
-    assert!(placed.contains(&Control::SyncMode(Some(private), TransportMode::P2p)));
-    let label = koru_i18n::t(
-        crate::format::lang(),
-        koru_i18n::Key::SyncModeSharedWorkspace,
-    );
-    assert!(
-        view.laid().sign_in.as_ref().is_some_and(|section| section
-            .rows
-            .iter()
-            .any(|row| row.hint.as_deref() == Some(label))),
-        "the shared row says what it is"
-    );
-}
-
 #[test]
 fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
     use koru_store_core::TransportMode;
@@ -370,8 +310,13 @@ fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
         });
     view.delegate(|_| ());
     assert!(controls(&view).contains(&Control::SyncMode(None, TransportMode::P2p)));
+    assert!(controls(&view).contains(&Control::SyncMode(None, TransportMode::Cloud)));
+    // Koru Free (M3.2): an account with no Koru Cloud yet can still choose
+    // Cloud — turning it on is how it asks for a Free place — so the Cloud
+    // mode is offered, not dimmed, while the account has no subscription.
     assert!(
-        view.laid()
+        !view
+            .laid()
             .disabled
             .contains(&Control::SyncMode(None, TransportMode::Cloud))
     );
@@ -382,16 +327,16 @@ fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
             .look,
         Look::Action(koru_ui::button::ActionStyle::Primary)
     ));
-    assert!(
-        view.laid()
-            .disabled
-            .contains(&Control::SyncMode(Some(workspace), TransportMode::Cloud))
-    );
+    // A Workspace's own choice cannot exceed the Profile's: what its row's
+    // strip is dimmed by (the row itself is `workspaces`' to lay).
     assert!(
         !view
-            .laid()
-            .disabled
-            .contains(&Control::SyncMode(Some(workspace), TransportMode::P2p))
+            .c
+            .sync_mode_enabled(Some(workspace), TransportMode::Cloud)
+    );
+    assert!(
+        view.c
+            .sync_mode_enabled(Some(workspace), TransportMode::P2p)
     );
     view.c.set_cloud_status(profiles::CloudStatus::Manage);
     view.delegate(|_| ());
@@ -402,9 +347,10 @@ fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
             .contains(&Control::SyncMode(None, TransportMode::Cloud))
     );
     assert!(
-        view.laid()
-            .disabled
-            .contains(&Control::SyncMode(Some(workspace), TransportMode::Cloud))
+        !view
+            .c
+            .sync_mode_enabled(Some(workspace), TransportMode::Cloud),
+        "the Profile is still P2P, whatever the account now allows"
     );
 }
 
@@ -428,10 +374,9 @@ fn a_profiles_own_repair_is_an_attention_card_and_another_profiles_is_not() {
 
     let section = view.laid().sign_in.clone().unwrap();
     assert!(section.repair.is_some());
-    assert_eq!(
-        section.rows.len(),
-        2,
-        "sync settings remain below account repair"
+    assert!(
+        section.rows.is_empty(),
+        "the sync choices are on the head and in the rows, not in this card"
     );
     assert!(controls(&view).contains(&Control::SyncMode(
         None,
@@ -561,12 +506,16 @@ fn tab_walks_the_nav_then_the_page_and_enter_presses_what_it_is_on() {
         vec![
             Control::Tile,
             Control::Name,
-            Control::ImportWorkspaces,
-            Control::NewWorkspace,
-            Control::Session,
+            // The Profile's sync choice ends the title line, and the way to
+            // Koru Cloud is under it: before the Workspaces, as drawn.
             Control::SyncMode(None, koru_store_core::TransportMode::LocalOnly),
             Control::SyncMode(None, koru_store_core::TransportMode::P2p),
             Control::SyncMode(None, koru_store_core::TransportMode::Cloud),
+            Control::CloudSettings,
+            // *Sign-in and sync* sits between the head and the Workspaces.
+            Control::Session,
+            Control::ImportWorkspaces,
+            Control::NewWorkspace,
             Control::Delete,
             Control::RemoveFromDevice,
         ],
@@ -576,7 +525,14 @@ fn tab_walks_the_nav_then_the_page_and_enter_presses_what_it_is_on() {
     let none = ModifiersState::empty();
     assert!(key(&mut view, NamedKey::Tab, none));
     assert_eq!(view.focus(), Some(nav::Entry::Profile(personal.id)));
-    for _ in 1..nav {
+    // The sync options come before the Profiles, so the open page's row is
+    // not the nav's first: walk from it to the nav's end.
+    let at = view
+        .focus_order()
+        .iter()
+        .position(|entry| *entry == nav::Entry::Profile(personal.id))
+        .unwrap();
+    for _ in at + 1..nav {
         assert!(key(&mut view, NamedKey::Tab, none));
     }
     assert!(key(&mut view, NamedKey::Tab, none));
@@ -590,12 +546,12 @@ fn tab_walks_the_nav_then_the_page_and_enter_presses_what_it_is_on() {
     // Shift+Tab from the first control goes back to the nav's last row.
     assert!(key(&mut view, NamedKey::ArrowUp, none));
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
-    assert_eq!(view.focus(), Some(nav::Entry::Cloud));
+    assert_eq!(view.focus(), Some(nav::Entry::NewProfile));
     // Past the last control, Tab wraps to the nav's first row.
     for _ in 0..page.len() + 1 {
         assert!(key(&mut view, NamedKey::Tab, none));
     }
-    assert_eq!(view.focus(), Some(nav::Entry::Profile(personal.id)));
+    assert_eq!(view.focus(), Some(nav::Entry::Cloud));
 }
 
 #[test]
