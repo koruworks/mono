@@ -359,3 +359,20 @@ fn malformed_blob_copy_names_never_escape_the_retained_revision() {
         assert!(fs.read_file(&seed.payload).is_ok());
     }
 }
+
+#[test]
+fn restored_membership_retries_the_original_creation_request() {
+    let (seed, mut fs, _) = fixture();
+    let original = prepare(&seed, &mut fs).unwrap();
+    let anchor = branch(&seed).unwrap().join(NAME);
+    let saved = fs.read_file(&anchor).unwrap();
+    let mut renewed = seed.clone();
+    renewed.publication.basis.membership.predecessor = Some(FactId([9; 32]));
+    let retried = prepare(&renewed, &mut fs).unwrap();
+    assert_eq!(
+        retried.intent.request_hash(),
+        original.intent.request_hash()
+    );
+    assert_eq!(retried.bytes, original.bytes);
+    assert_eq!(fs.read_file(&anchor).unwrap(), saved);
+}

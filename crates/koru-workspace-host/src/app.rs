@@ -6,6 +6,7 @@
 //! saved or opened, and the host decides *what* a window shows. Nothing here
 //! knows what a row is.
 
+mod attachment_download;
 mod creation_ownership;
 mod delegate_folder;
 mod file_paste;
@@ -21,6 +22,7 @@ mod profile_switch;
 mod profile_wait;
 mod reading_rescan;
 mod recording;
+mod store_picture;
 mod trash;
 mod workspace_creation;
 mod zoom;
@@ -1229,6 +1231,12 @@ impl FileActionWorker {
 }
 
 enum ImportMessage {
+    AttachmentDownload(attachment_download::Update),
+    FileActionDone,
+    PictureStored {
+        workspace: WorkspaceId,
+        result: Result<(), String>,
+    },
     FileAction {
         permit: FileActionPermit,
         result: Box<ImportMessage>,
@@ -1326,10 +1334,7 @@ enum ImportMessage {
         access_epoch: Option<u64>,
         image: Arc<koru_ui::media_viewer::ViewerImage>,
     },
-    SharedAttachmentOpened {
-        name: String,
-        result: Result<(), koru_store_core::Code>,
-    },
+
     FileImageOpened {
         source: WindowId,
         file: koru_core::DocumentId,
@@ -1349,6 +1354,7 @@ enum ImportMessage {
     /// A file's bytes were fetched from a peer, or the attempt ended. Carries the
     /// document so the row that was pressed can stop saying it is fetching.
     FileDownloaded {
+        progress_shown: bool,
         id: koru_core::DocumentId,
         name: String,
         result: Result<(), String>,
@@ -1959,6 +1965,7 @@ fn locate_workspace_file(
     segment: &str,
     root: Option<&std::path::Path>,
     document: koru_store_core::ids::DocumentId,
+    listing: Option<koru_store_core::ids::WorkspaceId>,
 ) -> Result<
     (
         koru_store_core::ids::WorkspaceId,
@@ -1971,16 +1978,21 @@ fn locate_workspace_file(
         None => koru_api_client::Client::open(segment),
     }
     .map_err(|error| error.to_string())?;
-    let location = client
-        .locate_document(document)
-        .map_err(|error| error.to_string())?;
+    let workspace = if let Some(workspace) = listing {
+        workspace
+    } else {
+        client
+            .locate_document(document)
+            .map_err(|error| error.to_string())?
+            .workspace
+    };
     let entry = client
-        .documents(location.workspace)
+        .documents(workspace)
         .map_err(|error| error.to_string())?
         .into_iter()
         .find(|entry| entry.id == document && entry.kind == koru_core::explore::KIND_FILE)
         .ok_or_else(|| "the linked file is no longer listed in its workspace".to_owned())?;
-    Ok((location.workspace, entry))
+    Ok((workspace, entry))
 }
 
 /// Fetch the bytes behind an opaque workspace file. Both Save as and Open in
@@ -2063,7 +2075,7 @@ fn locate_reading_item(
     let (workspace, hash, name) = match target {
         ReadingTarget::File(id) => {
             let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
-            let (workspace, entry) = locate_workspace_file(segment, root, store_id)?;
+            let (workspace, entry) = locate_workspace_file(segment, root, store_id, workspace)?;
             let hash = workspace_file_hash(&client, workspace, store_id)?;
             (workspace, hash, Some(entry.title))
         }
@@ -2364,6 +2376,8 @@ struct Pane<V> {
     surface: RenderSurface<'static>,
     view: V,
     cursor: (f32, f32),
+    /// Last native position, retained so DPI/zoom changes can reproject without a mouse move.
+    cursor_physical: Option<(f32, f32)>,
     /// The shape currently set on the window, so it is only set when it
     /// changes rather than on every move the pointer makes.
     cursor_icon: CursorIcon,
@@ -3055,7 +3069,7 @@ struct App<H: Host> {
     /// Prevents a double click from issuing competing Store mutations.
     deleting_workspaces: HashSet<WorkspaceId>,
     /// `/attach` waits for the generic file importer to publish its file entry.
-    pending_attachment: Option<(WindowId, NodeId)>,
+    pending_attachment: Option<(WindowId, NodeId, Option<koru_core::DocumentId>)>,
     pending_ai_import: Option<(WindowId, uuid::Uuid)>,
     /// A Tasks page whose `+` chose files: attached once the import lands.
     pending_page_attachment: Option<koru_core::ids::PageKey>,
@@ -6590,6 +6604,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 continue;
             }
             pane.cursor = (x, y);
+            pane.cursor_physical = Some((x * pane.scale() as f32, y * pane.scale() as f32));
             let changed = pane.view.mouse_move(x / zoom, y / zoom);
             pane.sync_cursor_icon();
             if changed {
@@ -7132,11 +7147,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Store call, so it is safe on the event loop. The Store refuses the
     /// upload either way; this only says so before a placeholder appears.
     fn files_refused_as_shared(&self) -> bool {
-        self.runtime.workspace.active().is_some_and(|document| {
-            self.runtime
-                .workspace
-                .shared_for_document(document)
-                .is_some()
+        self.runtime.workspace.current().is_some_and(|workspace| {
+            self.runtime.workspace.shared_in(workspace).is_some()
+                && self
+                    .runtime
+                    .workspace
+                    .attachment_basis_in(koru_store_core::WorkspaceId::from_uuid(
+                        workspace.as_uuid(),
+                    ))
+                    .is_none()
         })
     }
 
@@ -7601,6 +7620,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for command in commands {
             edited = true;
             let outcome = crate::tasks::serve(&mut self.runtime.workspace, &command);
+            match &outcome {
+                Ok(landed) if !landed.published => tracing::warn!(
+                    command = command.token(),
+                    "task command finished without successful publication"
+                ),
+                Err(error) => tracing::warn!(
+                    command = command.token(),
+                    reason = %error,
+                    "task command was refused"
+                ),
+                _ => {}
+            }
             // **The switch says what it is documented to say.** `ENV.md` promises
             // `KORU_TASKS_DEBUG` reports "task command outcomes and the desktop
             // wrapper's coalesced counters", and until this line the only thing
@@ -7884,7 +7915,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 None => crate::attach_debug!("shell Attach picker cancelled or returned None"),
             }
             if let Some(paths) = paths {
-                self.pending_attachment = Some((id, node));
+                self.pending_attachment = Some((
+                    id,
+                    node,
+                    self.panes
+                        .get(&id)
+                        .and_then(|pane| pane.view.image_placement_document()),
+                ));
                 self.import_content(id, "files", crate::ImportSourceSelection::Files(paths));
             } else if let Some(pane) = self.panes.get_mut(&id) {
                 pane.view
@@ -8345,7 +8382,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn begin_file_action(&mut self, mode: FileActionMode) -> Option<FileActionWorker> {
         let Ok(permit) = mode.reserve(&self.file_action_busy) else {
             use koru_i18n::{Key, current, t};
-            self.notice(t(current(), Key::SharedAttachmentSaveBusy).to_owned());
+            let message = t(current(), Key::SharedAttachmentSaveBusy);
+            for pane in self.panes.values_mut() {
+                if pane.view.show_file_action_busy(message.to_owned()) {
+                    pane.window.request_redraw();
+                    break;
+                }
+            }
             return None;
         };
         Some(FileActionWorker {
@@ -8815,6 +8858,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 surface,
                 view,
                 cursor: (0.0, 0.0),
+                cursor_physical: None,
                 cursor_icon: CursorIcon::Default,
                 resize_edge: None,
                 maximized: None,
@@ -9739,14 +9783,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
         &mut self,
         event_loop: &ActiveEventLoop,
         _source: WindowId,
+        profile: koru_core::ProfileId,
+        workspace: WorkspaceId,
         documents: Vec<koru_core::DocumentId>,
     ) {
-        if documents.is_empty() {
+        if documents.is_empty() || self.runtime.profile.id() != Some(profile) {
             return;
         }
         let mut homes = Vec::new();
         for &document in &documents {
-            match self.runtime.workspace.ensure_document(document) {
+            match self
+                .runtime
+                .workspace
+                .ensure_listed_document(workspace, document)
+            {
                 Ok(home) => homes.push((document, home)),
                 Err(error) => {
                     self.report(
@@ -9954,7 +10004,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 Some(fallback) => fallback,
                 None => return,
             };
+        let listing = matches!(target, crate::NavigationTarget::ListedDocument { .. });
+        let retry_moved_document = retry_moved_document && !listing;
         match &target {
+            crate::NavigationTarget::ListedDocument {
+                workspace,
+                document,
+                ..
+            } => tracing::info!(
+                target: "koru::navigation",
+                workspace = %workspace.to_storage(),
+                document = %document.to_storage(),
+                "Koru began opening a workspace listing entry"
+            ),
             crate::NavigationTarget::TaskList { .. }
             | crate::NavigationTarget::TaskQueue { .. }
             | crate::NavigationTarget::Task { .. } => {}
@@ -9982,6 +10044,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             crate::NavigationTarget::Workspace { profile, workspace } => {
                 Ok((profile, workspace, None, None))
             }
+            crate::NavigationTarget::ListedDocument {
+                profile,
+                workspace,
+                document,
+            } => Ok((profile, workspace, Some(document), None)),
             crate::NavigationTarget::Document { document, node } => self
                 .runtime
                 .workspace
@@ -10084,11 +10151,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Some(document) = document
                     && !document_is_file
                     && !document_is_trashed
-                    && self.runtime.workspace.active() != Some(document)
+                    && (self.runtime.workspace.active() != Some(document)
+                        || self.runtime.workspace.active_workspace() != Some(workspace))
                 {
                     let opened = {
                         let _watch = timing::Watch::start("navigate.open_document");
-                        self.runtime.workspace.open_document(document)
+                        if listing {
+                            self.runtime
+                                .workspace
+                                .open_listed_document(workspace, document)
+                        } else {
+                            self.runtime.workspace.open_document(document)
+                        }
                     };
                     if let Err(error) = opened {
                         if retry_moved_document
@@ -10707,8 +10781,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::OpenBackground { document, node } => {
                 self.open_background_document(source, document, node);
             }
-            PaneRequest::OpenDocumentsInNewWindow { documents } => {
-                self.open_documents_in_new_window(event_loop, source, documents);
+            PaneRequest::OpenDocumentsInNewWindow {
+                profile,
+                workspace,
+                documents,
+            } => {
+                self.open_documents_in_new_window(
+                    event_loop, source, profile, workspace, documents,
+                );
             }
             PaneRequest::Switch(id) => self.switch_workspace(id),
             PaneRequest::OpenInNewWindow(id) => {
@@ -11091,6 +11171,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.save_file(id);
             }
             PaneRequest::SaveFiles(ids) => self.save_files(ids),
+            PaneRequest::FileListing {
+                profile,
+                workspace,
+                operation,
+            } => {
+                self.run_file_listing_operation(source, profile, workspace, operation);
+            }
             PaneRequest::SaveReading(target) => self.save_reading(target),
             PaneRequest::InspectFileReading(file) => {
                 self.inspect_reading(source, crate::reading_details::InspectTarget::File(file))
@@ -11108,6 +11195,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 crate::attach_debug!("shell drain PaneRequest::OpenFile id={}", id.to_storage());
                 self.open_file(source, id, false);
             }
+            PaneRequest::PreviewFile(id) => {
+                self.open_file_mode(source, id, false, self.runtime.workspace.current(), true)
+            }
+            PaneRequest::StorePicture { document, node } => self.store_picture(document, node),
             PaneRequest::OpenFileExternally(id) => self.open_file(source, id, true),
             PaneRequest::OpenFiles(ids) => self.open_files(source, ids),
             PaneRequest::OpenFileNote(id) => self.open_file_note(event_loop, source, id),
@@ -11122,7 +11213,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     self.invalidate_everywhere();
                 }
             }
-            PaneRequest::DownloadFile(id) => self.download_file(id),
+            PaneRequest::DownloadFile(id) => self.download_file(source, id),
             PaneRequest::ReorderWorkspaces(ids) => self.reorder_workspaces(&ids),
             PaneRequest::ArchiveWorkspace(id, on) => {
                 self.archive_workspace(id, on);
@@ -11167,12 +11258,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let store_workspace = koru_store_core::WorkspaceId::from_uuid(workspace.as_uuid());
         let shared_file_basis =
             if format == "files" && self.runtime.workspace.shared_in(workspace).is_some() {
-                let attaches_to_page = self.pending_page_attachment.is_some()
-                    || self.pending_attachment.is_some()
-                    || self.pending_file_paste.is_some()
-                    || self.pending_ai_import.is_some();
                 let allowed = self.runtime.workspace.attachment_basis_in(store_workspace);
-                let Some(basis) = allowed.filter(|_| !attaches_to_page) else {
+                let Some(basis) = allowed else {
                     self.pending_page_attachment = None;
                     self.pending_file_paste = None;
                     self.finish_pending_attachment(true);
@@ -11818,6 +11905,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn handle_import_message(&mut self, message: ImportMessage) {
         match message {
+            ImportMessage::AttachmentDownload(update) => self.attachment_download_update(update),
+            ImportMessage::FileActionDone => {},
             ImportMessage::FileAction { permit, result } => {
                 drop(permit);
                 self.handle_import_message(*result);
@@ -12051,19 +12140,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         ));
                     }
                 }
-                if let Some((window, node)) = self.pending_attachment.take()
+                if let Some((window, node, document)) = self.pending_attachment.take()
                     && let Some(pane) = self.panes.get_mut(&window)
                 {
-                    crate::attach_debug!(
-                        "shell import done → insert_attachment node={node:?} n_files={}",
-                        files.len()
-                    );
-                    if files.is_empty() {
-                        pane.view
-                            .attachment_cancelled(&mut self.runtime.workspace.ws, node);
+                    if let Some(document) = document {
+                        if self.runtime.workspace.document(document).is_some() {
+                            let result = self.runtime.workspace.edit_document(document, |ws| {
+                                if files.is_empty() { pane.view.attachment_cancelled(ws, node); }
+                                else { pane.view.insert_attachment(ws, node, &files); }
+                                Ok(())
+                            });
+                            if let Err(error) = result {
+                                self.report(ErrorReport::new(koru_i18n::t(koru_i18n::current(), koru_i18n::Key::PasteFilesAttachFailed), error.to_string()));
+                            }
+                        }
+                    } else if files.is_empty() {
+                        pane.view.attachment_cancelled(&mut self.runtime.workspace.ws, node);
                     } else {
-                        pane.view
-                            .insert_attachment(&mut self.runtime.workspace.ws, node, &files);
+                        pane.view.insert_attachment(&mut self.runtime.workspace.ws, node, &files);
                     }
                 }
                 self.invalidate_everywhere();
@@ -12314,18 +12408,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
-            ImportMessage::SharedAttachmentOpened { name, result } => {
-                use koru_i18n::{Key, current, fill, t};
+            ImportMessage::PictureStored { workspace, result } => {
                 match result {
-                    Ok(()) => self.notice(fill(t(current(), Key::SharedAttachmentOpened), &[&name])),
-                    Err(code) => {
-                        let detail = match code {
-                            koru_store_core::Code::UnsupportedMediaType => Key::SharedAttachmentOpenType,
-                            koru_store_core::Code::PayloadTooLarge => Key::ImagePreviewTooLarge,
-                            _ => Key::SharedAttachmentOpenDetail,
-                        };
-                        self.report(ErrorReport::new(t(current(), Key::SharedAttachmentOpenFailed), t(current(), detail)));
+                    Ok(()) => {
+                        if self.runtime.workspace.current() == Some(workspace) {
+                            self.runtime.workspace.sync_manifest_now();
+                            self.push_entries();
+                            self.sync_pane_context();
+                        }
+                        self.notice(koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ImageStoredInFiles).into());
                     }
+                    Err(error) => self.report(ErrorReport::new(koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ImageStoreAsFileFailed), error)),
                 }
             }
             ImportMessage::FileImageOpened { source, file, name, image } => {
@@ -12389,10 +12482,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     ).with_details(error)),
                 }
             }
-            ImportMessage::FileDownloaded { id, name, result } => {
+            ImportMessage::FileDownloaded { id, name, result, progress_shown } => {
                 for pane in self.panes.values_mut() {
                     pane.view.set_file_fetching(id, false);
                     pane.window.request_redraw();
+                }
+                if progress_shown {
+                    if result.is_ok() { self.refresh_file_locality(); }
+                    return;
                 }
                 match result {
                     // The sweep, not this message, is what turns the row into an
@@ -12448,10 +12545,49 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .map(|pane| pane.window.as_ref())
     }
 
+    fn run_file_listing_operation(
+        &mut self,
+        source: WindowId,
+        profile: koru_core::ProfileId,
+        workspace: WorkspaceId,
+        operation: crate::FileListingOperation,
+    ) {
+        use crate::FileListingOperation as Operation;
+        if self.runtime.profile.id() != Some(profile) || self.runtime.current != workspace {
+            return;
+        }
+        match operation {
+            Operation::Open {
+                documents,
+                external,
+            } if documents.len() == 1 => {
+                self.open_file_in(source, documents[0], external, Some(workspace));
+            }
+            Operation::Open { documents, .. } => self.open_files(source, documents),
+            Operation::Save(documents) if documents.len() == 1 => {
+                self.save_file_in(documents[0], Some(workspace));
+            }
+            Operation::Save(documents) => self.save_files(documents),
+            Operation::Download(document) => self.download_file(source, document),
+            Operation::InspectReading(document) => {
+                self.inspect_reading_in(
+                    source,
+                    crate::reading_details::InspectTarget::File(document),
+                    Some(workspace),
+                );
+            }
+        }
+    }
+
     /// Save an opaque workspace file without opening it as an editor tab. The
     /// native picker stays on the event thread; snapshot and blob reads happen
     /// on a worker because an attachment may be gigabytes large.
     fn save_file(&mut self, id: koru_core::DocumentId) {
+        self.save_file_in(id, None);
+    }
+
+    fn save_file_in(&mut self, id: koru_core::DocumentId, listing: Option<WorkspaceId>) {
+        let listing = listing.map(|id| koru_store_core::WorkspaceId::from_uuid(id.as_uuid()));
         let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
             return;
         };
@@ -12463,7 +12599,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .spawn(move || {
                 let result = (|| {
                     let (workspace, entry) =
-                        locate_workspace_file(&segment, root.as_deref(), store_id)?;
+                        locate_workspace_file(&segment, root.as_deref(), store_id, listing)?;
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
                     let shared = shared_workspace_file(&client, workspace, store_id)?;
@@ -12544,6 +12680,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Reading details and View extracted text are available in normal builds.
     /// Fetch on a worker, then show the result in the requesting window.
     fn inspect_reading(&mut self, source: WindowId, target: crate::reading_details::InspectTarget) {
+        self.inspect_reading_in(source, target, None);
+    }
+
+    fn inspect_reading_in(
+        &mut self,
+        source: WindowId,
+        target: crate::reading_details::InspectTarget,
+        listing: Option<WorkspaceId>,
+    ) {
+        let listing = listing.map(|id| koru_store_core::WorkspaceId::from_uuid(id.as_uuid()));
         use crate::reading_details::{InspectTarget, format, format_shared};
         use koru_draw::image::ImageViewScope;
         let parent = target.parent();
@@ -12580,7 +12726,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 &segment,
                                 root.as_deref(),
                                 &crate::reading_file::ReadingTarget::File(*file),
-                                None,
+                                listing,
                             )?;
                             let name = name.unwrap_or_default();
                             if let Some((view, _)) = scope {
@@ -13059,6 +13205,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// association. Store reads, image decoding and disk writes stay off the
     /// event thread. Explicit external opening bypasses the viewer.
     fn open_file(&mut self, source: WindowId, id: koru_core::DocumentId, external: bool) {
+        self.open_file_in(source, id, external, None);
+    }
+
+    fn open_file_in(
+        &mut self,
+        source: WindowId,
+        id: koru_core::DocumentId,
+        external: bool,
+        listing: Option<WorkspaceId>,
+    ) {
+        self.open_file_mode(source, id, external, listing, false);
+    }
+
+    fn open_file_mode(
+        &mut self,
+        source: WindowId,
+        id: koru_core::DocumentId,
+        external: bool,
+        listing: Option<WorkspaceId>,
+        preview_only: bool,
+    ) {
+        let listing = listing.map(|id| koru_store_core::WorkspaceId::from_uuid(id.as_uuid()));
         let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
             return;
         };
@@ -13077,6 +13245,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     .own_copy_image_authority(id)
                     .map(|(_, _, epoch, _)| epoch)
             });
+        let profile = self.runtime.profile.id().map(|id| id.as_uuid());
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
@@ -13086,7 +13255,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let mut name = id.to_storage();
                 let result = (|| -> Result<ImportMessage, String> {
                     let (workspace, entry) =
-                        locate_workspace_file(&segment, root.as_deref(), store_id)?;
+                        locate_workspace_file(&segment, root.as_deref(), store_id, listing)?;
                     name = entry.title;
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
@@ -13097,21 +13266,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     if let Some(shared) = shared {
                         use crate::shared_attachment_file::PreparedOpen;
                         use koru_store_core::Code;
+                        let notice = attachment_download::Notice::new(
+                            &action, source, workspace, profile, &name,
+                        );
                         let result = if !external && !internal {
                             Err(Code::Forbidden)
                         } else {
-                            match shared.prepare_open(&name, entry.mime.as_deref(), internal) {
+                            match shared
+                                .wait_available(|status| notice.status(status))
+                                .and_then(|()| {
+                                    shared.prepare_open(&name, entry.mime.as_deref(), internal)
+                                }) {
                                 Ok(PreparedOpen::Picture(image)) => {
                                     // The captured transfer authorizes the delivered bytes. A
                                     // fresh metadata read checks the file still names them after
                                     // image decoding, before sending pixels to the window.
                                     let fresh = workspace_file_hash(&client, workspace, store_id);
                                     if fresh.ok().as_ref() != Some(&shared.scope.hash) {
-                                        return Ok(ImportMessage::SharedAttachmentOpened {
-                                            name: name.clone(),
-                                            result: Err(Code::DocumentNotFound),
-                                        });
+                                        notice.finish(Err(Code::DocumentNotFound));
+                                        return Ok(ImportMessage::FileActionDone);
                                     }
+                                    notice.finish(Ok(()));
                                     return Ok(ImportMessage::SharedFileImageOpened {
                                         read: shared.read,
                                         source,
@@ -13122,6 +13297,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                         image: Arc::new(image),
                                     });
                                 }
+                                Ok(PreparedOpen::External(_)) if preview_only => {
+                                    Err(Code::UnsupportedMediaType)
+                                }
                                 Ok(PreparedOpen::External(path)) => {
                                     crate::shared_attachment_file::open_external(&path)
                                         .map_err(|error| error.code())
@@ -13129,10 +13307,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 Err(error) => Err(error.code()),
                             }
                         };
-                        return Ok(ImportMessage::SharedAttachmentOpened {
-                            name: name.clone(),
-                            result,
-                        });
+                        notice.finish(result);
+                        return Ok(ImportMessage::FileActionDone);
                     }
                     let bytes =
                         workspace_file_bytes(&segment, root.as_deref(), workspace, store_id)?;
@@ -13143,6 +13319,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             name: name.clone(),
                             image: Arc::new(image),
                         });
+                    }
+                    if preview_only {
+                        return Err(koru_i18n::t(
+                            koru_i18n::current(),
+                            koru_i18n::Key::FilePreviewUnavailable,
+                        )
+                        .into());
                     }
                     open_file_bytes(store_id, &name, entry.mime.as_deref(), &bytes)?;
                     Ok(ImportMessage::FileOpened {
@@ -13212,7 +13395,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// which happened — that is the point of the call. It goes on a worker
     /// because the wait is unbounded by design: hydration parks without a timer
     /// until an authorized peer is reachable, and the event thread may not.
-    fn download_file(&mut self, id: koru_core::DocumentId) {
+    fn download_file(&mut self, source: WindowId, id: koru_core::DocumentId) {
         let Some(workspace_id) = self.runtime.workspace.current() else {
             return;
         };
@@ -13233,6 +13416,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(action) = self.begin_file_action(self.file_action_mode(id)) else {
             return;
         };
+        let profile = self.runtime.profile.id().map(|id| id.as_uuid());
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
@@ -13241,6 +13425,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-download-file".into())
             .spawn(move || {
+                let mut progress_shown = false;
                 let result = (|| {
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
@@ -13249,13 +13434,22 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .mode
                         .check_scope(shared.as_ref().map(|file| file.read))?;
                     if let Some(shared) = shared {
-                        shared.download().map_err(|error| error.to_string())
+                        let notice = attachment_download::Notice::new(
+                            &action, source, store_ws, profile, &name,
+                        );
+                        progress_shown = true;
+                        let result = shared
+                            .wait_available(|status| notice.status(status))
+                            .and_then(|()| shared.download());
+                        notice.finish(result.as_ref().map(|_| ()).map_err(|error| error.code()));
+                        result.map_err(|error| error.to_string())
                     } else {
                         workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)
                             .map(|_| ())
                     }
                 })();
                 action.finish(ImportMessage::FileDownloaded {
+                    progress_shown,
                     id,
                     name: worker_name,
                     result,
@@ -14051,12 +14245,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn finish_pending_attachment(&mut self, cancelled: bool) {
         self.pending_file_paste = None;
         self.pending_page_attachment = None;
-        let Some((window, node)) = self.pending_attachment.take() else {
+        let Some((window, node, document)) = self.pending_attachment.take() else {
             return;
         };
         if cancelled && let Some(pane) = self.panes.get_mut(&window) {
-            pane.view
-                .attachment_cancelled(&mut self.runtime.workspace.ws, node);
+            if let Some(document) = document {
+                if self.runtime.workspace.document(document).is_some() {
+                    let _ = self.runtime.workspace.edit_document(document, |ws| {
+                        pane.view.attachment_cancelled(ws, node);
+                        Ok(())
+                    });
+                }
+            } else {
+                pane.view
+                    .attachment_cancelled(&mut self.runtime.workspace.ws, node);
+            }
         }
     }
 
@@ -18350,6 +18553,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 size.width as f32 / scale / self.zoom,
                 size.height as f32 / scale / self.zoom,
             );
+            if pane.focused
+                && let Some(physical) = pane.cursor_physical
+            {
+                pane.cursor = zoom::pointer_in_view(physical, scale, 1.0);
+                let (x, y) = zoom::pointer_in_view(physical, scale, self.zoom);
+                // Recompute hover and presence in the newly laid-out viewport.
+                // The OS need not send CursorMoved after a zoom/DPI change.
+                pane.view.mouse_move(x, y);
+                pane.sync_cursor_icon();
+            }
         }
         self.reconcile_surface(id);
     }
@@ -20024,7 +20237,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.request_redraw(id);
             }
 
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 if event.state == ElementState::Released {
                     // **The release seam.** Everything below this used to
                     // update `down_keys`, the modifiers and the quarantine and
@@ -20068,9 +20285,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // ours (see `drop_unfocused_key_press`). The press stays in
                 // `down_keys` so its release still pairs; it simply never
                 // reaches a view or a shell chord.
-                if drop_unfocused_key_press(self.panes.get(&id).map(|pane| pane.focused)) {
+                if is_synthetic
+                    || drop_unfocused_key_press(self.panes.get(&id).map(|pane| pane.focused))
+                {
                     inputdebug::write(format_args!(
-                        "[Koru][input][pid={}] shell dropped=window-unfocused physical={:?}",
+                        "[Koru][input][pid={}] shell dropped=nonlocal-key synthetic={is_synthetic} physical={:?}",
                         std::process::id(),
                         event.physical_key,
                     ));
@@ -20432,10 +20651,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             }
 
             WindowEvent::CursorLeft { .. } => {
-                if let Some(pane) = self.panes.get_mut(&id)
-                    && pane.view.pointer_left()
-                {
-                    pane.window.request_redraw();
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.cursor_physical = None;
+                    if pane.view.pointer_left() {
+                        pane.window.request_redraw();
+                    }
                 }
             }
 
@@ -20446,7 +20666,8 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     return;
                 };
                 let s = pane.scale() as f32;
-                pane.cursor = (position.x as f32 / s, position.y as f32 / s);
+                pane.cursor_physical = Some((position.x as f32, position.y as f32));
+                pane.cursor = zoom::pointer_in_view((position.x as f32, position.y as f32), s, 1.0);
                 let (x, y) = pane.cursor;
                 // **Close a press the OS never closed.** See
                 // [`press_ended_unseen`] — on macOS the release can simply not

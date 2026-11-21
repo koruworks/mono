@@ -262,9 +262,17 @@ impl SqliteWorkspace {
         if name.trim().is_empty() {
             return Err(Error::new(Code::CorruptState, "manifest name is empty"));
         }
+        let unavailable: std::collections::BTreeSet<_> = match &receipt {
+            Some(receipt) => repo.shared_unavailable_resources(receipt.genesis_id)?,
+            None => Vec::new(),
+        }
+        .into_iter()
+        .collect();
         let members = documents
             .iter()
-            .filter(|d| d.id == state.id || manifest.contains(d.id))
+            .filter(|d| {
+                d.id == state.id || (manifest.contains(d.id) && !unavailable.contains(&d.id))
+            })
             .map(|d| d.id)
             .collect();
         Ok(WorkspaceManifestInspection::Verified(
@@ -289,6 +297,25 @@ impl SqliteWorkspace {
 /// pre-15 repositories legitimately lack both tables; no migration is run.
 fn attachment_remnants(connection: &Connection) -> Result<bool> {
     let version = db::user_version(connection)?;
+    let unavailable_marks: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_unavailable_resources')",
+        [],
+        |row| row.get(0),
+    ).map_err(sql_failed)?;
+    if unavailable_marks != (version >= 21) {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    if unavailable_marks
+        && connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shared_unavailable_resources)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql_failed)?
+    {
+        return Ok(true);
+    }
     // Admission rows exist only beside a shared activation (schema 17).
     let admission: i64 = connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('admission_resource_fence','admission_fence_history','admission_results','admission_outbox')", [], |r| r.get(0)).map_err(sql_failed)?;
     if admission != if version >= 17 { 4 } else { 0 } {

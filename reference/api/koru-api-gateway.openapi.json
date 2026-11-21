@@ -16103,6 +16103,13 @@
               }
             ],
             "description": "The calling member's role."
+          },
+          "unavailable_resources": {
+            "description": "Listed resources with no usable local materialization on this device.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentId"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -28068,7 +28075,7 @@
     },
     "/v1/import": {
       "post": {
-        "description": "the workspace. The complete bundle is buffered in memory, with no HTTP size ceiling beyond the bundle format itself. There is no default mode, deliberately: `restore` keeps the ids so the result can converge with its origin, `duplicate` mints new ones so it never will, and guessing wrong is quiet either way",
+        "description": "the workspace. `restore` buffers the complete archive and keeps its IDs. `duplicate` streams attachment payloads, stages validated entries and publishes a new private workspace with fresh IDs after clean EOF. There is no default mode.",
         "responses": {
           "200": {
             "content": {
@@ -28078,7 +28085,7 @@
                 }
               }
             },
-            "description": "the workspace. The complete bundle is buffered in memory, with no HTTP size ceiling beyond the bundle format itself. There is no default mode, deliberately: `restore` keeps the ids so the result can converge with its origin, `duplicate` mints new ones so it never will, and guessing wrong is quiet either way"
+            "description": "the workspace. `restore` buffers the complete archive and keeps its IDs. `duplicate` streams attachment payloads, stages validated entries and publishes a new private workspace with fresh IDs after clean EOF. There is no default mode."
           },
           "401": {
             "content": {

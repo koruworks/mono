@@ -5277,3 +5277,161 @@ fn changing_shared_task_workspace_with_equal_epoch_clears_capture_and_rows() {
     );
     assert!(!view.set_task_access(true, Some((second, 1)), false));
 }
+
+#[test]
+fn task_presence_tracks_identity_across_row_order_size_and_scroll() {
+    use koru_workspace::presence::{Pointer, PointerAt};
+    let rows: Vec<_> = (0..80).map(|i| entry(&format!("Task {i}"), None)).collect();
+    let target = RailTarget::Bucket(Bucket::Later);
+    let sender = view_on(target, rows.clone());
+    let rect = sender.task_row_rect_for_test(2).unwrap();
+    let source_x = sender.parts(rect).control.centre().0;
+    let PointerAt::TaskPart {
+        document,
+        node,
+        part,
+        x,
+        y,
+    } = sender.presence_pointer(source_x, rect.y + rect.h * 0.5)
+    else {
+        panic!("task anchor")
+    };
+    let pointer = Pointer::TaskPart {
+        document: document.as_uuid(),
+        node: node.as_uuid(),
+        part,
+        x: (x * 1_000_000.).round() as i32,
+        y: (y * 65535.).round() as u16,
+    };
+    let mut receiver = view_on(target, rows.into_iter().rev().collect());
+    receiver.set_viewport(600., 300.);
+    receiver.reveal_presence_pointer(pointer);
+    let at = receiver.presence_pointer_position(pointer).unwrap();
+    assert!(
+        (at.0 - source_x).abs() < 0.02,
+        "checkbox stays at the row start"
+    );
+    assert!(receiver.table().body().contains(at.0, at.1));
+    let camera = receiver.presence_viewport();
+    let mut other = view_on(target, receiver.rows.clone());
+    other.set_viewport(600., 300.);
+    assert!(other.follow_viewport(camera));
+    assert_eq!(other.presence_viewport(), camera);
+    let mut pending = view_on(target, Vec::new());
+    assert!(
+        !pending.follow_viewport(camera),
+        "wait for the target row to load"
+    );
+    assert!(matches!(
+        sender.presence_pointer(20., 10.),
+        PointerAt::Surface { .. }
+    ));
+}
+
+#[test]
+fn task_presence_stays_beside_the_list_pill_when_the_pane_width_changes() {
+    use koru_workspace::presence::{Pointer, PointerAt};
+    let (list, face) = list_face("Something New", Some("orange"));
+    let row = TaskEntry::of(&row_in("Test", list), today(), now_ms()).unwrap();
+    let mut sender = view_on(RailTarget::List(list), vec![row.clone()]);
+    sender.set_lists(vec![face.clone()]);
+    sender.set_viewport(600., 500.);
+    let mut receiver = view_on(RailTarget::List(list), vec![row]);
+    receiver.set_lists(vec![face]);
+    receiver.set_viewport(1000., 500.);
+    let pill_index = sender
+        .row_chips_for_test(0)
+        .iter()
+        .position(|chip| chip.kind == koru_draw::chip::ChipKind::Tag)
+        .unwrap();
+    let source = sender.row_chip_rects_for_test(0)[pill_index];
+    let target = receiver.row_chip_rects_for_test(0)[pill_index];
+    assert!(target.x > source.x + 300.);
+    for offset in [-8., 0., source.w * 0.5, source.w - 1.] {
+        let PointerAt::TaskPart {
+            document,
+            node,
+            part,
+            x,
+            y,
+        } = sender.presence_pointer(source.x + offset, source.centre().1)
+        else {
+            panic!("task part")
+        };
+        assert_eq!(part, 16, "list pill, including its surrounding gap");
+        let wire = Pointer::TaskPart {
+            document: document.as_uuid(),
+            node: node.as_uuid(),
+            part,
+            x: (x * 1_000_000.).round() as i32,
+            y: (y * 65535.).round() as u16,
+        };
+        let at = receiver.presence_pointer_position(wire).unwrap();
+        assert!(
+            (at.0 - target.x - offset).abs() < 0.02,
+            "{at:?}, target {target:?}"
+        );
+        assert!((at.1 - target.centre().1).abs() < 0.02);
+        assert!(
+            view_on(RailTarget::List(list), Vec::new())
+                .presence_pointer_position(wire)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn task_caret_tracks_capture_and_rename_without_changing_the_other_field() {
+    let mut doc = a_doc();
+    let mut sender = list_page(vec![ranked("Existing task", None)]);
+    let mut receiver = view_on(sender.target(), sender.rows.clone());
+    assert!(sender.task_caret().is_none());
+    sender.begin_capture();
+    let empty = sender
+        .task_caret()
+        .expect("caret in the empty Add a task field");
+    assert!(empty.task.is_none());
+    assert!(empty.x.abs() < 1000);
+    koru_workspace_host::View::key(
+        &mut sender,
+        &mut doc,
+        &Key::Character("Hello".into()),
+        Some("Hello"),
+        ModifiersState::empty(),
+    );
+    let typed = sender.task_caret().unwrap();
+    assert!(typed.x > empty.x);
+    assert!(receiver.task_caret_field(&typed).is_some());
+    assert!(
+        receiver.capture.is_none(),
+        "remote geometry does not open a local field"
+    );
+    assert!(receiver.task_caret().is_none());
+    koru_workspace_host::View::key(
+        &mut sender,
+        &mut doc,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(sender.task_caret().is_none());
+    assert!(sender.begin_rename(0));
+    let caret = sender.task_caret().unwrap();
+    assert_eq!(
+        caret.task,
+        Some((
+            sender.rows[0].document.as_uuid(),
+            sender.rows[0].node.as_uuid()
+        ))
+    );
+    assert!(receiver.task_caret_field(&caret).is_some());
+    assert!(receiver.rename.is_none());
+    koru_workspace_host::View::key(
+        &mut sender,
+        &mut doc,
+        &Key::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(sender.task_caret().is_none());
+}

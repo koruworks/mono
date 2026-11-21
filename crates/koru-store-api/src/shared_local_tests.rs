@@ -727,7 +727,7 @@ fn assert_refused(status: axum::http::StatusCode, body: &serde_json::Value, refu
 }
 
 #[tokio::test]
-async fn pending_http_seed_keeps_original_candidate_bytes_and_terminal_branch() {
+async fn pending_http_seed_keeps_original_bytes_but_rechecks_current_access() {
     use koru_store_core::local_pending::*;
     let f = Fixture::new();
     let candidate = DocumentId::new();
@@ -773,8 +773,8 @@ async fn pending_http_seed_keeps_original_candidate_bytes_and_terminal_branch() 
         branch_id: publication.branch_id,
         document: candidate,
         kind: LocalPendingResourceKind::Content,
-        basis: Some(publication.basis.clone()),
-        observed_held: false,
+        basis: None, // Legacy capture: current access still permits publication.
+        observed_held: true,
     };
     let probe = format!("/v1/workspaces/{}/local-pending/probe", f.workspace);
     let (status, reply) = status_and_body(
@@ -847,10 +847,7 @@ async fn pending_http_seed_keeps_original_candidate_bytes_and_terminal_branch() 
     .await;
     assert!(status.is_success(), "{reply}");
     let reply: koru_store_wire::LocalPendingProbeReply = serde_json::from_value(reply).unwrap();
-    assert!(matches!(
-        reply.branches[0].status,
-        LocalPendingStatus::Held(_)
-    ));
+    assert_eq!(reply.branches[0].status, LocalPendingStatus::Pending);
     let (status, _) = status_and_body(
         &f.state,
         "POST",
@@ -858,7 +855,7 @@ async fn pending_http_seed_keeps_original_candidate_bytes_and_terminal_branch() 
         Some(serde_json::to_value(&seed).unwrap()),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    assert!(status.is_success());
 }
 
 #[tokio::test]

@@ -30,6 +30,22 @@ pub enum FollowStep {
     Go(ViewPlace),
     /// Go to this document, which the follower's own workspace lists.
     Open(DocumentId),
+    /// A workspace list destination; the host verifies the room and its own
+    /// list catalog before using ordinary Tasks navigation.
+    TaskList {
+        room: PresenceScope,
+        list: koru_core::ids::ListId,
+    },
+    TaskBucket {
+        room: PresenceScope,
+        bucket: super::TaskBucket,
+    },
+    /// Host validates the local catalog and previews internally, never via the OS.
+    Media {
+        room: PresenceScope,
+        document: DocumentId,
+        node: Option<koru_core::NodeId>,
+    },
     /// The target looks somewhere the follower cannot follow: a document the
     /// follower does not have, another workspace, a private view. Nothing
     /// about the place is known here.
@@ -86,6 +102,19 @@ fn step_for(
                 FollowStep::Unreachable
             }
         }
+        View::TaskBucket { bucket } => FollowStep::TaskBucket {
+            room: scope,
+            bucket,
+        },
+        View::TaskList { list } => FollowStep::TaskList {
+            room: scope,
+            list: koru_core::ids::ListId::from_uuid(list),
+        },
+        View::Media { document, node } => FollowStep::Media {
+            room: scope,
+            document: DocumentId::from_uuid(document),
+            node: node.map(koru_core::NodeId::from_uuid),
+        },
         View::Away => FollowStep::Unreachable,
         View::Unstated => FollowStep::Stay,
     }

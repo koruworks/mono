@@ -1504,6 +1504,29 @@ pub trait View {
         false
     }
 
+    /// A repeated file action must not replace the transfer already being shown.
+    fn show_file_action_busy(&mut self, message: String) -> bool {
+        self.show_notice(message)
+    }
+
+    /// Begin a scoped file transfer notice. Closing it hides, but does not cancel, the transfer.
+    fn begin_attachment_download(&mut self, _id: u128, message: String) -> bool {
+        self.show_notice(message)
+    }
+
+    /// Update only the notice for this transfer; never reopen a dismissed notice.
+    /// None means waiting/checking; Some is a received-byte fraction. A finished
+    /// notice returns to the ordinary transient toast lifetime.
+    fn update_attachment_download(
+        &mut self,
+        _id: u128,
+        _message: String,
+        _fraction: Option<f32>,
+        _finished: bool,
+    ) -> bool {
+        false
+    }
+
     /// A notice with an **Open another Profile** action. Views without a
     /// Profile switcher still surface the message without inventing another
     /// navigation mechanism.
@@ -2561,13 +2584,18 @@ pub enum ImportNoticeTarget {
     File(koru_core::DocumentId),
 }
 
-/// Stable navigation identity. Document locations are deliberately absent;
-/// the shell resolves them through Store immediately before opening.
+/// Stable navigation identity. A free document link resolves through Store;
+/// a visible listing knows its originating workspace and retains that scope.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NavigationTarget {
     Document {
         document: koru_core::DocumentId,
         node: Option<NodeId>,
+    },
+    ListedDocument {
+        profile: ProfileId,
+        workspace: WorkspaceId,
+        document: koru_core::DocumentId,
     },
     Workspace {
         profile: ProfileId,
@@ -2592,6 +2620,29 @@ pub enum NavigationTarget {
         document: koru_core::DocumentId,
         node: NodeId,
     },
+}
+
+/// Content actions from a visible file listing carry its original workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileListingOperation {
+    Open {
+        documents: Vec<koru_core::DocumentId>,
+        external: bool,
+    },
+    Save(Vec<koru_core::DocumentId>),
+    Download(koru_core::DocumentId),
+    InspectReading(koru_core::DocumentId),
+}
+
+impl FileListingOperation {
+    pub fn documents(&self) -> &[koru_core::DocumentId] {
+        match self {
+            Self::Open { documents, .. } | Self::Save(documents) => documents,
+            Self::Download(document) | Self::InspectReading(document) => {
+                std::slice::from_ref(document)
+            }
+        }
+    }
 }
 
 /// What a view is asked to open in Tasks ([`View::open_tasks_target`]).
@@ -2811,6 +2862,8 @@ pub enum PaneRequest {
     },
     /// Open every listed document as tabs in one new window.
     OpenDocumentsInNewWindow {
+        profile: ProfileId,
+        workspace: WorkspaceId,
         documents: Vec<koru_core::DocumentId>,
     },
     /// Show this workspace in this window (Explore / manifest). Open tabs stay.
@@ -3124,6 +3177,11 @@ pub enum PaneRequest {
     ReminderSnooze(ReminderSnoozeIntent),
     /// Save one workspace file to a user-selected path.
     SaveFile(koru_core::DocumentId),
+    FileListing {
+        profile: ProfileId,
+        workspace: WorkspaceId,
+        operation: FileListingOperation,
+    },
     /// Save several workspace files into a user-selected folder.
     SaveFiles(Vec<koru_core::DocumentId>),
     /// Save what was read out of one file or picture to a text file the
@@ -3155,6 +3213,13 @@ pub enum PaneRequest {
     /// Open a workspace image in Koru's viewer, or another file through its
     /// operating system association. Hosts without a viewer use the latter.
     OpenFile(koru_core::DocumentId),
+    /// Collaboration may preview media, but must never launch an external app.
+    PreviewFile(koru_core::DocumentId),
+    /// Copy an inline image into this workspace’s Files catalog.
+    StorePicture {
+        document: koru_core::DocumentId,
+        node: NodeId,
+    },
     /// Explicit external opening from the built-in image viewer.
     OpenFileExternally(koru_core::DocumentId),
     /// Materialize and open every selected workspace file through its OS
@@ -3340,6 +3405,7 @@ impl PaneRequest {
             Self::AnswerReminderStartup(..) => "request.reminder_startup",
             Self::ReminderSnooze(..) => "request.reminder_snooze",
             Self::SaveFile(..) => "request.save_file",
+            Self::FileListing { .. } => "request.file_listing",
             Self::SaveFiles(..) => "request.save_files",
             Self::SaveReading(..) => "request.save_reading",
             Self::InspectFileReading(..) => "request.inspect_file_reading",
@@ -3351,6 +3417,8 @@ impl PaneRequest {
             Self::SaveDiagram(..) => "request.save_diagram",
             Self::CopyDiagram(..) => "request.copy_diagram",
             Self::OpenFile(..) => "request.open_file",
+            Self::PreviewFile(..) => "request.preview_file",
+            Self::StorePicture { .. } => "request.store_picture",
             Self::OpenFiles(..) => "request.open_files",
             Self::OpenFileNote(..) => "request.open_file_note",
             Self::RenameFile(..) => "request.rename_file",

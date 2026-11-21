@@ -31,6 +31,7 @@ fn recorded(
         genesis: "07".repeat(32),
         role: MemberRole::Editor,
         may_write: state.is_writable(),
+        unavailable_resources: Vec::new(),
         own_copy_basis: None,
         publication_basis: None,
         ended: None,
@@ -574,6 +575,7 @@ fn a_viewers_parked_page_rejoins_after_a_reconnect_once_the_store_answers() {
         genesis: "07".repeat(32),
         role: MemberRole::Viewer,
         may_write: false,
+        unavailable_resources: Vec::new(),
         own_copy_basis: None,
         publication_basis: None,
         ended: None,
@@ -626,4 +628,40 @@ fn a_viewers_parked_page_rejoins_after_a_reconnect_once_the_store_answers() {
         1,
         "the parked page joined more than once"
     );
+}
+
+#[test]
+fn retained_work_does_not_mark_a_live_store_offline_or_hide_a_real_failure() {
+    let (mut ws, _workspace, document, session, link) = recorded(SharedState::Writable);
+    ws.doc_sessions.insert(document, session);
+    let mut retained = ws.recovery.current_summary();
+    retained.documents.insert(explore::store_document(document));
+    retained.reason = Some("retained shared work is held for explicit recovery".into());
+    retained.active = false;
+    ws.recovery.set_summary(retained);
+
+    let trouble = ws.store_trouble().unwrap();
+    assert!(trouble.recovery_only);
+    assert!(!trouble.is_offline());
+    assert!(trouble.fatal);
+    assert_eq!(trouble.unconfirmed.documents, 1);
+    assert!(trouble.unconfirmed.not_buffered.is_none());
+
+    link.is(crate::store::link::LinkState::Reconnecting {
+        since: std::time::Instant::now(),
+        why: "store is restarting".into(),
+    });
+    let trouble = ws.store_trouble().unwrap();
+    assert!(trouble.is_offline());
+    assert!(!trouble.fatal);
+    assert_eq!(trouble.message, "store is restarting");
+    assert_eq!(trouble.unconfirmed.documents, 1);
+
+    link.is(crate::store::link::LinkState::Stopped {
+        why: "store cannot open".into(),
+    });
+    let trouble = ws.store_trouble().unwrap();
+    assert!(trouble.is_offline());
+    assert!(trouble.fatal);
+    assert_eq!(trouble.message, "store cannot open");
 }

@@ -519,6 +519,7 @@ fn inspect(state: &AppState, local: &LocalAuthority, workspace: WorkspaceId) -> 
     result.reference = Some(reference);
     result.name = match store.profile_public_identity(placement)? {
         PublicIdentityState::Ready(identity) => Some(MemberProfile {
+            icon: identity.icon().map(str::to_owned),
             name: identity.display_name().to_owned(),
             color: identity.color().map(str::to_owned),
         }),
@@ -1028,6 +1029,45 @@ impl Host {
 }
 
 impl SharingService for Host {
+    fn refresh_member_profile(
+        &self,
+        workspace: WorkspaceId,
+        profile: koru_store_core::ProfileId,
+    ) -> AppearanceFuture<'_> {
+        Box::pin(async move {
+            let turn = self.appearance_turns.of(workspace);
+            let _turn = turn.lock().await;
+            let context = self.inspect(workspace).await?;
+            let actor = context.actor.ok_or_else(forbidden)?;
+            if actor.profile != profile {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            // Former copies keep their historical identity; there is no current
+            // membership in which to publish a new appearance.
+            if context.status.eligibility == Eligibility::NotMember {
+                return Ok(());
+            }
+            let state = self.state.upgrade().ok_or_else(forbidden)?;
+            let authority = state.collaboration_authority().ok_or_else(forbidden)?;
+            let plan = state
+                .store
+                .lock()
+                .map_err(|_| Error::bare(Code::Internal))?
+                .plan_member_profile_refresh(workspace, &actor, authority.as_ref())?;
+            match plan {
+                Ok(MemberPlan::AlreadyInEffect) => Ok(()),
+                Ok(MemberPlan::Sign(body)) => {
+                    state.sign_and_commit_fact(body).await.map_err(signing)?;
+                    state.presence.refresh_local_profile(workspace, profile);
+                    tracing::info!(%workspace, %profile, "signed member appearance refreshed");
+                    Ok(())
+                }
+                Err(MemberRefusal::MembershipFull) => Err(Error::bare(Code::PayloadTooLarge)),
+                Err(_) => Err(forbidden()),
+            }
+        })
+    }
+
     fn set_appearance(
         &self,
         workspace: WorkspaceId,

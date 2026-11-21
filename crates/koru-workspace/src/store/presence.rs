@@ -93,6 +93,19 @@ impl StoreSession {
         if source.workspace != self.workspace || source.document != self.document {
             return;
         }
+        if !self.position.load(Ordering::Acquire)
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.auth().is_some())
+        {
+            // Accepted content under renewed write access gets a fresh lease.
+            // Packets captured before denial keep their retired token.
+            self.position = Arc::new(AtomicBool::new(true));
+            if let Some(pending) = &mut self.pending {
+                pending.bind_position(self.position.clone(), true);
+            }
+        }
         self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.accepted_source
             .get_or_insert_with(loro::VersionVector::default)

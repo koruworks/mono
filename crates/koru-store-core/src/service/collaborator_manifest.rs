@@ -13,9 +13,12 @@
 //! the nodes already there ([`Manifest::judge_received`]), then by the rule
 //! the local path applies to a shared Manifest change (`manifest_change`:
 //! the workspace's own settings and sharing stamp unchanged, no entry
-//! removed, no reserved, already described, foreign or retained id added).
+//! removed and no reserved or already described id added). Foreign local
+//! ownership records an unavailable disposition; only absent resources
+//! without retained rows can be materialized here.
 //! The documents it introduces are derived here, never stated by the
-//! sender, and are created **empty** in the same transaction as the change:
+//! sender. An empty new document or its local disposition is written in the
+//! same transaction as the change:
 //! their content follows as ordinary content transfers, under every bound,
 //! budget and status those have (Q56, Q57).
 //!
@@ -32,6 +35,7 @@ use crate::collaborator_live::version;
 use crate::ports::{UpdateBatch, UpdateOrigin};
 use crate::scoped_content::{
     Carrier, Ceiling, Commit, ContentOrigin, Context, Delivery, ManifestCommit, Snapshot, Target,
+    UnavailableResourceReason,
 };
 
 struct Scope {
@@ -43,8 +47,8 @@ struct Scope {
 
 /// The Manifest's accepted durable position going out: the source, its
 /// frozen frontier, and the content resources this side held at that
-/// moment (every document the exported change names among them: their
-/// descriptors are committed with the Manifest change that names them).
+/// moment. Locally unavailable entries are still in the Manifest but do
+/// not have a descriptor to offer.
 pub struct PreparedManifestSnapshot {
     scope: Scope,
     source: loro::LoroDoc,
@@ -421,8 +425,39 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if self.open[&workspace].manifest.version() != scope.check.content_version {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        let added = self.manifest_change(workspace, &candidate, None)?;
+        let (added, reading_bindings) = self.manifest_additions(workspace, &candidate)?;
         let genesis = scope.target.genesis;
+        let mut locations = Vec::with_capacity(added.len());
+        let mut unavailable = BTreeMap::new();
+        let repo = &self.open[&workspace].repo;
+        for id in &added {
+            let owner = self.catalog.locate(*id)?;
+            if owner == Some(workspace) {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            if owner.is_some() {
+                // A move may have left unowned bytes here. Do not open or
+                // publish those bytes: only the local mark is installed.
+                unavailable.insert(*id, UnavailableResourceReason::LocalIdCollision);
+            } else if repo.document(*id)?.is_some() {
+                return Err(shared_local::retained_resource());
+            }
+            locations.push((*id, owner));
+        }
+        for (parent, reading) in reading_bindings {
+            if added.contains(&reading)
+                && (unavailable.contains_key(&parent)
+                    || repo.shared_resource_unavailable(genesis, parent)?)
+            {
+                unavailable
+                    .entry(reading)
+                    .or_insert(UnavailableResourceReason::ParentUnavailable);
+            }
+        }
+        let available = added
+            .into_iter()
+            .filter(|resource| !unavailable.contains_key(resource))
+            .collect::<Vec<_>>();
         let delivery = Delivery {
             content_origin: ContentOrigin::Opaque,
             actor: scope.peer.actor.clone(),
@@ -447,7 +482,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         let commit = ManifestCommit {
             check,
-            added: added
+            added: available
                 .iter()
                 .map(|resource| crate::collaboration::ResourceDescriptor {
                     workspace,
@@ -457,6 +492,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     genesis,
                 })
                 .collect(),
+            unavailable: unavailable.into_iter().collect(),
         };
         let mut head = None;
         let outcome = scope.peer.fence.with_current(|| {
@@ -466,7 +502,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     &scope.local,
                     |repo, catalog, local, observation| {
                         repo.commit_collaborator_manifest(&commit, local, &mut |effect| {
-                            catalog.publish_local_read(observation, &mut || {
+                            catalog.publish_manifest_locations(observation, &locations, &mut || {
                                 recheck()?;
                                 authority.check_current(workspace, &scope.peer.actor)?;
                                 effect()
@@ -500,10 +536,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         outcome?;
         let head = head.ok_or_else(|| Error::bare(Code::Internal))?;
         self.checkpoint_shared(workspace, manifest_id, head, at);
+        self.record_shared_task_commit(workspace, manifest_id, head, candidate.version().encode());
         Ok(CommittedManifestImport {
             source_version,
             updates: vec![updates],
-            added: added.into_iter().collect(),
+            added: available,
         })
     }
 }

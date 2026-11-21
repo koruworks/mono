@@ -44,6 +44,7 @@ fn ready(name_required: bool) -> Preview {
         inviter_name: Some("Public inviter".into()),
         inviter_color: None,
         member: (!name_required).then(|| koru_store_core::collaboration::MemberProfile {
+            icon: None,
             name: "Confirmed public person".into(),
             color: None,
         }),
@@ -423,6 +424,7 @@ fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
             last_opened_at: None,
             authority: koru_workspaces_ui::Authority::Verified,
             listing_differs: false,
+            invited: false,
         }]);
     assert!(view.join_copy_present(Some(&attempt)));
     // The Store refused an Accept because the copy is here.

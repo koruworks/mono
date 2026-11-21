@@ -31,6 +31,7 @@ fn preview(
         last_opened_at: None,
         authority: koru_workspaces_ui::Authority::Verified,
         listing_differs: false,
+        invited: false,
     }]);
     controller.open_sharing(workspace, profile);
     fixture.settle_sharing(

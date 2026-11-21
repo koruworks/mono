@@ -190,12 +190,18 @@ fn reversed_unicode_multiline_selection_uses_cached_geometry_and_preserves_local
     let caret = geometry.caret.unwrap();
     let row = &body.rows[focus.row];
     let expected = rowlayout::caret_geometry_at(row, &engine.pills, 5, theme::caret_w());
-    assert_eq!(caret.x, row.text_x() + expected.x0 as f32);
-    assert_eq!(caret.y, row.y + expected.y0 as f32);
+    let (baseline, rise, descent) = TextEngine::line_ink(&row.layout, expected);
+    let expected = theme::caret_rect(expected, baseline, rise, descent, row.text_x(), row.y);
+    assert_eq!(caret.x, expected.x0 as f32);
+    assert_eq!(caret.y, expected.y0 as f32);
+    assert_eq!(caret.w, expected.width() as f32);
+    assert_eq!(caret.h, expected.height() as f32);
+    assert_eq!(geometry.label_anchor, Some(caret));
     let mut painter = NamedCaret::default();
     let mut scene = vello::Scene::new();
     let appearance = Appearance {
         public_name: "Confirmed person",
+        show_name: true,
         caret: theme::caret_color().color(),
         selection: theme::selection_color(),
     };
@@ -320,8 +326,13 @@ fn inline_pill_and_reversed_multibyte_range_match_the_existing_local_caret_geome
     )
     .caret
     .unwrap();
-    assert_eq!(remote.x, body.rows[i].text_x() + local.x0 as f32);
-    assert_eq!(remote.y, body.rows[i].y + local.y0 as f32);
+    let row = &body.rows[i];
+    let (baseline, rise, descent) = TextEngine::line_ink(&row.layout, local);
+    let local = theme::caret_rect(local, baseline, rise, descent, row.text_x(), row.y);
+    assert_eq!(remote.x, local.x0 as f32);
+    assert_eq!(remote.y, local.y0 as f32);
+    assert_eq!(remote.w, local.width() as f32);
+    assert_eq!(remote.h, local.height() as f32);
     assert_eq!(body.rows[i].selection.anchor().index(), 8);
     assert_eq!(body.rows[i].selection.focus().index(), 0);
 }
@@ -407,6 +418,7 @@ fn clearing_an_expired_source_cannot_keep_a_named_caret_alive_in_the_painter_cac
         .unwrap();
     let appearance = Appearance {
         public_name: "Confirmed person",
+        show_name: true,
         caret: theme::caret_color().color(),
         selection: theme::selection_color(),
     };
@@ -446,4 +458,104 @@ fn clearing_an_expired_source_cannot_keep_a_named_caret_alive_in_the_painter_cac
             )
             .is_none()
     );
+}
+
+#[test]
+fn remote_picture_selection_uses_aligned_picture_bounds_without_row_fill() {
+    let (doc, scope, [a, _, _]) = document();
+    for align in [
+        koru_core::node::Align::Start,
+        koru_core::node::Align::Center,
+        koru_core::node::Align::End,
+    ] {
+        let (mut body, engine) = prepared(&doc);
+        body.rows[0].image = Some(crate::paragraph::ImageRef {
+            hash: koru_core::BlobHash("fixture".into()),
+            mime: "image/png".into(),
+            width: Some(80),
+            height: Some(40),
+            display: None,
+        });
+        body.rows[0].align = align;
+        let input = RemoteSelection::Blocks {
+            nodes: vec![a],
+            focus: Some(a),
+        };
+        let projection = BodyIndex::new(scope, &body)
+            .resolve(scope, &doc, &body, &input)
+            .unwrap();
+        let result = geometry(
+            scope,
+            &body,
+            &engine.pills,
+            &projection,
+            0..body.rows.len(),
+            12.,
+            300.,
+        );
+        let (x, w, h) =
+            rowlayout::image_display_box(body.rows[0].image.as_ref().unwrap(), align, 300.);
+        let expected = Rect::new(x, body.rows[0].y - 12., w, h);
+        assert_eq!(result.pictures, vec![expected]);
+        assert!(result.selection.is_empty());
+        assert_eq!(result.label_anchor, Some(expected));
+        assert!(!body.rows[0].selected);
+    }
+}
+
+#[test]
+fn pointer_in_blank_pane_space_keeps_the_last_document_anchor() {
+    let (doc, _, [_, _, last]) = document();
+    let (body, _) = prepared(&doc);
+    let row = body.rows.last().unwrap();
+    let x = -40.;
+    let y = row.y + row.height + 300.;
+    assert_eq!(
+        pointer_anchor(&body, x, y),
+        Some((last, x - row.text_x(), y - row.y))
+    );
+    let first = &body.rows[0];
+    assert_eq!(
+        pointer_anchor(&body, 12., first.y + 1.),
+        Some((first.id, 12. - first.text_x(), 1.))
+    );
+}
+
+#[test]
+fn remote_diagram_selection_frames_the_displayed_panel_without_row_fill() {
+    let (doc, scope, [node, _, _]) = document();
+    let (mut body, engine) = prepared(&doc);
+    body.rows[0].kind = koru_core::Kind::Code;
+    body.rows[0].diagram = Some(crate::diagram::DiagramRowState {
+        open: false,
+        pending: true,
+        empty: false,
+        reason: None,
+        drawing: None,
+        last_good: false,
+        shown: 0,
+    });
+    let input = RemoteSelection::Blocks {
+        nodes: vec![node],
+        focus: Some(node),
+    };
+    let projection = BodyIndex::new(scope, &body)
+        .resolve(scope, &doc, &body, &input)
+        .unwrap();
+    for width in [300., 900.] {
+        let result = geometry(
+            scope,
+            &body,
+            &engine.pills,
+            &projection,
+            0..body.rows.len(),
+            12.,
+            width,
+        );
+        let expected = rowlayout::code_panel_rect(&body.rows[0], width, body.rows[0].y - 12.);
+        assert_eq!(result.diagrams, vec![expected]);
+        assert!(result.selection.is_empty());
+        assert!(result.pictures.is_empty());
+        assert_eq!(result.label_anchor, Some(expected));
+    }
 }

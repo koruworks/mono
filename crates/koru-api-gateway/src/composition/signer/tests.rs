@@ -1188,6 +1188,7 @@ async fn a_signature_is_released_only_after_its_commit() {
                 }
             } else {
                 Action::SetMemberProfile(MemberProfile {
+                    icon: None,
                     name: "Admin".into(),
                     color: None,
                 })

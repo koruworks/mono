@@ -1378,6 +1378,22 @@ const DONE_CHIP: koru_ui::icon_button::Metrics = koru_ui::icon_button::Metrics {
     radius: 3.0,
 };
 
+/// The diagram panel outline, shared by local and remote selection.
+pub(crate) fn diagram_border(
+    scene: &mut Scene,
+    root: Affine,
+    bounds: koru_draw::geometry::Rect,
+    color: peniko::Color,
+) {
+    stroke(
+        scene,
+        root,
+        color,
+        1.0,
+        &rrect(bounds.x, bounds.y, bounds.w, bounds.h, 6.0),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_diagram_block(
     scene: &mut Scene,
@@ -1401,7 +1417,7 @@ fn draw_diagram_block(
     } else {
         theme::p().panel_border
     };
-    stroke(scene, root, border, 1.0, &panel);
+    diagram_border(scene, root, r, border);
     if let (Some(prepared), Some(drawing)) = (&state.drawing, layout.drawing) {
         paint_diagram(scene, root, prepared, drawing, oy);
     }
@@ -1547,6 +1563,26 @@ fn draw_row_selection(scene: &mut Scene, root: Affine, row: &Paragraph, vw: f32,
     );
 }
 
+/// Picture selection geometry shared by local and remote selections.
+pub(crate) fn image_selection_chrome(
+    scene: &mut Scene,
+    root: Affine,
+    bounds: koru_draw::geometry::Rect,
+    border: peniko::Color,
+) {
+    let koru_draw::geometry::Rect { x, y, w, h } = bounds;
+    stroke(scene, root, border, 2.0, &rect(x, y, w, h));
+    let box_half = 4.0;
+    for (cx, cy) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+        fill(
+            scene,
+            root,
+            border,
+            &rect(cx - box_half, cy - box_half, box_half * 2.0, box_half * 2.0),
+        );
+    }
+}
+
 /// The selection furniture for an image: a 2px border, a box at each corner,
 /// and while a resize is live a centred `W×H` label.
 fn image_chrome(
@@ -1559,17 +1595,12 @@ fn image_chrome(
     h: f32,
     dragging: bool,
 ) {
-    let border = theme::p().focus_ring;
-    stroke(scene, root, border, 2.0, &rect(x, y, w, h));
-    let box_half = 4.0;
-    for (cx, cy) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-        fill(
-            scene,
-            root,
-            border,
-            &rect(cx - box_half, cy - box_half, box_half * 2.0, box_half * 2.0),
-        );
-    }
+    image_selection_chrome(
+        scene,
+        root,
+        koru_draw::geometry::Rect::new(x, y, w, h),
+        theme::p().focus_ring,
+    );
 
     if dragging {
         let label = format!("{} × {}", w.round() as u32, h.round() as u32);

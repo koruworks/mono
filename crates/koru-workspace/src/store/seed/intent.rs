@@ -97,7 +97,9 @@ impl Intent {
         if owner.is_some_and(|owner| {
             self.workspace != owner.workspace
                 || self.document != owner.document
-                || self.publication != owner.publication
+                || self.publication.branch_id != owner.publication.branch_id
+                || self.publication.basis.workspace != owner.publication.basis.workspace
+                || self.publication.basis.genesis != owner.publication.basis.genesis
         }) || self.publication.basis.workspace != self.workspace
             || branch.file_name().and_then(|name| name.to_str())
                 != Some(&self.publication.branch_id.to_storage())
@@ -125,8 +127,9 @@ impl Intent {
         if record.workspace != self.workspace
             || record.registration.document != self.document
             || record.registration.branch_id != self.publication.branch_id
-            || record.registration.basis.as_ref() != Some(&self.publication.basis)
-            || record.registration.observed_held
+            || record.registration.basis.as_ref().is_some_and(|basis| {
+                basis.workspace != self.workspace || basis.genesis != self.publication.basis.genesis
+            })
             || record.registration.kind
                 != koru_store_core::local_pending::LocalPendingResourceKind::Content
         {
@@ -214,10 +217,23 @@ pub(super) fn prepare(owner: &CandidateSeed, fs: &mut dyn RevisionFs) -> Result<
     };
     let had_anchor = existing.is_some();
     let intent = match (existing, expected) {
-        (Some(existing), Some(expected)) if existing != expected => {
-            return Err("a conflicting immutable seed intent is retained".into());
+        (Some(existing), Some(mut expected)) => {
+            // Renewed access changes the sender's authority, not the original
+            // idempotent creation request. Keep the first request and bytes.
+            if existing.publication.branch_id != expected.publication.branch_id
+                || existing.publication.basis.workspace != expected.publication.basis.workspace
+                || existing.publication.basis.genesis != expected.publication.basis.genesis
+            {
+                return Err("a conflicting immutable seed intent is retained".into());
+            }
+            expected.publication = existing.publication.clone();
+            expected.request_hash = expected.hash_request();
+            if existing != expected {
+                return Err("a conflicting immutable seed intent is retained".into());
+            }
+            existing
         }
-        (Some(existing), _) => existing,
+        (Some(existing), None) => existing,
         (None, Some(expected)) => expected,
         (None, None) => {
             return Err(

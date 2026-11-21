@@ -558,7 +558,7 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
-                    super::ToastPayload::None => {}
+                    super::ToastPayload::AttachmentDownload(_) | super::ToastPayload::None => {}
                 }
                 self.toast = None;
                 let _ = ws;

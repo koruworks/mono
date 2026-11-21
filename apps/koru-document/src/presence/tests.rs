@@ -29,6 +29,8 @@ pub(super) fn context(
         scope,
         snapshot,
         own,
+        window_pointers: false,
+        styles: None,
     }
 }
 
@@ -304,9 +306,8 @@ fn a_remote_caret_moves_with_its_row_when_an_image_placeholder_opens_above_it() 
     let moved = row_y(&view, b) - row_before;
     assert!(moved > 40.0, "the placeholder opened room above b: {moved}");
     let caret_after = caret_of(&view, ada_key).expect("still projected");
-    assert_eq!(
-        caret_after.y - caret_before.y,
-        moved,
+    assert!(
+        ((caret_after.y - caret_before.y) - moved).abs() < 0.001,
         "the remote caret stayed {} px above its row",
         moved - (caret_after.y - caret_before.y)
     );
@@ -585,7 +586,7 @@ fn a_remote_caret_moves_with_its_row_while_an_image_above_is_resized() {
     let moved = row_y(&view, below) - row_before;
     assert!(moved > 40.0, "the picture grew above the row: {moved}");
     let caret_after = caret_of(&view, ada_key).expect("still projected");
-    assert_eq!(caret_after.y - caret_before.y, moved);
+    assert!(((caret_after.y - caret_before.y) - moved).abs() < 0.001);
 }
 
 /// A workspace or Profile switch replaces the document under a standalone
@@ -608,6 +609,7 @@ fn a_reseated_window_keeps_its_controller_chrome_and_window_state() {
             owed: 0,
             since: Some(std::time::Instant::now()),
             fatal: false,
+            recovery_only: false,
             unconfirmed: koru_workspace::Unconfirmed {
                 documents: 1,
                 document_list: false,

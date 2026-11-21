@@ -475,6 +475,22 @@ pub trait Editing {
     fn view(&self) -> &ViewState;
     fn view_mut(&mut self) -> &mut ViewState;
 
+    /// A typed picker belongs to local keyboard focus, never to merged text.
+    /// Losing the window must not leave its query reacting to another person's typing.
+    fn dismiss_typed_picker(&mut self) -> bool {
+        if self
+            .view()
+            .overlay
+            .trigger()
+            .is_some_and(|trigger| trigger.anchor == Anchor::TriggerText)
+        {
+            self.view_mut().overlay = Overlay::None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Open a dictation over the focused row's selection, or at its caret.
     /// See [`crate::dictation`] — these five are the whole seam, and the
     /// controller above them (Plan 2.4) owns when each is called.
@@ -9512,7 +9528,7 @@ pub trait Editing {
 
     /// Whether a document-space y is past the bottom of the last row, rather
     /// than in a gap between two of them.
-    fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         // Rows and the overlay sit in the centred content column, so the
         // pointer is mapped into it once here.
         //
@@ -9555,12 +9571,15 @@ pub trait Editing {
             );
             if Rect::new(ix, row.y - self.view().scroll, iw, ih).contains(cx, y) {
                 let id = row.id;
-                return self.start_image_rename(ws, id);
+                self.view_mut().wants_open_picture = Some(id);
+                self.view_mut().drag_row = None;
+                self.view_mut().dragging = false;
+                return true;
             }
             return false;
         }
         // A double click on a drawing opens it in the viewer — the picture's
-        // counterpart to an image's rename, and the same gesture every
+        // counterpart to a picture preview, and the same gesture every
         // image viewer answers. On the panel beside the drawing it is two
         // selecting clicks, which the first already was.
         if self.body().rows[i].diagram_shows_picture() {
@@ -11506,10 +11525,9 @@ mod tests {
         assert!(e.view.active);
     }
 
-    /// Double-clicking the picture itself opens the image-name prompt and its
-    /// commit writes metadata without replacing the blob.
+    /// Double-click previews the picture; explicit rename changes only its metadata.
     #[test]
-    fn double_clicking_an_image_renames_it() {
+    fn double_click_opens_the_image_and_explicit_rename_keeps_its_blob() {
         let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
         let img = ws
             .insert(
@@ -11535,6 +11553,9 @@ mod tests {
         );
         let y = row.y - e.view.scroll;
         assert!(e.mouse_double_click(&ws, x + w / 2.0, y + h / 2.0));
+        assert_eq!(e.view.wants_open_picture.take(), Some(img));
+        assert!(!e.view.overlay.is_open());
+        assert!(e.start_image_rename(&ws, img));
         let Overlay::Name(prompt) = &e.view.overlay else {
             panic!("the image-name prompt did not open");
         };
@@ -18349,3 +18370,6 @@ fn carries_list(ws: &WorkspaceDoc, node: NodeId) -> bool {
             .any(|attr| attr.role == koru_core::attributes::KEY_LIST)
     })
 }
+
+#[cfg(test)]
+mod local_picker_tests;

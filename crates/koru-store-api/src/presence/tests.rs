@@ -365,6 +365,7 @@ fn peer(hub: &Arc<Hub>, who: u8) -> RemotePresence {
         Generation::Initial,
         [who; 32],
         Some(MemberProfile {
+            icon: None,
             name: format!("Person {who}"),
             color: None,
         }),
@@ -1000,6 +1001,7 @@ async fn review_the_sending_store_never_carries_a_foreign_document_id() {
     queue.push(publisher.next().await);
     let private = PresenceId::from_bytes([77; 16]);
     let state = Presence {
+        navigator: None,
         view: View::Elsewhere { document: private },
         pointer: None,
         following: None,
@@ -1127,6 +1129,7 @@ async fn the_sending_store_keeps_a_document_it_holds_in_the_workspace() {
                 sequence: 1,
                 privacy: 0,
                 state: Presence {
+                    navigator: None,
                     view: View::Elsewhere {
                         document: held.as_uuid(),
                     },
@@ -1516,4 +1519,28 @@ fn a_canvas_state_keeps_the_follow_guards() {
         assert_eq!(state.following.is_some(), kept, "received: {following:?}");
         assert_eq!(state.view, on_canvas(9).view);
     }
+}
+
+#[test]
+fn changed_local_appearance_rejoins_only_that_profiles_sources() {
+    let hub = Hub::new();
+    let mut a = open(&hub, 1, 1, 1);
+    let mut b = open(&hub, 2, 2, 2);
+    observed(&mut a);
+    observed(&mut b);
+    hub.refresh_local_profile(workspace(), actor(1).profile);
+    let frame = a.frames.try_recv().expect("rejoin notice");
+    assert!(matches!(
+        loro_protocol::encoding::decode(&frame).unwrap(),
+        ProtocolMessage::RoomError {
+            code: loro_protocol::protocol::RoomErrorCode::RejoinSuggested,
+            ..
+        }
+    ));
+    assert_eq!(hub.sources(document()), 1);
+    assert!(
+        observed(&mut b)
+            .iter()
+            .any(|event| matches!(event, ServerObservation::Retired { .. }))
+    );
 }

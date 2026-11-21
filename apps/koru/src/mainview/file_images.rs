@@ -11,8 +11,8 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct FileImages {
     pub viewer: Option<MediaViewer>,
-    file: Option<DocumentId>,
-    pending: Option<(DocumentId, Option<WorkspaceId>)>,
+    pub(super) file: Option<DocumentId>,
+    pub(super) pending: Option<(DocumentId, Option<WorkspaceId>)>,
 }
 
 impl MainView {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! One immutable publication identity per shared editing session. Network and
-//! preservation workers report back independently; neither a new statement nor
-//! a durable acknowledgement changes the identity attached to old work.
+//! preservation workers report back independently. Capture identity stays fixed;
+//! current authorization may resume publication after a refusal.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +24,8 @@ use super::revisions::{RevisionName, shared};
 pub(super) struct Pending {
     pub registration: LocalPendingRegistration,
     pub status: Option<LocalPendingStatus>,
+    /// Current authorization, separate from immutable capture metadata.
+    authority: Option<LocalPublicationBasisV1>,
     handshake: Option<Receiver<Result<LocalPendingProbeReply, String>>>,
     capture: Option<shared::Capture>,
     capture_generation: u64,
@@ -90,10 +92,11 @@ impl Pending {
                 branch_id: LocalPendingBranchId::new(),
                 document,
                 kind,
-                basis,
+                basis: basis.clone(),
                 observed_held: unprovenanced,
             },
             status: None,
+            authority: basis,
             handshake: None,
             capture: None,
             capture_generation: 0,
@@ -124,11 +127,19 @@ impl Pending {
     }
 
     pub fn observe_held(&mut self) {
+        if self.authority.is_some() {
+            if let Some(position) = &self.position {
+                position.store(false, Ordering::Release);
+            }
+        }
+        self.authority = None;
+        // Do not apply a permissive reply from before this denial.
+        self.handshake = None;
         if !self.registration.observed_held {
             self.registration.observed_held = true;
             // The original writer's positions are no longer accepted work.
-            // Only a trusted clean restore issues a new token; no ACK,
-            // frontier or release can turn this one back on.
+            // A later authorized acceptance can issue a fresh token, but
+            // never turns this retired token back on.
             if let Some(position) = &self.position {
                 position.store(false, Ordering::Release);
             }
@@ -140,7 +151,25 @@ impl Pending {
     }
 
     pub fn is_held(&self) -> bool {
-        self.registration.observed_held || matches!(self.status, Some(LocalPendingStatus::Held(_)))
+        match self.status {
+            Some(LocalPendingStatus::Pending) => self.authority.is_none(),
+            Some(LocalPendingStatus::Held(_)) => true,
+            None => self.authority.is_none(),
+        }
+    }
+
+    pub fn authorize(&mut self, basis: Option<&LocalPublicationBasisV1>) {
+        if self.authority.as_ref() != basis {
+            if basis.is_none() {
+                if let Some(position) = &self.position {
+                    position.store(false, Ordering::Release);
+                }
+            }
+            self.authority = basis.cloned();
+            self.handshake = None;
+            self.status = None;
+            self.retry_at = None;
+        }
     }
 
     pub fn auth(&self) -> Option<Vec<u8>> {
@@ -152,7 +181,7 @@ impl Pending {
                 version: koru_store_core::local_pending::AUTH_VERSION,
                 publication: LocalPublicationV1 {
                     branch_id: self.registration.branch_id,
-                    basis: self.registration.basis.clone()?,
+                    basis: self.authority.clone()?,
                 },
             })
             .expect("publication authority is plain data"),
@@ -168,15 +197,12 @@ impl Pending {
                 self.retries = 0;
                 self.retry_at = None;
             }
-            LocalPendingStatus::Pending if !self.registration.observed_held => {
+            LocalPendingStatus::Pending => {
                 self.status = Some(LocalPendingStatus::Pending);
                 self.handshake_failure = None;
                 self.retries = 0;
                 self.retry_at = None;
             }
-            // A stale positive reply cannot erase a later local observation
-            // or a terminal status learned through another probe.
-            LocalPendingStatus::Pending => {}
         }
     }
 
@@ -229,6 +255,11 @@ impl Pending {
             self.handshake = None;
             match reply {
                 Ok(reply) => {
+                    self.authority = reply
+                        .sharing
+                        .as_ref()
+                        .filter(|sharing| sharing.may_write)
+                        .and_then(|sharing| sharing.publication_basis.clone());
                     let status = reply
                         .branches
                         .into_iter()
@@ -392,3 +423,6 @@ impl Pending {
         self.retry_at.into_iter().chain(self.capture_retry_at).min()
     }
 }
+
+#[cfg(test)]
+mod tests;

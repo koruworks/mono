@@ -135,6 +135,7 @@ fn preview() -> WorkspaceJoinPreview {
         inviter_name: Some("Inviter".into()),
         inviter_color: None,
         member: Some(MemberProfile {
+            icon: None,
             name: "Joiner".into(),
             color: None,
         }),

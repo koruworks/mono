@@ -325,6 +325,12 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/034_workspace_local_attachment_provenance.sql"),
     },
+    Migration {
+        to: 21,
+        name: "035_workspace_local_unavailable_resources.sql",
+        columns: &[],
+        sql: include_str!("../migrations/035_workspace_local_unavailable_resources.sql"),
+    },
 ];
 
 mod admission;
@@ -747,6 +753,23 @@ impl WorkspaceRepo for SqliteWorkspace {
         reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<u64> {
         self.commit_live_manifest(commit, local, reserve)
+    }
+    fn shared_resource_unavailable(
+        &self,
+        genesis: koru_store_core::collaboration::FactId,
+        document: DocumentId,
+    ) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM shared_unavailable_resources WHERE genesis=?1 AND resource_id=?2)",
+            params![genesis.0.as_slice(), document.to_storage()],
+            |row| row.get(0),
+        ).map_err(sql_failed)
+    }
+    fn shared_unavailable_resources(
+        &self,
+        genesis: koru_store_core::collaboration::FactId,
+    ) -> Result<Vec<DocumentId>> {
+        unavailable_resource_ids(&self.connection, genesis)
     }
     fn shared_activation(
         &self,
@@ -1807,3 +1830,25 @@ fn read_document_version(row: &rusqlite::Row<'_>) -> RowResult<DocumentVersion> 
 
 #[cfg(test)]
 mod tests;
+
+fn unavailable_resource_ids(
+    connection: &Connection,
+    genesis: koru_store_core::collaboration::FactId,
+) -> Result<Vec<DocumentId>> {
+    let mut query = connection.prepare(
+            "SELECT resource_id FROM shared_unavailable_resources WHERE genesis=?1 ORDER BY resource_id"
+        ).map_err(sql_failed)?;
+    let rows = query
+        .query_map([genesis.0.as_slice()], |row| row.get::<_, String>(0))
+        .map_err(sql_failed)?;
+    rows.map(|row| {
+        let resource = row.map_err(sql_failed)?;
+        DocumentId::parse(&resource).ok_or_else(|| {
+            Error::new(
+                Code::CorruptState,
+                "The unavailable resource marker has an invalid id.",
+            )
+        })
+    })
+    .collect()
+}

@@ -399,11 +399,13 @@ pub async fn rename_profile(
 ) -> ApiResult<Json<Profile>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = ProfileId::parse(&id).ok_or_else(invalid_id)?;
+    let shared = profile_identity::member_workspaces(&state, &caller, id)?;
     let profile = lock(&state)?.rename_profile(id, &body.name)?;
     state.notify_replication();
     state.publish_catalog_event(koru_events::ProfileRenamed {
         profile_id: id.as_uuid(),
     });
+    profile_identity::refresh_members(&state, id, shared).await?;
     Ok(Json(profile))
 }
 
@@ -415,12 +417,14 @@ pub async fn set_profile_appearance(
 ) -> ApiResult<Json<Profile>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = ProfileId::parse(&id).ok_or_else(invalid_id)?;
+    let shared = profile_identity::member_workspaces(&state, &caller, id)?;
     let profile =
         lock(&state)?.set_profile_appearance(id, body.icon.as_deref(), body.color.as_deref())?;
     state.notify_replication();
     state.publish_catalog_event(koru_events::ProfileAppearanceChanged {
         profile_id: id.as_uuid(),
     });
+    profile_identity::refresh_members(&state, id, shared).await?;
     Ok(Json(profile))
 }
 
@@ -1200,14 +1204,23 @@ pub async fn probe_local_pending(
     Json(body): Json<koru_store_wire::LocalPendingProbeRequest>,
 ) -> ApiResult<Json<koru_store_wire::LocalPendingProbeReply>> {
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
-    let (sharing, branches, refusal) = lock(&state)?.local_client().probe_local_pending(
+    let mut guard = lock(&state)?;
+    let mut store = guard.local_client();
+    let (sharing, branches, refusal) = store.probe_local_pending(
         workspace,
         &body.branches,
         caller.allows(Scope::ReadDocuments),
         caller.allows(Scope::EditDocuments),
     )?;
     Ok(Json(koru_store_wire::LocalPendingProbeReply {
-        sharing: sharing.map(Into::into),
+        sharing: sharing
+            .map(|sharing| {
+                let unavailable = store.local_unavailable_resources(workspace, sharing.genesis)?;
+                let mut stated = koru_store_wire::SharedStanding::from(sharing);
+                stated.unavailable_resources = unavailable;
+                Ok::<_, koru_store_core::Error>(stated)
+            })
+            .transpose()?,
         branches,
         refusal: refusal.map(|error| crate::error::Failure {
             code: error.code().as_str().to_owned(),
@@ -1265,14 +1278,19 @@ pub async fn get_manifest(
     // write permission no wider than this credential's own scopes.
     // A former member reading their own copy is told the membership ended,
     // so the copy opens read-only; nobody else gains anything here.
-    let sharing = store.local_sharing_or_ended(workspace)?.map(|sharing| {
-        let mut stated = koru_store_wire::SharedStanding::from(sharing);
-        stated.may_write &= caller.allows(Scope::EditDocuments);
-        if !stated.may_write {
-            stated.publication_basis = None;
-        }
-        stated
-    });
+    let sharing = store
+        .local_sharing_or_ended(workspace)?
+        .map(|sharing| {
+            let unavailable = store.local_unavailable_resources(workspace, sharing.genesis)?;
+            let mut stated = koru_store_wire::SharedStanding::from(sharing);
+            stated.unavailable_resources = unavailable;
+            stated.may_write &= caller.allows(Scope::EditDocuments);
+            if !stated.may_write {
+                stated.publication_basis = None;
+            }
+            Ok::<_, koru_store_core::Error>(stated)
+        })
+        .transpose()?;
     Ok(Json(ManifestRef { document, sharing }))
 }
 

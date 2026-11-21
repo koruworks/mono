@@ -127,6 +127,34 @@ impl Jobs {
         }
     }
 
+    /// At most one visible update per percentage point. The guarded status
+    /// publication still validates the original reader before delivering it.
+    fn receiving(&self, scope: &AttachmentScope, received: u64, total: u64) {
+        let Ok(mut jobs) = self.jobs.lock() else {
+            return;
+        };
+        let Some(job) = jobs.get_mut(scope).filter(|job| job.running) else {
+            return;
+        };
+        let received = received.min(total);
+        let status = AttachmentStatus::Receiving { received, total };
+        let old = job.updates.borrow().status;
+        if matches!(old, AttachmentStatus::Available { .. }) {
+            return;
+        }
+        if let AttachmentStatus::Receiving {
+            received: before,
+            total: previous,
+        } = old
+        {
+            let percent = |n: u64| u128::from(n) * 100 / u128::from(total.max(1));
+            if previous == total && percent(before) == percent(received) {
+                return;
+            }
+        }
+        job.updates.send_replace(self.update(scope.clone(), status));
+    }
+
     pub(in crate::daemon::invitations) fn try_serve(
         &self,
     ) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -704,7 +732,8 @@ async fn fetch(
                 return (AttachmentStatus::Unavailable, true, failed);
             }
             result = super::receive_one(state.clone(), ready, pair.clone(),
-                demand == AttachmentDemand::BackgroundPicture, shared.attachment_jobs.budget.clone()) => result,
+                demand == AttachmentDemand::BackgroundPicture, shared.attachment_jobs.budget.clone(),
+                |received, total| shared.attachment_jobs.receiving(scope, received, total)) => result,
         };
         match result {
             Ok((_installed, size)) => {
@@ -874,3 +903,6 @@ mod tests {
         assert!(held.contains_key(&visible));
     }
 }
+
+#[cfg(test)]
+mod progress_tests;

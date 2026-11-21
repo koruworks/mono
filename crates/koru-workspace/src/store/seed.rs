@@ -110,15 +110,35 @@ impl CandidateSeed {
     /// source has not been accepted: joining must send it under its original
     /// branch, and only a real acknowledgement can advance its accepted VV.
     pub fn resume_existing(&self) -> Result<SeededCandidate, String> {
-        if !self.management_io {
+        Self::resume_retained(
+            self.client.clone(),
+            self.workspace,
+            self.document,
+            self.management_io,
+        )
+    }
+
+    /// Join an existing document whose retained source is already durable.
+    pub(super) fn resume_retained(
+        client: koru_api_client::Client,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        management_io: bool,
+    ) -> Result<SeededCandidate, String> {
+        if !management_io {
             return Err("an injected candidate cannot open a production connection".into());
         }
-        let snapshot = self
-            .client
-            .snapshot(self.workspace, self.document)
+        let snapshot = client
+            .snapshot(workspace, document)
             .map_err(|e| e.to_string())?;
-        let source = super::presence::snapshot_frontier(self.workspace, self.document, &snapshot);
-        self.connect(None, source.map(|source| source.version))
+        let source = super::presence::snapshot_frontier(workspace, document, &snapshot);
+        Self::connect_client(
+            client,
+            None,
+            source.map(|source| source.version),
+            workspace,
+            document,
+        )
     }
 
     fn connect(
@@ -126,7 +146,22 @@ impl CandidateSeed {
         version: Option<loro::VersionVector>,
         source: Option<loro::VersionVector>,
     ) -> Result<SeededCandidate, String> {
-        let client = self.client.clone();
+        Self::connect_client(
+            self.client.clone(),
+            version,
+            source,
+            self.workspace,
+            self.document,
+        )
+    }
+
+    fn connect_client(
+        client: koru_api_client::Client,
+        version: Option<loro::VersionVector>,
+        source: Option<loro::VersionVector>,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<SeededCandidate, String> {
         let factory = std::sync::Arc::new(move || {
             // The retained owning client renews discovery/credentials on an
             // unreachable Store; this runs only on the transport worker.
@@ -147,8 +182,8 @@ impl CandidateSeed {
             .map_err(|e| e.to_string())?;
         Ok(SeededCandidate {
             accepted_source: source.map(|version| super::presence::AcceptedFrontier {
-                workspace: self.workspace,
-                document: self.document,
+                workspace,
+                document,
                 version,
             }),
             version,

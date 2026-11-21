@@ -809,3 +809,22 @@ fn semantics_label_every_button_in_every_language() {
         "Zoom 39%"
     );
 }
+
+#[test]
+fn shared_camera_and_pointer_resolve_in_different_viewports() {
+    let mut leader = viewer(1200., 800.);
+    leader.zoom_to(leader.fit_zoom() * 4., leader.centre());
+    leader.pan_by(-220., -150.);
+    let camera = leader.shared_camera();
+    let mut follower = viewer(1200., 800.);
+    follower.set_viewport(550., 400.);
+    follower.follow_camera(camera.0, camera.1, camera.2);
+    let received = follower.shared_camera();
+    assert!((received.0 - camera.0).abs() < 0.0001);
+    assert!((received.1 - camera.1).abs() < 0.0001);
+    assert!((received.2 - camera.2).abs() < 0.0001);
+    let point = follower.resolve_relative_point(0.6, 0.7);
+    let relative = follower.relative_point(point.0, point.1);
+    assert!((relative.0 - 0.6).abs() < 0.0001);
+    assert!((relative.1 - 0.7).abs() < 0.0001);
+}

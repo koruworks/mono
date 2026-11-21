@@ -162,7 +162,13 @@ impl LiveNode {
     ) -> Self {
         let mut store = open_store(root);
         let profile = store
-            .create_profile("Work", None, None, Locale::default(), at())
+            .create_profile(
+                &format!("Person {seed}"),
+                None,
+                None,
+                Locale::default(),
+                at(),
+            )
             .unwrap()
             .id;
         store
@@ -2476,6 +2482,7 @@ async fn rename(node: &LiveNode, workspace: WorkspaceId, name: &str) -> FactId {
         &node.persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: name.into(),
             color: None,
         }),
@@ -2857,6 +2864,7 @@ async fn live_facts_the_rule_refuses_are_not_appended_and_not_acknowledged() {
                 persona,
                 workspace,
                 Action::SetMemberProfile(MemberProfile {
+                    icon: None,
                     name: "Someone".into(),
                     color: None,
                 }),
@@ -2995,6 +3003,7 @@ async fn live_malformed_transfers_end_the_session_and_bar_the_member() {
                 &b.persona,
                 workspace,
                 Action::SetMemberProfile(MemberProfile {
+                    icon: None,
                     name: name.into(),
                     color: None,
                 }),
@@ -3007,6 +3016,7 @@ async fn live_malformed_transfers_end_the_session_and_bar_the_member() {
         &b.persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Orphan".into(),
             color: None,
         }),
@@ -3219,6 +3229,7 @@ async fn live_a_transfer_past_the_watermark_is_refused_whole() {
         &b.persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "n".into(),
             color: None,
         }),
@@ -3227,6 +3238,7 @@ async fn live_a_transfer_past_the_watermark_is_refused_whole() {
         .map(|index| {
             let mut body = template.clone();
             body.action = Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("Name {index}"),
                 color: None,
             });
@@ -3273,6 +3285,7 @@ async fn live_with_the_gate_closed_nothing_foreign_is_decoded() {
             &b.persona,
             workspace,
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: "Closed".into(),
                 color: None,
             }),
@@ -3356,6 +3369,7 @@ async fn try_rename(
         &node.persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: name.into(),
             color: None,
         }),
@@ -3379,6 +3393,7 @@ fn renames_up_to_the_watermark(a: &LiveNode, persona: &Persona, label: &str) -> 
         persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "n".into(),
             color: None,
         }),
@@ -3388,6 +3403,7 @@ fn renames_up_to_the_watermark(a: &LiveNode, persona: &Persona, label: &str) -> 
     for index in 0..room {
         let mut body = template.clone();
         body.action = Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: format!("{label} {index}"),
             color: None,
         });
@@ -4305,6 +4321,7 @@ async fn live_a_terminal_carrying_more_than_its_loss_closure_ends_the_session() 
             &b.persona,
             workspace,
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: "Extra".into(),
                 color: None,
             }),
@@ -4574,6 +4591,7 @@ async fn live_a_fresh_transfer_after_an_abandoned_one_is_judged_and_the_member_s
         &b.persona,
         workspace,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "n".into(),
             color: None,
         }),
@@ -4582,6 +4600,7 @@ async fn live_a_fresh_transfer_after_an_abandoned_one_is_judged_and_the_member_s
         .map(|index| {
             let mut body = template.clone();
             body.action = Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("Abandoned {index}"),
                 color: None,
             });
@@ -4606,6 +4625,7 @@ async fn live_a_fresh_transfer_after_an_abandoned_one_is_judged_and_the_member_s
             &b.persona,
             workspace,
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: "Fresh".into(),
                 color: None,
             }),
@@ -6780,6 +6800,7 @@ async fn live_a_content_header_never_displaces_a_membership_transfer() {
             &b.persona,
             workspace,
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: "Named mid-transfer".into(),
                 color: None,
             }),
@@ -9306,28 +9327,25 @@ fn manifest_edit_on(node: &LiveNode, workspace: WorkspaceId, bytes: Vec<u8>) {
     node.fixture.state.broadcast_manifest(workspace, bytes);
 }
 
-/// Review fix 2a: a list change one side refuses for a reason true only on
-/// that device (here, an id another workspace there holds) is recorded on
-/// both sides as the document list not syncing, under the Manifest's own
-/// id, where the delivery-state work reads it; and, as recorded and owed,
-/// the member's later list changes, which carry it, do not cross.
+/// An honest peer Manifest stays continuous when a device cannot materialize
+/// one resource because another workspace there owns its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live content gate"]
-async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_both_sides() {
-    use crate::daemon::invitations::live::session::{LIST_NOT_RECEIVING, LIST_NOT_SENDING};
+async fn live_a_locally_unavailable_manifest_entry_keeps_later_changes_syncing() {
+    use koru_store_core::{Backend, ports::WorkspaceRepo};
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
         pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
     let workspace = a.fixture.workspace;
     let manifest = manifest_id_of(&a, workspace);
     // An id the Owner's device holds in another workspace of its own.
-    let foreign = {
+    let (private, foreign) = {
         let mut store = a.fixture.state.store.lock().unwrap();
         let private = store
             .create_workspace(a.profile(), "Private", at())
             .unwrap()
             .id;
-        store
+        let foreign = store
             .local_client()
             .create_document(
                 private,
@@ -9338,8 +9356,31 @@ async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_
                 at(),
             )
             .unwrap()
-            .0
+            .0;
+        (private, foreign)
     };
+    // A prior move can leave bytes at the colliding destination, even
+    // though the catalog correctly routes the id to its current owner.
+    let backend = SqliteBackend::new(root_a.path());
+    let retained = loro::LoroDoc::new();
+    retained
+        .get_text("retained")
+        .insert(0, "private retained source")
+        .unwrap();
+    let snapshot = retained.export(loro::ExportMode::Snapshot).unwrap();
+    {
+        let connection = rusqlite::Connection::open(backend.workspace_db(workspace)).unwrap();
+        connection.execute(
+            "INSERT INTO loro_documents (id, kind, latest_checkpoint_seq, version_vector, frontiers, updated_at)
+             VALUES (?1, 'document', 1, ?2, ?3, ?4)",
+            rusqlite::params![foreign.to_storage(), retained.oplog_vv().encode(), retained.oplog_frontiers().encode(), at().millis()],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO loro_checkpoints (document_id, seq, snapshot, version_vector, frontiers, checksum, created_at)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![foreign.to_storage(), &snapshot, retained.oplog_vv().encode(), retained.oplog_frontiers().encode(), koru_store_core::lifecycle::checksum(&snapshot), at().millis()],
+        ).unwrap();
+    }
     b.host
         .start_live(workspace, a.profile(), a.address().await)
         .unwrap();
@@ -9386,33 +9427,137 @@ async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_
             .iter()
             .any(|entry| entry.id == foreign)
     );
-    let (to_a, to_b) = ((workspace, a.profile()), (workspace, b.profile()));
+    let receipt = a.fixture.receipt();
     eventually_within(
         Duration::from_secs(20),
         || {
-            a.host.live().not_syncing(&to_b, manifest) == Some(LIST_NOT_RECEIVING)
-                && b.host.live().not_syncing(&to_a, manifest) == Some(LIST_NOT_SENDING)
+            listed_on(&a, workspace)
+                .iter()
+                .any(|entry| entry.id == foreign)
         },
-        "the refused list change was not recorded on both sides",
+        "the collided entry did not appear in the Manifest",
     )
     .await;
-    // Recorded and owed: the member's next list change carries the refused
-    // one, and does not cross either. Content still does.
+    let assert_unavailable = |node: &LiveNode| {
+        let repo = backend
+            .open_workspace(workspace)
+            .expect("reopen repository for marker");
+        let marks = repo
+            .shared_unavailable_resources(receipt.genesis_id)
+            .expect("decode durable marker");
+        assert_eq!(marks, vec![foreign]);
+        drop(repo);
+        let mut store = node.fixture.state.store.lock().unwrap();
+        let mut local = store.local_client();
+        assert!(
+            local
+                .local_sharing_or_ended(workspace)
+                .expect("read current standing")
+                .is_some()
+        );
+        assert_eq!(
+            local
+                .local_unavailable_resources(workspace, receipt.genesis_id)
+                .expect("read marker under current standing"),
+            vec![foreign]
+        );
+        assert_eq!(
+            local.snapshot(workspace, foreign).unwrap_err().code(),
+            Code::VersionUnavailable
+        );
+        assert!(
+            local
+                .shared_task_document_positions(workspace)
+                .unwrap()
+                .iter()
+                .all(|(id, _)| *id != foreign)
+        );
+        assert!(local.fork_shared_task_document(workspace, foreign).is_err());
+        assert!(
+            !local
+                .collaborator_content_resources(workspace)
+                .unwrap()
+                .contains(&foreign)
+        );
+    };
+    assert_unavailable(&a);
+    {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        assert_eq!(store.locate(foreign).unwrap(), Some(private));
+        assert!(store.local_client().snapshot(private, foreign).is_ok());
+        store.delete_workspace(private, at()).unwrap();
+        let expired =
+            Timestamp::from_millis(at().millis() + koru_store_core::TRASH_RETENTION_MS + 1);
+        assert!(
+            store
+                .purge_deleted(expired)
+                .unwrap()
+                .purged
+                .contains(&private)
+        );
+    }
+
     rename_on(&b, workspace, document, "Renamed by the member");
     let typed = type_on(&b, workspace, document, "still crossing");
     eventually_within(
         Duration::from_secs(15),
-        || document_of(&a, workspace, document).0.includes_vv(&typed),
-        "content stopped crossing too",
+        || {
+            listed_on(&a, workspace)
+                .iter()
+                .any(|entry| entry.title == "Renamed by the member")
+                && document_of(&a, workspace, document).0.includes_vv(&typed)
+        },
+        "a later list or content change failed to cross",
     )
     .await;
+    assert_eq!(a.held().len(), 1);
     assert!(
-        listed_on(&a, workspace)
-            .iter()
-            .all(|entry| entry.title != "Renamed by the member" && entry.id != foreign)
+        a.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .locate(foreign)
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(a.held().len(), 1, "a refusal ended the session");
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let repo = backend.open_workspace(workspace).unwrap();
+    assert_eq!(
+        repo.checkpoint(foreign, 1).unwrap().unwrap().snapshot,
+        snapshot
+    );
+    assert!(repo.resource_descriptor(foreign).unwrap().is_none());
+    let inspect = backend.prepare_document_inspection(
+        workspace,
+        foreign,
+        koru_store_core::service::DocumentInspectionBudget {
+            payload_bytes: 1_000_000,
+            journal_rows: 100,
+            metadata_bytes: 10_000,
+        },
+    );
+    assert!(matches!(inspect(), Err(error) if error.code() == Code::VersionUnavailable));
+    let capture = repo.capture_bootstrap_cut(
+        &receipt,
+        a.fixture.state.collaboration_authority().unwrap().as_ref(),
+        &crate::daemon::shared_blobs::KoruReferences,
+    );
+    assert!(matches!(capture, Err(error) if error.code() == Code::VersionUnavailable));
+    drop(repo);
+
+    let persona = a.stop().await;
+    let a = LiveNode::reopen(root_a.path(), persona).await;
+    assert_unavailable(&a);
+    assert!(
+        a.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .locate(foreign)
+            .unwrap()
+            .is_none()
+    );
     b.stop().await;
     a.stop().await;
 }

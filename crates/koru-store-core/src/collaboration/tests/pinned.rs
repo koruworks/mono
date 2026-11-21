@@ -41,6 +41,7 @@ fn grant(target: u128, role: Role) -> Action {
 }
 fn named(name: &str) -> Action {
     Action::SetMemberProfile(MemberProfile {
+        icon: None,
         name: name.into(),
         color: Some(format!("color:{name}")),
     })
@@ -716,18 +717,22 @@ fn a_member_profile_is_the_signers_own_and_is_validated() {
     // Names are confirmed names; colors are bounded tokens.
     for invalid in [
         MemberProfile {
+            icon: None,
             name: "".into(),
             color: None,
         },
         MemberProfile {
+            icon: None,
             name: " Ada".into(),
             color: None,
         },
         MemberProfile {
+            icon: None,
             name: "x".repeat(201),
             color: None,
         },
         MemberProfile {
+            icon: None,
             name: "Ada".into(),
             color: Some("x".repeat(4097)),
         },
@@ -750,12 +755,14 @@ fn a_member_profile_is_the_signers_own_and_is_validated() {
         assert!(reopen(&doc, &x.g).is_err());
     }
     let edge = MemberProfile {
+        icon: None,
         name: "é".repeat(200),
         color: Some("x".repeat(4096)),
     };
     assert!(edge.validate().is_ok());
     // A member's name never reaches a log.
     let secret = Action::SetMemberProfile(MemberProfile {
+        icon: None,
         name: "Secret".into(),
         color: Some("color:teal".into()),
     });

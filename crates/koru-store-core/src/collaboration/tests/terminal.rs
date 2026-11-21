@@ -19,6 +19,7 @@ fn grant(target: u128, role: Role) -> Action {
 
 fn named(name: &str) -> Action {
     Action::SetMemberProfile(MemberProfile {
+        icon: None,
         name: name.into(),
         color: None,
     })

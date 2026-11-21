@@ -102,7 +102,9 @@ async fn prepare(
     jobs.pump(state.clone(), local, shared.clone());
     loop {
         match update.status {
-            AttachmentStatus::Queued | AttachmentStatus::Arriving => {}
+            AttachmentStatus::Queued
+            | AttachmentStatus::Arriving
+            | AttachmentStatus::Receiving { .. } => {}
             AttachmentStatus::Available { .. } => {
                 let size = super::authorize_with(
                     state.clone(),

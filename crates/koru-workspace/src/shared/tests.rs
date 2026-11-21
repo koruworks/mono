@@ -35,6 +35,7 @@ fn stamped(governance: DocumentId, genesis: FactId) -> (Manifest, DocumentId) {
 
 fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedStanding {
     SharedStanding {
+        unavailable_resources: Vec::new(),
         governance,
         genesis: genesis.key(),
         role: if may_write {
@@ -276,6 +277,7 @@ fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
             genesis: basis.genesis.key(),
             role: MemberRole::Editor,
             may_write: true,
+            unavailable_resources: Vec::new(),
             own_copy_basis: None,
             publication_basis: Some(basis),
             ended: None,

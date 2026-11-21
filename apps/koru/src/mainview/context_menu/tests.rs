@@ -1548,3 +1548,15 @@ fn the_canvases_rows_speak_every_language() {
         koru_i18n::t(lang, koru_i18n::Key::CanvasNew)
     );
 }
+
+#[test]
+fn standalone_files_are_available_in_shared_workspaces() {
+    assert!(!closed_shared_feature(MenuAction::ImportAs, true, false));
+    assert!(!closed_shared_feature(MenuAction::ImportFiles, true, false));
+    assert!(closed_shared_feature(
+        MenuAction::ImportFormat("markdown"),
+        true,
+        false
+    ));
+    assert!(closed_shared_feature(MenuAction::AddNote, true, true));
+}

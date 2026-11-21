@@ -202,6 +202,12 @@ impl std::fmt::Debug for ViewerImage {
 }
 
 impl ViewerImage {
+    /// Reuse brushes already decoded and authorized by the host image cache.
+    /// Levels are largest first; cloning brushes shares their pixel storage.
+    pub fn from_cached_levels(levels: Vec<ImageBrush>, natural: (u32, u32)) -> Option<Self> {
+        (!levels.is_empty() && natural.0 > 0 && natural.1 > 0).then_some(Self { natural, levels })
+    }
+
     /// Decode `bytes` within `limits`, cap it to [`MAX_TEXTURE_EDGE`] and
     /// build its mips. **Slow: call it on a worker.** `None` when the bytes
     /// are not a picture this build decodes, or are larger than the limits
@@ -623,6 +629,38 @@ impl MediaViewer {
     /// The window the viewer lays itself out in.
     pub fn viewport(&self) -> (f32, f32) {
         self.viewport
+    }
+
+    /// Image-relative coordinates, independent of UI zoom, pan and window size.
+    pub fn relative_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let rect = self.picture_rect();
+        (
+            (x - rect.x) / rect.w.max(0.001),
+            (y - rect.y) / rect.h.max(0.001),
+        )
+    }
+
+    pub fn resolve_relative_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let rect = self.picture_rect();
+        (rect.x + x * rect.w, rect.y + y * rect.h)
+    }
+
+    /// Center plus magnification relative to fit. Other windows preserve the
+    /// framing while retaining their own aspect ratio and device scale.
+    pub fn shared_camera(&self) -> (f32, f32, f64) {
+        let center = self.centre();
+        let (x, y) = self.relative_point(center.0, center.1);
+        (x, y, self.zoom / self.fit_zoom())
+    }
+
+    pub fn follow_camera(&mut self, x: f32, y: f32, magnification: f64) {
+        if !x.is_finite() || !y.is_finite() || !magnification.is_finite() || magnification <= 0. {
+            return;
+        }
+        self.zoom = (self.fit_zoom() * magnification).clamp(ZOOM_MIN, ZOOM_MAX);
+        let (w, h) = self.scaled();
+        self.pan = ((0.5 - x) * w, (0.5 - y) * h);
+        self.settle();
     }
 
     /// The window changed size: keep the zoom, re-clamp the pan.

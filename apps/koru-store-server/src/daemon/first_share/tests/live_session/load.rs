@@ -565,6 +565,9 @@ impl Publisher {
     fn publish(&mut self, step: u64, caret_at: usize) {
         self.sequence += 1;
         let state = Presence {
+            navigator: None,
+            viewport: None,
+            task_caret: None,
             selection: caret(caret_at),
             view: View::Here {
                 top: PresenceId::from_bytes([42; 16]),

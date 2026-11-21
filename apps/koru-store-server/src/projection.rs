@@ -592,6 +592,17 @@ impl Source for StoreSource {
                 if let Some(feed) = &self.task_feed {
                     let mut feed = feed.lock().unwrap_or_else(|e| e.into_inner());
                     for change in &committed {
+                        if !change.is_manifest
+                            && matches!(store.has_shared_authority(change.workspace), Ok(true))
+                            && store
+                                .document_kind(change.workspace, change.document)
+                                .as_deref()
+                                .is_some_and(|kind| {
+                                    !koru_store_core::bootstrap::is_shared_task_content_kind(kind)
+                                })
+                        {
+                            continue;
+                        }
                         feed.insert((change.workspace, change.document), change.clone());
                     }
                 }

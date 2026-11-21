@@ -557,15 +557,6 @@ impl Workspace {
         // found — which is also what lets the receipt path be pinned in
         // memory, where no store is dialled.
         let listed = pick_task_list(&self.task_list_documents());
-        if let Some(id) = listed
-            && (self.active == Some(id) || self.others.contains_key(&id))
-        {
-            return Ok(id);
-        }
-        if let Some(id) = listed {
-            self.ensure_document(id)?;
-            return Ok(id);
-        }
 
         // Register the same typed task-list as before, then park it through
         // the ordinary shared-aware document open. Its session must have the
@@ -576,6 +567,10 @@ impl Workspace {
                 "this workspace is not open on a store",
             )
         })?;
+        if let Some(id) = listed {
+            self.ensure_listed_document(workspace, id)?;
+            return Ok(id);
+        }
         let client = self.client()?;
         let store_id = client.create_document_at(
             explore::store_workspace(workspace),
@@ -585,7 +580,7 @@ impl Workspace {
             None,
         )?;
         let id = explore::koru_document(store_id);
-        self.ensure_document_with_seed(id, Some(TASK_LIST_TITLE))?;
+        self.ensure_document_with_seed(id, Some(TASK_LIST_TITLE), Some(workspace))?;
         Ok(id)
     }
 }

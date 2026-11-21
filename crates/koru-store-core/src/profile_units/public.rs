@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a coworker may see of a Profile: its confirmed person name and its
-//! color token, and nothing else.
+//! What a coworker may see of a Profile: its confirmed person name, color
+//! token and emoji. The signed MemberProfile carries this projection.
 //!
 //! The own-Profile [`IdentityManifest`] also holds the organizational label
-//! ("Work"), purpose, avatar, icon, account, locale, creation time, kind and
-//! binding references. None of them is reachable from here. A picture is
-//! excluded on purpose: an `avatar` of `blob:<hash>` would hand out a picture
-//! reference that has no transfer contract yet. Initials are derived from the
-//! name when drawn and are not stored.
-//!
-//! This is an in-process value with no serde form. A signed, replicated
-//! projection (collaboration TECHNICAL §4.1) changes the stored format and
-//! needs an Actor binding, so it is later work.
+//! ("Work"), purpose, avatar, account, locale, creation time, kind and binding
+//! references. Those remain private. Uploaded `blob:<hash>` picture references
+//! are excluded because they have no public-profile transfer contract.
+//! Initials are derived from the name when drawn and are not stored.
 
 use super::*;
 
@@ -29,6 +24,7 @@ pub struct PublicIdentity {
     profile: ProfileId,
     display_name: String,
     color: Option<String>,
+    icon: Option<String>,
 }
 
 // A person's name is not diagnostic output: `?identity` in a log must not print it.
@@ -39,6 +35,7 @@ impl std::fmt::Debug for PublicIdentity {
             profile,
             display_name: _,
             color,
+            icon: _,
         } = self;
         f.debug_struct("PublicIdentity")
             .field("profile", profile)
@@ -49,14 +46,27 @@ impl std::fmt::Debug for PublicIdentity {
 }
 
 impl PublicIdentity {
+    /// Store projection only: once sharing is confirmed, participant labels
+    /// follow the current Profile name, including copies with an older alias.
+    pub(crate) fn with_profile_name(mut self, name: String) -> Self {
+        self.display_name = name;
+        self
+    }
+
     /// The participant: two Profiles with the same name stay two people.
     pub fn profile(&self) -> ProfileId {
         self.profile
     }
 
-    /// The confirmed person name, exactly as stored and validated.
+    /// The participant name. Store projections use the current Profile name
+    /// after sharing confirmation; raw identity units retain the confirmed value.
     pub fn display_name(&self) -> &str {
         &self.display_name
+    }
+
+    /// The public emoji, never an uploaded picture reference.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
     }
 
     /// The Profile's color token, opaque, as stored (`color:<name>` today).
@@ -77,10 +87,11 @@ pub enum PublicIdentityState {
 impl IdentityManifest {
     /// Project this unit to what a coworker may see.
     ///
-    /// Reads `meta.collaboration_display_name` and `meta.color` only. Never
+    /// Reads `meta.collaboration_display_name`, `meta.color` and public `meta.icon`.
+    /// Never reads
     /// `binding_references`, so a shallow legacy unit projects like any other.
     ///
-    /// Both values are checked again here rather than trusted from load:
+    /// Name and color are checked again here rather than trusted from load:
     /// a unit in a newer format loads read-only without field validation. A
     /// person name that is present but not a valid, canonical name, or a color
     /// that is not a string, is [`Code::CorruptState`]; nothing is trimmed,
@@ -99,11 +110,17 @@ impl IdentityManifest {
             (None, false) => None,
         };
         let color = color_token(&meta)?;
+        let icon =
+            string(&meta, "icon").filter(|icon| !icon.is_empty() && !icon.starts_with("blob:"));
+        if icon.as_ref().is_some_and(|icon| icon.len() > 4096) {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
         Ok(match display_name {
             Some(display_name) => PublicIdentityState::Ready(PublicIdentity {
                 profile: self.unit().profile(),
                 display_name,
                 color,
+                icon,
             }),
             None => PublicIdentityState::NeedsName,
         })

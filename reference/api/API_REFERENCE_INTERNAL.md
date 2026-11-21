@@ -135,6 +135,7 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/workspaces/{id}/export` — A whole workspace as one .koru bundle (Public)
 - POST `/v1/import` — Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile> (Public)
 - POST `/v1/attributes/query` — Which nodes carry these attributes, across workspaces, from the read model (Public)
+- POST `/v1/tasks/watch` — Wait briefly for a local workspace's task projection (Internal)
 - POST `/v1/tasks/query` — What is outstanding, across workspaces, from the read model (Public)
 - POST `/v1/search` — Search every workspace this store holds (Public)
 - POST `/v1/search/navigated` — Record that a search led somewhere (Public)

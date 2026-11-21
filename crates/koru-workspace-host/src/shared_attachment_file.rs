@@ -201,6 +201,38 @@ pub(crate) fn locate(
 }
 
 impl SharedFile {
+    /// Wait on the Store's existing scoped watch, off the event thread. Only
+    /// Available means the content hash has been verified and committed.
+    pub(crate) fn wait_available(
+        &self,
+        report: impl Fn(koru_store_wire::AttachmentStatus),
+    ) -> Result<()> {
+        use koru_store_wire::{AttachmentDemand, AttachmentStatus as S};
+        if !matches!(self.read, AttachmentRead::Member) {
+            return Ok(());
+        }
+        let deadline = std::time::Instant::now() + koru_store_wire::ATTACHMENT_TRANSFER_LIFETIME;
+        let mut update = self
+            .blobs
+            .request_attachment(&self.scope, AttachmentDemand::DownloadFile)?;
+        loop {
+            report(update.status);
+            match update.status {
+                S::Available { .. } => return Ok(()),
+                S::WorkspaceBudget | S::FreeSpace | S::LargePicture { .. } => {
+                    return Err(Error::bare(Code::PayloadTooLarge));
+                }
+                _ => {}
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::bare(Code::BlobNotFound));
+            }
+            update = self
+                .blobs
+                .wait_attachment_status(&self.scope, update.revision)?;
+        }
+    }
+
     pub(crate) fn save_unique(
         &self,
         directory: &Path,

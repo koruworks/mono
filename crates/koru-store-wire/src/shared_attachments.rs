@@ -99,9 +99,18 @@ pub struct WaitAttachmentStatus {
 pub enum AttachmentStatus {
     Queued,
     Arriving,
-    Available { size: u64 },
+    /// Bytes received from the peer; Available still requires verification.
+    Receiving {
+        received: u64,
+        total: u64,
+    },
+    Available {
+        size: u64,
+    },
     Unavailable,
-    LargePicture { size: u64 },
+    LargePicture {
+        size: u64,
+    },
     WorkspaceBudget,
     FreeSpace,
 }

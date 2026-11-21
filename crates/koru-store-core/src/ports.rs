@@ -324,6 +324,19 @@ pub trait Catalog {
     ) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    /// Reserve the original read and exact placement of newly named resources.
+    /// A race over even a currently absent resource must prevent the append.
+    fn publish_manifest_locations(
+        &mut self,
+        expected: crate::local_read_publication::CatalogObservation,
+        locations: &[(DocumentId, Option<WorkspaceId>)],
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        if locations.is_empty() {
+            return self.publish_local_read(expected, publish);
+        }
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     /// Trusted local admission journal. Defaults refuse; these ports never
     /// accept bearer tokens or imply that a resource committed membership.
     fn admission_coordinator(
@@ -1452,8 +1465,8 @@ pub trait WorkspaceRepo {
     /// writer, both positions compared, the local read checked, then, inside
     /// the caller's reservation and in one transaction, a descriptor and an
     /// empty document row for every added resource (refused when the id is
-    /// already described or its bytes are already held here) and the
-    /// Manifest's journal append. Nothing of it, or all of it.
+    /// already described or its bytes are already held here), local-only
+    /// unavailable dispositions, and the Manifest's journal append.
     fn commit_collaborator_manifest(
         &mut self,
         _commit: &crate::scoped_content::ManifestCommit,
@@ -1461,6 +1474,20 @@ pub trait WorkspaceRepo {
         _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// A local-only missing resource must never be materialized as empty.
+    fn shared_resource_unavailable(
+        &self,
+        _genesis: crate::collaboration::FactId,
+        _document: DocumentId,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+    fn shared_unavailable_resources(
+        &self,
+        _genesis: crate::collaboration::FactId,
+    ) -> Result<Vec<DocumentId>> {
+        Ok(Vec::new())
     }
     fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {
         Ok(None)

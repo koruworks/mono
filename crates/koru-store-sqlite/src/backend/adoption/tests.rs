@@ -85,6 +85,7 @@ fn reserved() -> Job {
             expected_profile: profile,
             actor,
             member_profile: koru_store_core::collaboration::MemberProfile {
+                icon: None,
                 name: "Joiner".into(),
                 color: None,
             },

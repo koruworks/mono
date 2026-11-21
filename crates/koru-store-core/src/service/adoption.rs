@@ -116,7 +116,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 match identity.public_identity()? {
                     crate::profile_units::PublicIdentityState::NeedsName => None,
                     crate::profile_units::PublicIdentityState::Ready(value) => {
+                        let value = value.with_profile_name(identity.profile()?.name);
                         Some(MemberProfile {
+                            icon: value.icon().map(str::to_owned),
                             name: value.display_name().to_owned(),
                             color: value.color().map(str::to_owned),
                         })

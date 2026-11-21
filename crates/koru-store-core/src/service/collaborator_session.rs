@@ -417,6 +417,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .find(|view| view.profile == actor.profile)
             .and_then(|view| {
                 Some(crate::collaboration::MemberProfile {
+                    icon: view.icon,
                     name: view.name?,
                     color: view.color,
                 })

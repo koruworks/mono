@@ -152,13 +152,20 @@ impl Cohorts {
                 // issuing the new ticket, so no old row can satisfy readiness.
                 clear(workspace)?;
             }
+            let stalled = previous.is_some_and(|cohort| {
+                sweeps.finished(workspace) < cohort.ticket
+                    && now.duration_since(cohort.requested_at) >= std::time::Duration::from_secs(10)
+            });
+            if stalled && !new_reader {
+                // Once per bounded retry, not once per query. A successful
+                // HTTP response can still contain no readable shared rows.
+                tracing::warn!(
+                    "shared task index has not finished its admitted sweep; requesting another pass"
+                );
+            }
             let needs_sweep = new_reader
-                || previous.is_some_and(|cohort| {
-                    cohort.cut.version != cut.version
-                        || (sweeps.finished(workspace) < cohort.ticket
-                            && now.duration_since(cohort.requested_at)
-                                >= std::time::Duration::from_secs(10))
-                });
+                || stalled
+                || previous.is_some_and(|cohort| cohort.cut.version != cut.version);
             if needs_sweep {
                 cohorts.insert(
                     workspace,
@@ -501,9 +508,13 @@ impl Source for TaskSource {
     }
 
     fn take_committed(&self) -> Vec<Committed> {
-        std::mem::take(&mut *self.feed.lock().unwrap_or_else(|e| e.into_inner()))
-            .into_values()
-            .collect()
+        let mut changes = std::mem::take(&mut *self.feed.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Ok(mut store) = self.state.store.lock() {
+            for change in store.take_shared_task_committed() {
+                changes.insert((change.workspace, change.document), change);
+            }
+        }
+        changes.into_values().collect()
     }
 }
 

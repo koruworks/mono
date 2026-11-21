@@ -296,15 +296,18 @@ async fn an_id_only_dial_uses_the_addresses_a_session_last_reached() {
     // remembered only for one of those.
     b.runtime.collaborators.set_known(1, 1, &[a.endpoint]);
 
-    let to_b = a.open(b.address()).await.expect("A dials B by full address");
+    let to_b = a
+        .open(b.address())
+        .await
+        .expect("A dials B by full address");
     let at_b = b.ingress.next().await;
     let a_direct = a.address().direct_addresses;
     eventually(|| !b.runtime.collaborators.remembered(&a.endpoint).is_empty()).await;
     let remembered = b.runtime.collaborators.remembered(&a.endpoint);
     assert!(
-        remembered.iter().any(|seen| a_direct
+        remembered
             .iter()
-            .any(|own| own.port() == seen.port())),
+            .any(|seen| a_direct.iter().any(|own| own.port() == seen.port())),
         "B remembers the address A reached it from: {remembered:?} of {a_direct:?}"
     );
     assert!(!a.runtime.collaborators.remembered(&b.endpoint).is_empty());
@@ -317,7 +320,10 @@ async fn an_id_only_dial_uses_the_addresses_a_session_last_reached() {
     assert_eq!(routed.direct_addresses, remembered);
     let (_, exact) = dial_target(&routed, None, true).expect("dialable");
     assert!(!exact.addrs.is_empty(), "routed without lookup");
-    let to_a = b.open(id_only).await.expect("B dials A by id alone, no lookup");
+    let to_a = b
+        .open(id_only)
+        .await
+        .expect("B dials A by id alone, no lookup");
     assert_eq!(remote_of(&to_a), a.endpoint);
     drop(to_a);
 
@@ -335,7 +341,13 @@ async fn an_id_only_dial_uses_the_addresses_a_session_last_reached() {
     // A remote nobody was in a session with stays id-only.
     let stranger_id = ReplicationEndpointSecret::generate().endpoint_id();
     let unknown = CollaboratorAddress::new(stranger_id);
-    assert!(b.runtime.collaborators.route(&unknown, &[]).direct_addresses.is_empty());
+    assert!(
+        b.runtime
+            .collaborators
+            .route(&unknown, &[])
+            .direct_addresses
+            .is_empty()
+    );
     // Where loopback is refused, a remembered loopback address is dropped.
     b.runtime.collaborators.set_allow_loopback(false);
     let loopback_only = b

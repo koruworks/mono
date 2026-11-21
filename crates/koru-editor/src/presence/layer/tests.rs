@@ -38,6 +38,8 @@ fn peer(selection: Option<RemoteSelection>, name: Option<&str>) -> PeerPresentat
     PeerPresentation {
         key: PEER,
         public_name: name.map(Into::into),
+        icon: Some("🦊".into()),
+        show_name: true,
         color: Some("blue".into()),
         selection,
     }
@@ -89,6 +91,15 @@ fn a_remote_caret_paints_from_cached_geometry_and_never_reflows_the_document() {
         layer.refreshes, 1,
         "settled frames reuse the projected geometry"
     );
+
+    // An old size cache must refresh even while the peer is stationary.
+    // Arm the stale state directly without changing process-global settings.
+    layer.caret_size = Some((0., 0.));
+    paint(&mut editor, &mut layer, &doc);
+    assert_eq!(layer.refreshes, 2);
+    assert_eq!(editor.view.reflows, settled);
+    paint(&mut editor, &mut layer, &doc);
+    assert_eq!(layer.refreshes, 2, "the new size is cached");
 
     // Remote motion changes the geometry, still without a reflow.
     let before = caret(&layer).unwrap();
@@ -194,4 +205,182 @@ fn shaping_one_row_on_demand_counts_as_a_new_placement() {
     assert!(!editor.body.rows[last].dirty);
     assert_eq!(editor.view.reflows, reflows, "not a counted reflow");
     assert!(editor.view.positioned > positioned, "but a new placement");
+}
+
+#[test]
+fn content_pointer_tracks_the_same_text_after_wrapping_without_reflowing() {
+    let (mut doc, _, [node, _]) = shared();
+    doc.insert_text(
+        node,
+        0,
+        "A long sentence with enough words to wrap differently in two windows. ",
+    )
+    .unwrap();
+    let mut editor = Editor::over(&doc);
+    editor.set_viewport(800., 600.);
+    let mut layer = Layer::default();
+    paint(&mut editor, &mut layer, &doc);
+    let row = editor.body.rows.iter().find(|row| row.id == node).unwrap();
+    let cursor = parley::editing::Cursor::from_byte_index(
+        &row.layout,
+        50,
+        parley::layout::Affinity::Downstream,
+    );
+    let bb = cursor.geometry(&row.layout, 0.);
+    let at = (
+        editor.view.content_x + row.text_x() + bb.x0 as f32 + 0.2,
+        row.y - editor.view.scroll + ((bb.y0 + bb.y1) * 0.5) as f32,
+    );
+    let anchor = content_pointer_at(&editor.body, &editor.view, at.0, at.1).unwrap();
+    let first = content_pointer_position(&editor.body, &editor.view, anchor).unwrap();
+    assert!((first.0 - at.0).abs() < 0.01 && (first.1 - at.1).abs() < 0.01);
+    editor.set_viewport(260., 600.);
+    paint(&mut editor, &mut layer, &doc);
+    let reflows = editor.view.reflows;
+    let second = content_pointer_position(&editor.body, &editor.view, anchor).unwrap();
+    assert!(second.1 > first.1, "the pointed-at text wrapped lower");
+    assert_eq!(editor.view.reflows, reflows, "projection never reflows");
+    let PointerAnchor::Text { byte, .. } = anchor else {
+        panic!("text anchor");
+    };
+    assert_eq!(byte, 50);
+    assert!(
+        content_pointer_at(&editor.body, &editor.view, 100., 550.).is_some(),
+        "blank space below the document remains anchored to its last row"
+    );
+}
+
+#[test]
+fn whitespace_pointer_stays_with_text_across_different_viewports_and_scroll() {
+    let (doc, _, [_, node]) = shared();
+    let mut sender = Editor::over(&doc);
+    let mut receiver = Editor::over(&doc);
+    sender.set_viewport(600., 400.);
+    receiver.set_viewport(900., 700.);
+    paint(&mut sender, &mut Layer::default(), &doc);
+    paint(&mut receiver, &mut Layer::default(), &doc);
+    sender.view.scroll = 30.;
+    receiver.view.scroll = 4.;
+    let row = sender.body.rows.iter().find(|row| row.id == node).unwrap();
+    let other = receiver
+        .body
+        .rows
+        .iter()
+        .find(|row| row.id == node)
+        .unwrap();
+    let expected_shift = other.y - receiver.view.scroll - (row.y - sender.view.scroll);
+    let reflows = receiver.view.reflows;
+    for dx in [-30., 20., row.layout.width() + 80.] {
+        for dy in [row.height - 1., row.height + 1., row.height + 100.] {
+            let at = (
+                sender.view.content_x + row.text_x() + dx,
+                row.y - sender.view.scroll + dy,
+            );
+            let anchor = content_pointer_at(&sender.body, &sender.view, at.0, at.1)
+                .expect("whitespace is document anchored");
+            assert!(
+                matches!(anchor, PointerAnchor::Text { node: id, .. } if id == node)
+                    || matches!(anchor, PointerAnchor::Whitespace { before: Some(id), .. } if id == node)
+            );
+            let projected =
+                content_pointer_position(&receiver.body, &receiver.view, anchor).unwrap();
+            assert!(
+                (projected.1 - at.1 - expected_shift).abs() < 0.01,
+                "crossing the row edge must not switch to viewport fractions"
+            );
+        }
+    }
+    assert_eq!(receiver.view.reflows, reflows);
+}
+
+#[test]
+fn blank_paragraph_keeps_a_pointer_and_scales_with_the_document_column() {
+    let (mut doc, _, _) = shared();
+    let blank = doc
+        .insert(Parent::Root, Node::paragraph("").unwrap())
+        .unwrap();
+    let mut sender = Editor::over(&doc);
+    let mut receiver = Editor::over(&doc);
+    sender.set_viewport(900., 600.);
+    receiver.set_viewport(500., 400.);
+    paint(&mut sender, &mut Layer::default(), &doc);
+    paint(&mut receiver, &mut Layer::default(), &doc);
+    let row = sender.body.rows.iter().find(|row| row.id == blank).unwrap();
+    let other = receiver
+        .body
+        .rows
+        .iter()
+        .find(|row| row.id == blank)
+        .unwrap();
+    let inset = koru_draw::theme::MARGIN_X + koru_draw::theme::AFFORDANCE_W;
+    let x = sender.view.content_x
+        + inset
+        + (sender.view.view_mode.effective_w(900.) - 2. * inset) * 0.75;
+    let y = row.y + row.height * 0.5 - sender.view.scroll;
+    let anchor = content_pointer_at(&sender.body, &sender.view, x, y)
+        .expect("blank paragraph has no character, but does have whitespace");
+    assert!(
+        matches!(anchor, PointerAnchor::Whitespace { before: Some(a), after: Some(b), .. } if a == blank && b == blank)
+    );
+    let point = content_pointer_position(&receiver.body, &receiver.view, anchor).unwrap();
+    let expected_x = receiver.view.content_x
+        + inset
+        + (receiver.view.view_mode.effective_w(500.) - 2. * inset) * 0.75;
+    assert!((point.0 - expected_x).abs() < 0.01);
+    assert!((point.1 - (other.y + other.height * 0.5 - receiver.view.scroll)).abs() < 0.01);
+    let reflows = receiver.view.reflows;
+    let mut motion = PointerMotion::default();
+    let now = std::time::Instant::now();
+    let previous = (point.0 - 200., point.1 - 20.);
+    motion.update(Some(previous), now, false);
+    motion.handoff(point, now);
+    assert_eq!(motion.update(Some(point), now, false), Some(previous));
+    let middle = motion
+        .update(
+            Some(point),
+            now + std::time::Duration::from_millis(60),
+            false,
+        )
+        .unwrap();
+    assert!(middle.0 > previous.0 && middle.0 < point.0);
+    assert_eq!(
+        motion.update(
+            Some(point),
+            now + std::time::Duration::from_millis(120),
+            false
+        ),
+        Some(point)
+    );
+    assert_eq!(receiver.view.reflows, reflows);
+}
+
+#[test]
+fn whitespace_gap_tracks_both_blocks_and_tail_does_not_have_a_512_pixel_limit() {
+    let (doc, _, [a, b]) = shared();
+    let mut editor = Editor::over(&doc);
+    editor.set_viewport(800., 600.);
+    paint(&mut editor, &mut Layer::default(), &doc);
+    // Arm a real gap in prepared geometry, independently of theme spacing.
+    let ai = *editor.body.presence_rows.get(&a).unwrap();
+    let bi = *editor.body.presence_rows.get(&b).unwrap();
+    let bottom = editor.body.rows[ai].y + editor.body.rows[ai].height;
+    editor.body.rows[bi].y = bottom + 40.;
+    let anchor = content_pointer_at(
+        &editor.body,
+        &editor.view,
+        400.,
+        bottom + 10. - editor.view.scroll,
+    )
+    .unwrap();
+    assert!(
+        matches!(anchor, PointerAnchor::Whitespace { before: Some(x), after: Some(y), .. } if x == a && y == b)
+    );
+    editor.body.rows[bi].y = bottom + 80.;
+    let projected = content_pointer_position(&editor.body, &editor.view, anchor).unwrap();
+    assert!((projected.1 - (bottom + 20. - editor.view.scroll)).abs() < 0.01);
+    let last = editor.body.rows.last().unwrap();
+    let y = last.y + last.height + 900. - editor.view.scroll;
+    let tail = content_pointer_at(&editor.body, &editor.view, 400., y).unwrap();
+    let projected = content_pointer_position(&editor.body, &editor.view, tail).unwrap();
+    assert!((projected.1 - y).abs() < 0.01);
 }

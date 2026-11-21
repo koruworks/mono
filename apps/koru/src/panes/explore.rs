@@ -778,6 +778,7 @@ pub struct ExploreView {
     /// this small cache lets the mode buttons swap lists without another IPC
     /// round trip or a document walk.
     manifest_entries: Vec<ExploreEntry>,
+    unavailable_resources: HashSet<DocumentId>,
     document_appearances: HashMap<NodeId, DocumentAppearance>,
     /// Files whose bytes this device does not hold, and the ones being fetched
     /// right now.
@@ -2145,6 +2146,29 @@ impl ExploreView {
         self.rebuild_manifest_rows();
     }
 
+    pub fn set_unavailable_resources(&mut self, unavailable: HashSet<DocumentId>) {
+        if self.unavailable_resources != unavailable {
+            self.unavailable_resources = unavailable;
+            self.rebuild_manifest_rows();
+        }
+    }
+
+    pub fn resource_unavailable(&self, id: DocumentId) -> bool {
+        self.unavailable_resources.contains(&id)
+    }
+
+    fn listing_label(&self, id: DocumentId, label: String) -> String {
+        if self.resource_unavailable(id) {
+            let reason = koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::SharingResourceUnavailableHere,
+            );
+            format!("{label} · {reason}")
+        } else {
+            label
+        }
+    }
+
     fn rebuild_manifest_rows(&mut self) {
         // Agents mode reaches here through the same two rebuild entry points
         // the manifest modes use (`set_navigator_mode`, `rebuild_from_entries`)
@@ -2289,7 +2313,7 @@ impl ExploreView {
             self.rows.push(Row {
                 node,
                 depth,
-                label,
+                label: self.listing_label(entry.id, label),
                 // Off the mode's manifest kind rather than a second match on
                 // the mode, which would need an arm for Agents — a mode this
                 // path never builds for. **A file is the exception, not the

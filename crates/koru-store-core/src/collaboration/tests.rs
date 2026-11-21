@@ -1090,6 +1090,7 @@ fn format_three_actions() -> Vec<Action> {
             pin: Some(BindingEvidenceId([4; 32])),
         },
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Ada".into(),
             color: None,
         }),
@@ -1237,6 +1238,6 @@ mod attacks;
 mod bounds;
 mod members;
 mod pinned;
-mod terminal;
 mod rejoin;
+mod terminal;
 mod terminal_review;

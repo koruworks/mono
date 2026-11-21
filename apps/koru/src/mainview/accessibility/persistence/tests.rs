@@ -576,6 +576,7 @@ fn trouble() -> koru_workspace::StoreTrouble {
         owed: 2,
         since: Some(std::time::Instant::now()),
         fatal: false,
+        recovery_only: false,
         unconfirmed: koru_workspace::Unconfirmed {
             documents: 1,
             document_list: false,

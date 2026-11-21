@@ -41,6 +41,7 @@ fn ready() -> WorkspaceJoinPreview {
         inviter_name: Some("Inviter".into()),
         inviter_color: None,
         member: Some(koru_store_core::collaboration::MemberProfile {
+            icon: None,
             name: "Joiner".into(),
             color: None,
         }),

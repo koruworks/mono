@@ -2041,6 +2041,8 @@ impl MainView {
                 });
         }
         self.shared_workspace_current = workspace.shared().is_some();
+        self.explore
+            .set_unavailable_resources(workspace.unavailable_listed_resources().collect());
         if let Some(shared) = workspace.shared()
             && let Some(id) = workspace.active_workspace()
         {
@@ -2173,7 +2175,10 @@ impl MainView {
                         );
                         leaf.set_image_access(
                             owner.shared_for_document(document).is_some(),
-                            owner.store_trouble().is_some(),
+                            owner
+                                .store_trouble()
+                                .as_ref()
+                                .is_some_and(koru_workspace::StoreTrouble::is_offline),
                         );
                     }
                     (_, TabView::Ocr(reading)) => {
@@ -2204,7 +2209,10 @@ impl MainView {
                             );
                             leaf.set_image_access(
                                 owner.shared_for_document(document).is_some(),
-                                owner.store_trouble().is_some(),
+                                owner
+                                    .store_trouble()
+                                    .as_ref()
+                                    .is_some_and(koru_workspace::StoreTrouble::is_offline),
                             );
                         }
                     }

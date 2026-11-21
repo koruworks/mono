@@ -7,6 +7,7 @@ use koru_store_core::collaboration::*;
 use koru_store_core::{DocumentId, Locale, Result, Timestamp, WorkspaceId};
 use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
 
+#[derive(Clone)]
 struct Evidence {
     workspace: WorkspaceId,
     actor: Actor,
@@ -346,8 +347,7 @@ fn cold_missing_storage_never_becomes_private_or_exposes_stale_index() {
 }
 
 #[test]
-fn a_query_naming_a_shared_workspace_in_its_grant_answers_the_typed_refusal() {
-    use koru_store_core::shared_local::Refused;
+fn named_shared_search_without_current_local_read_authority_is_refused() {
     let f = fixture();
     f.state
         .store
@@ -362,7 +362,7 @@ fn a_query_naming_a_shared_workspace_in_its_grant_answers_the_typed_refusal() {
         WorkspaceSearchScope::Allowed([f.shared].into_iter().collect()),
     ] {
         let refused = f.port.search(&grant, &named).unwrap_err();
-        assert_eq!(Refused::of(&refused), Some(Refused::Search));
+        assert_eq!(refused.code, Code::ReadOnly);
     }
     // Outside the caller's grant nothing is said about it: no refusal, no hit.
     let answer = f
@@ -376,7 +376,7 @@ fn a_query_naming_a_shared_workspace_in_its_grant_answers_the_typed_refusal() {
     // The worker's search, whose grant is the named set, answers alike.
     f.state.set_search_service(Arc::new(f.port.clone()));
     let refused = crate::daemon::search_for_test(&f.state, &named).unwrap_err();
-    assert_eq!(Refused::of(&refused), Some(Refused::Search));
+    assert_eq!(refused.code, Code::ReadOnly);
     let mut private = request("plan");
     private.query.workspaces = vec![f.private];
     assert_eq!(
@@ -387,4 +387,144 @@ fn a_query_naming_a_shared_workspace_in_its_grant_answers_the_typed_refusal() {
             .len(),
         1
     );
+}
+
+impl koru_store_core::shared_local::LocalMember for Evidence {
+    fn acting(
+        &self,
+        workspace: WorkspaceId,
+        placement: koru_store_core::ProfileId,
+    ) -> Result<Actor> {
+        if workspace == self.workspace && placement == self.actor.profile {
+            Ok(self.actor.clone())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+}
+struct NoReferences;
+impl koru_store_core::shared_blobs::ReferenceExtractor for NoReferences {
+    fn extract(&self, _: &str, _: loro::LoroDoc) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn named_shared_search_reads_current_content_and_rechecks_membership() {
+    let f = fixture();
+    {
+        let mut store = f.state.store.lock().unwrap();
+        let page = store.documents(f.shared).unwrap()[0].id;
+        store
+            .create_document(f.shared, "Meeting.pdf", "file", None, None, at())
+            .unwrap();
+        let mut model = koru_core::WorkspaceDoc::create(
+            koru_core::WorkspaceId::from_uuid(f.shared.as_uuid()),
+            "Page",
+        )
+        .unwrap();
+        model
+            .insert(
+                koru_core::Parent::Root,
+                koru_core::Node::paragraph("distinctive shared paragraph").unwrap(),
+            )
+            .unwrap();
+        store
+            .apply_update(
+                f.shared,
+                page,
+                model.export_snapshot().unwrap(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(f.shared, page, at()).unwrap();
+        let basis = f.genesis.body.basis.clone();
+        let mut prep = store
+            .begin_sealed_activation(
+                basis.clone(),
+                [9; 16],
+                DocumentId::new(),
+                &f.authority,
+                at(),
+            )
+            .unwrap()
+            .decode()
+            .unwrap();
+        while let Some(id) = prep.next_resource() {
+            let captured = store
+                .capture_sealed_content(&basis, id, &f.authority)
+                .unwrap();
+            prep.extract(captured, &NoReferences).unwrap();
+        }
+        let body = prep.signing_body().unwrap();
+        let genesis = SignedGenesis {
+            signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+            body,
+        };
+        let sealed = prep.stage(genesis, &f.authority, at()).unwrap();
+        store
+            .commit_sealed_activation(&sealed, &f.authority)
+            .unwrap();
+    }
+    f.state
+        .set_collaboration_authority(Arc::new(f.authority.clone()));
+    struct Member {
+        evidence: Evidence,
+        current: std::sync::atomic::AtomicBool,
+    }
+    impl koru_store_core::shared_local::LocalMember for Member {
+        fn acting(
+            &self,
+            workspace: WorkspaceId,
+            placement: koru_store_core::ProfileId,
+        ) -> Result<Actor> {
+            if !self.current.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            koru_store_core::shared_local::LocalMember::acting(&self.evidence, workspace, placement)
+        }
+    }
+    let member = Arc::new(Member {
+        evidence: f.authority.clone(),
+        current: std::sync::atomic::AtomicBool::new(true),
+    });
+    f.state.set_local_member(member.clone());
+    let mut named = request("distinctive");
+    named.query.workspaces = vec![f.shared];
+    let answer = f
+        .port
+        .search(&WorkspaceSearchScope::AllLocal, &named)
+        .unwrap();
+    assert_eq!(answer.page.hits.len(), 1);
+    assert_eq!(answer.page.hits[0].workspace, f.shared.to_storage());
+    assert!(answer.recent_queries.is_none());
+    let mut file_query = request("Meeting");
+    file_query.query.workspaces = vec![f.shared];
+    assert_eq!(
+        f.port
+            .search(&WorkspaceSearchScope::AllLocal, &file_query)
+            .unwrap()
+            .page
+            .hits
+            .len(),
+        1
+    );
+    assert!(
+        f.port
+            .search(&WorkspaceSearchScope::AllLocal, &request("distinctive"))
+            .unwrap()
+            .page
+            .hits
+            .is_empty()
+    );
+    let error = f
+        .port
+        .search_before_publication(&WorkspaceSearchScope::AllLocal, &named, || {
+            member
+                .current
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        })
+        .unwrap_err();
+    assert_eq!(error.code, Code::Forbidden);
 }

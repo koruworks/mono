@@ -83,6 +83,7 @@ const UNARCHIVE: &str = "Unarchive";
 const RESTORE: &str = "Restore";
 const PINNED_TAG: &str = "Pinned";
 const OPEN_TAG: &str = "Open";
+const INVITED_TAG: &str = "Invited";
 pub(super) const TRASH_NOTE: &str = "Deleted workspaces are removed automatically.";
 const EMPTY: &str = "No workspaces in this profile yet.";
 const LOADING: &str = "Looking for this profile\u{2019}s workspaces\u{2026}";
@@ -681,6 +682,9 @@ impl ManageView {
         });
         // Tags, right to left before the trailing control.
         let mut tag_names = Vec::new();
+        if catalog.invited {
+            tag_names.push(INVITED_TAG);
+        }
         if kind == ListKind::Active && self.w.borrow().effective_pinned(catalog) {
             tag_names.push(PINNED_TAG);
         }

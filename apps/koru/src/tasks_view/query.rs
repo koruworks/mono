@@ -1258,6 +1258,19 @@ impl TaskListPanel {
                 let covered = answer.covered;
                 let outcome = self.wait.acknowledge(carried, answer.covered, now);
                 note_wait("page", &outcome);
+                if let WaitOutcome::GaveUp { after, asks } = &outcome {
+                    // The debug switch may not have been on when a task
+                    // disappeared. Keep the failed confirmation, without text
+                    // or task identifiers, in the ordinary desktop log.
+                    tracing::warn!(
+                        elapsed_ms = after.as_millis() as u64,
+                        asks = *asks,
+                        rows = self.rows.len(),
+                        updating = self.updating,
+                        covered = ?covered,
+                        "task page stopped waiting for a write the query did not confirm"
+                    );
+                }
                 if let WaitOutcome::Retry(at) = outcome {
                     self.next_refresh = Some(at);
                 }

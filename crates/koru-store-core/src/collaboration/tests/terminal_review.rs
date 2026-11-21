@@ -19,6 +19,7 @@ fn grant(target: u128, role: Role) -> Action {
 
 fn named(name: &str) -> Action {
     Action::SetMemberProfile(MemberProfile {
+        icon: None,
         name: name.into(),
         color: None,
     })
@@ -97,14 +98,24 @@ fn invitations_by_the_admin(x: &Fx, a: FactId, e: FactId, count: usize) -> Vec<S
 fn review_a_removed_admins_late_facts_cannot_ride_a_colluding_leave() {
     let x = Fx::pinned();
     let (held, a, e, v) = copy(&x);
-    let admin_removed = x.fact(1, Generation::Initial, &[v], remove(2, Generation::Granted(a), a));
+    let admin_removed = x.fact(
+        1,
+        Generation::Initial,
+        &[v],
+        remove(2, Generation::Granted(a), a),
+    );
     let r = admin_removed.id().unwrap();
     let held = x.add(&held, &admin_removed).unwrap();
     let before = membership_facts(&held);
     let fill = history::RESERVE_LIMIT - before - 1;
     let mut facts = invitations_by_the_admin(&x, a, e, fill);
     let last = facts.last().unwrap().id().unwrap();
-    let leaving = x.fact(5, Generation::Granted(v), &[last, r], leave(Generation::Granted(v), v));
+    let leaving = x.fact(
+        5,
+        Generation::Granted(v),
+        &[last, r],
+        leave(Generation::Granted(v), v),
+    );
     let loss = leaving.id().unwrap();
     facts.push(leaving);
     let started = std::time::Instant::now();
@@ -129,9 +140,15 @@ fn review_a_removed_admins_late_facts_cannot_ride_a_colluding_leave() {
         );
         // The Owner's next admission, which the same record took before.
         let admit = |unit: &Governance, over: FactId| {
-            x.add(unit, &x.fact(1, Generation::Initial, &[over], grant(6, Role::Editor)))
+            x.add(
+                unit,
+                &x.fact(1, Generation::Initial, &[over], grant(6, Role::Editor)),
+            )
         };
-        assert!(admit(&held, r).is_ok(), "control: the Owner could admit before");
+        assert!(
+            admit(&held, r).is_ok(),
+            "control: the Owner could admit before"
+        );
         eprintln!(
             "the Owner's next admission after the Leave: {:?}",
             admit(&candidate.unit, loss).err()
@@ -167,7 +184,12 @@ fn review_a_demoted_admins_own_leave_cannot_carry_its_late_facts() {
     let held = x.add(&held, &demoted).unwrap();
     let mut facts = invitations_by_the_admin(&x, a, e, 40);
     let last = facts.last().unwrap().id().unwrap();
-    let leaving = x.fact(2, Generation::Granted(a), &[last, d], leave(Generation::Granted(a), d));
+    let leaving = x.fact(
+        2,
+        Generation::Granted(a),
+        &[last, d],
+        leave(Generation::Granted(a), d),
+    );
     let loss = leaving.id().unwrap();
     facts.push(leaving);
     let judged = held.foreign_terminal_candidate(
@@ -203,7 +225,12 @@ fn review_a_demoted_admins_own_leave_cannot_carry_its_late_facts() {
 fn review_a_name_a_removed_member_signs_later_never_rides() {
     let x = Fx::pinned();
     let (held, a, _e, v) = copy(&x);
-    let viewer_removed = x.fact(1, Generation::Initial, &[v], remove(5, Generation::Granted(v), v));
+    let viewer_removed = x.fact(
+        1,
+        Generation::Initial,
+        &[v],
+        remove(5, Generation::Granted(v), v),
+    );
     let r = viewer_removed.id().unwrap();
     let held = x.add(&held, &viewer_removed).unwrap();
     // Signed now, after the removal, at a position that leaves it out.
@@ -228,7 +255,10 @@ fn review_a_name_a_removed_member_signs_later_never_rides() {
         let projection = candidate.unit.project(&Evidence).unwrap();
         eprintln!(
             "accepted: the removed Viewer is now named {:?}",
-            projection.profiles.get(&actor(5).profile).map(|p| p.name.clone())
+            projection
+                .profiles
+                .get(&actor(5).profile)
+                .map(|p| p.name.clone())
         );
     }
     assert!(
@@ -261,7 +291,10 @@ fn review_a_name_at_the_owners_generation_by_another_member_never_rides() {
         loss,
         &Evidence,
     );
-    eprintln!("judged: {:?}", judged.as_ref().map(|c| c.as_ref().map(|c| c.added.len())));
+    eprintln!(
+        "judged: {:?}",
+        judged.as_ref().map(|c| c.as_ref().map(|c| c.added.len()))
+    );
     assert!(
         judged.is_err(),
         "REVIEW: a non-Owner's name at the Owner's generation rode a Leave"
@@ -276,7 +309,12 @@ fn review_a_name_at_the_owners_generation_by_another_member_never_rides() {
 fn review_a_removed_admins_late_removal_takes_no_effect() {
     let x = Fx::pinned();
     let (held, a, e, v) = copy(&x);
-    let admin_removed = x.fact(1, Generation::Initial, &[v], remove(2, Generation::Granted(a), a));
+    let admin_removed = x.fact(
+        1,
+        Generation::Initial,
+        &[v],
+        remove(2, Generation::Granted(a), a),
+    );
     let r = admin_removed.id().unwrap();
     let held = x.add(&held, &admin_removed).unwrap();
     // Try several spellings, so some fact id sorts before the Owner's removal.

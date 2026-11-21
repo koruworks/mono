@@ -714,6 +714,8 @@ pub struct Store<C: Catalog, B: Backend> {
     /// revision, which is exactly what a consumer wants, since it re-reads the
     /// state rather than replaying what it was told.
     committed: crate::commit_signal::Commits,
+    /// Shared task/index wakes only; never drained by legacy derived consumers.
+    shared_task_committed: crate::commit_signal::Commits,
     duplicate_placement: Option<std::sync::Arc<dyn DuplicatePlacement>>,
     /// Coalesced content-free profile reminder wakes waiting for the same
     /// post-durable consumer seam as document commits.
@@ -1196,6 +1198,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             unversioned: Vec::new(),
             recoveries: Vec::new(),
             committed: crate::commit_signal::Commits::default(),
+            shared_task_committed: crate::commit_signal::Commits::default(),
             duplicate_placement: None,
             reminder_committed: HashMap::new(),
             dictionary_committed,
@@ -4831,6 +4834,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let record = self.workspace(workspace)?;
         let (manifest_id, content, entries) = {
             let open = &self.open[&workspace];
+            if !open
+                .repo
+                .shared_unavailable_resources(admitted.genesis)?
+                .is_empty()
+            {
+                return Err(Error::new(
+                    Code::VersionUnavailable,
+                    "This copy cannot be exported because some shared resources are not available on this device.",
+                ));
+            }
             let content: BTreeSet<DocumentId> = open
                 .repo
                 .resource_descriptors()?
@@ -5637,6 +5650,44 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.committed.take()
     }
 
+    /// Durable shared changes for the independently authorized task partition.
+    /// General search, history, events and own-device sync never drain this feed.
+    pub fn take_shared_task_committed(&mut self) -> Vec<Committed> {
+        self.shared_task_committed.take()
+    }
+
+    fn record_shared_task_commit(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        seq: u64,
+        version_vector: Vec<u8>,
+    ) {
+        let Some(open) = self.open.get(&workspace) else {
+            return;
+        };
+        let is_manifest = open.is_manifest(document);
+        if !is_manifest
+            && !open
+                .manifest
+                .kind_of(document)
+                .as_deref()
+                .is_some_and(crate::bootstrap::is_shared_task_content_kind)
+        {
+            return;
+        }
+        self.shared_task_committed.insert(
+            (workspace, document),
+            Committed {
+                workspace,
+                document,
+                seq,
+                version_vector,
+                is_manifest,
+            },
+        );
+    }
+
     /// Take the blobs that became readable to a Workspace since this was last
     /// called ([`BlobStored`]) — the bytes-landed half of what
     /// [`take_committed`](Self::take_committed) is for documents.
@@ -5913,12 +5964,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::Forbidden));
         }
         let open = &self.open[&workspace];
+        let genesis = open
+            .shared
+            .as_ref()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?
+            .genesis_id;
+        let unavailable: BTreeSet<_> = open
+            .repo
+            .shared_unavailable_resources(genesis)?
+            .into_iter()
+            .collect();
         let positions = open
             .repo
             .documents()?
             .into_iter()
             .filter(|state| {
                 state.kind == DocumentKind::Document
+                    && !unavailable.contains(&state.id)
                     && open
                         .manifest
                         .kind_of(state.id)
@@ -6075,6 +6137,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     || !shared_local::descriptors_cover(
                         &repo.resource_descriptors()?,
                         &expected,
+                        &repo.shared_unavailable_resources(receipt.genesis_id)?,
                         receipt,
                     )
                 {
@@ -6154,9 +6217,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// Repair the derived global document-location index from one workspace's
     /// authoritative manifest without deleting recoverable orphan bytes.
     fn reconcile_document_locations(&mut self, workspace: WorkspaceId) -> Result<()> {
-        let (physical, members) = {
+        let (physical, members, unavailable) = {
             let open = self.open.get(&workspace).expect("workspace is open");
             let physical = open.repo.documents()?;
+            let unavailable = if let Some(receipt) = &open.shared {
+                open.repo.shared_unavailable_resources(receipt.genesis_id)?
+            } else {
+                Vec::new()
+            }
+            .into_iter()
+            .collect::<BTreeSet<_>>();
             let mut members = open
                 .manifest
                 .entries()
@@ -6164,10 +6234,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .map(|entry| entry.id)
                 .collect::<std::collections::HashSet<_>>();
             members.insert(open.manifest_id);
-            (physical, members)
+            (physical, members, unavailable)
         };
 
         for state in physical {
+            if unavailable.contains(&state.id) {
+                continue;
+            }
             let owner = self.catalog.locate(state.id)?;
             if members.contains(&state.id) {
                 match owner {
@@ -6206,15 +6279,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if self.ensure_open_including_deleted(owner).is_err() {
             return Ok(false);
         }
-        let claims = self
-            .open
-            .get(&owner)
-            .expect("just opened")
+        let open = self.open.get(&owner).expect("just opened");
+        if let Some(receipt) = &open.shared
+            && open
+                .repo
+                .shared_resource_unavailable(receipt.genesis_id, document)?
+        {
+            return Ok(true);
+        }
+        Ok(!open
             .manifest
             .entries()
             .into_iter()
-            .any(|entry| entry.id == document);
-        Ok(!claims)
+            .any(|entry| entry.id == document))
     }
 
     /// Keep the catalog's switcher row aligned with the durable manifest.
@@ -6334,6 +6411,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let Some(open) = self.open.get(&workspace) else {
             return Ok(false);
         };
+        if let Some(receipt) = &open.shared
+            && open
+                .repo
+                .shared_resource_unavailable(receipt.genesis_id, document)?
+        {
+            return Ok(false);
+        }
         if open.is_manifest(document) {
             return Ok(true);
         }
@@ -6361,6 +6445,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // by a remote peer and evict it from the live map.
             return Ok(false);
         };
+        if let Some(receipt) = &open.shared
+            && open
+                .repo
+                .shared_resource_unavailable(receipt.genesis_id, document)?
+        {
+            return Ok(false);
+        }
         if open.is_manifest(document) {
             return Ok(true);
         }
@@ -6400,9 +6491,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Some(access) => self.ensure_member_open(workspace, access)?,
         };
         let open = &self.open[&workspace];
-        if admitted.is_some() && !open.is_manifest(document) {
+        if let Some(member) = &admitted
+            && !open.is_manifest(document)
+        {
             // A kind outside the shared table stays inert here (Q27).
             shared_local::served_kind(&open.manifest, document)?;
+            if open
+                .repo
+                .shared_resource_unavailable(member.genesis, document)?
+            {
+                return Err(shared_local::unavailable_resource());
+            }
         }
         if open.is_manifest(document) || open.documents.contains_key(&document) {
             return Ok(admitted);

@@ -86,5 +86,10 @@ pub(super) fn chord_intent(letter: Option<char>) -> Option<ZoomIntent> {
     }
 }
 
+/// Native pixels become view units once: OS density and app zoom are independent.
+pub(super) fn pointer_in_view(physical: (f32, f32), scale: f32, zoom: f32) -> (f32, f32) {
+    (physical.0 / scale / zoom, physical.1 / scale / zoom)
+}
+
 #[cfg(test)]
 mod tests;

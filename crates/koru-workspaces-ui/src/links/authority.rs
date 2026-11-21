@@ -52,6 +52,42 @@ pub(super) fn catalog_answer(client: &Client) -> Answer {
             ),
         }
     }
+    // Join history is already scoped to this Profile by the Store. Read it on
+    // this catalog worker, never in layout; a failed read invents no badge.
+    for owner in rows
+        .iter()
+        .map(|row| row.owner)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let mut after = None;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let Ok(page) = client.store().workspace_joins(
+                owner,
+                &koru_api_client::WorkspaceJoinQuery {
+                    after,
+                    limit: Some(100),
+                },
+            ) else {
+                break;
+            };
+            for join in page.joins {
+                if join.expected_profile == owner
+                    && let koru_api_client::WorkspaceJoinState::Complete { workspace } = join.state
+                    && workspace == join.target_workspace
+                    && let Some(row) = rows
+                        .iter_mut()
+                        .find(|row| row.owner == owner && row.id == workspace)
+                {
+                    row.invited = true;
+                }
+            }
+            match page.next {
+                Some(next) if seen.insert(next) => after = Some(next),
+                _ => break,
+            }
+        }
+    }
     rows.sort_by_key(|row| (row.owner, row.position, row.id));
     let recovery = recovery_answer(client);
     // An unassigned workspace whose owner no listing names still needs a

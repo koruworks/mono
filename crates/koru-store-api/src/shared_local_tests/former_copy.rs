@@ -381,6 +381,7 @@ fn join_in_flight(f: &Fixture, profile: ProfileId) -> koru_store_core::adoption:
         expected_profile: profile,
         actor: context.actor().clone(),
         member_profile: MemberProfile {
+            icon: None,
             name: "Joiner".into(),
             color: None,
         },

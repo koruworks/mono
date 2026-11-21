@@ -9,8 +9,8 @@ use crate::{DocumentId, ProfileId, WorkspaceId};
 #[cfg(test)]
 mod tests;
 
-pub const MAX_METADATA_BYTES: usize = 5079;
-pub const MAX_ALLOCATION_BYTES: usize = 5112;
+pub const MAX_METADATA_BYTES: usize = 5079 + 2 + 4096;
+pub const MAX_ALLOCATION_BYTES: usize = 5112 + 2 + 4096;
 pub const MAX_OBSERVATION_BYTES: usize = 52 + MAX_PAYLOAD_BYTES;
 pub const MAX_OWN_REQUEST_BYTES: usize = 36 + MAX_PAYLOAD_BYTES;
 pub const MAX_LIVE_BYTES: usize = 71 + MAX_PAYLOAD_BYTES;
@@ -143,7 +143,11 @@ impl SourceMeta {
             _ => return Err(InvalidPresence),
         }
         out.extend_from_slice(&self.endpoint);
-        out.push(u8::from(self.member.is_some()));
+        out.push(match &self.member {
+            None => 0,
+            Some(member) if member.icon.is_some() => 2,
+            Some(_) => 1,
+        });
         if let Some(member) = &self.member {
             if member.name.len() > 800 || member.color.as_ref().is_some_and(|s| s.len() > 4096) {
                 return Err(InvalidPresence);
@@ -153,6 +157,9 @@ impl SourceMeta {
             out.push(u8::from(member.color.is_some()));
             if let Some(color) = &member.color {
                 string(out, color);
+            }
+            if let Some(icon) = &member.icon {
+                string(out, icon);
             }
         }
         Ok(())
@@ -176,14 +183,19 @@ impl SourceMeta {
         let endpoint = read.array()?;
         let member = match read.byte()? {
             0 => None,
-            1 => {
+            tag @ (1 | 2) => {
                 let name = read.string(800)?;
                 let color = match read.byte()? {
                     0 => None,
                     1 => Some(read.string(4096)?),
                     _ => return Err(InvalidPresence),
                 };
-                let member = MemberProfile { name, color };
+                let icon = if tag == 2 {
+                    Some(read.string(4096)?)
+                } else {
+                    None
+                };
+                let member = MemberProfile { name, color, icon };
                 member.validate().map_err(|_| InvalidPresence)?;
                 Some(member)
             }

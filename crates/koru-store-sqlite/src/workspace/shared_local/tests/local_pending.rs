@@ -36,7 +36,7 @@ fn publication(f: &mut Fixture) -> LocalPublicationV1 {
 }
 
 #[test]
-fn late_effect_denial_is_durable_even_when_the_exact_original_basis_returns() {
+fn late_effect_denial_preserves_bytes_and_current_access_allows_retry() {
     let mut f = Fixture::format_three();
     let publication = publication(&mut f);
     let frame = f.type_into_page("refused retained text");
@@ -79,19 +79,15 @@ fn late_effect_denial_is_durable_even_when_the_exact_original_basis_returns() {
             .as_ref(),
         Some(&publication.basis)
     );
-    assert_eq!(
-        code(
-            reopened
-                .local_client_with_publication(publication)
-                .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
-        ),
-        Code::Forbidden
-    );
-    assert_eq!(f.rows(), rows);
+    let mut store = reopened.local_client_with_publication(publication);
+    store
+        .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
+        .unwrap();
+    assert!(store.flush(f.workspace, f.page, at()).unwrap().is_some());
 }
 
 #[test]
-fn pending_branch_can_publish_across_acks_but_explicit_hold_stops_the_same_bytes() {
+fn historical_hold_does_not_override_current_write_permission() {
     let mut f = Fixture::format_three();
     let publication = publication(&mut f);
     for text in ["one", "two"] {
@@ -123,12 +119,13 @@ fn pending_branch_can_publish_across_acks_but_explicit_hold_stops_the_same_bytes
             LocalPendingHoldReason::ScopeDenied,
         )
         .unwrap();
-    let rows = f.rows();
-    assert_eq!(
-        code(f.store.local_client().flush(f.workspace, f.page, at())),
-        Code::Forbidden
+    assert!(
+        f.store
+            .local_client()
+            .flush(f.workspace, f.page, at())
+            .unwrap()
+            .is_some()
     );
-    assert_eq!(f.rows(), rows);
 }
 
 #[test]

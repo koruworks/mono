@@ -889,3 +889,27 @@ fn a_held_session_holds_nothing_back() {
     session.hold(&doc);
     assert!(!session.holds_back());
 }
+
+#[test]
+fn renewed_access_and_accepted_content_issue_a_fresh_presence_lease() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let old = session.accepted_replica(&doc).unwrap().lease();
+    session.observe_denied();
+    assert!(!current(&session, &old));
+    session.configure_shared(Some(&basis), false);
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(koru_store_core::local_pending::LocalPendingStatus::Pending);
+    assert!(session.accepted_replica(&doc).is_none());
+    session.accept_source_frame(&doc.export_snapshot().unwrap());
+    let fresh = session.accepted_replica(&doc).unwrap().lease();
+    assert!(current(&session, &fresh));
+    assert!(!current(&session, &old));
+    session.observe_denied();
+    assert!(!current(&session, &fresh));
+}

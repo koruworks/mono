@@ -19,13 +19,22 @@ fn ready(state: PublicIdentityState) -> PublicIdentity {
 /// color, built outside the Store. Equal to a Store answer means nothing else
 /// the Store holds for that Profile reached the complete value.
 fn bare_projection(id: ProfileId, person: &str, color: &str) -> PublicIdentityState {
+    bare_projection_with_icon(id, person, color, None)
+}
+
+fn bare_projection_with_icon(
+    id: ProfileId,
+    person: &str,
+    color: &str,
+    icon: Option<&str>,
+) -> PublicIdentityState {
     let mut profile = Profile::new(
         "Unrelated label",
         Locale::default(),
         Timestamp::from_millis(1),
     )
     .unwrap()
-    .with_appearance(None, Some(color));
+    .with_appearance(icon, Some(color));
     profile.id = id;
     let identity = IdentityManifest::create(&profile).unwrap();
     identity.set_collaboration_display_name(person).unwrap();
@@ -168,7 +177,7 @@ fn cold_store_keeps_each_profiles_confirmed_name_and_legacy_absence() {
 }
 
 #[test]
-fn a_welcome_profile_shows_coworkers_exactly_its_person_name_and_color() {
+fn a_welcome_profile_shows_coworkers_its_current_profile_name_color_and_emoji() {
     let (catalog, _control) = catalog();
     let mut store = Store::open(catalog, FaultBackend::new(None, false)).unwrap();
     let mut request = request();
@@ -187,8 +196,8 @@ fn a_welcome_profile_shows_coworkers_exactly_its_person_name_and_color() {
                 .unwrap(),
         )
         .unwrap();
-    // Everything above is still in the Profile; none of it may be in the
-    // projection.
+    // Purpose, uploaded picture and account stay private. Name, emoji and
+    // color are the visible participant identity.
     let held = store.profile(request.id).unwrap();
     assert_eq!(
         (held.avatar.as_deref(), held.icon.as_deref()),
@@ -198,12 +207,15 @@ fn a_welcome_profile_shows_coworkers_exactly_its_person_name_and_color() {
     let state = store.profile_public_identity(request.id).unwrap();
     let public = ready(state.clone());
     assert_eq!(public.profile(), request.id);
-    assert_eq!(public.display_name(), "Ana");
+    assert_eq!(public.display_name(), "Work");
     assert_eq!(public.color(), Some("color:teal"));
     // The complete value, not a field being missing: equal to a projection of
-    // a unit that never held the label, purpose, picture, icon, account,
-    // locale, creation time or the Workspace.
-    assert_eq!(state, bare_projection(request.id, "Ana", "color:teal"));
+    // a unit that never held purpose, uploaded picture, account, locale,
+    // creation time or the Workspace.
+    assert_eq!(
+        state,
+        bare_projection_with_icon(request.id, "Work", "color:teal", Some("🦊"))
+    );
 }
 
 #[test]
@@ -231,7 +243,7 @@ fn a_profile_with_no_person_name_needs_one_and_never_shows_its_label() {
 }
 
 #[test]
-fn confirming_a_person_name_changes_the_projection_and_label_or_account_do_not() {
+fn current_profile_name_replaces_stale_aliases_while_account_stays_private() {
     let (catalog, _control) = catalog();
     let mut store = Store::open(catalog, FaultBackend::new(None, false)).unwrap();
     let work = store
@@ -249,10 +261,11 @@ fn confirming_a_person_name_changes_the_projection_and_label_or_account_do_not()
         .set_profile_collaboration_display_name(work.id, "Ana")
         .unwrap();
     let confirmed = store.profile_public_identity(work.id).unwrap();
-    assert_eq!(confirmed, bare_projection(work.id, "Ana", "color:green"));
+    assert_eq!(confirmed, bare_projection(work.id, "Work", "color:green"));
 
-    store.rename_profile(work.id, "Studio").unwrap();
-    assert_eq!(store.profile_public_identity(work.id).unwrap(), confirmed);
+    store.rename_profile(work.id, "Claude").unwrap();
+    let renamed = store.profile_public_identity(work.id).unwrap();
+    assert_eq!(renamed, bare_projection(work.id, "Claude", "color:green"));
     store
         .bind_profile_account(
             work.id,
@@ -261,14 +274,14 @@ fn confirming_a_person_name_changes_the_projection_and_label_or_account_do_not()
                 .unwrap(),
         )
         .unwrap();
-    assert_eq!(store.profile_public_identity(work.id).unwrap(), confirmed);
+    assert_eq!(store.profile_public_identity(work.id).unwrap(), renamed);
 
     store
         .set_profile_collaboration_display_name(work.id, "Anita")
         .unwrap();
     assert_eq!(
         store.profile_public_identity(work.id).unwrap(),
-        bare_projection(work.id, "Anita", "color:green")
+        bare_projection(work.id, "Claude", "color:green")
     );
 }
 
@@ -297,7 +310,7 @@ fn a_color_token_over_four_kibibytes_refuses_and_the_bound_itself_is_shown() {
         .unwrap();
     assert_eq!(
         store.profile_public_identity(request.id).unwrap(),
-        bare_projection(request.id, "Ana", &bound)
+        bare_projection(request.id, &request.name, &bound)
     );
 }
 
@@ -376,7 +389,7 @@ fn a_shallow_name_only_identity_unit_on_disk_is_ready() {
     assert!(stored.is_shallow(), "the fixture must really be shallow");
     assert_eq!(
         store.profile_public_identity(request.id).unwrap(),
-        bare_projection(request.id, "Ana", "color:teal")
+        bare_projection(request.id, &request.name, "color:teal")
     );
 }
 

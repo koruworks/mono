@@ -610,6 +610,7 @@ fn fixture() -> (SqliteCatalog, Job) {
             binding: BindingEvidenceId([5; 32]),
         },
         member_profile: koru_store_core::collaboration::MemberProfile {
+            icon: None,
             name: "Joiner".into(),
             color: None,
         },

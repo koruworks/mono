@@ -782,6 +782,9 @@ fn a_document_row_menu_offers_rename_and_opens_the_existing_prompt() {
     let (mut v, workspace) = on_document();
     let document = koru_core::DocumentId::new();
     let node = koru_core::NodeId::from_uuid(document.as_uuid());
+    let profile = koru_core::ProfileId::new();
+    let scope_workspace = koru_core::WorkspaceId::new();
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(scope_workspace));
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -808,9 +811,10 @@ fn a_document_row_menu_offers_rename_and_opens_the_existing_prompt() {
     assert_eq!(
         View::take_pane_request(&mut v),
         Some(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
+            target: koru_workspace_host::NavigationTarget::ListedDocument {
+                profile,
+                workspace: scope_workspace,
                 document,
-                node: None,
             },
             match_text: None,
             // **This window's**, not merely this process's: the prompt is the
@@ -1340,6 +1344,9 @@ fn a_document_row_menu_opens_in_a_new_tab() {
     let before = v.tabs().len();
     let document = koru_core::DocumentId::new();
     let node = koru_core::NodeId::from_uuid(document.as_uuid());
+    let profile = koru_core::ProfileId::new();
+    let scope_workspace = koru_core::WorkspaceId::new();
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(scope_workspace));
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -1369,7 +1376,7 @@ fn a_document_row_menu_opens_in_a_new_tab() {
     assert!(matches!(
         View::take_pane_request(&mut v),
         Some(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document { document: id, .. },
+            target: koru_workspace_host::NavigationTarget::ListedDocument { document: id, .. },
             disposition: koru_workspace_host::SearchTargetDisposition::CurrentWindow,
             ..
         }) if id == document
@@ -1388,6 +1395,9 @@ fn a_document_row_menu_opens_in_a_new_window() {
     let before = v.tabs().len();
     let document = koru_core::DocumentId::new();
     let node = koru_core::NodeId::from_uuid(document.as_uuid());
+    let profile = koru_core::ProfileId::new();
+    let scope_workspace = koru_core::WorkspaceId::new();
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(scope_workspace));
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -1416,7 +1426,7 @@ fn a_document_row_menu_opens_in_a_new_window() {
     assert!(v.pending_lands.is_empty());
     assert!(matches!(
         View::take_pane_request(&mut v),
-        Some(koru_workspace_host::PaneRequest::OpenDocumentsInNewWindow { documents })
+        Some(koru_workspace_host::PaneRequest::OpenDocumentsInNewWindow { documents, .. })
             if documents == vec![document]
     ));
     assert_eq!(v.tabs().len(), before, "this window's tabs do not change");
@@ -2893,6 +2903,9 @@ fn a_store_document_tab_offers_rename_and_move_to_trash() {
     let (mut v, mut workspace) = on_document();
     let document = koru_core::DocumentId::new();
     v.tabs_mut().active_mut().document = Some(document);
+    let profile = koru_core::ProfileId::new();
+    let scope_workspace = koru_core::WorkspaceId::new();
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(scope_workspace));
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -2928,9 +2941,10 @@ fn a_store_document_tab_offers_rename_and_move_to_trash() {
     assert_eq!(
         v.take_pane_request(),
         Some(PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
+            target: koru_workspace_host::NavigationTarget::ListedDocument {
+                profile,
+                workspace: scope_workspace,
                 document,
-                node: None,
             },
             match_text: None,
             disposition: koru_workspace_host::SearchTargetDisposition::SourceWindow,
@@ -5319,6 +5333,7 @@ fn the_offline_chip_narrows_the_tab_strip_rather_than_covering_it() {
             owed: 3,
             since: Some(std::time::Instant::now()),
             fatal: false,
+            recovery_only: false,
             unconfirmed: koru_workspace::Unconfirmed::default(),
         })
     ));
@@ -5358,6 +5373,7 @@ fn the_offline_chip_opens_a_popover_and_the_next_click_closes_it() {
             owed: 2,
             since: Some(std::time::Instant::now()),
             fatal: false,
+            recovery_only: false,
             unconfirmed: koru_workspace::Unconfirmed::default(),
         })
     ));
@@ -5411,6 +5427,7 @@ fn an_unchanged_offline_state_asks_for_no_frame() {
             owed,
             since: Some(std::time::Instant::now()),
             fatal: false,
+            recovery_only: false,
             unconfirmed: koru_workspace::Unconfirmed::default(),
         })
     };
@@ -9665,6 +9682,7 @@ fn the_offline_chip_keeps_the_end_of_the_band_and_the_pill_sits_inside_it() {
             owed: 1,
             since: Some(std::time::Instant::now()),
             fatal: false,
+            recovery_only: false,
             unconfirmed: koru_workspace::Unconfirmed::default(),
         })
     ));
@@ -15177,6 +15195,9 @@ fn a_lane_reference_opens_and_menus_as_its_kind() {
         trashed_at: None,
         trashed_by: None,
     };
+    let profile = koru_core::ProfileId::new();
+    let scope_workspace = koru_core::WorkspaceId::new();
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(scope_workspace));
     View::set_entries(
         &mut v,
         vec![
@@ -15201,13 +15222,15 @@ fn a_lane_reference_opens_and_menus_as_its_kind() {
     v.handle_tasks_request_for_test(crate::tasks_view::Request::OpenAttachment { file });
     assert!(matches!(
         View::take_pane_request(&mut v),
-        Some(koru_workspace_host::PaneRequest::OpenFile(f)) if f == file
+        Some(koru_workspace_host::PaneRequest::FileListing {
+            operation: koru_workspace_host::FileListingOperation::Open { documents, .. }, ..
+        }) if documents == vec![file]
     ));
     v.handle_tasks_request_for_test(crate::tasks_view::Request::OpenAttachment { file: page });
     assert!(matches!(
         View::take_pane_request(&mut v),
         Some(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document { document, .. },
+            target: koru_workspace_host::NavigationTarget::ListedDocument { document, .. },
             ..
         }) if document == page
     ));
@@ -15721,4 +15744,68 @@ fn typing_in_one_split_pane_updates_the_other_pane_showing_the_same_document_imm
         vec!["Notes", "first line!", "TTT", "second line?"],
         "typing in the left pane must appear immediately in the right pane"
     );
+}
+
+#[test]
+fn a_new_store_diagnostic_repaints_without_relaying_out_the_document() {
+    let (mut view, _) = container();
+    let initial = koru_workspace::StoreTrouble {
+        message: "retained work is waiting".into(),
+        owed: 0,
+        since: Some(std::time::Instant::now()),
+        fatal: true,
+        recovery_only: false,
+        unconfirmed: koru_workspace::Unconfirmed::default(),
+    };
+    assert!(View::set_store_trouble(&mut view, Some(initial.clone())));
+    let layouts = view.relayouts;
+    let mut next = initial;
+    next.since = Some(std::time::Instant::now());
+    assert!(!View::set_store_trouble(&mut view, Some(next.clone())));
+    next.message = "retained shared work is held for explicit recovery".into();
+    assert!(View::set_store_trouble(&mut view, Some(next)));
+    assert_eq!(view.relayouts, layouts);
+    assert!(
+        draw::store_detail(koru_i18n::Lang::En, view.store_trouble.as_ref().unwrap(),)
+            .contains("held for explicit recovery")
+    );
+}
+
+#[test]
+fn recovery_status_stays_visible_and_repaints_when_connection_kind_changes() {
+    let (mut view, _) = container();
+    let mut trouble = koru_workspace::StoreTrouble {
+        recovery_only: true,
+        message: "retained shared work is held for explicit recovery".into(),
+        owed: 0,
+        since: None,
+        fatal: true,
+        unconfirmed: koru_workspace::Unconfirmed {
+            documents: 1,
+            ..Default::default()
+        },
+    };
+    assert!(View::set_store_trouble(&mut view, Some(trouble.clone())));
+    assert!(
+        view.offline_chip().is_some(),
+        "recovery must remain visible"
+    );
+    let layouts = view.relayouts;
+    let detail = draw::store_detail(koru_i18n::Lang::En, &trouble);
+    assert!(detail.contains("A copy is saved on this computer"));
+    assert!(!detail.contains("Connection stopped"));
+    trouble.recovery_only = false;
+    assert!(View::set_store_trouble(&mut view, Some(trouble)));
+    assert_eq!(
+        view.relayouts, layouts,
+        "the status still reserves the same chip"
+    );
+}
+
+#[test]
+fn shared_workspace_search_opens_the_existing_search_surface() {
+    let (mut view, _) = container();
+    view.shared_workspace_current = true;
+    assert!(view.open_search());
+    assert!(view.search.is_some());
 }

@@ -616,3 +616,62 @@ fn a_receiving_copy_judges_appearance_facts_as_before() {
         "Valid"
     );
 }
+
+#[test]
+fn public_appearance_refresh_changes_no_membership_and_is_idempotent() {
+    let x = Fx::pinned();
+    for who in [OWNER, ADMIN, EDITOR, VIEWER] {
+        let unit = crew(&x);
+        let before = unit.project(&Evidence).unwrap();
+        let member = MemberProfile {
+            icon: None,
+            name: "Person".into(),
+            color: Some("purple".into()),
+        };
+        let Ok(MemberPlan::Sign(body)) = unit
+            .plan_member_profile(&pinned(who), member.clone(), &Evidence)
+            .unwrap()
+        else {
+            panic!("a current member can publish its own appearance");
+        };
+        let unit = x.add(&unit, &sign(body, who)).unwrap();
+        let after = unit.project(&Evidence).unwrap();
+        assert_eq!(after.members, before.members);
+        assert_eq!(after.pins, before.pins);
+        assert_eq!(after.appearance, before.appearance);
+        assert_eq!(after.profiles.get(&actor(who).profile), Some(&member));
+        assert!(matches!(
+            unit.plan_member_profile(&pinned(who), member, &Evidence)
+                .unwrap(),
+            Ok(MemberPlan::AlreadyInEffect)
+        ));
+    }
+    let unit = crew(&x);
+    let member = MemberProfile {
+        icon: None,
+        name: "Person".into(),
+        color: None,
+    };
+    assert!(matches!(
+        unit.plan_member_profile(&pinned(STRANGER), member, &Evidence)
+            .unwrap(),
+        Err(MemberRefusal::NotMember)
+    ));
+}
+
+#[test]
+fn absent_member_emoji_preserves_existing_signed_json() {
+    let old = br#"{"name":"Ana","color":"teal"}"#;
+    let member: MemberProfile = serde_json::from_slice(old).unwrap();
+    assert_eq!(member.icon, None);
+    assert_eq!(serde_json::to_vec(&member).unwrap(), old);
+    let with_icon = MemberProfile {
+        icon: Some("🦊".into()),
+        ..member
+    };
+    with_icon.validate().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<MemberProfile>(&serde_json::to_vec(&with_icon).unwrap()).unwrap(),
+        with_icon
+    );
+}

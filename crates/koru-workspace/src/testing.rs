@@ -60,6 +60,24 @@ pub fn share_documents(
     }
 }
 
+/// Give a host fixture a stable workspace presence room over a fake Manifest
+/// session. It neither opens a Store nor creates filesystem state.
+pub fn share_workspace_presence(
+    owner: &mut Workspace,
+    workspace: koru_core::WorkspaceId,
+    manifest: koru_core::DocumentId,
+) -> crate::presence::PresenceScope {
+    let (session, _) = store::StoreSession::for_system_test(
+        explore::store_workspace(workspace),
+        explore::store_document(manifest),
+    );
+    owner.current = Some(workspace);
+    owner.manifest_session = Some(session);
+    owner
+        .workspace_presence_scope()
+        .expect("fixture already has shared standing")
+}
+
 /// The Store has stated that this member has no standing in `workspace` any
 /// more (removed, or left), as a probe answer would: the standing becomes
 /// refused, with no standing pass run.
@@ -230,6 +248,7 @@ pub fn presence_member(
         generation: Generation::Initial,
         endpoint: [3; 32],
         member: appearance.map(|(name, color)| MemberProfile {
+            icon: None,
             name: name.into(),
             color: color.map(Into::into),
         }),

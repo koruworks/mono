@@ -134,6 +134,9 @@ pub enum Choice {
     /// shell's (`koru_workspace_host::reading_file`).
     SaveReading,
     ViewPictureText,
+    PictureOpen,
+    PictureRename,
+    PictureStoreFile,
     /// *Read again* (OCR Plan 3.2, EXPERIENCE §4): read the picture's words
     /// once more. Shown once it has been read or reading it failed, where the
     /// Store says it would be accepted (`koru_workspace_host::reading_requests`);
@@ -956,6 +959,16 @@ fn full_rows(
             ))
             .with_icon(icons::ARROWS_CLOCKWISE),
             menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ReadingViewText)),
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ImageOpen))
+                .with_icon(icons::MAGNIFYING_GLASS_PLUS)
+                .with_trailing(menu::Trailing::Note(koru_i18n::t(
+                    lang,
+                    koru_i18n::Key::DoubleClickHint,
+                ))),
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ScheduleRename))
+                .with_icon(icons::PENCIL),
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ImageStoreAsFile))
+                .with_icon(icons::FILE),
         ]);
     }
     if let Some(BlockContext::Diagram(diagram)) = block {
@@ -1190,6 +1203,9 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
                 1 if picture => Some(Choice::SaveReading),
                 2 if picture => Some(Choice::ReadAgain),
                 3 if picture => Some(Choice::ViewPictureText),
+                4 if picture => Some(Choice::PictureOpen),
+                5 if picture => Some(Choice::PictureRename),
+                6 if picture => Some(Choice::PictureStoreFile),
                 _ if picture => None,
                 1 => Some(Choice::DiagramEditText),
                 2 => Some(Choice::DiagramOpen),
@@ -1268,88 +1284,43 @@ mod tests {
         }))
     }
 
-    /// **A picture's group is one row where the diagram's would be**, mapped
-    /// to *Save reading to file…*; every ordinary index keeps its meaning;
-    /// and the row is drawn exactly when `KORU_READ_DEBUG` is on — without
-    /// it the group goes, rule and all, and the menu is the ordinary one.
     #[test]
-    fn a_pictures_group_is_the_debug_reading_row() {
-        let picture = Some(BlockContext::Picture {
-            read_again: false,
-            shared: false,
-        });
-        let full = super::full_rows(
-            true,
-            true,
-            false,
-            TaskContext::Open,
-            true,
-            None,
-            picture,
-            PillContext::None,
-            None,
-            koru_i18n::Lang::En,
-        );
-        assert_eq!(full.len(), 23);
-        assert!(matches!(full[19], menu::Row::Divider));
-        assert_eq!(
-            label_of(&full[20]),
-            Some(koru_workspace_host::reading_file::LABEL)
-        );
-        assert_eq!(label_of(&full[21]), Some("Read again"));
-        assert_eq!(
-            super::full_choice_at(20, PillContext::None, None, false, true),
-            Some(Choice::SaveReading)
-        );
-        assert_eq!(
-            super::full_choice_at(21, PillContext::None, None, false, true),
-            Some(Choice::ReadAgain)
-        );
-        assert_eq!(
-            super::full_choice_at(22, PillContext::None, None, false, true),
-            Some(Choice::ViewPictureText),
-            "the private rendering filters the shared-only row"
-        );
-        // Not offered: the full list without its Read again row.
-        let full: Vec<menu::Row> = full[..21].to_vec();
-        for index in 0..18 {
-            assert_eq!(
-                super::full_choice_at(index, PillContext::None, None, false, true),
-                super::full_choice_at(index, PillContext::None, None, false, false),
-                "row {index}"
+    fn picture_actions_keep_their_semantics_after_reading_rows_are_filtered() {
+        for (lang, shared) in koru_i18n::Lang::ALL
+            .into_iter()
+            .flat_map(|lang| [false, true].map(|shared| (lang, shared)))
+        {
+            let picture = Some(BlockContext::Picture {
+                read_again: false,
+                shared,
+            });
+            let drawn = super::rows(
+                true,
+                true,
+                false,
+                TaskContext::Open,
+                true,
+                None,
+                picture,
+                PillContext::None,
+                None,
+                lang,
             );
-        }
-
-        let drawn = super::rows(
-            true,
-            true,
-            false,
-            TaskContext::Open,
-            true,
-            None,
-            picture,
-            PillContext::None,
-            None,
-            koru_i18n::Lang::En,
-        );
-        let plain = rows(
-            true,
-            true,
-            false,
-            TaskContext::Open,
-            true,
-            None,
-            PillContext::None,
-        );
-        if koru_workspace_host::reading_file::enabled() {
-            assert_eq!(drawn, full);
-            assert_eq!(
-                super::choice_at(20, PillContext::None, None, picture),
-                Some(Choice::SaveReading)
-            );
-        } else {
-            assert_eq!(drawn, plain, "no rule left behind");
-            assert_eq!(super::choice_at(19, PillContext::None, None, picture), None);
+            for (key, choice) in [
+                (koru_i18n::Key::ImageOpen, Choice::PictureOpen),
+                (koru_i18n::Key::ScheduleRename, Choice::PictureRename),
+                (koru_i18n::Key::ImageStoreAsFile, Choice::PictureStoreFile),
+            ] {
+                let label = koru_i18n::t(lang, key);
+                let index = drawn
+                    .iter()
+                    .position(|row| label_of(row) == Some(label))
+                    .unwrap();
+                assert_eq!(
+                    super::choice_at(index, PillContext::None, None, picture),
+                    Some(choice)
+                );
+            }
         }
     }
 
@@ -1371,7 +1342,16 @@ mod tests {
             None,
             koru_i18n::Lang::En,
         );
-        let index = drawn.len() - 1;
+        let index = drawn
+            .iter()
+            .position(|row| {
+                label_of(row)
+                    == Some(koru_i18n::t(
+                        koru_i18n::Lang::En,
+                        koru_i18n::Key::ReadingViewText,
+                    ))
+            })
+            .unwrap();
         assert_eq!(
             label_of(&drawn[index]),
             Some(koru_i18n::t(
@@ -1413,7 +1393,10 @@ mod tests {
             )
         };
         let offered = drawn(true);
-        let last = offered.len() - 1;
+        let last = offered
+            .iter()
+            .position(|row| label_of(row) == Some("Read again"))
+            .unwrap();
         assert_eq!(label_of(&offered[last]), Some("Read again"));
         assert!(matches!(
             offered[last
@@ -1445,13 +1428,8 @@ mod tests {
         );
         assert_eq!(
             not_offered.len(),
-            offered.len()
-                - if koru_workspace_host::reading_file::enabled() {
-                    1
-                } else {
-                    2
-                },
-            "and its rule goes with it when it was the group's only row"
+            offered.len() - 1,
+            "the image actions keep their group separator"
         );
         // In every language, the shared words.
         for lang in koru_i18n::Lang::ALL {
@@ -1471,7 +1449,7 @@ mod tests {
                 lang,
             );
             assert_eq!(
-                label_of(rows.last().unwrap()),
+                label_of(&rows[last]),
                 Some(koru_workspace_host::reading_requests::label(
                     koru_workspace_host::reading_requests::ReadRequestKind::ReadAgain,
                     lang

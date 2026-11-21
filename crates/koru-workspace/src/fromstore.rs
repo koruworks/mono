@@ -368,15 +368,27 @@ pub fn rename_workspace(
 }
 
 pub fn rename_profile(segment: &str, root: Option<&Path>, id: ProfileId, name: &str) -> Result<()> {
-    let client = match root {
-        Some(root) => Client::open_at(segment, root),
-        None => Client::open(segment),
-    }?;
+    let client = profile_appearance_client(segment, root)?;
     client.rename_profile(
         koru_store_core::ids::ProfileId::from_uuid(id.as_uuid()),
         name,
     )?;
     Ok(())
+}
+
+/// The same Agent-vouched sharing scope used by workspace management.
+/// Shared public appearance spends a signed member fact, so an ordinary
+/// catalog credential is insufficient. The Store's authorization is unchanged.
+pub(crate) fn profile_appearance_client(segment: &str, root: Option<&Path>) -> Result<Client> {
+    const SCOPES: &[&str] = &[
+        "store.read_documents",
+        "store.manage_workspaces",
+        koru_api_client::WORKSPACE_SHARING_SCOPE,
+    ];
+    match root {
+        Some(root) => Client::connect_at_first_party(segment, root, SCOPES),
+        None => Client::connect_first_party(segment, SCOPES),
+    }
 }
 
 pub fn set_profile_appearance(
@@ -386,10 +398,7 @@ pub fn set_profile_appearance(
     icon: Option<&str>,
     color: Option<&str>,
 ) -> Result<()> {
-    let client = match root {
-        Some(root) => Client::open_at(segment, root),
-        None => Client::open(segment),
-    }?;
+    let client = profile_appearance_client(segment, root)?;
     client.set_profile_appearance(
         koru_store_core::ids::ProfileId::from_uuid(id.as_uuid()),
         icon,

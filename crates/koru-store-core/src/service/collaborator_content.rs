@@ -548,11 +548,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::CorruptState));
         }
         outcome?;
+        let sequence = sequence.ok_or_else(|| Error::bare(Code::Internal))?;
+        if !staged.scope.check.batch.updates.is_empty() {
+            self.record_shared_task_commit(
+                staged.scope.target.workspace,
+                staged.scope.target.resource,
+                sequence,
+                staged.scope.check.batch.version_vector.clone(),
+            );
+        }
         Ok(CommittedCollaboratorImport {
             updates: staged.scope.check.batch.updates.clone(),
             scope: staged.scope,
             source_version: staged.source_version,
-            sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,
+            sequence,
         })
     }
 

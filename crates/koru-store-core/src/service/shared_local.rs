@@ -332,6 +332,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }))
     }
 
+    /// Device-local list status for an already admitted standing response.
+    pub fn local_unavailable_resources(
+        &mut self,
+        workspace: WorkspaceId,
+        genesis: crate::collaboration::FactId,
+    ) -> Result<Vec<DocumentId>> {
+        let admitted = self.ensure_member_open(workspace, Access::OwnCopy)?;
+        if admitted.as_ref().map(|member| member.genesis) != Some(genesis) {
+            return Err(no_local_member());
+        }
+        self.open[&workspace]
+            .repo
+            .shared_unavailable_resources(genesis)
+    }
+
     /// The titles of `documents` in `workspace`'s listing, each looked up by
     /// id rather than by walking the listing: a document the listing does
     /// not hold is left out, one with no title answers an empty string.
@@ -766,6 +781,35 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         staged: &Manifest,
         creating: Option<DocumentId>,
     ) -> Result<BTreeSet<DocumentId>> {
+        let (added, bindings) = self.manifest_additions(workspace, staged)?;
+        let open = &self.open[&workspace];
+        let genesis = open.shared.as_ref().ok_or_else(no_local_member)?.genesis_id;
+        for (parent, reading) in bindings {
+            if added.contains(&reading) && open.repo.shared_resource_unavailable(genesis, parent)? {
+                return Err(unavailable_resource());
+            }
+        }
+        for id in &added {
+            if Some(*id) != creating && open.repo.document(*id)?.is_some() {
+                return Err(retained_resource());
+            }
+            if self.catalog.locate(*id)?.is_some() {
+                return Err(Error::new(
+                    Code::Forbidden,
+                    "that resource belongs to another workspace",
+                ));
+            }
+        }
+        Ok(added)
+    }
+
+    /// Common checks for local and received Manifest changes. Only the peer
+    /// ingress transaction may classify a foreign location as unavailable.
+    pub(super) fn manifest_additions(
+        &self,
+        workspace: WorkspaceId,
+        staged: &Manifest,
+    ) -> Result<(BTreeSet<DocumentId>, BTreeMap<DocumentId, DocumentId>)> {
         let open = &self.open[&workspace];
         let receipt = open.shared.as_ref().ok_or_else(no_local_member)?;
         if staged.meta_value() != open.manifest.meta_value() {
@@ -803,7 +847,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ));
         }
         let body = &receipt.genesis.body;
-        crate::shared_blobs::reading_bindings(staged, |parent| {
+        let bindings = crate::shared_blobs::reading_bindings(staged, |parent| {
             crate::ids::shared_reading_document_id(&body.basis, body.request_id, parent)
         })?;
         let before = open.manifest.resource_ids();
@@ -815,28 +859,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             // A descriptor outlives its entry: an id once named here, then
             // removed, can never name a different resource later.
-            if open.local.pending.contains(id) || open.repo.resource_descriptor(*id)?.is_some() {
+            if open.local.pending.contains(id)
+                || open.repo.resource_descriptor(*id)?.is_some()
+                || open
+                    .repo
+                    .shared_resource_unavailable(receipt.genesis_id, *id)?
+            {
                 return Err(Error::new(
                     Code::Forbidden,
                     "that resource id was already used in this workspace",
                 ));
             }
-            if self.catalog.locate(*id)?.is_some() {
-                return Err(Error::new(
-                    Code::Forbidden,
-                    "that resource belongs to another workspace",
-                ));
-            }
-            if Some(*id) != creating && open.repo.document(*id)?.is_some() {
-                // Retained bytes (a document moved away, or an unpublished
-                // creation) are not shared by being named.
-                return Err(Error::new(
-                    Code::Forbidden,
-                    "retained bytes cannot be published into a shared workspace",
-                ));
-            }
         }
-        Ok(added)
+        Ok((added, bindings))
     }
 
     /// Commit what is queued for one document of a shared workspace.
@@ -912,9 +947,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             let _ = self.reconcile_document_locations(workspace);
         }
         self.checkpoint_shared(workspace, document, committed.head, at);
-        // Deliberately no `committed`/`sync_dirty` record: projection workers,
-        // events and own-device sync stay closed for shared workspaces, and
-        // the room that carried the update relays it to its members itself.
+        self.record_shared_task_commit(
+            workspace,
+            document,
+            committed.head,
+            committed.batch.version_vector.clone(),
+        );
+        // General projection/events and own-device sync remain closed. Only the
+        // task partition receives this wake; rooms relay to members themselves.
         Ok(Some(committed.head))
     }
 
@@ -1199,6 +1239,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             open.repo.reindex(&entries)?;
             let _ = self.reconcile_document_locations(workspace);
             self.checkpoint_shared(workspace, manifest_id, head, at);
+            self.record_shared_task_commit(
+                workspace,
+                manifest_id,
+                head,
+                batch.version_vector.clone(),
+            );
         }
         Ok((delta, done))
     }
@@ -1478,11 +1524,28 @@ fn content(
     }
 }
 
+pub(super) fn retained_resource() -> Error {
+    Error::new(
+        Code::Forbidden,
+        "retained bytes cannot be published into a shared workspace",
+    )
+}
+
+pub(super) fn unavailable_resource() -> Error {
+    Error::new(
+        Code::VersionUnavailable,
+        "This resource is not available on this device.",
+    )
+}
+
 pub(super) fn content_descriptor<W: WorkspaceRepo>(
     repo: &W,
     document: DocumentId,
     genesis: crate::collaboration::FactId,
 ) -> Result<()> {
+    if repo.shared_resource_unavailable(genesis, document)? {
+        return Err(unavailable_resource());
+    }
     let descriptor = repo
         .resource_descriptor(document)?
         .ok_or_else(|| Error::new(Code::Forbidden, "not a resource of this workspace"))?;
@@ -1600,14 +1663,16 @@ pub(super) fn complete_update(doc: &loro::LoroDoc, bytes: &[u8]) -> Result<bool>
 }
 
 /// The open-time descriptor rule. Descriptors are an append-only superset of
-/// the manifest's resources: every resource the manifest names has its exact
-/// descriptor; a descriptor whose entry has since gone stays, still bound to
+/// the materialized Manifest resources. Every listed slot needs its exact
+/// descriptor or a local unavailable mark on a Content slot. Marks cannot
+/// cover reserved or unlisted IDs. A historical descriptor stays bound to
 /// this workspace and genesis and still content, so its id can never be
 /// re-described as anything else. Exactly one manifest and one governance
 /// descriptor, the activation's own.
 pub(super) fn descriptors_cover(
     stored: &[ResourceDescriptor],
     expected: &[ResourceDescriptor],
+    unavailable: &[DocumentId],
     receipt: &crate::collaboration::ActivationReceipt,
 ) -> bool {
     let body = &receipt.genesis.body;
@@ -1616,6 +1681,18 @@ pub(super) fn descriptors_cover(
         .map(|descriptor| (descriptor.resource, descriptor))
         .collect();
     if by_resource.len() != stored.len() {
+        return false;
+    }
+    let unavailable: BTreeSet<_> = unavailable.iter().copied().collect();
+    let marked = expected
+        .iter()
+        .filter(|descriptor| {
+            descriptor.kind == ResourceKind::Content
+                && unavailable.contains(&descriptor.resource)
+                && !by_resource.contains_key(&descriptor.resource)
+        })
+        .count();
+    if marked != unavailable.len() {
         return false;
     }
     let bound = stored.iter().all(|descriptor| {
@@ -1637,7 +1714,8 @@ pub(super) fn descriptors_cover(
         .count();
     bound
         && authorities == 2
-        && expected
-            .iter()
-            .all(|descriptor| by_resource.get(&descriptor.resource) == Some(&descriptor))
+        && expected.iter().all(|descriptor| {
+            unavailable.contains(&descriptor.resource)
+                || by_resource.get(&descriptor.resource) == Some(&descriptor)
+        })
 }

@@ -133,6 +133,7 @@ impl Fixture {
             generation,
             &deps,
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: name.into(),
                 color: Some(format!("color:{name}")),
             }),
@@ -273,6 +274,7 @@ fn only_the_pinned_device_acts_and_a_new_pin_replaces_the_cached_cut() {
         Generation::Granted(regrant.id().unwrap()),
         &[regrant.id().unwrap()],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Old device".into(),
             color: None,
         }),
@@ -412,6 +414,7 @@ fn a_removed_members_name_leaves_the_member_list() {
         Generation::Granted(grant),
         &f.heads(),
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Still here".into(),
             color: None,
         }),
@@ -430,6 +433,7 @@ fn a_removed_members_name_leaves_the_member_list() {
         Generation::Initial,
         &f.heads(),
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Owner?".into(),
             color: None,
         }),

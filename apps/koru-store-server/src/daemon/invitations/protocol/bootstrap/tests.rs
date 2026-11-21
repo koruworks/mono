@@ -44,6 +44,7 @@ fn name_submit_refuses_other_actions_and_stream_chunks_are_bounded() {
             issuer_generation: Generation::Initial,
             dependencies: Default::default(),
             action: Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: "Person".into(),
                 color: None,
             }),

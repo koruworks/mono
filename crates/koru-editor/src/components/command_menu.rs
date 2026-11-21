@@ -599,7 +599,9 @@ pub fn disabled(command: Command, allows: &Allows) -> Option<&'static str> {
         Command::Image => allows
             .image_blocked
             .and_then(crate::ImagesBlocked::picture_hold),
-        Command::Attachment => allows.image_blocked,
+        Command::Attachment => allows
+            .image_blocked
+            .and_then(crate::ImagesBlocked::picture_hold),
         _ => None,
     };
     if let Some(why) = image_hold {
@@ -1864,24 +1866,17 @@ mod tests {
         );
     }
 
-    /// Shared wins over offline: a shared workspace cannot take a picture
-    /// even once the Store is back, so "Offline" would promise what
-    /// reconnecting does not deliver.
     #[test]
-    fn writer_can_add_pictures_but_page_file_attachments_stay_disabled() {
+    fn shared_writers_can_add_pictures_and_attachments_while_online() {
         let mut allows = ALL_ALLOWED;
         allows.image_blocked = crate::ImagesBlocked::for_access(true, true, false);
-        assert_eq!(disabled(Command::Image, &allows), None);
-        assert_eq!(
-            disabled(Command::Attachment, &allows),
-            allows.image_blocked.map(crate::ImagesBlocked::label)
-        );
+        for command in [Command::Image, Command::Attachment] {
+            assert_eq!(disabled(command, &allows), None);
+        }
         allows.image_blocked = crate::ImagesBlocked::for_access(true, true, true);
-        assert_eq!(disabled(Command::Image, &allows), Some("Offline"));
-        assert_eq!(
-            disabled(Command::Attachment, &allows),
-            allows.image_blocked.map(crate::ImagesBlocked::label)
-        );
+        for command in [Command::Image, Command::Attachment] {
+            assert_eq!(disabled(command, &allows), Some("Offline"));
+        }
     }
 
     #[test]

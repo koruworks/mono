@@ -77,7 +77,7 @@ impl ExploreView {
             self.rows.push(Row {
                 node,
                 depth: 0,
-                label,
+                label: self.listing_label(entry.id, label),
                 // A document to everything that asks — the click that opens,
                 // the drag that carries — and drawn with the canvas glyph by
                 // the mode, not by a kind of its own.

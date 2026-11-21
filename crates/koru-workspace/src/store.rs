@@ -615,9 +615,7 @@ impl StoreSession {
         Ok(())
     }
 
-    /// Establish authority only for a clean newly opened replica. Work already
-    /// present when a private/unknown workspace proves shared is unprovenanced;
-    /// it is preserved and held rather than stamped with today's authority.
+    /// Refresh current authorization without changing retained capture identity.
     pub(crate) fn configure_shared(
         &mut self,
         basis: Option<&koru_store_core::local_pending::LocalPublicationBasisV1>,
@@ -636,15 +634,14 @@ impl StoreSession {
             if pending.take_standing_refresh() {
                 self.standing_hint.set(true);
             }
-            if basis.is_some() && pending.registration.basis.as_ref() != basis {
-                pending.observe_held();
-            }
+            pending.authorize(basis);
         } else {
             let mut pending =
                 pending::Pending::new(self.document, kind, clean.then(|| basis.cloned()).flatten());
             // A clean replica (a writer's, or a Viewer's with no basis at all)
             // vouches for positions; unprovenanced work never does.
             pending.bind_position(self.position.clone(), clean);
+            pending.authorize(basis);
             self.pending = Some(pending);
             // A writer's next publish rejoins with the new branch's authority.
             // A held replica has none to carry; it is joined already, and
@@ -940,10 +937,10 @@ impl StoreSession {
         >(&pending.auth()?)
         .ok()?
         .publication;
-        let preserved = pending.preserved.iter().find(|preserved| {
-            !preserved.record.registration.observed_held
-                && preserved.record.registration.branch_id == publication.branch_id
-        })?;
+        let preserved = pending
+            .preserved
+            .iter()
+            .find(|preserved| preserved.record.registration.branch_id == publication.branch_id)?;
         Some(seed::CandidateSeed::new(
             self.client.clone(),
             self.workspace,
@@ -1288,8 +1285,8 @@ impl StoreSession {
                 .and_then(pending::Pending::auth)
                 .is_none()
         {
-            // A held branch sends nothing ever (its work is preserved, not
-            // owed); one still waiting for its registration will.
+            // No current permission means no send. Restored permission can
+            // authorize the same retained bytes after a new handshake.
             self.awaiting = !self.pending.as_ref().is_some_and(pending::Pending::is_held)
                 && !self.store_holds(doc);
             return Ok(None);

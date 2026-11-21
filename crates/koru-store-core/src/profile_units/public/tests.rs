@@ -70,7 +70,7 @@ fn poke(identity: &IdentityManifest, key: &str, value: impl Into<loro::LoroValue
 }
 
 #[test]
-fn welcome_identity_projects_exactly_the_person_name_and_color() {
+fn welcome_identity_projects_the_person_name_color_and_public_emoji() {
     let profile = full_profile();
     let identity = welcome(&profile, " Ana ");
     let reference = binding::tests::reference_for(profile.id);
@@ -82,17 +82,19 @@ fn welcome_identity_projects_exactly_the_person_name_and_color() {
         profile: id,
         display_name,
         color,
+        icon,
     } = ready(&identity);
     assert_eq!(id, profile.id);
     assert_eq!(display_name, "Ana");
     assert_eq!(color.as_deref(), Some("color:teal"));
+    assert_eq!(icon.as_deref(), Some("🦊"));
 }
 
 #[test]
 fn no_private_field_reaches_the_complete_value() {
     let full = full_profile();
-    // The same participant and color with every other field different or
-    // absent: no picture, no icon, no account, another label, purpose,
+    // The same participant, color and emoji with every private field different or
+    // absent: no picture, no account, another label, purpose,
     // locale and creation time, and no binding references.
     let mut bare = Profile::new(
         "Personal",
@@ -100,7 +102,7 @@ fn no_private_field_reaches_the_complete_value() {
         Timestamp::from_millis(1),
     )
     .unwrap()
-    .with_appearance(None, Some("color:teal"));
+    .with_appearance(Some("🦊"), Some("color:teal"));
     bare.id = full.id;
     let with_everything = welcome(&full, "Ana");
     let reference = binding::tests::reference_for(full.id);
@@ -276,4 +278,11 @@ fn a_future_format_unit_loads_unvalidated_and_is_still_revalidated() {
     poke(&identity, "color", 3_i64);
     let numeric = IdentityManifest::from_snapshot(&identity.export_snapshot().unwrap()).unwrap();
     assert_eq!(code(&numeric), Code::CorruptState);
+}
+
+#[test]
+fn public_emoji_never_exposes_an_uploaded_picture_reference() {
+    let mut profile = full_profile();
+    profile.icon = Some(PICTURE.into());
+    assert_eq!(ready(&welcome(&profile, "Ana")).icon(), None);
 }

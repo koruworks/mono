@@ -130,7 +130,17 @@ pub fn start(
     let listener = koru_ipc::Listener::bind(endpoint).map_err(|error| error.to_string())?;
     std::thread::Builder::new()
         .name("koru-store-server sync control".into())
-        .spawn(move || serve(listener, host, replication, grace, store, local, inspections))
+        .spawn(move || {
+            serve(
+                listener,
+                host,
+                replication,
+                grace,
+                store,
+                local,
+                inspections,
+            )
+        })
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -361,8 +371,7 @@ fn serve(
                     response.response,
                     koru_sync_control::ControlResponse::CloudInspection(_)
                 ) && serde_json::to_vec(&response).map_or(true, |bytes| {
-                    bytes.len()
-                        > koru_sync_control::inspection::MAX_INSPECTION_RESPONSE_FRAME_BYTES
+                    bytes.len() > koru_sync_control::inspection::MAX_INSPECTION_RESPONSE_FRAME_BYTES
                 }) {
                     response.response = koru_sync_control::ControlResponse::Rejected {
                         code: "inspection_frame_too_large".into(),

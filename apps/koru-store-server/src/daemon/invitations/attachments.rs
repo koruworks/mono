@@ -595,11 +595,12 @@ async fn receive_one(
     pair: Pair,
     background: bool,
     budget: budget::Budget,
+    report: impl Fn(u64, u64) + Send + Sync,
 ) -> std::result::Result<(bool, u64), FetchError> {
     let deadline = Instant::now() + TOTAL;
     let result = tokio::time::timeout_at(
         deadline,
-        receive_transfer(&state, &mut ready, pair, background, budget),
+        receive_transfer(&state, &mut ready, pair, background, budget, report),
     )
     .await;
     match result {
@@ -638,6 +639,7 @@ async fn receive_transfer(
     pair: Pair,
     background: bool,
     budget: budget::Budget,
+    report: impl Fn(u64, u64) + Send + Sync,
 ) -> std::result::Result<(bool, u64), FetchError> {
     use koru_store_core::ports::BlobStore;
 
@@ -712,6 +714,7 @@ async fn receive_transfer(
     .await
     .map_err(|_| invalid())??;
 
+    report(0, size);
     let mut progress = ReceiveProgress::new(Instant::now());
     let mut received_bytes = 0;
     loop {
@@ -734,6 +737,7 @@ async fn receive_transfer(
                     .map_err(|_| invalid())??;
                 received_bytes = offset + len;
                 reservation.written(received_bytes);
+                report(received_bytes, size);
                 if progress.advance(received_bytes, size, Instant::now()) {
                     let frame = Frame::Progress {
                         transfer,

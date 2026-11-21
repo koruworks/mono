@@ -154,6 +154,9 @@ pub struct Row {
     pub last_opened_at: Option<i64>,
     pub authority: Authority,
     pub listing_differs: bool,
+    /// This Profile received the workspace through a completed invitation Join.
+    /// Display provenance only; never a membership or navigation permission.
+    pub invited: bool,
 }
 
 impl Row {

@@ -289,6 +289,7 @@ fn limit_one_member_can_fill_member_profiles_so_nobody_can_state_a_name() {
             Generation::Granted(v),
             &[last],
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("n{i}"),
                 color: None,
             }),
@@ -302,6 +303,7 @@ fn limit_one_member_can_fill_member_profiles_so_nobody_can_state_a_name() {
         Generation::Granted(e),
         &[last],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Ada".into(),
             color: None,
         }),
@@ -329,6 +331,7 @@ fn a_members_names_past_the_budget_are_refused_on_write_and_the_latest_shows() {
             Generation::Granted(v),
             &[last],
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("Name {i}"),
                 color: None,
             }),
@@ -375,6 +378,7 @@ fn a_re_admitted_members_name_budget_starts_again() {
             Generation::Granted(generation),
             &[generation],
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("Name {i}"),
                 color: None,
             }),
@@ -409,6 +413,7 @@ fn held_a_removed_admins_backdated_grant_and_its_targets_acts_never_apply() {
         Generation::Granted(m),
         &[m],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Eight".into(),
             color: None,
         }),
@@ -471,6 +476,7 @@ fn held_a_superseded_generation_signs_but_never_applies() {
         Generation::Granted(g2),
         &[g2],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "New".into(),
             color: None,
         }),
@@ -510,6 +516,7 @@ fn held_laundering_a_dependency_through_a_member_profile_changes_nothing() {
         Generation::Granted(a),
         &[r],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Two".into(),
             color: None,
         }),

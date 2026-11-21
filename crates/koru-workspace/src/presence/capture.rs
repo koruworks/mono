@@ -74,6 +74,22 @@ impl CapturedLocation {
 }
 
 impl Workspace {
+    /// A stable, already-authorized Manifest room for this window's workspace.
+    /// It carries online state and destinations, never document selections.
+    pub fn workspace_presence_scope(&self) -> Option<PresenceScope> {
+        let session = self.manifest_session.as_ref()?;
+        let shared = self.shared_in(koru_core::WorkspaceId::from_uuid(
+            session.workspace().as_uuid(),
+        ))?;
+        if !matches!(shared.state, SharedState::Writable | SharedState::ReadOnly) {
+            return None;
+        }
+        Some(PresenceScope {
+            workspace: session.workspace().as_uuid(),
+            document: session.document().as_uuid(),
+        })
+    }
+
     /// Resolve the actual retained document/page owner. There is no fallback
     /// to the window's selected workspace and this grants no transport read.
     pub fn presence_scope_for_document(&self, document: DocumentId) -> Option<PresenceScope> {

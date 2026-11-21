@@ -174,6 +174,12 @@ fn apply_rich_links(ws: &mut WorkspaceDoc, id: NodeId, rich: &RichTextBlock) {
 }
 
 impl View for BuiltInDocument {
+    fn set_window_focused(&mut self, focused: bool) {
+        if !focused {
+            self.editor.dismiss_typed_picker();
+        }
+    }
+
     /// A standalone document window routes a dictation the same way a tab
     /// does — see [`BuiltInDocument::dictate`]. Spelled once, as an inherent
     /// method, because `Leaf` reaches it directly and a second body would be a
@@ -229,9 +235,12 @@ impl View for BuiltInDocument {
 
     fn set_store_trouble(&mut self, trouble: Option<koru_workspace::StoreTrouble>) -> bool {
         let shown = |t: &Option<koru_workspace::StoreTrouble>| {
-            t.as_ref().map(|t| (t.fatal, t.unconfirmed.clone()))
+            t.as_ref()
+                .map(|t| (t.fatal, t.recovery_only, t.unconfirmed.clone()))
         };
-        let changed = shown(&self.store_trouble) != shown(&trouble);
+        let changed = shown(&self.store_trouble) != shown(&trouble)
+            || self.store_trouble.as_ref().map(|t| &t.message)
+                != trouble.as_ref().map(|t| &t.message);
         if trouble.is_none() {
             // Nothing to say, so nothing to keep open.
             self.offline_open = false;
@@ -416,7 +425,8 @@ impl View for BuiltInDocument {
             return true;
         }
         let now = Instant::now();
-        self.editor.layout_needs_frame()
+        self.presence.animating()
+            || self.editor.layout_needs_frame()
             || Editing::is_scroll_animating(self)
             || koru_editor::pending_image::animating(
                 &self.editor.view.pending_images,
@@ -1307,6 +1317,8 @@ impl View for BuiltInDocument {
         // readiness guard as frame: caret/remote-overlay repaints must not
         // reflow the entire document when its prepared inputs are unchanged.
         self.prepare_frame();
+        self.prepare_picture_viewer(images, ws);
+        self.drain_diagram_requests();
         self.refresh_owned_presence(workspace);
         // The bubble's place is decided once, here, and pinned — see
         // `place_bubble`.

@@ -12,8 +12,8 @@ use crate::store::presence::ReplicaLease;
 use koru_api_client::sync::presence::PublicationSource;
 use koru_core::{DocumentId, NodeId, WorkspaceDoc};
 use koru_store_core::presence::{
-    CANVAS_ZOOM_ONE, FollowTarget, MAX_SOURCES_PER_CONNECTION, Pointer, Presence, PresenceId,
-    PresenceV1, View,
+    CANVAS_ZOOM_ONE, FollowTarget, MAX_SOURCES_PER_CONNECTION, Navigator, Pointer, Presence,
+    PresenceId, PresenceV1, SurfaceViewport, TaskCaret, View,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -76,11 +76,64 @@ pub struct CanvasCamera {
 /// that shows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PointerAt {
+    TaskPart {
+        document: DocumentId,
+        node: NodeId,
+        part: u8,
+        x: f32,
+        y: f32,
+    },
+    Task {
+        document: DocumentId,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    },
+    Media {
+        x: f32,
+        y: f32,
+    },
     /// Over a page: `x` logical pixels right of the start of `node`'s text
     /// column, `y` below the top of its row.
-    Page { node: NodeId, x: f32, y: f32 },
+    Page {
+        node: NodeId,
+        x: f32,
+        y: f32,
+    },
     /// Over a canvas, at a canvas point in canvas units.
-    Canvas { x: f64, y: f64 },
+    Canvas {
+        x: f64,
+        y: f64,
+    },
+    /// Fractions of blank space in this document's content viewport.
+    Surface {
+        x: f32,
+        y: f32,
+    },
+    Sidebar {
+        navigator: Navigator,
+        node: Option<NodeId>,
+        x: f32,
+        y: f32,
+    },
+    Text {
+        node: NodeId,
+        byte: u32,
+        downstream: bool,
+        x: f32,
+        y: f32,
+    },
+    Picture {
+        node: NodeId,
+        x: f32,
+        y: f32,
+    },
+    Whitespace {
+        before: Option<NodeId>,
+        after: Option<NodeId>,
+        x: f32,
+        y: f32,
+    },
 }
 
 /// What a window says past its selection (W16), in wire terms.
@@ -89,6 +142,7 @@ pub(super) struct Extras {
     pub(super) view: View,
     pub(super) pointer: Option<Pointer>,
     pub(super) following: Option<FollowTarget>,
+    pub(super) navigator: Option<Navigator>,
 }
 impl Extras {
     pub(super) fn over(self, selection: PresenceV1) -> Presence {
@@ -97,6 +151,9 @@ impl Extras {
             view: self.view,
             pointer: self.pointer.filter(|pointer| pointer.fits(self.view)),
             following: self.following,
+            navigator: self.navigator.filter(|_| self.view.is_here()),
+            viewport: None,
+            task_caret: None,
         }
     }
 }
@@ -290,6 +347,8 @@ pub struct WindowPresence {
     follow_seen: HashSet<PresenceId>,
     /// Where the focused view looks, as last captured.
     view: View,
+    /// The actual navigator selected beside the focused shared view.
+    navigator: Option<Navigator>,
     /// The pointer over the focused document, as last set.
     pointer: Option<Pointer>,
     /// The last location queued for the focused room, which a change of
@@ -298,10 +357,20 @@ pub struct WindowPresence {
     last_queued: Option<std::time::Instant>,
     /// A republish of extras held back by [`EXTRAS_SPACING`].
     extras_due: Option<std::time::Instant>,
+    sidebar_due: Option<std::time::Instant>,
+    last_sidebar_queued: Option<std::time::Instant>,
+    sidebar_pointer: Option<Pointer>,
+    surface_viewport: Option<SurfaceViewport>,
+    task_caret: Option<TaskCaret>,
+    published_task_caret: Option<TaskCaret>,
+    published_viewport: Option<SurfaceViewport>,
     /// What each room other than the focused one was last told.
     away: HashMap<PresenceScope, Presence>,
-    /// The documents shown, before lingering ones are added.
+    /// The workspace room and shown documents, before lingering ones are added.
     shown: HashSet<PresenceScope>,
+    workspace_room: Option<PresenceScope>,
+    /// Host-validated Tasks destination, published only in its workspace room.
+    task_view: Option<(PresenceScope, View)>,
     /// Rooms kept after their document stopped showing, until when.
     lingering: HashMap<PresenceScope, std::time::Instant>,
 }
@@ -330,12 +399,22 @@ impl WindowPresence {
             following: None,
             follow_seen: HashSet::new(),
             view: View::Unstated,
+            navigator: None,
             pointer: None,
             published: None,
             last_queued: None,
             extras_due: None,
+            sidebar_due: None,
+            last_sidebar_queued: None,
+            sidebar_pointer: None,
+            surface_viewport: None,
+            task_caret: None,
+            published_task_caret: None,
+            published_viewport: None,
             away: HashMap::new(),
             shown: HashSet::new(),
+            workspace_room: None,
+            task_view: None,
             lingering: HashMap::new(),
         }
     }
@@ -401,7 +480,7 @@ impl WindowPresence {
             .filter(|worker| worker.stopping())
             .and(self.stop_recheck)
             .and_then(|recheck| recheck.deadline());
-        [stopping, self.extras_due]
+        [stopping, self.extras_due, self.sidebar_due]
             .into_iter()
             .chain(self.lingering.values().copied().map(Some))
             .flatten()
@@ -426,11 +505,21 @@ impl WindowPresence {
         self.extras_due = None;
         self.away.clear();
         self.shown.clear();
+        self.workspace_room = None;
+        self.task_view = None;
+        self.sidebar_pointer = None;
+        self.surface_viewport = None;
+        self.task_caret = None;
+        self.published_task_caret = None;
+        self.published_viewport = None;
+        self.sidebar_due = None;
+        self.last_sidebar_queued = None;
         self.lingering.clear();
     }
 
-    /// Demand comes only from actual shown document owners with positive
-    /// shared standing. No HTTP/discovery or document traversal occurs here.
+    /// Hold the shared workspace's Manifest room and its shown documents.
+    /// Positive shared standing is required; no HTTP/discovery or document
+    /// traversal occurs here.
     pub fn reconcile(
         &mut self,
         workspace: &Workspace,
@@ -445,7 +534,8 @@ impl WindowPresence {
         {
             self.replace_owner();
         }
-        let mut shown = HashSet::new();
+        self.workspace_room = workspace.workspace_presence_scope();
+        let mut shown: HashSet<_> = self.workspace_room.into_iter().collect();
         for scope in documents
             .into_iter()
             .filter_map(|document| workspace.presence_scope_for_document(document))
@@ -469,8 +559,14 @@ impl WindowPresence {
         if self.worker.is_none()
             && let Some(client) = workspace.store_client()
         {
-            self.worker =
-                Worker::start(self.window, client, self.lifetimes(), self.wake.clone()).ok();
+            self.worker = Worker::start(
+                self.window,
+                client,
+                workspace.store.clone(),
+                self.lifetimes(),
+                self.wake.clone(),
+            )
+            .ok();
             self.client_epoch = self
                 .worker
                 .is_some()
@@ -541,9 +637,58 @@ impl WindowPresence {
             replica,
             disposition,
         };
-        if self.focus != Some(focus) {
+        self.focus_destination(focus, None);
+    }
+
+    /// Focus a host-validated list atomically: never announce Away between
+    /// leaving a document and publishing its workspace list destination.
+    pub fn focus_task_list(&mut self, view: u64, room: PresenceScope, list: PresenceId) {
+        self.focus_tasks(view, room, View::TaskList { list });
+    }
+
+    pub fn focus_task_bucket(&mut self, view: u64, room: PresenceScope, bucket: super::TaskBucket) {
+        self.focus_tasks(view, room, View::TaskBucket { bucket });
+    }
+
+    /// Publish a host-validated internal media preview in the workspace room.
+    pub fn focus_media(
+        &mut self,
+        view: u64,
+        room: PresenceScope,
+        document: PresenceId,
+        node: Option<PresenceId>,
+    ) {
+        self.focus_tasks(view, room, View::Media { document, node });
+    }
+
+    fn focus_tasks(&mut self, view: u64, room: PresenceScope, destination: View) {
+        let valid = match destination {
+            View::TaskList { list } => !list.is_nil(),
+            View::TaskBucket { .. } => true,
+            View::Media { document, node } => {
+                !document.is_nil() && node.is_none_or(|node| !node.is_nil())
+            }
+            _ => false,
+        };
+        let destination =
+            (Some(room) == self.workspace_room && valid).then_some((room, destination));
+        self.focus_destination(
+            Focus {
+                view,
+                root: None,
+                scope: None,
+                replica: None,
+                disposition: ViewDisposition::Unsupported,
+            },
+            destination,
+        );
+    }
+
+    fn focus_destination(&mut self, focus: Focus, task_view: Option<(PresenceScope, View)>) {
+        if self.focus != Some(focus) || self.task_view != task_view {
             self.boundary();
             self.focus = Some(focus);
+            self.task_view = task_view;
         }
         self.publish_away();
     }
@@ -714,12 +859,24 @@ impl WindowPresence {
             return;
         };
         let privacy = previous + 1;
+        self.task_view = None;
+        self.navigator = None;
+        self.pointer = None;
+        self.sidebar_pointer = None;
+        self.surface_viewport = None;
+        self.task_caret = None;
+        self.published_task_caret = None;
+        self.published_viewport = None;
+        self.sidebar_due = None;
         self.captured = None;
         self.refused = None;
         self.has_location = false;
         self.published = None;
         self.extras_due = None;
         self.away.clear();
+        // Every retained room must advance its transport privacy before an
+        // update at this generation. Clear resets location to OnlineOnly; it
+        // does not retire the source or remove its workspace avatar.
         let sources: Vec<_> = self
             .rooms
             .iter()
@@ -837,6 +994,10 @@ impl WindowPresence {
     /// A held-back republish of extras that came due, and lingering rooms
     /// whose time is up. Answers whether the rooms changed.
     fn on_timers(&mut self, now: std::time::Instant) -> bool {
+        if self.sidebar_due.is_some_and(|due| now >= due) {
+            self.sidebar_due = None;
+            self.republish_sidebar_pointer(now);
+        }
         if self.extras_due.is_some_and(|due| now >= due) {
             self.extras_due = None;
             self.republish_extras(now);
@@ -863,8 +1024,11 @@ impl WindowPresence {
             pointer: self
                 .pointer
                 .filter(|_| self.pointer_shared.load(Ordering::Acquire))
-                .filter(|pointer| pointer.fits(self.view)),
+                .filter(|pointer| {
+                    !matches!(pointer, Pointer::Sidebar { .. }) && pointer.fits(self.view)
+                }),
             following: self.following_in(room),
+            navigator: self.navigator.filter(|_| self.view.is_here()),
         }
     }
 
@@ -896,6 +1060,7 @@ impl WindowPresence {
     /// The focused room's last location again, with the extras as they are
     /// now, unless it already says that; held back to [`EXTRAS_SPACING`].
     fn republish_extras(&mut self, now: std::time::Instant) {
+        self.republish_sidebar_pointer(now);
         let Some(room) = self.published.as_ref().map(|(scope, ..)| *scope) else {
             return;
         };
@@ -945,7 +1110,28 @@ impl WindowPresence {
             if focused == Some(*scope) {
                 continue;
             }
-            let state = away_state(*scope, focused, self.following_in(*scope));
+            let mut state = away_state(*scope, focused, self.following_in(*scope));
+            if Some(*scope) == self.workspace_room {
+                state.navigator = self.navigator;
+            }
+            if let Some((room, destination)) = self.task_view
+                && Some(room) == self.workspace_room
+                && room == *scope
+            {
+                state.view = destination;
+                state.viewport = self
+                    .published_viewport
+                    .filter(|viewport| viewport.fits(destination));
+                state.task_caret = self
+                    .published_task_caret
+                    .clone()
+                    .filter(|edit| edit.fits(destination));
+            }
+            if Some(*scope) == self.workspace_room && self.pointer_shared.load(Ordering::Acquire) {
+                state.pointer = self
+                    .sidebar_pointer
+                    .filter(|pointer| self.pointer.is_some() && pointer.fits(state.view));
+            }
             if self.away.get(scope) == Some(&state) {
                 continue;
             }
@@ -961,13 +1147,76 @@ impl WindowPresence {
         }
     }
 
-    /// The pointer over the focused document (W16), or `None` when it left
-    /// it. Published with the next extras, at most every [`EXTRAS_SPACING`];
-    /// never when the setting is off.
+    /// Sidebar motion uses the workspace room, so another open document (or
+    /// a closed content tab) does not make the navigator pointer disappear.
+    /// Use the existing extras cadence; a withdrawal is always immediate.
+    fn republish_sidebar_pointer(&mut self, now: std::time::Instant) {
+        if self.workspace_room.is_none() {
+            return;
+        }
+        let old = self.sidebar_pointer;
+        let next = self.pointer.filter(|pointer| {
+            (matches!(pointer, Pointer::Sidebar { .. })
+                || self.task_view.is_some_and(|(_, view)| pointer.fits(view)))
+                && self.pointer_shared.load(Ordering::Acquire)
+        });
+        let viewport = self
+            .surface_viewport
+            .filter(|viewport| self.task_view.is_some_and(|(_, view)| viewport.fits(view)));
+        let edit = self
+            .task_caret
+            .clone()
+            .filter(|edit| self.task_view.is_some_and(|(_, view)| edit.fits(view)));
+        if old == next && self.published_viewport == viewport && self.published_task_caret == edit {
+            self.sidebar_due = None;
+            return;
+        }
+        if !(old.is_some() && next.is_none())
+            && !(self.published_task_caret.is_some() && edit.is_none())
+            && (next.is_some()
+                || viewport != self.published_viewport
+                || edit != self.published_task_caret)
+            && let Some(due) = self.last_sidebar_queued.map(|at| at + EXTRAS_SPACING)
+            && now < due
+        {
+            self.sidebar_due = Some(due);
+            return;
+        }
+        self.sidebar_pointer = next;
+        self.published_viewport = viewport;
+        self.published_task_caret = edit;
+        self.sidebar_due = None;
+        self.last_sidebar_queued = Some(now);
+        self.publish_away();
+    }
+
+    /// The selected sidebar section, independent of private content. The host
+    /// withdraws it for blocked/recovery surfaces. Only the workspace room and
+    /// the focused accepted document publish it.
+    pub fn set_navigator(&mut self, navigator: Option<Navigator>) {
+        if self.navigator == navigator {
+            return;
+        }
+        self.navigator = navigator;
+        self.publish_away();
+        self.republish_extras(std::time::Instant::now());
+    }
+
+    /// The pointer over the focused document or the shared left navigator,
+    /// or `None` outside the shared area. Coalesced at [`EXTRAS_SPACING`] and
+    /// withdrawn immediately when sharing is off.
     pub fn set_pointer(&mut self, scope: Option<PresenceScope>, pointer: Option<PointerAt>) {
         let focused = self.focus.and_then(|focus| focus.scope);
         let pointer = pointer
-            .filter(|_| scope.is_some() && scope == focused)
+            .filter(|pointer| {
+                scope.is_some()
+                    && if matches!(pointer, PointerAt::Sidebar { .. }) {
+                        scope == self.workspace_room
+                    } else {
+                        scope == focused
+                            || self.task_view.is_some_and(|(room, _)| Some(room) == scope)
+                    }
+            })
             .and_then(wire_pointer);
         if pointer == self.pointer {
             return;
@@ -990,6 +1239,23 @@ impl WindowPresence {
             return;
         }
         self.republish_extras(std::time::Instant::now());
+    }
+
+    /// Host-validated task caret geometry; never contains draft text. Clearing
+    /// it bypasses motion coalescing so an ended edit leaves no stale caret.
+    pub fn set_task_caret(&mut self, caret: Option<TaskCaret>) {
+        if self.task_caret != caret {
+            self.task_caret = caret;
+            self.republish_sidebar_pointer(std::time::Instant::now());
+        }
+    }
+
+    /// Host-validated task scroll or media camera, at the workspace pointer cadence.
+    pub fn set_surface_viewport(&mut self, viewport: Option<SurfaceViewport>) {
+        if self.surface_viewport != viewport {
+            self.surface_viewport = viewport;
+            self.republish_sidebar_pointer(std::time::Instant::now());
+        }
     }
 
     pub fn pointer_shared(&self) -> bool {
@@ -1054,6 +1320,38 @@ impl WindowPresence {
     /// Where `target` is, as this window's rooms see it: preferably the room
     /// it says it looks at, then one saying where it went, then any.
     pub fn locate(&self, target: FollowTarget) -> Option<(PresenceScope, PeerView)> {
+        // The workspace source survives tab changes. Its destination wins over
+        // a document source still draining an earlier frame. Use the destination
+        // room only for its current scroll/camera anchor.
+        let matches = |peer: &&PeerView| {
+            peer.metadata().actor.profile.as_uuid() == target.profile
+                && peer.metadata().window == target.window
+        };
+        if let Some(scope) = self.workspace_room
+            && let Some(peer) = self
+                .rooms
+                .get(&scope)?
+                .snapshot
+                .peers()
+                .iter()
+                .find(matches)
+        {
+            if let View::Elsewhere { document } = peer.state().view {
+                let destination = PresenceScope {
+                    workspace: scope.workspace,
+                    document,
+                };
+                if let Some(here) = self.rooms.get(&destination).and_then(|room| {
+                    room.snapshot
+                        .peers()
+                        .iter()
+                        .find(|candidate| matches(candidate) && candidate.state().view.is_here())
+                }) {
+                    return Some((destination, here.clone()));
+                }
+            }
+            return Some((scope, peer.clone()));
+        }
         let mut best: Option<(u8, PresenceScope, &PeerView)> = None;
         for (scope, room) in &self.rooms {
             for peer in room.snapshot.peers() {
@@ -1063,7 +1361,11 @@ impl WindowPresence {
                 }
                 let rank = match peer.state().view {
                     View::Here { .. } | View::Canvas { .. } => 3,
-                    View::Elsewhere { .. } | View::Away => 2,
+                    View::Elsewhere { .. }
+                    | View::TaskList { .. }
+                    | View::TaskBucket { .. }
+                    | View::Media { .. }
+                    | View::Away => 2,
                     View::Unstated => 1,
                 };
                 if best.is_none_or(|(old, ..)| rank > old) {
@@ -1073,6 +1375,10 @@ impl WindowPresence {
         }
         best.map(|(_, scope, peer)| (scope, peer.clone()))
     }
+    pub fn workspace_scope(&self) -> Option<PresenceScope> {
+        self.workspace_room
+    }
+
     pub fn snapshot(&self, scope: PresenceScope) -> Option<&Arc<DocumentSnapshot>> {
         Some(&self.rooms.get(&scope)?.snapshot)
     }
@@ -1157,6 +1463,9 @@ fn away_state(
         view,
         pointer: None,
         following,
+        navigator: None,
+        viewport: None,
+        task_caret: None,
     }
 }
 
@@ -1192,7 +1501,12 @@ pub(super) fn place_of(view: View) -> Option<ViewPlace> {
             center_y: f64::from(center_y),
             zoom: f64::from(zoom) / f64::from(CANVAS_ZOOM_ONE),
         })),
-        View::Unstated | View::Elsewhere { .. } | View::Away => None,
+        View::Unstated
+        | View::Elsewhere { .. }
+        | View::TaskList { .. }
+        | View::TaskBucket { .. }
+        | View::Media { .. }
+        | View::Away => None,
     }
 }
 
@@ -1223,6 +1537,40 @@ fn wire_zoom(zoom: f64) -> u16 {
 /// A pointer as the payload says it; `None` for one naming no node.
 fn wire_pointer(pointer: PointerAt) -> Option<Pointer> {
     match pointer {
+        PointerAt::TaskPart {
+            document,
+            node,
+            part,
+            x,
+            y,
+        } => (x.is_finite() && y.is_finite() && matches!(part, 0..=2 | 16..=31)).then(|| {
+            Pointer::TaskPart {
+                document: document.as_uuid(),
+                node: node.as_uuid(),
+                part,
+                x: (x * 1_000_000.).round() as i32,
+                y: wire_fraction(y),
+            }
+        }),
+        PointerAt::Task {
+            document,
+            node,
+            x,
+            y,
+        } => (!document.as_uuid().is_nil()
+            && !node.as_uuid().is_nil()
+            && x.is_finite()
+            && y.is_finite())
+        .then(|| Pointer::Task {
+            document: document.as_uuid(),
+            node: node.as_uuid(),
+            x: wire_fraction(x),
+            y: wire_fraction(y),
+        }),
+        PointerAt::Media { x, y } => (x.is_finite() && y.is_finite()).then(|| Pointer::Media {
+            x: (x * 1_000_000.).round() as i32,
+            y: (y * 1_000_000.).round() as i32,
+        }),
         PointerAt::Page { node, x, y } => (!node.as_uuid().is_nil()).then(|| Pointer::Row {
             node: node.as_uuid(),
             x: wire_coordinate(x),
@@ -1232,7 +1580,65 @@ fn wire_pointer(pointer: PointerAt) -> Option<Pointer> {
             x: wire_canvas(x),
             y: wire_canvas(y),
         }),
+        PointerAt::Sidebar {
+            navigator,
+            node,
+            x,
+            y,
+        } => (x.is_finite() && y.is_finite()).then(|| Pointer::Sidebar {
+            navigator,
+            node: node.map(|node| node.as_uuid()),
+            x: wire_fraction(x),
+            y: wire_fraction(y),
+        }),
+        PointerAt::Text {
+            node,
+            byte,
+            downstream,
+            x,
+            y,
+        } => (x.is_finite() && y.is_finite()).then(|| Pointer::Text {
+            node: node.as_uuid(),
+            byte,
+            downstream,
+            x: wire_coordinate(x * 64.),
+            y: wire_coordinate(y * 64.),
+        }),
+        PointerAt::Whitespace {
+            before,
+            after,
+            x,
+            y,
+        } => (x.is_finite() && y.is_finite() && (before.is_some() || after.is_some())).then(|| {
+            Pointer::Whitespace {
+                before: before.map(|node| node.as_uuid()),
+                after: after.map(|node| node.as_uuid()),
+                x: wire_offset(x * 65535.),
+                y: wire_offset(
+                    y * if before.is_some() && after.is_some() {
+                        65535.
+                    } else {
+                        64.
+                    },
+                ),
+            }
+        }),
+        PointerAt::Picture { node, x, y } => {
+            (x.is_finite() && y.is_finite()).then(|| Pointer::Picture {
+                node: node.as_uuid(),
+                x: wire_fraction(x),
+                y: wire_fraction(y),
+            })
+        }
+        PointerAt::Surface { x, y } => (x.is_finite() && y.is_finite()).then(|| Pointer::Surface {
+            x: (x.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16,
+            y: (y.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16,
+        }),
     }
+}
+
+fn wire_fraction(value: f32) -> u16 {
+    (value.clamp(0., 1.) * f32::from(u16::MAX)).round() as u16
 }
 
 fn wire_offset(offset: f32) -> i32 {

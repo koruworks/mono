@@ -43,6 +43,7 @@ fn accepted() -> Job {
             binding: BindingEvidenceId([5; 32]),
         },
         member_profile: crate::collaboration::MemberProfile {
+            icon: None,
             name: "Joiner".into(),
             color: None,
         },

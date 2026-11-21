@@ -132,6 +132,20 @@ impl Capture {
         }
     }
 
+    /// Read the caret using the same chip-constrained field that was painted.
+    pub(super) fn presence_caret(
+        &mut self,
+        engine: &mut TextEngine,
+        fallback: Rect,
+    ) -> Option<(Rect, Rect)> {
+        let field = if self.field.h > 0. {
+            self.field
+        } else {
+            fallback
+        };
+        Some((field, self.input.caret_geometry(engine, input_rect(field))?))
+    }
+
     /// Where the last chosen `/command` was typed — see [`Capture::trigger`].
     pub fn trigger(&self) -> Option<Rect> {
         self.trigger

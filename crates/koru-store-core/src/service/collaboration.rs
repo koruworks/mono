@@ -919,6 +919,31 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .plan_appearance(actor, change, authority)
     }
 
+    /// Plan the current placement Profile's shared appearance. After name
+    /// confirmation, participant labels follow its current Profile name.
+    pub fn plan_member_profile_refresh(
+        &mut self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        authority: &dyn Authority,
+    ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
+        if self.workspace(workspace)?.owner != actor.profile {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let crate::profile_units::PublicIdentityState::Ready(identity) =
+            self.profile_public_identity(actor.profile)?
+        else {
+            return Err(Error::bare(Code::InvalidRequest));
+        };
+        let member = MemberProfile {
+            icon: identity.icon().map(str::to_owned),
+            name: identity.display_name().to_owned(),
+            color: identity.color().map(str::to_owned),
+        };
+        self.load_governance(workspace, authority)?
+            .plan_member_profile(actor, member, authority)
+    }
+
     fn apply_governance(
         &mut self,
         fact: &SignedFact,

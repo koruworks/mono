@@ -970,5 +970,6 @@ fn row_of(workspace: koru_store_core::model::Workspace) -> Row {
         last_opened_at: workspace.last_opened_at.map(|at| at.millis()),
         authority: crate::Authority::Unknown,
         listing_differs: false,
+        invited: false,
     }
 }

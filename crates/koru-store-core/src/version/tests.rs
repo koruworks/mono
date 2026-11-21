@@ -4,7 +4,10 @@ use super::*;
 
 #[test]
 fn local_pending_publication_fence_is_advertised_explicitly() {
-    assert_eq!(crate::local_pending::CAPABILITY, "local_publication_fence:1");
+    assert_eq!(
+        crate::local_pending::CAPABILITY,
+        "local_publication_fence:1"
+    );
     assert!(CAPABILITIES.contains(&crate::local_pending::CAPABILITY));
 }
 

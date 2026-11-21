@@ -299,6 +299,9 @@ async fn live_a_view_crosses_whole_between_current_builds() {
     let mut on_b = Window::open(&b, document, 2);
     let (caret, _) = caret_at("follow me", 3);
     let here = Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: caret,
         view: View::Here {
             top: PresenceId::from_bytes([42; 16]),
@@ -326,6 +329,9 @@ async fn live_a_view_crosses_whole_between_current_builds() {
     assert_eq!(state, here);
     // A document this side does not hold (it names no real one here).
     on_b.publish(Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: PresenceV1::OnlineOnly,
         view: View::Elsewhere {
             document: PresenceId::from_u128(99),
@@ -364,6 +370,9 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
     // The Owner's window says where it looks and whom it follows too (W16):
     // the older peer must still get the caret, as the first rung alone.
     on_a.publish(Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: caret,
         view: View::Here {
             top: PresenceId::from_bytes([42; 16]),

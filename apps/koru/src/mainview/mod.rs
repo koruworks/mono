@@ -98,6 +98,7 @@ pub(crate) mod layout;
 mod layout_readiness;
 mod link_device;
 pub(crate) mod linked_devices;
+mod media_follow;
 mod move_to;
 mod nav;
 mod nav_debug;
@@ -106,6 +107,7 @@ mod new_list;
 mod open;
 pub mod panes;
 mod place_chooser;
+mod pointers;
 mod profile_probe;
 mod profile_wait;
 mod quick_switch;
@@ -567,6 +569,7 @@ pub(crate) enum ToastPayload {
     /// A running import. Its action asks the shell to cancel; the marker also
     /// prevents worker updates from recreating the toast after it is closed.
     ImportProgress,
+    AttachmentDownload(u128),
     /// A running speech-model download. Its action is **Stop** and asks the
     /// shell for cooperative cancellation; the marker keeps a stage update
     /// from recreating the toast somebody closed, exactly as the import's
@@ -1004,7 +1007,7 @@ pub struct MainView {
     /// Which tab asked for `/image`, so the file the shell comes back with
     /// lands where it was requested rather than wherever the focus went.
     image_request: Option<usize>,
-    attachment_request: Option<usize>,
+    attachment_request: Option<u64>,
 
     /// A window-level action the caption row asked for. Drained by the shell
     /// inside the same press, because dragging a window has to be.
@@ -1420,6 +1423,8 @@ pub struct MainView {
     /// Header geometry only, from current readable shown leaves; never a
     /// content-acceptance or source-admission decision.
     presence_headers: Vec<panes::PanePath>,
+    workspace_avatars: koru_document::presence::AvatarStrip,
+    collaborator_styles: std::sync::Arc<koru_document::presence::CollaboratorStyles>,
     /// The shown shared documents' delivery marks and the questions behind
     /// them (Q62; `mainview::delivery_mark`).
     delivery_marks: delivery_mark::DeliveryMarks,
@@ -1428,8 +1433,11 @@ pub struct MainView {
     presence_fed: Vec<u64>,
     /// The member this window follows, if any (W16; `mainview::follow`).
     follow: Option<follow::Follow>,
+    location_jump: Option<follow::LocationJump>,
     /// The follow status and followers chips.
     follow_chips: follow::Chips,
+    remote_pointers: pointers::Pointers,
+    shared_pointer_position: Option<(f32, f32)>,
     support_only: bool,
     /// The floating support icon (D17), a container in icon-only mode.
     fab: Option<crate::support::FabView>,
@@ -2169,10 +2177,15 @@ impl MainView {
             support: None,
             presence: None,
             presence_headers: Default::default(),
+            workspace_avatars: Default::default(),
+            collaborator_styles: std::sync::Arc::default(),
             delivery_marks: Default::default(),
             presence_fed: Vec::new(),
             follow: None,
+            location_jump: None,
             follow_chips: Default::default(),
+            remote_pointers: Default::default(),
+            shared_pointer_position: None,
             support_only: false,
             fab: None,
             fab_only: false,
@@ -2686,12 +2699,6 @@ impl MainView {
     }
 
     fn open_search(&mut self) -> bool {
-        if self.shared_workspace_current {
-            self.show_notice(
-                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
-            );
-            return true;
-        }
         // `--no-search`: no surface, and so no store session opened for one.
         if !self.search_enabled || self.search.is_some() {
             return false;
@@ -4463,6 +4470,17 @@ impl MainView {
             return false;
         }
         match &menu.subject {
+            MenuSubject::Collaborator { room, profile } => {
+                self.collaborator_available(*room, *profile)
+                    && matches!(
+                        action,
+                        MenuAction::CollaboratorGoToLocation
+                            | MenuAction::CollaboratorFollow { .. }
+                            | MenuAction::CollaboratorName(_)
+                            | MenuAction::CollaboratorColor(_)
+                            | MenuAction::CollaboratorSwatch { .. }
+                    )
+            }
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
             MenuSubject::NewTab => match action {
@@ -4890,6 +4908,9 @@ impl MainView {
             return false;
         }
         match subject {
+            MenuSubject::Collaborator { room, profile } => {
+                self.collaborator_action(room, profile, action)
+            }
             MenuSubject::RailOverflow => match action {
                 MenuAction::RailView { mode, .. }
                     if self
@@ -7475,6 +7496,10 @@ impl MainView {
     /// Put an error in front of the user. Replaces one already showing: the
     /// newer failure is the one they are in the middle of.
     fn show_error(&mut self, report: koru_workspace_host::ErrorReport) -> bool {
+        // A modal consumes the release that would otherwise end a file-row press.
+        let row_drag = self.explore.drag_active();
+        self.explore.cancel_pointer();
+        self.explore_stale |= row_drag;
         self.error = Some(ErrorDialog::new(report));
         true
     }
@@ -7765,6 +7790,9 @@ impl MainView {
     /// Perform a viewer action a screen reader asked for on the standing
     /// viewer.
     pub(super) fn lifted_viewer_act(&mut self, action: koru_ui::media_viewer::Action) -> bool {
+        if self.following_now() && self.lifted_viewer().is_some() {
+            self.pause_follow();
+        }
         match self.lifted_viewer() {
             None => false,
             Some(LiftedViewer::FileImage) => self.file_image_input(|viewer| viewer.act(action)),
@@ -7781,6 +7809,9 @@ impl MainView {
     /// for its picture wherever the pointer and the keyboard are. `None`
     /// when no viewer is up.
     fn lifted_viewer_zoom(&mut self, zoom: ViewerZoom) -> Option<bool> {
+        if self.following_now() && self.lifted_viewer().is_some() {
+            self.pause_follow();
+        }
         use koru_ui::media_viewer::ZoomKey;
         let key = |intent: ZoomIntent| match intent {
             ZoomIntent::In => ZoomKey::In,
@@ -8695,8 +8726,58 @@ impl MainView {
         {
             return true;
         }
+        let req = if let Some(operation) = Self::file_listing_operation(&req)
+            && let Some(entries) = &self.entries
+            && operation.documents().iter().all(|id| {
+                entries
+                    .iter()
+                    .any(|entry| entry.id == *id && entry.kind == koru_core::explore::KIND_FILE)
+            }) {
+            if operation
+                .documents()
+                .iter()
+                .any(|&id| self.explore.resource_unavailable(id))
+            {
+                return true;
+            }
+            let Some((_, profile, _, Some(workspace))) = &self.pane_context else {
+                return true;
+            };
+            PaneRequest::FileListing {
+                profile: *profile,
+                workspace: *workspace,
+                operation,
+            }
+        } else {
+            req
+        };
         self.pane_requests.push_back(req);
         true
+    }
+
+    fn file_listing_operation(
+        req: &PaneRequest,
+    ) -> Option<koru_workspace_host::FileListingOperation> {
+        use koru_workspace_host::FileListingOperation as Operation;
+        match req {
+            PaneRequest::OpenFile(document) | PaneRequest::OpenFileExternally(document) => {
+                Some(Operation::Open {
+                    documents: vec![*document],
+                    external: matches!(req, PaneRequest::OpenFileExternally(_)),
+                })
+            }
+            PaneRequest::OpenFiles(documents) if !documents.is_empty() => Some(Operation::Open {
+                documents: documents.clone(),
+                external: false,
+            }),
+            PaneRequest::SaveFile(document) => Some(Operation::Save(vec![*document])),
+            PaneRequest::SaveFiles(documents) if !documents.is_empty() => {
+                Some(Operation::Save(documents.clone()))
+            }
+            PaneRequest::DownloadFile(document) => Some(Operation::Download(*document)),
+            PaneRequest::InspectFileReading(document) => Some(Operation::InspectReading(*document)),
+            _ => None,
+        }
     }
 
     /// Turn a hit into what it means. Chrome reports; this decides.
@@ -10522,6 +10603,9 @@ impl MainView {
     }
 
     fn mouse_down_inner(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.following_now() && self.lifted_viewer().is_some() {
+            self.pause_follow();
+        }
         self.tooltip.clear();
         self.pointer = (x, y);
         if self.file_preview.is_some() {
@@ -11591,6 +11675,12 @@ impl View for MainView {
             }
             _ => {}
         }
+        if self.following_now()
+            && self.lifted_viewer().is_some()
+            && matches!(key, Key::Named(winit::keyboard::NamedKey::Escape))
+        {
+            self.pause_follow();
+        }
         // Typing, selecting or scrolling by key in the followed view is the
         // person's own: following stops, visibly (W16).
         if self.following_now()
@@ -12134,6 +12224,10 @@ impl View for MainView {
             // Reached only by a press that landed in the column, so it is on
             // screen and its rows have to be current before they are hit-tested.
             self.refresh_explore(ws, true);
+            // The second press is now a double-click action, never a drag.
+            let row_drag = self.explore.drag_active();
+            self.explore.cancel_pointer();
+            self.explore_stale |= row_drag;
             // A row that holds rows opens or shuts on a double-click.
             if self
                 .explore
@@ -12177,6 +12271,9 @@ impl View for MainView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.following_now() && self.lifted_viewer().is_some() {
+            self.pause_follow();
+        }
         // Scrolling the followed view is the person's own (W16).
         if self.following_now()
             && self.blockers() == Blockers::None
@@ -12908,6 +13005,7 @@ impl View for MainView {
             || crate::taskbar::new_document_pending()
             || crate::taskbar::open_pending()
             || crate::taskbar::open_document_pending()
+            || self.remote_pointers.animating()
             || self.shown_tabs_animating()
     }
 
@@ -13241,6 +13339,7 @@ impl View for MainView {
     }
 
     fn pointer_left(&mut self) -> bool {
+        self.shared_pointer_position = None;
         // The pointer is no longer over this window: the others stop seeing
         // it at once (W16). Nothing here repaints.
         if let Some(owner) = self.presence.as_mut() {
@@ -13252,6 +13351,12 @@ impl View for MainView {
     fn set_window_focused(&mut self, focused: bool) {
         self.delivery_marks_focused(focused);
         if !focused {
+            self.shared_pointer_position = None;
+        }
+        if !focused {
+            if let Some(leaf) = self.active_editing_leaf() {
+                leaf.dismiss_typed_picker();
+            }
             self.canvas_focus_lost();
             self.dismiss_settings_menus();
             // A window in the background shows the others no pointer (W16).
@@ -13327,6 +13432,13 @@ impl View for MainView {
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
         if let Some(request) = self.pane_requests.pop_front() {
             return Some(request);
+        }
+        if let Some(document) = self.image_placement_document()
+            && let Some(node) = self
+                .active_editing_leaf()
+                .and_then(|leaf| leaf.view_mut().wants_store_picture.take())
+        {
+            return Some(PaneRequest::StorePicture { document, node });
         }
         if let TabView::Ocr(view) = &mut self.tabs_mut().active_mut().view {
             if view.take_reader_settings() {
@@ -13990,10 +14102,31 @@ impl View for MainView {
         // `Instant` that never stops moving, so comparing the struct would
         // report a change on every tick and redraw the window forever.
         let shown = |t: &Option<koru_workspace::StoreTrouble>| {
-            t.as_ref().map(|t| (t.owed, t.fatal, t.unconfirmed.clone()))
+            t.as_ref()
+                .map(|t| (t.owed, t.fatal, t.recovery_only, t.unconfirmed.clone()))
         };
-        let changed = shown(&self.store_trouble) != shown(&trouble);
-        let offline = trouble.is_some();
+        let diagnosis_changed = self
+            .store_trouble
+            .as_ref()
+            .map(|t| (&t.message, t.fatal, t.recovery_only))
+            != trouble
+                .as_ref()
+                .map(|t| (&t.message, t.fatal, t.recovery_only));
+        let changed = diagnosis_changed || shown(&self.store_trouble) != shown(&trouble);
+        let chip_changed = self.store_trouble.is_some() != trouble.is_some();
+        if diagnosis_changed {
+            if let Some(value) = &trouble {
+                tracing::warn!(target: "koru::store_status", fatal = value.fatal, recovery_only = value.recovery_only,
+                    documents = value.unconfirmed.documents,
+                    document_list = value.unconfirmed.document_list,
+                    reason = %value.message, "storage status needs attention");
+            } else {
+                tracing::info!(target: "koru::store_status", "storage status cleared");
+            }
+        }
+        let offline = trouble
+            .as_ref()
+            .is_some_and(koru_workspace::StoreTrouble::is_offline);
         self.store_trouble = trouble;
 
         // **Every tab, every tick — outside the changed-check on purpose.** An
@@ -14032,10 +14165,12 @@ impl View for MainView {
         if !changed {
             return false;
         }
-        // The tab strip is narrower or wider now, so the tabs have to be laid
-        // out again against it.
-        self.mark_tab_widths_stale();
-        self.relayout();
+        // Only adding/removing the chip changes tab geometry. A different
+        // diagnostic needs a repaint, never a document reflow.
+        if chip_changed {
+            self.mark_tab_widths_stale();
+            self.relayout();
+        }
         true
     }
 
@@ -14885,6 +15020,51 @@ impl View for MainView {
         false
     }
 
+    fn show_file_action_busy(&mut self, message: String) -> bool {
+        if matches!(
+            self.toast.as_ref().map(|(_, payload)| payload),
+            Some(ToastPayload::AttachmentDownload(_))
+        ) {
+            return true;
+        }
+        self.show_notice(message)
+    }
+
+    fn begin_attachment_download(&mut self, id: u128, message: String) -> bool {
+        self.toast = Some((
+            koru_ui::Toast::new(message, None, Instant::now())
+                .with_progress(koru_ui::ProgressMode::Indeterminate),
+            ToastPayload::AttachmentDownload(id),
+        ));
+        true
+    }
+
+    fn update_attachment_download(
+        &mut self,
+        id: u128,
+        message: String,
+        fraction: Option<f32>,
+        finished: bool,
+    ) -> bool {
+        if let Some((toast, ToastPayload::AttachmentDownload(current))) = self.toast.as_mut()
+            && *current == id
+        {
+            if finished {
+                *toast = koru_ui::Toast::new(message, None, Instant::now());
+            } else {
+                toast.set_progress(
+                    message,
+                    fraction.map_or(
+                        koru_ui::ProgressMode::Indeterminate,
+                        koru_ui::ProgressMode::Determinate,
+                    ),
+                    Instant::now(),
+                );
+            }
+        }
+        true
+    }
+
     fn show_import_progress(
         &mut self,
         message: String,
@@ -15069,7 +15249,7 @@ impl View for MainView {
             koru_workspace_host::attach_debug!(
                 "mainview take_wants_attachment tab={active} node={want:?}"
             );
-            self.attachment_request = Some(active);
+            self.attachment_request = Some(self.tabs().active_tab().id);
         }
         want
     }
@@ -15365,15 +15545,19 @@ impl View for MainView {
         files: &[(koru_core::DocumentId, String)],
     ) {
         let before = ws.version();
-        let i = self
-            .attachment_request
-            .take()
-            .unwrap_or(self.tabs().active());
+        let Some(requested) = self.attachment_request.take() else {
+            return;
+        };
+        let tab = self
+            .panes
+            .iter_groups_mut()
+            .flat_map(|(_, group)| group.iter_tabs_mut())
+            .find(|tab| tab.id == requested);
         koru_workspace_host::attach_debug!(
-            "mainview insert_attachment tab={i} node={node:?} n={}",
+            "mainview insert_attachment tab={requested} node={node:?} n={}",
             files.len()
         );
-        let leaf = match self.tabs_mut().get_mut(i).map(|tab| &mut tab.view) {
+        let leaf = match tab.map(|tab| &mut tab.view) {
             Some(TabView::Leaf(l)) => Some(l),
             // The note above a Tasks page asked, through the same `/attach`.
             Some(TabView::Tasks(t)) => t.body_leaf_mut(),
@@ -15388,12 +15572,18 @@ impl View for MainView {
     }
 
     fn attachment_cancelled(&mut self, ws: &mut WorkspaceDoc, node: NodeId) {
-        let i = self
-            .attachment_request
-            .take()
-            .unwrap_or(self.tabs().active());
-        koru_workspace_host::attach_debug!("mainview attachment_cancelled tab={i} node={node:?}");
-        let leaf = match self.tabs_mut().get_mut(i).map(|tab| &mut tab.view) {
+        let Some(requested) = self.attachment_request.take() else {
+            return;
+        };
+        let tab = self
+            .panes
+            .iter_groups_mut()
+            .flat_map(|(_, group)| group.iter_tabs_mut())
+            .find(|tab| tab.id == requested);
+        koru_workspace_host::attach_debug!(
+            "mainview attachment_cancelled tab={requested} node={node:?}"
+        );
+        let leaf = match tab.map(|tab| &mut tab.view) {
             Some(TabView::Leaf(l)) => Some(l),
             Some(TabView::Tasks(t)) => t.body_leaf_mut(),
             _ => None,
@@ -16150,6 +16340,7 @@ impl View for MainView {
             // The delivery marks' next question (Q62): only while a shared
             // document is shown.
             self.delivery_marks.deadline(),
+            self.follow_deadline(),
             self.run_pill_deadline(),
             // **Only while an answer is owed** to a Chats view that is
             // showing: an idle list is never a reason to wake.
@@ -16503,7 +16694,10 @@ impl View for MainView {
             .profile()
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        let home_offline = self.store_trouble.is_some();
+        let home_offline = self
+            .store_trouble
+            .as_ref()
+            .is_some_and(koru_workspace::StoreTrouble::is_offline);
         for (_, group) in self.panes.iter_groups_mut() {
             let group_active = group.active();
             for (i, tab) in group.tabs_mut().iter_mut().enumerate() {

@@ -81,13 +81,30 @@ impl Tile<'_> {
         at: Rect,
         p: &theme::Palette,
     ) {
+        self.draw_with_radius(scene, root, engine, at, p, RADIUS_OF_TILE);
+    }
+
+    /// Circular profile avatar, sharing the tile's color and glyph placement.
+    pub fn draw_avatar(&self, scene: &mut Scene, root: Affine, engine: &mut TextEngine, at: Rect) {
+        self.draw_with_radius(scene, root, engine, at, theme::p(), 0.5);
+    }
+
+    fn draw_with_radius(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        p: &theme::Palette,
+        radius: f32,
+    ) {
         let size = at.w.min(at.h);
         let (tint, bordered) = appearance(self.color, p);
         scene::fill(
             scene,
             root,
             tint,
-            &scene::rrect(at.x, at.y, at.w, at.h, size * RADIUS_OF_TILE),
+            &scene::rrect(at.x, at.y, at.w, at.h, size * radius),
         );
         if bordered {
             scene::stroke(
@@ -95,7 +112,7 @@ impl Tile<'_> {
                 root,
                 p.panel_border,
                 theme::BORDER_W,
-                &scene::rrect(at.x, at.y, at.w, at.h, size * RADIUS_OF_TILE),
+                &scene::rrect(at.x, at.y, at.w, at.h, size * radius),
             );
         }
 

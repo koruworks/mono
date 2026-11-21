@@ -339,3 +339,58 @@ fn each_reason_is_written_once_a_minute_with_how_often_it_happened() {
     );
     assert_eq!(tally.note("dropped", start + Duration::from_secs(62)), None);
 }
+
+/// The workspace room survives tab changes, but its transport generation must
+/// advance just like every document room. Previously only the latest state was
+/// queued, so the client rejected it for lacking the preceding Clear.
+#[cfg(feature = "test-support")]
+#[test]
+fn workspace_navigation_queues_clear_before_the_destination_at_the_same_generation() {
+    let mut owner = WindowPresence::new(PresenceId::new_v4(), Arc::new(|| {}));
+    let room = scope();
+    let page = PresenceScope {
+        document: PresenceId::new_v4(),
+        ..room
+    };
+    owner.workspace_room = Some(room);
+    owner.rooms.insert(
+        room,
+        super::super::Room {
+            ready: Some(Ready {
+                source: source(room),
+                metadata: crate::testing::presence_member(room, 1, 2, None),
+            }),
+            snapshot: DocumentSnapshot::empty(room),
+            fixture_own: None,
+        },
+    );
+    for destination in [Some(page), None, Some(page)] {
+        owner.focus(
+            1,
+            None,
+            destination,
+            Some(7),
+            if destination.is_some() {
+                ViewDisposition::AcceptedDocument
+            } else {
+                ViewDisposition::Unsupported
+            },
+        );
+        let packets: Vec<_> = owner.deferred.remove(&room).unwrap().take().collect();
+        assert_eq!(
+            packets.len(),
+            2,
+            "a retained room needs a reset before its new state"
+        );
+        assert!(packets[0].outgoing().is_none());
+        assert_eq!(packets[0].privacy, packets[1].privacy);
+        assert_eq!(packets[1].privacy, owner.privacy.load(Ordering::Acquire));
+        assert_eq!(
+            packets[1].outgoing().unwrap().view,
+            destination.map_or(View::Away, |page| View::Elsewhere {
+                document: page.document
+            })
+        );
+        assert!(packets.iter().all(Pending::current));
+    }
+}

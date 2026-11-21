@@ -32,6 +32,8 @@ use crate::{Lang, fill};
 /// English from the store's own error path and is shown by the closing dialog,
 /// not by this line; what the line changes on is whether there *is* one.
 pub struct Trouble<'a> {
+    /// Local recovery needs attention while Store sessions are reachable.
+    pub recovery_only: bool,
     /// How many open documents hold work the store has not confirmed.
     pub documents: usize,
     /// Whether the workspace's own list of documents is unconfirmed too.
@@ -49,6 +51,29 @@ pub struct Trouble<'a> {
     pub message: &'a str,
 }
 
+/// Caption wording distinguishes retained work from a failed Store connection.
+pub fn chip_label(lang: Lang, recovery_only: bool) -> &'static str {
+    t(
+        lang,
+        if recovery_only {
+            Key::StoreRecoveryChip
+        } else {
+            Key::StoreOfflineChip
+        },
+    )
+}
+
+pub fn chip_title(lang: Lang, recovery_only: bool) -> &'static str {
+    t(
+        lang,
+        if recovery_only {
+            Key::StoreRecoveryTitle
+        } else {
+            Key::StoreOfflineTitle
+        },
+    )
+}
+
 /// The chip's second popover line: what is at stake, then what the link is
 /// doing about it.
 ///
@@ -59,7 +84,9 @@ pub fn popover_detail(lang: Lang, trouble: Trouble<'_>) -> String {
     // The diagnostic arrives with whatever punctuation its source gave it, and
     // the frame supplies the full stop. Trimming one rather than printing "..".
     let message = trouble.message.trim().trim_end_matches('.');
-    let frame = if trouble.fatal {
+    let frame = if trouble.recovery_only {
+        Key::StoreRecoveryDetail
+    } else if trouble.fatal {
         Key::StoreOfflineStopped
     } else {
         Key::StoreOfflineRetrying
@@ -95,6 +122,8 @@ fn safety(lang: Lang, trouble: &Trouble<'_>) -> String {
     };
     let frame = if trouble.not_buffered {
         Key::StoreOfflineNotBuffered
+    } else if trouble.recovery_only {
+        Key::StoreRecoveryBuffered
     } else {
         Key::StoreOfflineBuffered
     };
@@ -116,6 +145,7 @@ mod tests {
             document_list,
             not_buffered,
             fatal,
+            recovery_only: false,
             message: "the store went away",
         }
     }
@@ -179,6 +209,7 @@ mod tests {
                     document_list: false,
                     not_buffered: false,
                     fatal: true,
+                    recovery_only: false,
                     message,
                 },
             )
@@ -228,6 +259,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn retained_work_is_not_described_as_a_disconnected_store() {
+        let mut held = trouble(1, false, false, true);
+        held.recovery_only = true;
+        held.message = "retained shared work is held for explicit recovery";
+        let detail = popover_detail(Lang::En, held);
+        assert_eq!(chip_label(Lang::En, true), "Recovery");
+        assert!(detail.contains("A copy is saved on this computer"));
+        assert!(detail.contains("storage has not confirmed these changes"));
+        assert!(!detail.contains("Connection stopped"));
+        assert!(!detail.contains("until the store is back"));
+        for lang in Lang::ALL {
+            let mut held = trouble(2, true, false, true);
+            held.recovery_only = true;
+            let detail = popover_detail(lang, held);
+            assert!(!detail.contains("{}"));
+            assert!(detail.contains("the store went away"));
+            assert!(!chip_label(lang, true).is_empty());
+            assert!(!chip_title(lang, true).is_empty());
         }
     }
 

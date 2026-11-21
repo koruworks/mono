@@ -443,6 +443,7 @@ pub struct TasksView {
     /// on a chip is resolved from the widths, and a hit test holds no
     /// `&mut TextEngine` to measure with.
     pub(super) row_chip_ws: Vec<Vec<f32>>,
+    pub(super) presence_width: super::presence::TitleWidth,
     /// The overflow menu while it is open. **The view's own**, because every row
     /// of it changes this page's query and nothing else — and because it is a
     /// *setting* menu, which stays open when a row is chosen.
@@ -563,6 +564,7 @@ impl TasksView {
             capture: None,
             filters: Filters::default(),
             row_chip_ws: Vec::new(),
+            presence_width: Default::default(),
             overflow: None,
             picker: None,
             panel_instance: 0,

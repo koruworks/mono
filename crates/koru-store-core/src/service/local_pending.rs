@@ -41,18 +41,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 LocalPendingResourceKind::Manifest,
             ),
         };
-        let (_, states, refusal) = self.probe_local_pending(
-            workspace,
-            &[LocalPendingRegistration {
+        // Registration retains its original metadata. Room authorization uses
+        // current standing, including after regrant or a legacy capture.
+        let registration = self.open[&workspace]
+            .repo
+            .local_pending_branch(publication.branch_id)?
+            .map(|row| LocalPendingRegistration {
+                branch_id: row.branch_id,
+                document: row.document,
+                kind: row.kind,
+                basis: row.basis,
+                observed_held: false,
+            })
+            .unwrap_or(LocalPendingRegistration {
                 branch_id: publication.branch_id,
                 document,
                 kind,
                 basis: Some(publication.basis.clone()),
                 observed_held: false,
-            }],
-            may_read,
-            may_write,
-        )?;
+            });
+        if registration.document != document || registration.kind != kind {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let (_, states, refusal) =
+            self.probe_local_pending(workspace, &[registration], may_read, may_write)?;
         if let Some(error) = refusal {
             return Err(error);
         }
@@ -100,7 +112,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let row = repo
             .local_pending_branch(publication.branch_id)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if row.workspace != workspace || row.basis.as_ref() != Some(&publication.basis) {
+        if row.workspace != workspace
+            || publication.basis.workspace != workspace
+            || row.actor != publication.basis.actor
+            || row
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.genesis != publication.basis.genesis)
+        {
             return Err(Error::bare(Code::Forbidden));
         }
         let held = repo.hold_local_pending(row.branch_id, why)?;
@@ -110,8 +129,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         })
     }
 
-    /// A POST's scoped registration/standing observation. A durable Held
-    /// result is returned before denial data; storage errors fail the request.
+    /// Register immutable capture metadata and evaluate current standing.
+    /// Historical holds remain recorded but never override current write access.
     pub fn probe_local_pending(
         &mut self,
         workspace: WorkspaceId,
@@ -172,7 +191,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             let actor = match &existing {
                 Some(row) => row.actor.clone(),
                 _ => match &owner {
-                    Ok(actor) => actor.clone(),
+                    Ok(actor) => registration
+                        .basis
+                        .as_ref()
+                        .map(|basis| basis.actor.clone())
+                        .unwrap_or_else(|| actor.clone()),
                     Err(error) => return Err(error.clone()),
                 },
             };
@@ -183,15 +206,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             {
                 return Err(Error::bare(Code::Forbidden));
             }
-            let status = if let Some(row) = &existing
-                && matches!(row.status, LocalPendingStatus::Held(_))
-            {
-                row.status
-            } else if registration.basis.is_none() {
-                LocalPendingStatus::Held(LocalPendingHoldReason::Unprovenanced)
-            } else if registration.observed_held {
-                LocalPendingStatus::Held(LocalPendingHoldReason::ObservedDenied)
-            } else if !may_read || !may_write {
+            let status = if !may_read || !may_write {
                 LocalPendingStatus::Held(LocalPendingHoldReason::ScopeDenied)
             } else if let Err(error) = &owner {
                 if states_authoritative_denial(error) {
@@ -205,11 +220,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 } else {
                     return Err(error.clone());
                 }
-            } else if !owner.as_ref().is_ok_and(|current| current == &actor) {
-                // Identity observations changed during this probe. Neither
-                // promote the old branch nor invent a terminal denial.
-                return Err(Error::bare(Code::ReadOnly));
-            } else if current.as_ref() != registration.basis.as_ref() {
+            } else if current.as_ref().is_none_or(|current| {
+                registration.basis.as_ref().is_some_and(|original| {
+                    original.workspace != current.workspace || original.genesis != current.genesis
+                })
+            }) {
                 LocalPendingStatus::Held(LocalPendingHoldReason::BasisChanged)
             } else {
                 LocalPendingStatus::Pending
@@ -221,12 +236,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 kind: registration.kind,
                 actor,
                 basis: registration.basis.clone(),
-                status,
+                // Preserve the existing schema's historical status. It is no
+                // longer the permission decision returned by this probe.
+                status: if registration.basis.is_none() {
+                    LocalPendingStatus::Held(LocalPendingHoldReason::Unprovenanced)
+                } else {
+                    status
+                },
             };
-            let stored = open.repo.register_local_pending(&branch)?;
+            open.repo.register_local_pending(&branch)?;
             states.push(LocalPendingBranchState {
-                branch_id: stored.branch_id,
-                status: stored.status,
+                branch_id: branch.branch_id,
+                status,
             });
         }
         let (mut sharing, mut refusal) = match standing {
@@ -258,14 +279,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .local_pending_branch(publication.branch_id)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
         if row.workspace != workspace
+            || publication.basis.workspace != workspace
             || row.document != document
             || row.kind != kind
-            || row.basis.as_ref() != Some(&publication.basis)
+            || row
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.genesis != publication.basis.genesis)
         {
             return Err(Error::bare(Code::IdempotencyConflict));
-        }
-        if row.status != LocalPendingStatus::Pending {
-            return Err(authoritative_denial("local pending branch is held"));
         }
         let current = match self.local_sharing(workspace) {
             Ok(Some(sharing)) => sharing.publication_basis,
@@ -280,14 +302,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             Err(error) => return Err(error),
         };
-        if current.as_ref() != Some(&publication.basis) {
-            self.hold_registered_publication(
-                workspace,
-                &publication,
-                LocalPendingHoldReason::BasisChanged,
-            )?;
-            return Err(authoritative_denial("local publication basis changed"));
+        let current =
+            current.ok_or_else(|| authoritative_denial("current edit access is required"))?;
+        if current.workspace != workspace || current.genesis != publication.basis.genesis {
+            return Err(authoritative_denial("local publication identity changed"));
         }
-        Ok(publication)
+        Ok(LocalPublicationV1 {
+            branch_id: publication.branch_id,
+            basis: current,
+        })
     }
 }

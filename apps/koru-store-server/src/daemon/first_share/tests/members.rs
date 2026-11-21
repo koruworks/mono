@@ -1495,3 +1495,177 @@ async fn renames_stop_at_their_share_of_the_membership_record() {
     assert_eq!(c.appearance().name, "The last rename");
     c.f.stop().await;
 }
+
+/// The desktop uses an Agent-vouched sharing connection for presence refresh.
+/// The ordinary reader must not acquire signing authority as a side effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authorized_presence_join_refreshes_current_profile_name_and_emoji_and_keeps_membership() {
+    use koru_store_api::auth::Caller;
+    use koru_store_core::model::Scope;
+    use koru_store_core::presence::envelope::{JoinAuth, SourceAllocation};
+    use loro_protocol::protocol::{CrdtType, ProtocolMessage};
+
+    for role in [Role::Owner, Role::Viewer] {
+        let c = crew(role).await;
+        c.f.state
+            .sharing_service()
+            .unwrap()
+            .refresh_member_profile(c.f.workspace, c.f.profile)
+            .await
+            .unwrap();
+        let before = c.facts();
+        // The old confirmed alias remains stored. Presence must show the
+        // actual Profile name after a rename, including previously saved copies.
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .rename_profile(c.f.profile, "Claude")
+            .unwrap();
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .set_profile_appearance(c.f.profile, Some("😶‍🌫️"), Some("orange"))
+            .unwrap();
+        let join = ProtocolMessage::JoinRequest {
+            crdt: CrdtType::LoroEphemeralStore,
+            room_id: format!("document:{}", c.receipt.genesis.body.manifest),
+            auth: JoinAuth {
+                window: uuid::Uuid::new_v4(),
+                views: true,
+                canvas: true,
+            }
+            .encode()
+            .unwrap(),
+            version: Vec::new(),
+        };
+        let mut caller = Caller {
+            scopes: vec![Scope::ReadDocuments, Scope::ManageWorkspaces],
+            label: "appearance test".into(),
+        };
+        koru_store_api::presence::refresh_profile_for_join(&c.f.state, &caller, &join).await;
+        assert_eq!(c.facts(), before, "ordinary presence does not sign");
+        caller.scopes.push(Scope::ManageSharing);
+        koru_store_api::presence::refresh_profile_for_join(&c.f.state, &caller, &join).await;
+        assert_eq!(c.facts(), before + 1);
+        assert_eq!(c.role(c.f.profile), Some(role));
+        // The allocation used by the actual avatar renderer contains the
+        // appearance, not just an updated private Profile catalog row.
+        let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let who = c.f.state.rooms.next_connection();
+        koru_store_api::presence::handle(&c.f.state, &caller, who, &sender, join.clone()).unwrap();
+        let frame = frames.try_recv().unwrap();
+        let ProtocolMessage::JoinResponseOk {
+            extra: Some(extra), ..
+        } = loro_protocol::encoding::decode(&frame).unwrap()
+        else {
+            panic!("presence join refused")
+        };
+        let member = SourceAllocation::decode(&extra)
+            .unwrap()
+            .metadata
+            .member
+            .unwrap();
+        assert_eq!(member.name, "Claude");
+        assert_eq!(member.icon.as_deref(), Some("😶‍🌫️"));
+        assert_eq!(member.color.as_deref(), Some("orange"));
+        koru_store_api::presence::refresh_profile_for_join(&c.f.state, &caller, &join).await;
+        assert_eq!(
+            c.facts(),
+            before + 1,
+            "rejoining an unchanged profile is idempotent"
+        );
+        c.f.state.presence.close(who);
+        c.f.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_profile_edits_keep_the_sharing_scope_requirement() {
+    use koru_store_core::model::Scope;
+    let c = crew(Role::Viewer).await;
+    let uri = format!("/v1/profiles/{}/appearance", c.f.profile);
+    let body = serde_json::json!({ "icon": "🦊", "color": "teal" });
+    let refused = call_as(
+        &c.f.state,
+        &[Scope::ManageWorkspaces],
+        "PATCH",
+        uri.clone(),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(refused.0, axum::http::StatusCode::FORBIDDEN);
+    let accepted = call_as(
+        &c.f.state,
+        &[
+            Scope::ReadDocuments,
+            Scope::ManageWorkspaces,
+            Scope::ManageSharing,
+        ],
+        "PATCH",
+        uri,
+        body,
+    )
+    .await;
+    assert_eq!(accepted.0, axum::http::StatusCode::OK, "{}", accepted.1);
+    let projection =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance(c.f.workspace, &Replica)
+            .unwrap()
+            .1;
+    assert_eq!(
+        projection.profiles[&c.f.profile].icon.as_deref(),
+        Some("🦊")
+    );
+    assert_eq!(
+        projection.profiles[&c.f.profile].color.as_deref(),
+        Some("teal")
+    );
+    assert_eq!(c.role(c.f.profile), Some(Role::Viewer));
+    c.f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_rename_refreshes_the_signed_participant_name() {
+    use koru_store_core::model::Scope;
+    let c = crew(Role::Viewer).await;
+    let uri = format!("/v1/profiles/{}", c.f.profile);
+    let body = serde_json::json!({ "name": "Claude" });
+    let refused = call_as(
+        &c.f.state,
+        &[Scope::ManageWorkspaces],
+        "PATCH",
+        uri.clone(),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(refused.0, axum::http::StatusCode::FORBIDDEN);
+    let accepted = call_as(
+        &c.f.state,
+        &[
+            Scope::ReadDocuments,
+            Scope::ManageWorkspaces,
+            Scope::ManageSharing,
+        ],
+        "PATCH",
+        uri,
+        body,
+    )
+    .await;
+    assert_eq!(accepted.0, axum::http::StatusCode::OK, "{}", accepted.1);
+    let projection =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance(c.f.workspace, &Replica)
+            .unwrap()
+            .1;
+    assert_eq!(projection.profiles[&c.f.profile].name, "Claude");
+    assert_eq!(c.role(c.f.profile), Some(Role::Viewer));
+    c.f.stop().await;
+}

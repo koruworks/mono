@@ -12,6 +12,8 @@ mod tests;
 pub struct PeerPresentation {
     pub key: [u8; 32],
     pub public_name: Option<String>,
+    pub icon: Option<String>,
+    pub show_name: bool,
     pub color: Option<String>,
     pub selection: Option<RemoteSelection>,
 }
@@ -25,7 +27,8 @@ struct Peer {
     /// text start and below its top. Placed at paint time from the rows'
     /// positions, so it never asks for layout.
     pointer: Option<(NodeId, f32, f32)>,
-    pointer_label: NamedCaret,
+    pointer_label: PointerBadge,
+    pointer_motion: PointerMotion,
 }
 
 /// What the cached geometry was projected against: the rows' positions (see
@@ -42,6 +45,7 @@ pub struct Layer {
     scope: Option<DocumentScope>,
     peers: Vec<Peer>,
     placed: Option<Placed>,
+    caret_size: Option<(f32, f64)>,
     version: Option<Vec<u8>>,
     changed: bool,
     /// How many times projected geometry was recomputed. Frame tests read it
@@ -84,15 +88,25 @@ impl Layer {
                 caret: NamedCaret::default(),
                 dirty: true,
                 pointer: None,
-                pointer_label: NamedCaret::default(),
+                pointer_label: PointerBadge::default(),
+                pointer_motion: PointerMotion::default(),
             });
             self.peers.sort_unstable_by_key(|peer| peer.value.key);
         }
         true
     }
-    pub fn set_appearance(&mut self, key: [u8; 32], name: Option<String>, color: Option<String>) {
+    pub fn set_appearance(
+        &mut self,
+        key: [u8; 32],
+        name: Option<String>,
+        icon: Option<String>,
+        color: Option<String>,
+        show_name: bool,
+    ) {
         if let Some(peer) = self.peers.iter_mut().find(|peer| peer.value.key == key) {
             peer.value.public_name = name;
+            peer.value.icon = icon;
+            peer.value.show_name = show_name;
             peer.value.color = color;
         }
     }
@@ -107,8 +121,17 @@ impl Layer {
     pub fn set_pointer(&mut self, key: [u8; 32], pointer: Option<(NodeId, f32, f32)>) {
         if let Some(peer) = self.peers.iter_mut().find(|peer| peer.value.key == key) {
             peer.pointer = pointer;
+            if pointer.is_none() {
+                peer.pointer_motion.clear();
+            }
         }
     }
+    pub fn animating(&self) -> bool {
+        self.peers
+            .iter()
+            .any(|peer| peer.pointer_motion.animating())
+    }
+
     /// The projected geometry a peer painted with on the last frame, if any.
     /// Read-only: a host may use it to describe or follow a peer, never to
     /// move the local caret.
@@ -122,6 +145,7 @@ impl Layer {
         self.scope = None;
         self.peers.clear();
         self.placed = None;
+        self.caret_size = None;
         self.version = None;
         self.changed = false;
     }
@@ -143,12 +167,16 @@ impl Layer {
         let Some(scope) = self.scope else {
             return;
         };
-        if doc.id() != Some(scope.workspace) || doc.own_document_id() != Some(scope.document) {
-            return;
-        }
         // An unprepared band (a clamped scroll, an exhausted shaping pass)
-        // paints nothing rather than geometry from rows still moving.
-        if view.prepared_layout.is_none() {
+        // paints nothing rather than geometry from rows still moving. Hidden
+        // pointers must not keep requesting frames either.
+        if doc.id() != Some(scope.workspace)
+            || doc.own_document_id() != Some(scope.document)
+            || view.prepared_layout.is_none()
+        {
+            for peer in &mut self.peers {
+                peer.pointer_motion.clear();
+            }
             return;
         }
         let placed = Placed {
@@ -156,12 +184,20 @@ impl Layer {
             scroll: view.scroll,
             viewport: view.viewport,
         };
+        let moved_view = self.placed != Some(placed);
+        let now = std::time::Instant::now();
+        let caret_size = (
+            koru_draw::theme::caret_w(),
+            koru_draw::theme::caret_height().scale(),
+        );
         let all = self.changed
+            || self.caret_size != Some(caret_size)
             || self.placed != Some(placed)
             || self.version.as_ref() != body.synced_version.as_ref();
         if all || self.peers.iter().any(|peer| peer.dirty) {
             self.refresh(scope, doc, body, view, all);
             self.placed = Some(placed);
+            self.caret_size = Some(caret_size);
         }
         let clip = view.content_clip();
         let viewport = Rect::new(clip.x - view.content_x, clip.y, clip.w, clip.h);
@@ -176,14 +212,18 @@ impl Layer {
                 &peer.geometry,
                 &Appearance {
                     public_name: name,
+                    show_name: peer.value.show_name,
                     caret: color,
                     selection: color.multiply_alpha(0.18),
                 },
                 viewport,
             );
-            if let Some(at) = peer
+            let target = peer
                 .pointer
-                .and_then(|pointer| pointer_point(body, view.scroll, pointer))
+                .and_then(|pointer| pointer_point(body, view.scroll, pointer));
+            if let Some(at) =
+                peer.pointer_motion
+                    .update(target, now, moved_view || view.reduced_motion)
             {
                 draw_named_pointer(
                     canvas,
@@ -191,7 +231,7 @@ impl Layer {
                     &mut view.engine,
                     &mut peer.pointer_label,
                     at,
-                    name,
+                    peer.value.icon.as_deref(),
                     color,
                     viewport,
                 );
@@ -247,10 +287,6 @@ impl Layer {
     }
 }
 
-/// The pointer's arrow, in logical pixels.
-const POINTER_W: f32 = 10.0;
-const POINTER_H: f32 = 15.0;
-
 /// Where a peer's pointer is in the content column's space, from the rows'
 /// current positions; `None` while its row is not laid out here.
 fn pointer_point(body: &Body, scroll: f32, (node, x, y): (NodeId, f32, f32)) -> Option<(f32, f32)> {
@@ -261,82 +297,119 @@ fn pointer_point(body: &Body, scroll: f32, (node, x, y): (NodeId, f32, f32)) -> 
     Some((row.text_x() + x, row.y + y - scroll))
 }
 
-/// A member's color as the palette paints it: their workspace color token,
-/// the chip ground for a token this palette does not know, the text color
-/// when they have none.
+/// Project a pointer into pane coordinates only after the editor prepared its
+/// layout. A container uses this to paint over its panes without requesting layout.
+pub fn pointer_position(
+    body: &Body,
+    view: &ViewState,
+    pointer: (NodeId, f32, f32),
+) -> Option<(f32, f32)> {
+    view.prepared_layout.as_ref()?;
+    let (x, y) = pointer_point(body, view.scroll, pointer)?;
+    Some((x + view.content_x, y))
+}
+
+/// A collaboration color from the existing base palette. The host assigns it
+/// independently of signed Profile appearance; no peer controls local preferences.
 pub fn peer_color(token: Option<&str>) -> peniko::Color {
     let palette = koru_draw::theme::p();
     match token {
         None => palette.text,
-        Some(name) => palette
-            .workspace_colors
-            .iter()
-            .find(|(token, _)| *token == name)
-            .map_or(palette.chip_bg, |(_, color)| *color),
+        Some(name) => {
+            koru_draw::theme::accent_tone(name).map_or(palette.chip_bg, |tone| tone.swatch)
+        }
     }
 }
 
-/// **A member's mouse pointer**, tip at `at`, with their name beside it —
-/// the page's pointer, for any view that places one (a canvas places it
-/// from its own camera). Nothing is drawn unless `at` is inside `viewport`;
-/// `label` keeps the name's layout between frames, so a settled pointer
-/// lays out nothing.
+/// Cached mouse-pointer emoji; motion does not shape text again.
+#[derive(Default)]
+pub struct PointerBadge {
+    glyph: Option<(
+        String,
+        koru_draw::theme::TextStyle,
+        koru_draw::theme::FontChoice,
+        parley::Layout<koru_draw::theme::Brush>,
+    )>,
+}
+
+/// A collaboration-colored arrow with the Profile emoji beside its tail.
+/// The tip remains the shared position; no name or shadow is painted.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_named_pointer(
     canvas: &mut vello::Scene,
     root: vello::kurbo::Affine,
     engine: &mut koru_draw::text::TextEngine,
-    label: &mut NamedCaret,
+    badge: &mut PointerBadge,
     at: (f32, f32),
-    name: &str,
+    icon: Option<&str>,
     color: peniko::Color,
     viewport: Rect,
 ) {
-    if !viewport.contains(at.0, at.1) {
+    use koru_draw::{
+        scene,
+        theme::{self, Profile, Space},
+    };
+    use vello::{kurbo::BezPath, peniko::Fill};
+    if !viewport.contains(at.0, at.1) || viewport.w <= 0.0 || viewport.h <= 0.0 {
         return;
     }
-    draw_pointer(canvas, root, at, color, koru_draw::theme::p().bg);
-    label.draw(
+    let size = Space::S6
+        .px(Profile::Desktop)
+        .min(viewport.w)
+        .min(viewport.h);
+    let gap = Space::S1.px(Profile::Desktop);
+    // Keep the pointer and badge orientation fixed, including near edges.
+    // The viewport clip trims overflow instead of reflecting the arrow.
+    let bx = at.0 + gap;
+    let by = at.1 + 12.0;
+    let icon = icon
+        .filter(|icon| !icon.is_empty() && !icon.starts_with("blob:"))
+        .unwrap_or("👤");
+    let style = theme::role::hint();
+    let font = theme::ui_font();
+    if badge
+        .glyph
+        .as_ref()
+        .is_none_or(|(old, old_style, old_font, _)| {
+            old.as_str() != icon || *old_style != style || *old_font != font
+        })
+    {
+        badge.glyph = Some((
+            icon.to_owned(),
+            style,
+            font,
+            engine.simple_layout(icon, style),
+        ));
+    }
+    canvas.push_clip_layer(
+        Fill::NonZero,
+        root,
+        &scene::rect(viewport.x, viewport.y, viewport.w, viewport.h),
+    );
+    let mut arrow = BezPath::new();
+    let point = |x: f32, y: f32| (f64::from(at.0 + x), f64::from(at.1 + y));
+    arrow.move_to(point(0.0, 0.0));
+    arrow.line_to(point(11.0, 9.0));
+    arrow.line_to(point(6.0, 10.0));
+    arrow.line_to(point(3.0, 15.0));
+    arrow.close_path();
+    scene::fill(canvas, root, color, &arrow);
+    let _badge = scene::floating_panel_scope(
         canvas,
         root,
-        engine,
-        &Geometry {
-            label_anchor: Some(Rect::new(
-                at.0 + POINTER_W,
-                at.1 + POINTER_H * 2.0,
-                1.0,
-                1.0,
-            )),
-            ..Geometry::default()
+        bx,
+        by,
+        size,
+        size,
+        &scene::Panel {
+            fill: color,
+            border: None,
+            elevation: scene::Elevation::Flat,
+            ..scene::Panel::popover(size / 2.0)
         },
-        &Appearance {
-            public_name: name,
-            caret: color,
-            selection: color,
-        },
-        viewport,
     );
-}
-
-/// A plain arrow with its tip at `at`, in the member's color, outlined in the
-/// page color so it reads over text and selection alike.
-fn draw_pointer(
-    canvas: &mut vello::Scene,
-    root: vello::kurbo::Affine,
-    (x, y): (f32, f32),
-    color: peniko::Color,
-    outline: peniko::Color,
-) {
-    use vello::kurbo::{BezPath, Stroke};
-    use vello::peniko::Fill;
-    let (x, y) = (f64::from(x), f64::from(y));
-    let (w, h) = (f64::from(POINTER_W), f64::from(POINTER_H));
-    let mut path = BezPath::new();
-    path.move_to((x, y));
-    path.line_to((x, y + h));
-    path.line_to((x + w * 0.35, y + h * 0.72));
-    path.line_to((x + w, y + h * 0.68));
-    path.close_path();
-    canvas.fill(Fill::NonZero, root, color, None, &path);
-    canvas.stroke(&Stroke::new(1.0), root, outline, None, &path);
+    let layout = &badge.glyph.as_ref().unwrap().3;
+    let (x, y) = scene::centre_in(layout, Rect::new(bx, by, size, size));
+    scene::draw_layout(canvas, root, layout, x, y, None);
+    canvas.pop_layer();
 }

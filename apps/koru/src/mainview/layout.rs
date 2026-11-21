@@ -136,13 +136,7 @@ impl MainView {
     /// lane's intersection with this band. Geometric rather than by pane
     /// identity, so a nested or right-hand pane answers for itself.
     pub(super) fn caption_lane(&self) -> Rect {
-        let full = koru_shell_chrome::caption::tab_strip_with_leading(
-            self.regions.caption,
-            super::WINDOW_BUTTONS,
-            super::CONTEXT_TOGGLE,
-            super::reminder_bell(),
-            self.leading(),
-        );
+        let full = self.caption_chip_band();
         let taken = self
             .branch_pill()
             .map(|pill| pill.x)
@@ -159,7 +153,7 @@ impl MainView {
     /// Every other pane's lane is the top of its own rect, untouched.
     pub(super) fn lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
         let lane = self.full_lane_rect_for(path)?;
-        // The delivery mark (Q62) sits left of the avatars, and only while
+        // The delivery mark (Q62) ends the pane's tab lane, and only while
         // something needs attention.
         if let Some(mark) = self.delivery_mark_slot(path) {
             return Some(Rect::new(
@@ -169,31 +163,69 @@ impl MainView {
                 lane.h,
             ));
         }
-        // A pane with no avatar strip (every pane of a window that never
-        // shares) pays for one lane, not two.
-        if !self.presence_headers.contains(path) {
-            return Some(lane);
-        }
-        Some(match Self::presence_slot_in(lane) {
-            Some(slot) => Rect::new(lane.x, lane.y, (slot.x - lane.x).max(0.0), lane.h),
-            None => lane,
-        })
+        Some(lane)
     }
 
-    pub(super) fn presence_header_rect(&self, path: &panes::PanePath) -> Option<Rect> {
-        if !self.presence_headers.contains(path) {
+    /// Workspace presence belongs to the window, immediately before its
+    /// trailing controls, independent of which pane or tab is active.
+    pub(super) fn workspace_presence_rect(&self) -> Option<Rect> {
+        if self.presence_headers.is_empty() {
             return None;
         }
-        self.header_slots(path)?.0
+        let full = koru_shell_chrome::caption::tab_strip_with_leading(
+            self.regions.caption,
+            super::WINDOW_BUTTONS,
+            super::CONTEXT_TOGGLE,
+            super::reminder_bell(),
+            self.leading(),
+        );
+        let branch = if crate::build_stamp::caption_branch().is_some() && self.branch_pill_w > 0.0 {
+            self.branch_pill_w + CHIP_GAP
+        } else {
+            0.0
+        };
+        let status = if self.store_trouble.is_some() {
+            koru_shell_chrome::status_chip::chip(full).w + CHIP_GAP
+        } else {
+            0.0
+        };
+        let delivery = if self
+            .panes
+            .iter_groups()
+            .any(|(path, _)| self.delivery_mark_shown(&path))
+        {
+            super::delivery_mark::MARK_W
+        } else {
+            0.0
+        };
+        self.workspace_avatars.caption_slot(
+            full,
+            theme::TAB_MIN_W + theme::TAB_NEW_W + branch + status + delivery + CHIP_GAP,
+        )
     }
 
-    fn presence_slot_in(lane: Rect) -> Option<Rect> {
-        koru_document::presence::header_slot(lane, true, theme::TAB_MIN_W + theme::TAB_NEW_W)
+    /// Branch and storage status sit before the workspace avatars.
+    fn caption_chip_band(&self) -> Rect {
+        let full = koru_shell_chrome::caption::tab_strip_with_leading(
+            self.regions.caption,
+            super::WINDOW_BUTTONS,
+            super::CONTEXT_TOGGLE,
+            super::reminder_bell(),
+            self.leading(),
+        );
+        match self.workspace_presence_rect() {
+            Some(slot) => Rect::new(
+                full.x,
+                full.y,
+                (slot.x - CHIP_GAP - full.x).max(0.0),
+                full.h,
+            ),
+            None => full,
+        }
     }
 
-    /// The pane's avatar strip and delivery mark slots, window space: the
-    /// mark's room is reserved first (`koru_document::presence::header_slots`),
-    /// so a half-width window still shows it beside fewer avatars.
+    /// Pane delivery marks stay beside their tabs. Avatars are reserved once
+    /// in the window caption, before this pane's lane is computed.
     pub(super) fn header_slots(
         &self,
         path: &panes::PanePath,
@@ -204,7 +236,7 @@ impl MainView {
             .then_some(super::delivery_mark::MARK_W);
         Some(koru_document::presence::header_slots(
             lane,
-            self.presence_headers.contains(path),
+            false,
             mark,
             theme::TAB_MIN_W + theme::TAB_NEW_W,
         ))
@@ -227,7 +259,7 @@ impl MainView {
         Some(Rect::new(x, lane.y, (right - x).max(0.0), lane.h))
     }
 
-    fn pane_header_rect(&self, path: &panes::PanePath) -> Option<Rect> {
+    pub(super) fn pane_header_rect(&self, path: &panes::PanePath) -> Option<Rect> {
         self.lane_rect_for(path)
     }
 
@@ -1163,21 +1195,7 @@ impl MainView {
     /// for tests that verify caption geometry.
     #[cfg(test)]
     pub(super) fn caption_strip(&self) -> Rect {
-        let full = koru_shell_chrome::caption::tab_strip_with_leading(
-            self.regions.caption,
-            super::WINDOW_BUTTONS,
-            super::CONTEXT_TOGGLE,
-            super::reminder_bell(),
-            self.leading(),
-        );
-        let taken = self
-            .branch_pill()
-            .map(|pill| pill.x)
-            .or_else(|| self.offline_chip().map(|chip| chip.x));
-        match taken {
-            Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
-            None => full,
-        }
+        self.caption_lane()
     }
 
     /// Where the branch pill sits, when this build came off a branch worth
@@ -1204,13 +1222,7 @@ impl MainView {
         if w <= 0.0 {
             return None;
         }
-        let full = koru_shell_chrome::caption::tab_strip_with_leading(
-            self.regions.caption,
-            super::WINDOW_BUTTONS,
-            super::CONTEXT_TOGGLE,
-            super::reminder_bell(),
-            self.leading(),
-        );
+        let full = self.caption_chip_band();
         let band = match self.offline_chip() {
             Some(chip) => Rect::new(
                 full.x,
@@ -1233,13 +1245,7 @@ impl MainView {
     /// of the time and costs the strip nothing.
     pub(super) fn offline_chip(&self) -> Option<Rect> {
         self.store_trouble.as_ref()?;
-        let full = koru_shell_chrome::caption::tab_strip_with_leading(
-            self.regions.caption,
-            super::WINDOW_BUTTONS,
-            super::CONTEXT_TOGGLE,
-            super::reminder_bell(),
-            self.leading(),
-        );
+        let full = self.caption_chip_band();
         Some(koru_shell_chrome::status_chip::chip(full))
     }
 

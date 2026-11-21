@@ -66,7 +66,7 @@ fn published_here(owner: &mut WindowPresence, room: PresenceScope, at: Instant) 
 fn row_x(pointer: Option<Pointer>) -> Option<i16> {
     match pointer? {
         Pointer::Row { x, .. } => Some(x),
-        Pointer::Canvas { .. } => None,
+        _ => None,
     }
 }
 
@@ -448,6 +448,7 @@ fn a_canvas_pointer_goes_only_over_the_canvas() {
             view: owner.view,
             pointer: owner.pointer,
             following: None,
+            navigator: None,
         }
         .over(PresenceV1::OnlineOnly)
         .encode()
@@ -504,4 +505,460 @@ fn a_target_on_a_canvas_is_found_on_it() {
         })
         .expect("found");
     assert_eq!(found, canvas);
+}
+
+#[test]
+fn surface_pointer_uses_the_focused_room_and_existing_privacy_controls() {
+    let mut owner = owner();
+    let room = scope(1, 2);
+    ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    look_at(&mut owner, Some(room), ViewDisposition::AcceptedDocument);
+    owner.view = View::Here {
+        top: PresenceId::from_u128(42),
+        offset: 0,
+    };
+    owner.set_pointer(Some(room), Some(PointerAt::Surface { x: 0.25, y: 0.75 }));
+    assert_eq!(owner.pointer, Some(Pointer::Surface { x: 16384, y: 49151 }));
+    assert!(owner.extras(room).pointer.is_some());
+    owner.set_pointer(
+        Some(scope(1, 3)),
+        Some(PointerAt::Surface { x: 0.5, y: 0.5 }),
+    );
+    assert_eq!(owner.pointer, None);
+    owner.set_pointer(Some(room), Some(PointerAt::Surface { x: 0.5, y: 0.5 }));
+    owner.set_pointer_shared(false);
+    assert_eq!(owner.extras(room).pointer, None);
+}
+
+#[test]
+fn navigator_change_republishes_without_a_document_or_scroll_change() {
+    let mut owner = owner();
+    let room = scope(1, 2);
+    ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    look_at(&mut owner, Some(room), ViewDisposition::AcceptedDocument);
+    owner.view = View::Here {
+        top: PresenceId::from_u128(42),
+        offset: 0,
+    };
+    let at = Instant::now();
+    published_here(&mut owner, room, at - EXTRAS_SPACING);
+    owner.set_navigator(Some(Navigator::Tasks));
+    assert_eq!(
+        queued(&owner, room).unwrap().navigator,
+        Some(Navigator::Tasks)
+    );
+    owner.set_navigator(Some(Navigator::Documents));
+    owner.on_timers(at + EXTRAS_SPACING * 2);
+    assert_eq!(
+        queued(&owner, room).unwrap().navigator,
+        Some(Navigator::Documents)
+    );
+    for view in [
+        View::Away,
+        View::Unstated,
+        View::Elsewhere {
+            document: PresenceId::from_u128(3),
+        },
+    ] {
+        owner.view = view;
+        assert_eq!(
+            owner.extras(room).over(PresenceV1::OnlineOnly).navigator,
+            None
+        );
+    }
+    assert_eq!(away_state(scope(1, 3), Some(room), None).navigator, None);
+}
+
+#[test]
+fn workspace_presence_keeps_follow_target_across_tasks_and_document_navigation() {
+    use crate::presence::follow::{FollowStep, follow_step};
+    let mut owner = owner();
+    let (workspace, old, next) = (scope(1, 100), scope(1, 2), scope(1, 3));
+    owner.workspace_room = Some(workspace);
+    let target = FollowTarget {
+        profile: PresenceId::from_u128(2),
+        window: PresenceId::from_u128(600),
+    };
+    let peers = |room, view| {
+        presence_snapshot(
+            room,
+            vec![(
+                7,
+                8,
+                presence_member(room, 2, 600, None),
+                Arc::new(Presence {
+                    view,
+                    ..Presence::online()
+                }),
+            )],
+        )
+    };
+    ready_room(
+        &mut owner,
+        old,
+        peers(
+            old,
+            View::Here {
+                top: PresenceId::from_u128(42),
+                offset: 0,
+            },
+        ),
+    );
+    ready_room(&mut owner, workspace, peers(workspace, View::Away));
+    // A Tasks page is not a disconnected person, and an old room must not win.
+    assert!(owner.locate(target).is_some());
+    assert_eq!(
+        follow_step(&owner, target, Some(old), |_, _| true),
+        FollowStep::Unreachable
+    );
+    ready_room(
+        &mut owner,
+        workspace,
+        peers(
+            workspace,
+            View::Elsewhere {
+                document: next.document,
+            },
+        ),
+    );
+    assert_eq!(
+        follow_step(&owner, target, Some(old), |_, _| true),
+        FollowStep::Open(DocumentId::from_uuid(next.document))
+    );
+    ready_room(
+        &mut owner,
+        next,
+        peers(
+            next,
+            View::Here {
+                top: PresenceId::from_u128(43),
+                offset: 10,
+            },
+        ),
+    );
+    assert!(matches!(
+        follow_step(&owner, target, Some(next), |_, _| true),
+        FollowStep::Go(_)
+    ));
+    // Private/unavailable destinations are not silently opened.
+    assert_eq!(
+        follow_step(&owner, target, Some(old), |_, _| false),
+        FollowStep::Unreachable
+    );
+}
+
+#[test]
+fn changing_document_focus_keeps_workspace_online_after_the_privacy_reset() {
+    let mut owner = owner();
+    let (workspace, page) = (scope(1, 100), scope(1, 2));
+    owner.workspace_room = Some(workspace);
+    ready_room(&mut owner, workspace, DocumentSnapshot::empty(workspace));
+    ready_room(&mut owner, page, DocumentSnapshot::empty(page));
+    look_at(&mut owner, Some(page), ViewDisposition::AcceptedDocument);
+    assert_eq!(
+        queued(&owner, workspace).unwrap().view,
+        View::Elsewhere {
+            document: page.document
+        }
+    );
+    owner.deferred.clear();
+    look_at(&mut owner, None, ViewDisposition::Unsupported);
+    let online = queued(&owner, workspace).expect("workspace remains online");
+    assert_eq!(online.view, View::Away);
+    assert_eq!(online.selection, PresenceV1::OnlineOnly);
+    assert_eq!(online.pointer, None);
+    assert_eq!(online.navigator, None);
+}
+
+#[test]
+fn task_lists_publish_only_in_the_workspace_room_and_retire_on_private_navigation() {
+    let mut owner = owner();
+    let (workspace, page, foreign) = (scope(1, 100), scope(1, 2), scope(2, 100));
+    owner.workspace_room = Some(workspace);
+    for room in [workspace, page, foreign] {
+        ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    }
+    look_at(&mut owner, None, ViewDisposition::Unsupported);
+    for list in [PresenceId::from_u128(20), PresenceId::from_u128(21)] {
+        owner.focus_task_list(1, workspace, list);
+        assert_eq!(
+            queued(&owner, workspace).unwrap().view,
+            View::TaskList { list }
+        );
+        for room in [page, foreign] {
+            assert_eq!(queued(&owner, room).unwrap().view, View::Away);
+        }
+        let privacy = owner.privacy.load(Ordering::Acquire);
+        owner.focus_task_list(1, workspace, list);
+        assert_eq!(
+            owner.privacy.load(Ordering::Acquire),
+            privacy,
+            "settled frames do not reset presence"
+        );
+    }
+    look_at(&mut owner, None, ViewDisposition::Unsupported);
+    assert_eq!(queued(&owner, workspace).unwrap().view, View::Away);
+    owner.focus_task_list(1, foreign, PresenceId::from_u128(20));
+    assert!(owner.task_view.is_none());
+    owner.focus_task_list(1, workspace, PresenceId::from_u128(20));
+    look_at(&mut owner, None, ViewDisposition::PrivateRecovery);
+    assert!(owner.task_view.is_none());
+    look_at(&mut owner, Some(page), ViewDisposition::AcceptedDocument);
+    assert_eq!(
+        queued(&owner, workspace).unwrap().view,
+        View::Elsewhere {
+            document: page.document
+        }
+    );
+}
+
+#[test]
+fn task_list_in_workspace_presence_wins_over_an_old_document_anchor() {
+    use crate::presence::follow::{FollowStep, follow_step};
+    let mut owner = owner();
+    let (workspace, page) = (scope(1, 100), scope(1, 2));
+    owner.workspace_room = Some(workspace);
+    let target = FollowTarget {
+        profile: PresenceId::from_u128(2),
+        window: PresenceId::from_u128(600),
+    };
+    let list = koru_core::ids::ListId::new();
+    for (room, view) in [
+        (
+            page,
+            View::Here {
+                top: PresenceId::from_u128(42),
+                offset: 0,
+            },
+        ),
+        (
+            workspace,
+            View::TaskList {
+                list: list.as_uuid(),
+            },
+        ),
+    ] {
+        ready_room(
+            &mut owner,
+            room,
+            presence_snapshot(
+                room,
+                vec![(
+                    7,
+                    8,
+                    presence_member(room, 2, 600, None),
+                    Arc::new(Presence {
+                        view,
+                        ..Presence::online()
+                    }),
+                )],
+            ),
+        );
+    }
+    assert_eq!(
+        follow_step(&owner, target, Some(page), |_, _| panic!(
+            "a list is not a document"
+        )),
+        FollowStep::TaskList {
+            room: workspace,
+            list
+        }
+    );
+}
+
+#[test]
+fn built_in_task_views_replace_each_other_without_document_rooms() {
+    let mut owner = owner();
+    let (workspace, page) = (scope(1, 100), scope(1, 2));
+    owner.workspace_room = Some(workspace);
+    for room in [workspace, page] {
+        ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    }
+    for bucket in [
+        super::super::TaskBucket::Today,
+        super::super::TaskBucket::Next,
+        super::super::TaskBucket::Upcoming,
+        super::super::TaskBucket::Later,
+        super::super::TaskBucket::Completed,
+    ] {
+        owner.focus_task_bucket(1, workspace, bucket);
+        let state = queued(&owner, workspace).unwrap();
+        assert_eq!(state.view, View::TaskBucket { bucket });
+        assert_eq!(state.selection, PresenceV1::OnlineOnly);
+        assert_eq!(queued(&owner, page).unwrap().view, View::Away);
+    }
+}
+
+#[test]
+fn sidebar_navigation_is_shared_without_private_chat_content() {
+    let mut owner = owner();
+    let (workspace, page) = (scope(1, 100), scope(1, 2));
+    owner.workspace_room = Some(workspace);
+    for room in [workspace, page] {
+        ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    }
+    look_at(&mut owner, None, ViewDisposition::Unsupported);
+    for navigator in [Navigator::Chats, Navigator::Documents] {
+        owner.set_navigator(Some(navigator));
+        let state = queued(&owner, workspace).unwrap();
+        assert_eq!(state.view, View::Away);
+        assert_eq!(state.navigator, Some(navigator));
+        assert_eq!(state.selection, PresenceV1::OnlineOnly);
+        assert_eq!(state.pointer, None);
+        assert_eq!(queued(&owner, page).unwrap().navigator, None);
+    }
+    look_at(&mut owner, None, ViewDisposition::PrivateRecovery);
+    assert_eq!(queued(&owner, workspace).unwrap().navigator, None);
+    look_at(&mut owner, Some(page), ViewDisposition::AcceptedDocument);
+    assert_eq!(
+        queued(&owner, workspace).unwrap().view,
+        View::Elsewhere {
+            document: page.document
+        }
+    );
+}
+
+#[test]
+fn sidebar_pointer_uses_workspace_room_coalesces_and_withdraws_immediately() {
+    let mut owner = owner();
+    let workspace = scope(1, 50);
+    let document = scope(1, 2);
+    ready_room(&mut owner, workspace, DocumentSnapshot::empty(workspace));
+    ready_room(&mut owner, document, DocumentSnapshot::empty(document));
+    owner.workspace_room = Some(workspace);
+    look_at(
+        &mut owner,
+        Some(document),
+        ViewDisposition::AcceptedDocument,
+    );
+    owner.view = View::Here {
+        top: PresenceId::from_u128(42),
+        offset: 0,
+    };
+    let pointer = |x| PointerAt::Sidebar {
+        navigator: Navigator::Documents,
+        node: None,
+        x,
+        y: 0.5,
+    };
+    owner.set_pointer(Some(document), Some(pointer(0.25)));
+    assert!(
+        owner.pointer.is_none(),
+        "sidebar only belongs to the workspace room"
+    );
+    owner.set_pointer(Some(workspace), Some(pointer(0.25)));
+    let first = owner.sidebar_pointer.unwrap();
+    assert_eq!(queued(&owner, workspace).unwrap().pointer, Some(first));
+    assert!(
+        owner.extras(document).pointer.is_none(),
+        "never duplicate sidebar motion into a document"
+    );
+    let now = Instant::now();
+    owner.last_sidebar_queued = Some(now);
+    owner.set_pointer(Some(workspace), Some(pointer(0.75)));
+    assert_eq!(owner.sidebar_pointer, Some(first), "motion coalesces");
+    owner.on_timers(now + EXTRAS_SPACING * 2);
+    assert_ne!(owner.sidebar_pointer, Some(first));
+    owner.set_pointer_shared(false);
+    assert_eq!(queued(&owner, workspace).unwrap().pointer, None);
+    assert_eq!(owner.sidebar_due, None);
+}
+
+#[test]
+fn media_and_tasks_keep_the_actual_sidebar_and_never_publish_document_selections() {
+    let mut owner = owner();
+    let (workspace, page) = (scope(1, 100), scope(1, 2));
+    owner.workspace_room = Some(workspace);
+    for room in [workspace, page] {
+        ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    }
+    for node in [None, Some(PresenceId::from_u128(33))] {
+        owner.focus_media(1, workspace, page.document, node);
+        owner.set_navigator(Some(Navigator::Files));
+        let state = queued(&owner, workspace).unwrap();
+        assert_eq!(
+            state.view,
+            View::Media {
+                document: page.document,
+                node
+            }
+        );
+        assert_eq!(state.navigator, Some(Navigator::Files));
+        assert_eq!(state.selection, PresenceV1::OnlineOnly);
+        assert_eq!(queued(&owner, page).unwrap().view, View::Away);
+    }
+    owner.focus_task_bucket(1, workspace, super::super::TaskBucket::Upcoming);
+    owner.set_navigator(Some(Navigator::Files));
+    assert_eq!(
+        queued(&owner, workspace).unwrap().navigator,
+        Some(Navigator::Files)
+    );
+    look_at(&mut owner, None, ViewDisposition::PrivateRecovery);
+    assert_eq!(queued(&owner, workspace).unwrap().view, View::Away);
+}
+
+#[test]
+fn workspace_surface_camera_and_pointer_coalesce_and_clear_at_privacy_boundary() {
+    let mut owner = owner();
+    let workspace = scope(1, 100);
+    owner.workspace_room = Some(workspace);
+    ready_room(&mut owner, workspace, DocumentSnapshot::empty(workspace));
+    owner.focus_media(1, workspace, PresenceId::from_u128(2), None);
+    let camera = SurfaceViewport::Media {
+        x: 500_000,
+        y: 700_000,
+        zoom: 4770,
+    };
+    owner.set_surface_viewport(Some(camera));
+    owner.set_pointer(Some(workspace), Some(PointerAt::Media { x: 0.6, y: 0.7 }));
+    owner.on_timers(Instant::now() + EXTRAS_SPACING * 2);
+    let state = queued(&owner, workspace).unwrap();
+    assert_eq!(state.viewport, Some(camera));
+    assert!(matches!(state.pointer, Some(Pointer::Media { .. })));
+    assert_eq!(state.selection, PresenceV1::OnlineOnly);
+    owner.set_surface_viewport(Some(SurfaceViewport::Media {
+        x: 600_000,
+        y: 700_000,
+        zoom: 4770,
+    }));
+    owner.set_pointer(None, None);
+    assert_eq!(queued(&owner, workspace).unwrap().pointer, None);
+    look_at(&mut owner, None, ViewDisposition::PrivateRecovery);
+    let state = queued(&owner, workspace).unwrap();
+    assert_eq!(state.viewport, None);
+    assert_eq!(state.pointer, None);
+}
+
+#[test]
+fn task_caret_coalesces_and_withdraws_immediately_when_editing_ends() {
+    let mut owner = owner();
+    let workspace = scope(1, 100);
+    owner.workspace_room = Some(workspace);
+    ready_room(&mut owner, workspace, DocumentSnapshot::empty(workspace));
+    owner.focus_task_bucket(1, workspace, super::super::TaskBucket::Today);
+    let first = TaskCaret {
+        task: None,
+        x: 100_000,
+    };
+    owner.set_task_caret(Some(first.clone()));
+    owner.on_timers(Instant::now() + EXTRAS_SPACING * 2);
+    assert_eq!(
+        queued(&owner, workspace).unwrap().task_caret,
+        Some(first.clone())
+    );
+    owner.set_task_caret(Some(TaskCaret {
+        task: None,
+        x: 200_000,
+    }));
+    assert_eq!(queued(&owner, workspace).unwrap().task_caret, Some(first));
+    owner.set_task_caret(None);
+    assert!(queued(&owner, workspace).unwrap().task_caret.is_none());
+    owner.set_task_caret(Some(TaskCaret {
+        task: None,
+        x: 300_000,
+    }));
+    owner.on_timers(Instant::now() + EXTRAS_SPACING * 4);
+    assert!(queued(&owner, workspace).unwrap().task_caret.is_some());
+    look_at(&mut owner, None, ViewDisposition::PrivateRecovery);
+    assert!(queued(&owner, workspace).unwrap().task_caret.is_none());
 }

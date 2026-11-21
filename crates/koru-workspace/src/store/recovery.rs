@@ -226,6 +226,7 @@ struct Kept {
     locally_safe: bool,
 }
 struct Legacy {
+    branch: LocalPendingBranchId,
     template: StoreSession,
     document: DocumentId,
     path: PathBuf,
@@ -338,7 +339,7 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
     validate_notice(notice)?;
     // Metadata barriers precede even covered accounting: a selected frontier
     // cannot speak for an incomparable or damaged sibling artifact.
-    let barrier = branch_barrier(fs.as_ref(), &notice.preserved.directory, record)?;
+    branch_barrier(fs.as_ref(), &notice.preserved.directory, record)?;
     let bytes = fs
         .read_file(
             &notice
@@ -367,9 +368,6 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
     let mut session = notice
         .template
         .candidate_from_revision(notice.preserved.clone())?;
-    if barrier {
-        session.observe_denied();
-    }
     let registration = session
         .pending_registration()
         .ok_or("retained branch lost its registration")?;
@@ -401,8 +399,16 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
         .find(|state| state.branch_id == registration.branch_id)
         .ok_or("retained branch probe omitted its status")?
         .status;
+    session.configure_shared(
+        reply
+            .sharing
+            .as_ref()
+            .filter(|sharing| sharing.may_write)
+            .and_then(|sharing| sharing.publication_basis.as_ref()),
+        false,
+    );
     session.observe_branch_states(&reply.branches);
-    if matches!(state, LocalPendingStatus::Held(_)) {
+    if let LocalPendingStatus::Held(reason) = state {
         session.buffer_now(&doc);
         let deadline = Instant::now() + Duration::from_secs(2);
         while session.is_preserving() && Instant::now() < deadline && !closed(sink) {
@@ -415,9 +421,9 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
                 .unwrap_or("retained denial observation is not yet saved")
                 .into());
         }
-        return Ok(Outcome::Held(
-            "retained shared work is held for explicit recovery".into(),
-        ));
+        return Ok(Outcome::Held(format!(
+            "saved changes are waiting for current edit access ({reason:?})"
+        )));
     }
     // A missing/unavailable owned blob is not a membership denial. Keep this
     // original branch eligible and retry observation, without uploading bytes.
@@ -742,6 +748,7 @@ fn scan(template: &StoreSession) -> (Vec<Notice>, Vec<Legacy>, Vec<Unreadable>) 
             if !file.is_dir && file.name.ends_with(".loro") {
                 let path = directory.join(file.name);
                 legacy.push(Legacy {
+                    branch: LocalPendingBranchId::new(),
                     template: template.recovery_template(),
                     document,
                     path: path.clone(),
@@ -756,6 +763,7 @@ fn scan(template: &StoreSession) -> (Vec<Notice>, Vec<Legacy>, Vec<Unreadable>) 
             Ok(found) => {
                 for complete in found.complete {
                     legacy.push(Legacy {
+                        branch: LocalPendingBranchId::new(),
                         template: template.recovery_template(),
                         document,
                         path: complete.record_path.clone(),
@@ -867,15 +875,97 @@ fn legacy_covered(item: &Legacy) -> Result<bool, String> {
         .snapshot(item.template.workspace(), item.document)
         .map_err(|e| e.to_string())?;
     let accepted = coverage::complete(&snapshot)?;
-    Ok(coverage::frame_covered(&accepted, &bytes, base.as_ref())?
-        && coverage::blobs(
-            item.template.client(),
-            item.template.workspace(),
-            item.document,
-            fs.as_ref(),
-            &owned,
+    coverage::blobs(
+        item.template.client(),
+        item.template.workspace(),
+        item.document,
+        fs.as_ref(),
+        &owned,
+    )?;
+    if coverage::frame_covered(&accepted, &bytes, base.as_ref())? {
+        return Ok(true);
+    }
+    // Complete an old delta with the accepted history before sending it.
+    // Loro can accept a delta while applying none of it when ancestors are
+    // missing, so both the original base and the imported frontier matter.
+    let mut doc = Raw(merge_legacy(&snapshot, &bytes, base.as_ref())?);
+    let mut session = item.template.candidate_for(item.document, false);
+    session.recovery_sink = None;
+    // The original legacy file already owns these bytes; do not create a new
+    // capture on each retry. It stays untouched even after acknowledgement.
+    session.outbox = super::Buffering::Off;
+    if item.document == item.template.document()
+        && item.template.room() == super::manifest_room(item.template.workspace())
+    {
+        session.room = item.template.room().to_owned();
+        session.pending = None;
+        session.configure_shared(None, false);
+    }
+    session
+        .pending
+        .as_mut()
+        .ok_or("legacy branch is missing")?
+        .registration
+        .branch_id = item.branch;
+    let registration = session
+        .pending_registration()
+        .ok_or("legacy branch is missing")?;
+    let reply = session
+        .client()
+        .store()
+        .probe_local_pending(
+            session.workspace(),
+            &koru_api_client::LocalPendingProbeRequest {
+                branches: vec![registration],
+            },
         )
-        .is_ok())
+        .map_err(|e| e.to_string())?;
+    let basis = reply
+        .sharing
+        .as_ref()
+        .filter(|sharing| sharing.may_write)
+        .and_then(|sharing| sharing.publication_basis.as_ref())
+        .ok_or("saved changes are waiting for current edit access")?;
+    session.configure_shared(Some(basis), false);
+    session.observe_branch_states(&reply.branches);
+    if session.is_held() {
+        return Err("saved changes are waiting for current edit access".into());
+    }
+    let connection = super::seed::CandidateSeed::resume_retained(
+        session.client().clone(),
+        session.workspace(),
+        session.document(),
+        session.link.management_io(),
+    )?;
+    session.seed_accepted(connection);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        session.publish(&doc).map_err(|e| e.to_string())?;
+        session.drain(&mut doc).map_err(|e| e.to_string())?;
+        if session.accepted(&doc) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(false)
+}
+
+fn merge_legacy(
+    snapshot: &[u8],
+    bytes: &[u8],
+    base: Option<&loro::VersionVector>,
+) -> Result<loro::LoroDoc, String> {
+    let doc = coverage::complete(snapshot)?;
+    if base.is_some_and(|base| !doc.oplog_vv().includes_vv(base)) {
+        return Err("saved changes are waiting for their document history".into());
+    }
+    let metadata =
+        loro::LoroDoc::decode_import_blob_meta(bytes, true).map_err(|e| e.to_string())?;
+    let status = doc.import(bytes).map_err(|e| e.to_string())?;
+    if status.pending.is_some() || !doc.oplog_vv().includes_vv(&metadata.partial_end_vv) {
+        return Err("saved changes are waiting for their document history".into());
+    }
+    Ok(doc)
 }
 
 fn add_summary(summary: &mut Summary, document: DocumentId, manifest: bool, why: &str, safe: bool) {
@@ -933,6 +1023,11 @@ fn finish_source(
                     locally_safe: true,
                 },
             );
+            // Permission can return. Keep retrying the original bytes; a past
+            // refusal is not a permanent publication ban.
+            job.retries += 1;
+            job.next = Instant::now() + Duration::from_secs(1 << job.retries.min(4));
+            pending.insert(key, job);
         }
         result => {
             let why = match result {

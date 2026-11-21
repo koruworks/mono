@@ -72,12 +72,12 @@ struct Person {
     profile: u128,
     name: Option<String>,
     initials: String,
+    icon: Option<String>,
     color: Option<String>,
 }
 
-/// The avatar strip of a shared document's pane: who is there, by initials
-/// and color. Any view that shows a presence room draws one (a page here, a
-/// canvas in the app).
+/// The window's workspace avatar strip: public emoji (initials as fallback)
+/// and color, independent of the active document or view kind.
 #[derive(Default)]
 pub struct AvatarStrip {
     context: Option<Context>,
@@ -94,6 +94,18 @@ pub struct AvatarStrip {
     hits: Vec<(Rect, u128)>,
 }
 impl AvatarStrip {
+    /// Compact workspace-wide caption slot, after the host reserves its controls.
+    pub fn caption_slot(&self, band: Rect, remaining: f32) -> Option<Rect> {
+        if self.people.is_empty() {
+            return None;
+        }
+        let shown = self.people.len().min(4);
+        let desired = tile() * shown as f32 + gap() * shown.saturating_sub(1) as f32 + gap() * 2.0;
+        let width = desired.min((band.w - remaining).max(0.0));
+        (width >= tile() + gap() * 2.0)
+            .then(|| Rect::new(band.x + band.w - width, band.y, width, band.h))
+    }
+
     pub fn update(&mut self, context: Option<&Context>) {
         let changed = match (&self.context, context) {
             (None, None) => false,
@@ -126,11 +138,9 @@ impl AvatarStrip {
             return;
         };
         let mut seen = HashSet::new();
-        for metadata in std::iter::once(context.own.as_ref())
-            .chain(context.snapshot.peers().iter().map(|peer| peer.metadata()))
-        {
+        for metadata in context.snapshot.peers().iter().map(|peer| peer.metadata()) {
             let profile = metadata.actor.profile.as_uuid().as_u128();
-            if !seen.insert(profile) {
+            if metadata.actor.profile == context.own.actor.profile || !seen.insert(profile) {
                 continue;
             }
             let name = metadata
@@ -147,6 +157,10 @@ impl AvatarStrip {
                 profile,
                 name,
                 initials,
+                icon: metadata
+                    .member
+                    .as_ref()
+                    .and_then(|member| member.icon.clone()),
                 color: metadata
                     .member
                     .as_ref()
@@ -314,11 +328,11 @@ impl AvatarStrip {
                 .find(|person| node.key == Some(el::Key::model(person.profile, PART)))
             {
                 koru_draw::tile::Tile {
-                    icon: Some(&person.initials),
+                    icon: person.icon.as_deref().or(Some(&person.initials)),
                     color: person.color.as_deref(),
                     name: person.name.as_deref().unwrap_or(""),
                 }
-                .draw(scene, root, engine, node.rect);
+                .draw_avatar(scene, root, engine, node.rect);
             }
         });
     }

@@ -43,6 +43,7 @@ pub struct MemberView {
     pub pin_kind: PinKind,
     pub name: Option<String>,
     pub color: Option<String>,
+    pub icon: Option<String>,
 }
 
 // A person's name is not diagnostic output.
@@ -55,6 +56,7 @@ impl std::fmt::Debug for MemberView {
             pin_kind,
             name,
             color,
+            icon: _,
         } = self;
         f.debug_struct("MemberView")
             .field("profile", profile)
@@ -146,6 +148,7 @@ impl GovernanceProjection {
                     pin_kind,
                     name: stated.map(|value| value.name.clone()),
                     color: stated.and_then(|value| value.color.clone()),
+                    icon: stated.and_then(|value| value.icon.clone()),
                 })
             })
             .collect()

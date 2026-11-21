@@ -37,7 +37,7 @@ use koru_document::presence::{AvatarStrip, Context};
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_editor::presence::{
-    Appearance, Geometry, NamedCaret, draw_named_pointer, peer_color, public_name,
+    Appearance, Geometry, NamedCaret, PointerBadge, PointerMotion, draw_named_pointer, peer_color,
 };
 use koru_store_core::presence::{Presence, PresenceV1};
 use koru_workspace::presence::{
@@ -53,7 +53,9 @@ pub(crate) struct CanvasPresence {
     avatars: AvatarStrip,
     /// Each member's pointer label, by peer key: its layout is kept between
     /// frames. Members who left are dropped as they go.
-    labels: HashMap<[u8; 32], NamedCaret>,
+    labels: HashMap<[u8; 32], PointerBadge>,
+    motions: HashMap<[u8; 32], PointerMotion>,
+    placed: Option<(Camera, (f32, f32))>,
     /// Each member's name by their selection, kept the same way.
     selection_labels: HashMap<[u8; 32], NamedCaret>,
 }
@@ -75,14 +77,23 @@ fn remote_selection(state: &Presence) -> Vec<ObjectKey> {
 }
 
 impl CanvasPresence {
+    pub(super) fn animating(&self) -> bool {
+        self.current().is_some() && self.motions.values().any(PointerMotion::animating)
+    }
+
     fn current(&self) -> Option<&Context> {
         self.context.as_ref().filter(|context| context.is_current())
     }
 
     fn set_context(&mut self, context: Option<Context>) {
         self.avatars.update(context.as_ref());
-        if context.is_none() {
+        if self.current().is_none()
+            || self.context.as_ref().map(Context::scope) != context.as_ref().map(Context::scope)
+            || context.is_none()
+        {
             self.labels.clear();
+            self.motions.clear();
+            self.placed = None;
             self.selection_labels.clear();
         }
         self.context = context;
@@ -100,13 +111,20 @@ impl CanvasPresence {
     ) {
         let Some(context) = self.context.as_ref().filter(|context| context.is_current()) else {
             self.labels.clear();
+            self.motions.clear();
+            self.placed = None;
             self.selection_labels.clear();
             return;
         };
         let camera = surface.camera();
+        let placed = (camera, viewport);
+        let moved_view = self.placed != Some(placed);
+        self.placed = Some(placed);
+        let now = std::time::Instant::now();
         let peers = context.peers();
         let present = |key: &[u8; 32]| peers.iter().any(|peer| peer.key().bytes() == *key);
         self.labels.retain(|key, _| present(key));
+        self.motions.retain(|key, _| present(key));
         self.selection_labels.retain(|key, _| present(key));
         let unnamed = koru_i18n::t(
             crate::format::lang(),
@@ -120,11 +138,12 @@ impl CanvasPresence {
                 continue;
             }
             let member = peer.metadata().member.as_ref();
-            let color = peer_color(member.and_then(|member| member.color.as_deref()));
+            let style = context.appearance(peer);
+            let color = peer_color(Some(style.color));
             let Some(ring) = surface.draw_remote_selection(scene, root, &keys, color) else {
                 continue;
             };
-            let name = member.map(|member| public_name(&member.name));
+            let name = member.map(|member| member.name.as_str());
             self.selection_labels
                 .entry(peer.key().bytes())
                 .or_default()
@@ -137,37 +156,37 @@ impl CanvasPresence {
                         ..Geometry::default()
                     },
                     &Appearance {
-                        public_name: name.as_deref().unwrap_or(unnamed),
+                        public_name: name.unwrap_or(unnamed),
+                        show_name: style.show_name,
                         caret: color,
                         selection: color,
                     },
                     bounds,
                 );
         }
+        if context.window_pointers() {
+            self.motions.clear();
+            return;
+        }
         for peer in peers {
             let state = peer.state();
-            let Some((x, y)) = canvas_pointer(state.view, state.pointer) else {
+            let target = canvas_pointer(state.view, state.pointer).map(|(x, y)| {
+                let (vx, vy) = camera.to_view(viewport, (f64::from(x), f64::from(y)));
+                (vx as f32, vy as f32)
+            });
+            let motion = self.motions.entry(peer.key().bytes()).or_default();
+            let Some(at) = motion.update(target, now, moved_view) else {
                 continue;
             };
-            let (vx, vy) = camera.to_view(viewport, (f64::from(x), f64::from(y)));
-            let at = (vx as f32, vy as f32);
             if !bounds.contains(at.0, at.1) {
                 continue;
             }
             let member = peer.metadata().member.as_ref();
-            let name = member.map(|member| public_name(&member.name));
-            let color = peer_color(member.and_then(|member| member.color.as_deref()));
+            let icon = member.and_then(|member| member.icon.as_deref());
+            let style = context.appearance(peer);
+            let color = peer_color(Some(style.color));
             let label = self.labels.entry(peer.key().bytes()).or_default();
-            draw_named_pointer(
-                scene,
-                root,
-                engine,
-                label,
-                at,
-                name.as_deref().unwrap_or(unnamed),
-                color,
-                bounds,
-            );
+            draw_named_pointer(scene, root, engine, label, at, icon, color, bounds);
         }
     }
 }
@@ -249,6 +268,25 @@ impl ViewAdapter for CanvasView {
             .camera()
             .to_canvas(self.viewport, (f64::from(x), f64::from(y)));
         Some(PointerAt::Canvas { x, y })
+    }
+
+    fn pointer_position(&self, pointer: Pointer) -> Option<(f32, f32)> {
+        if !self.placed {
+            return None;
+        }
+        let Pointer::Canvas { x, y } = pointer else {
+            return None;
+        };
+        let (x, y) = self
+            .surface
+            .camera()
+            .to_view(self.viewport, (f64::from(x), f64::from(y)));
+        Some((x as f32, y as f32))
+    }
+
+    fn pointer_geometry(&self) -> (u64, f64, f64, f64) {
+        let camera = self.surface.camera();
+        (0, camera.center_x, camera.center_y, camera.zoom)
     }
 
     fn go_to(&mut self, place: ViewPlace) -> bool {

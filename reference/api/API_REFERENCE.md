@@ -636,7 +636,7 @@ Returns: application/octet-stream — manifest, a snapshot per document, then th
 
 Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile>
 
-Returns: the workspace. The complete bundle is buffered in memory, with no HTTP size ceiling beyond the bundle format itself. There is no default mode, deliberately: `restore` keeps the ids so the result can converge with its origin, `duplicate` mints new ones so it never will, and guessing wrong is quiet either way
+Returns: the workspace. `restore` buffers the complete archive and keeps its IDs. `duplicate` streams attachment payloads, stages validated entries and publishes a new private workspace with fresh IDs after clean EOF. There is no default mode.
 
 ## POST `/v1/attributes/query`
 

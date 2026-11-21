@@ -221,3 +221,131 @@ fn long_details_scroll_inside_the_well_and_clamp() {
     short.open = true;
     assert!(!short.scroll_by(&mut e, vp, 40.0));
 }
+
+#[test]
+fn an_error_cancels_the_file_rows_latent_press_before_the_modal_owns_release() {
+    let (mut view, _) = crate::mainview::harness::container();
+    let file = koru_core::DocumentId::new();
+    view.explore.show_files();
+    view.explore
+        .rebuild_from_entries(&[koru_core::explore::ExploreEntry {
+            id: file,
+            parent: None,
+            ordinal: 0,
+            title: "Clip.mp4".into(),
+            kind: koru_core::explore::KIND_FILE.into(),
+            mime: Some("video/mp4".into()),
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }]);
+    let area = koru_draw::geometry::Rect::new(48., 36., 256., 600.);
+    let (_, row) = view.explore.row_rects(area)[0];
+    view.explore
+        .mouse_down(area, view.viewport, row.x + 80., row.centre().1, false);
+    assert!(view.explore.drag_active());
+    view.show_error(report());
+    assert!(!view.explore.pointer_active());
+    assert!(view.explore_stale);
+    view.error = None;
+    assert!(
+        !view.explore.drag_active(),
+        "dismissing must not resurrect the press"
+    );
+}
+
+#[test]
+fn attachment_notice_updates_only_its_own_visible_transfer() {
+    use crate::mainview::ToastPayload;
+    use koru_workspace_host::View;
+    let (mut view, _) = crate::mainview::harness::container();
+    view.begin_attachment_download(1, "Downloading".into());
+    view.toast = None;
+    view.update_attachment_download(1, "50%".into(), Some(0.5), false);
+    assert!(view.toast.is_none(), "a dismissed transfer stays dismissed");
+    view.begin_attachment_download(2, "Another attachment".into());
+    view.update_attachment_download(1, "Ready".into(), None, true);
+    assert!(matches!(
+        view.toast.as_ref().map(|(_, p)| p),
+        Some(ToastPayload::AttachmentDownload(2))
+    ));
+    assert_eq!(
+        view.toast.as_ref().unwrap().0.message(),
+        "Another attachment"
+    );
+    view.update_attachment_download(2, "Ready".into(), None, true);
+    assert_eq!(view.toast.as_ref().unwrap().0.message(), "Ready");
+    assert!(matches!(
+        view.toast.as_ref().map(|(_, p)| p),
+        Some(ToastPayload::AttachmentDownload(2))
+    ));
+}
+
+#[test]
+fn attachment_progress_through_the_window_wrapper_stays_until_finished() {
+    use crate::manager_view::ManagerView;
+    use koru_workspace_host::View;
+    use std::time::{Duration, Instant};
+    let (view, _) = crate::mainview::harness::container();
+    let mut window = ManagerView::Container(view);
+    assert!(window.begin_attachment_download(7, "Waiting for download".into()));
+    let later = Instant::now() + Duration::from_secs(3600);
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    assert_eq!(
+        view.toast.as_ref().unwrap().0.alpha(later),
+        Some(1.0),
+        "pending download must not expire like a plain notice"
+    );
+    assert!(window.show_file_action_busy("Another file action is already running".into()));
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    assert_eq!(
+        view.toast.as_ref().unwrap().0.message(),
+        "Waiting for download"
+    );
+    assert!(window.update_attachment_download(7, "Downloading · 50%".into(), Some(0.5), false));
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    let toast = &view.toast.as_ref().unwrap().0;
+    assert_eq!(toast.message(), "Downloading · 50%");
+    assert_eq!(toast.alpha(later), Some(1.0));
+    assert!(window.show_file_action_busy("Another file action is already running".into()));
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    assert_eq!(
+        view.toast.as_ref().unwrap().0.message(),
+        "Downloading · 50%"
+    );
+    assert!(window.update_attachment_download(7, "Ready · 100%".into(), None, true));
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    let toast = &view.toast.as_ref().unwrap().0;
+    assert_eq!(toast.message(), "Ready · 100%");
+    assert_eq!(
+        toast.alpha(later),
+        None,
+        "only completion restores ordinary toast expiry"
+    );
+}
+
+#[test]
+fn busy_file_action_without_a_transfer_still_explains_why_it_did_not_start() {
+    use crate::manager_view::ManagerView;
+    use koru_workspace_host::View;
+    let (view, _) = crate::mainview::harness::container();
+    let mut window = ManagerView::Container(view);
+    assert!(window.show_file_action_busy("Another file action is already running".into()));
+    let ManagerView::Container(view) = &window else {
+        unreachable!()
+    };
+    assert_eq!(
+        view.toast.as_ref().unwrap().0.message(),
+        "Another file action is already running"
+    );
+}

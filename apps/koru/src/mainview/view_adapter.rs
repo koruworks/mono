@@ -89,9 +89,19 @@ pub(crate) trait ViewAdapter {
     /// when it is over nothing that can be named.
     fn pointer_at(&self, x: f32, y: f32) -> Option<PointerAt>;
 
+    /// Project a received content pointer without layout, in this pane.
+    fn pointer_position(&self, pointer: koru_workspace::presence::Pointer) -> Option<(f32, f32)>;
+
+    /// Changes only when local geometry moves; animations then snap to content.
+    fn pointer_geometry(&self) -> (u64, f64, f64, f64);
+
     /// Go where a followed member is. `false` when the place is not one this
     /// kind of view can show, or not yet (it is asked again next frame).
     fn go_to(&mut self, place: ViewPlace) -> bool;
+
+    /// Keep a followed document pointer visible after applying its scroll anchor.
+    /// Canvas views already follow their camera; only scrolling pages adjust.
+    fn reveal_pointer(&mut self, _pointer: koru_workspace::presence::Pointer) {}
 }
 
 impl TabView {
@@ -172,13 +182,136 @@ impl ViewAdapter for Leaf {
     }
 
     fn pointer_at(&self, x: f32, y: f32) -> Option<PointerAt> {
+        use koru_editor::presence::{PointerAnchor, content_pointer_at};
+        match content_pointer_at(self.body(), self.view(), x, y)? {
+            PointerAnchor::Text {
+                node,
+                byte,
+                downstream,
+                x,
+                y,
+            } => Some(PointerAt::Text {
+                node,
+                byte,
+                downstream,
+                x,
+                y,
+            }),
+            PointerAnchor::Picture { node, x, y } => Some(PointerAt::Picture { node, x, y }),
+            PointerAnchor::Whitespace {
+                before,
+                after,
+                x,
+                y,
+            } => Some(PointerAt::Whitespace {
+                before,
+                after,
+                x,
+                y,
+            }),
+        }
+    }
+
+    fn pointer_position(&self, pointer: koru_workspace::presence::Pointer) -> Option<(f32, f32)> {
+        use koru_editor::presence::{PointerAnchor, content_pointer_position};
+        use koru_workspace::presence::Pointer;
+        let anchor = match pointer {
+            Pointer::Text {
+                node,
+                byte,
+                downstream,
+                x,
+                y,
+            } => Some(PointerAnchor::Text {
+                node: koru_core::NodeId::from_uuid(node),
+                byte,
+                downstream,
+                x: f32::from(x) / 64.,
+                y: f32::from(y) / 64.,
+            }),
+            Pointer::Whitespace {
+                before,
+                after,
+                x,
+                y,
+            } => Some(PointerAnchor::Whitespace {
+                before: before.map(koru_core::NodeId::from_uuid),
+                after: after.map(koru_core::NodeId::from_uuid),
+                x: x as f32 / 65535.,
+                y: y as f32
+                    / if before.is_some() && after.is_some() {
+                        65535.
+                    } else {
+                        64.
+                    },
+            }),
+            Pointer::Picture { node, x, y } => Some(PointerAnchor::Picture {
+                node: koru_core::NodeId::from_uuid(node),
+                x: f32::from(x) / f32::from(u16::MAX),
+                y: f32::from(y) / f32::from(u16::MAX),
+            }),
+            _ => None,
+        };
+        if let Some(anchor) = anchor {
+            return content_pointer_position(self.body(), self.view(), anchor);
+        }
+        let Pointer::Row { node, x, y } = pointer else {
+            return None;
+        };
         let view = self.view();
-        let (node, x, y) = koru_editor::presence::pointer_anchor(
+        koru_editor::presence::pointer_position(
             self.body(),
-            x - view.content_x,
-            y + view.scroll,
-        )?;
-        Some(PointerAt::Page { node, x, y })
+            view,
+            (
+                koru_core::NodeId::from_uuid(node),
+                f32::from(x),
+                f32::from(y),
+            ),
+        )
+    }
+
+    fn pointer_geometry(&self) -> (u64, f64, f64, f64) {
+        let view = self.view();
+        (
+            view.positioned,
+            f64::from(view.scroll),
+            f64::from(view.content_x),
+            0.0,
+        )
+    }
+
+    fn reveal_pointer(&mut self, pointer: koru_workspace::presence::Pointer) {
+        use koru_workspace::presence::Pointer;
+        let y = self.pointer_position(pointer).map(|(_, y)| y).or_else(|| {
+            // Offscreen rows may not have shaped text yet. Reveal the row first;
+            // the normal draw prepares it and the next frame resolves the byte.
+            let node = match pointer {
+                Pointer::Text { node, .. }
+                | Pointer::Picture { node, .. }
+                | Pointer::Row { node, .. } => node,
+                _ => return None,
+            };
+            koru_editor::presence::anchor_scroll(
+                self.body(),
+                koru_core::NodeId::from_uuid(node),
+                0.,
+            )
+            .map(|y| y - self.view().scroll)
+        });
+        let Some(y) = y else {
+            return;
+        };
+        let state = self.view_mut();
+        let clip = state.content_clip();
+        let margin = koru_draw::theme::Space::S8
+            .px(koru_draw::theme::Profile::Desktop)
+            .min(clip.h / 4.);
+        let delta = y - y.clamp(clip.y + margin, clip.y + clip.h - margin);
+        if delta != 0. && delta.is_finite() {
+            state.scroll_anim = None;
+            state.scroll += delta;
+            state.clamp_scroll(state.content_h);
+        }
     }
 
     fn go_to(&mut self, place: ViewPlace) -> bool {

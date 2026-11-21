@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    desktop_stack_reserve();
     stamp_branch();
 
     println!("cargo:rerun-if-env-changed=KORU_VERSION");
@@ -42,6 +43,23 @@ fn main() {
     .icon(2, assets.join("document.ico"))
     .versioned(version(), build_number());
     koru_winres::embed("koru", &resource);
+}
+
+/// The Windows event loop must stay on the native main thread. Its default
+/// 1 MiB reserve is smaller than the measured startup + saved-pane + chat
+/// constructor frames (2026-11-19 crash dumps: STATUS_STACK_OVERFLOW).
+/// Boxing the retained ChatSurface does not remove constructor temporaries.
+/// Reserve headroom for restoration on this binary only; committed pages still
+/// grow on demand. Do not put this in global rustflags and rebuild every crate.
+fn desktop_stack_reserve() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    match env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bin=koru=/STACK:8388608"),
+        Ok("gnu") => println!("cargo:rustc-link-arg-bin=koru=-Wl,--stack,8388608"),
+        _ => {}
+    }
 }
 
 /// The version a release stamps in, or the package's own.

@@ -562,7 +562,8 @@ impl TasksRail {
         changed
     }
 
-    #[cfg(test)]
+    /// Current list identities, indexed by the visible RailRow::List rows.
+    /// Presence uses this read-only view to anchor a pointer to the same list.
     pub fn lists(&self) -> &[RailList] {
         &self.lists
     }

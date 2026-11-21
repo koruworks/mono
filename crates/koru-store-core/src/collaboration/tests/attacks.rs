@@ -373,6 +373,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
         Generation::Granted(e),
         &[v],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Ada".into(),
             color: None,
         }),
@@ -407,6 +408,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
                 issuer_generation: Generation::Granted(r),
                 dependencies: [r].into_iter().collect(),
                 action: Action::SetMemberProfile(MemberProfile {
+                    icon: None,
                     name: format!("x{i} {j}"),
                     color: None,
                 }),
@@ -439,6 +441,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
         Generation::Granted(e),
         &[stated.id().unwrap()],
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Ada Lovelace".into(),
             color: None,
         }),
@@ -454,6 +457,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
         Generation::Granted(e),
         &seen,
         Action::SetMemberProfile(MemberProfile {
+            icon: None,
             name: "Countess".into(),
             color: None,
         }),
@@ -689,6 +693,7 @@ fn member_names_may_hold_controls_that_display_must_neutralize() {
         "Аda", // Cyrillic A
     ] {
         let profile = MemberProfile {
+            icon: None,
             name: name.into(),
             color: Some("\u{202E}".repeat(1)),
         };
@@ -752,6 +757,7 @@ fn projection_cost_of_a_stuffed_unit() {
             Generation::Initial,
             &[owner_last, last],
             Action::SetMemberProfile(MemberProfile {
+                icon: None,
                 name: format!("Owner {i}"),
                 color: None,
             }),

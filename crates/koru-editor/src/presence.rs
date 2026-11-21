@@ -16,9 +16,15 @@ use std::{
 };
 
 mod layer;
+mod pointer_anchor;
+mod pointer_motion;
+pub use pointer_anchor::{PointerAnchor, content_pointer_at, content_pointer_position};
+pub use pointer_motion::PointerMotion;
 #[cfg(test)]
 mod tests;
-pub use layer::{Layer, PeerPresentation, draw_named_pointer, peer_color};
+pub use layer::{
+    Layer, PeerPresentation, PointerBadge, draw_named_pointer, peer_color, pointer_position,
+};
 
 pub fn public_name(value: &str) -> String {
     let clean: String = value
@@ -108,10 +114,11 @@ pub fn anchor_scroll(body: &Body, node: NodeId, offset: f32) -> Option<f32> {
 
 /// The mouse pointer at `x` in the content column and `doc_y` in document
 /// space, as another window can place it: the row under it, `x` past that
-/// row's text start and `y` below its top. `None` past the last row.
+/// row's text start and `y` below its top. Blank space below the document
+/// remains relative to its last row; an empty body has no anchor.
 pub fn pointer_anchor(body: &Body, x: f32, doc_y: f32) -> Option<(NodeId, f32, f32)> {
     let index = body.rows.partition_point(|row| row.y + row.height < doc_y);
-    let row = body.rows.get(index)?;
+    let row = body.rows.get(index).or_else(|| body.rows.last())?;
     Some((row.id, x - row.text_x(), doc_y - row.y))
 }
 
@@ -254,6 +261,10 @@ impl BodyIndex {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geometry {
     pub selection: Vec<Rect>,
+    /// Picture bounds use the same selection furniture as the local picture.
+    pub pictures: Vec<Rect>,
+    /// Diagram frames use the same panel border as a local selection.
+    pub diagrams: Vec<Rect>,
     pub caret: Option<Rect>,
     pub label_anchor: Option<Rect>,
 }
@@ -304,14 +315,29 @@ pub fn geometry(
         let ox = row.text_x();
         let oy = row.y - scroll;
         if let ResolvedSelection::Blocks { nodes, focus } = selection {
+            let diagram = row
+                .diagram
+                .as_ref()
+                .is_some_and(|state| state.shows_picture());
+            let bounds = if diagram {
+                rowlayout::code_panel_rect(row, width, oy)
+            } else if let Some(image) = &row.image {
+                let (x, w, h) = rowlayout::image_display_box(image, row.align, width);
+                Rect::new(x, oy, w, h)
+            } else {
+                Rect::new(ox, oy, (width - ox).max(0.), row.height)
+            };
             if nodes.contains(&row.id) {
-                geometry
-                    .selection
-                    .push(Rect::new(ox, oy, (width - ox).max(0.), row.height));
+                if diagram {
+                    geometry.diagrams.push(bounds);
+                } else if row.image.is_some() {
+                    geometry.pictures.push(bounds);
+                } else {
+                    geometry.selection.push(bounds);
+                }
             }
             if focus.is_some_and(|(node, index)| node == row.id && index == i) {
-                geometry.label_anchor =
-                    Some(Rect::new(ox, oy, koru_draw::theme::caret_w(), row.height));
+                geometry.label_anchor = Some(bounds);
             }
             continue;
         }
@@ -363,11 +389,15 @@ pub fn geometry(
                 at,
                 koru_draw::theme::caret_w(),
             );
+            // Match the local caret's ink-based height and viewer preferences;
+            // Parley's cursor box includes line spacing, not the painted bar.
+            let (baseline, rise, descent) = koru_draw::text::TextEngine::line_ink(&row.layout, bb);
+            let caret = koru_draw::theme::caret_rect(bb, baseline, rise, descent, ox, oy);
             geometry.caret = Some(Rect::new(
-                ox + bb.x0 as f32,
-                oy + bb.y0 as f32,
-                (bb.x1 - bb.x0) as f32,
-                (bb.y1 - bb.y0) as f32,
+                caret.x0 as f32,
+                caret.y0 as f32,
+                caret.width() as f32,
+                caret.height() as f32,
             ));
             geometry.label_anchor = geometry.caret;
         }
@@ -387,10 +417,12 @@ fn text_visible(row: &crate::Paragraph) -> bool {
             && row.table.as_ref().is_some_and(|table| table.grid.is_some()))
 }
 
-/// Resolved by the host from signed member appearance and current theme. This
-/// must never be populated from an unsigned name inside a presence payload.
+/// Name from signed member identity; color and visibility from local viewing
+/// preferences and the current theme. Presence payloads never supply the name.
 pub struct Appearance<'a> {
+    /// Raw member name. NamedCaret sanitizes and isolates it once at paint time.
     pub public_name: &'a str,
+    pub show_name: bool,
     pub caret: peniko::Color,
     pub selection: peniko::Color,
 }
@@ -403,6 +435,7 @@ pub struct NamedCaret {
         koru_draw::theme::TextStyle,
         koru_draw::theme::FontChoice,
         f32,
+        parley::Layout<koru_draw::theme::Brush>,
     )>,
 }
 impl NamedCaret {
@@ -424,6 +457,7 @@ impl NamedCaret {
         };
         use vello::peniko::Fill;
         if geometry.selection.is_empty()
+            && geometry.pictures.is_empty()
             && geometry.caret.is_none()
             && geometry.label_anchor.is_none()
         {
@@ -443,6 +477,12 @@ impl NamedCaret {
                 &scene::rect(rect.x, rect.y, rect.w, rect.h),
             );
         }
+        for bounds in &geometry.pictures {
+            crate::draw::image_selection_chrome(canvas, root, *bounds, appearance.caret);
+        }
+        for bounds in &geometry.diagrams {
+            crate::draw::diagram_border(canvas, root, *bounds, appearance.caret);
+        }
         if let Some(rect) = geometry.caret {
             canvas.fill(
                 Fill::NonZero,
@@ -455,7 +495,7 @@ impl NamedCaret {
         let anchor = geometry
             .label_anchor
             .or(geometry.caret)
-            .filter(|r| r.intersects(viewport));
+            .filter(|r| appearance.show_name && r.intersects(viewport));
         let result = anchor.map(|anchor| {
             let name = public_name(appearance.public_name);
             let style = theme::role::hint();
@@ -463,10 +503,11 @@ impl NamedCaret {
             if self
                 .measured
                 .as_ref()
-                .is_none_or(|(old, s, f, _)| *old != name || *s != style || *f != font)
+                .is_none_or(|(old, s, f, _, _)| *old != name || *s != style || *f != font)
             {
-                let width = engine.simple_layout(&name, style).width();
-                self.measured = Some((name.clone(), style, font, width));
+                let layout = engine.simple_layout(&name, style);
+                let width = layout.width();
+                self.measured = Some((name.clone(), style, font, width, layout));
             }
             let pad = Space::S1.px(Profile::Desktop);
             let width = (self.measured.as_ref().unwrap().3 + pad * 2.)
@@ -506,9 +547,27 @@ impl NamedCaret {
                 y,
                 width,
                 height,
-                &scene::Panel::popover(Radius::S.px(Profile::Desktop, width, height)),
+                &scene::Panel {
+                    fill: appearance.caret,
+                    border: None,
+                    elevation: scene::Elevation::Flat,
+                    ..scene::Panel::popover(Radius::S.px(Profile::Desktop, width, height))
+                },
             );
-            frame.paint(&tree, canvas, root, engine);
+            let ink = peniko::Color::from_rgb8(255, 255, 255);
+            let layout = &self.measured.as_ref().unwrap().4;
+            frame.paint_host(&tree, canvas, root, |node, canvas, root| {
+                if node.name == "Text" {
+                    scene::draw_layout_first_line(
+                        canvas,
+                        root,
+                        layout,
+                        node.rect.x,
+                        node.rect.y,
+                        Some(ink),
+                    );
+                }
+            });
             bounds
         });
         canvas.pop_layer();

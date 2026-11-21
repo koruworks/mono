@@ -119,12 +119,26 @@ impl SqliteCatalog {
         expected: CatalogObservation,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        self.publish_at_manifest_locations(expected, &[], publish)
+    }
+
+    pub(super) fn publish_at_manifest_locations(
+        &mut self,
+        expected: CatalogObservation,
+        locations: &[(DocumentId, Option<WorkspaceId>)],
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
         if observe(&tx, self.read_incarnation)? != expected {
             return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        for (document, owner) in locations {
+            if locate_document(&tx, *document)? != *owner {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
         }
         publish()?;
         // An empty commit can move another connection's data_version.

@@ -56,7 +56,11 @@ fn a_half_width_header_keeps_room_for_the_mark_beside_the_avatars() {
     let (strip, slot) = header_slots(band, true, Some(mark), tabs);
     let slot = slot.expect("the mark is shown in a half-width window");
     let strip = strip.expect("and the avatars beside it");
-    assert_eq!(slot.x + slot.w, strip.x, "the mark sits left of the avatars");
+    assert_eq!(
+        slot.x + slot.w,
+        strip.x,
+        "the mark sits left of the avatars"
+    );
     assert!(slot.x - band.x >= tabs, "the tabs keep their minimum");
     assert_eq!(strip.x + strip.w, band.x + band.w);
     assert_eq!((slot.y, slot.h), (band.y, band.h));
@@ -73,7 +77,7 @@ fn a_half_width_header_keeps_room_for_the_mark_beside_the_avatars() {
 }
 
 #[test]
-fn one_profile_is_one_avatar_and_this_window_comes_first() {
+fn only_other_profiles_are_shown_once_even_with_multiple_windows() {
     let scope = scope();
     let owner = window();
     let me = presence_member(scope, 1, 10, Some(("Me Myself", Some("green"))));
@@ -108,7 +112,7 @@ fn one_profile_is_one_avatar_and_this_window_comes_first() {
         .iter()
         .map(|person| (person.initials.as_str(), person.color.as_deref()))
         .collect();
-    assert_eq!(people, [("MM", Some("green")), ("AL", Some("blue"))]);
+    assert_eq!(people, [("AL", Some("blue"))]);
 }
 
 #[test]
@@ -127,8 +131,8 @@ fn a_member_without_a_signed_name_is_named_unavailable() {
     );
     let mut strip = AvatarStrip::default();
     strip.update(Some(&context(&owner, scope, me, snapshot)));
-    assert_eq!(strip.people[1].initials, "?");
-    assert_eq!(strip.people[1].color, None);
+    assert_eq!(strip.people[0].initials, "?");
+    assert_eq!(strip.people[0].color, None);
     let mut engine = TextEngine::new();
     strip
         .layout(&mut engine, Rect::new(0.0, 0.0, widest(), 32.0), Lang::En)
@@ -169,7 +173,7 @@ fn more_people_than_tiles_end_in_a_count_and_stay_inside_the_slot() {
         me,
         presence_snapshot(scope, peers),
     )));
-    assert_eq!(strip.people.len(), 6);
+    assert_eq!(strip.people.len(), 5);
 
     let mut engine = TextEngine::new();
     let bounds = Rect::new(40.0, 0.0, widest(), 32.0);
@@ -237,7 +241,7 @@ fn an_unchanged_snapshot_does_not_rebuild_the_strip() {
     );
     strip.update(Some(&context(&owner, scope, me, renamed)));
     assert_eq!(strip.language, None, "rebuilt for a new member");
-    assert_eq!(strip.people[1].initials, "AK");
+    assert_eq!(strip.people[0].initials, "AK");
 
     strip.update(None);
     assert!(strip.people.is_empty());
@@ -281,7 +285,7 @@ fn a_three_digit_count_gets_its_measured_width_inside_the_slot() {
     let bounds = Rect::new(10.0, 0.0, widest(), 32.0);
     let (_, frame, shown) = strip.layout(&mut engine, bounds, Lang::En).unwrap();
     assert!(shown >= 1);
-    let label = format!("+{}", 129 - shown);
+    let label = format!("+{}", 128 - shown);
     let measured = engine.simple_layout(&label, theme::role::hint()).width();
     let count = frame
         .nodes
@@ -296,7 +300,7 @@ fn a_three_digit_count_gets_its_measured_width_inside_the_slot() {
     assert!(count.rect.x + count.rect.w <= bounds.x + bounds.w + 0.01);
 }
 
-/// The narrowest slot the lane reserves shows this window's own avatar and
+/// The narrowest slot the lane reserves shows another person's avatar and
 /// the count, never the count alone.
 #[test]
 fn the_narrowest_slot_shows_an_avatar_and_the_count() {
@@ -317,4 +321,40 @@ fn the_narrowest_slot_shows_an_avatar_and_the_count() {
             );
         }
     }
+}
+
+#[test]
+fn signed_emoji_and_color_replace_the_initials_after_metadata_refresh() {
+    let scope = scope();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, Some(("Me", None)));
+    let mut peer = (*presence_member(scope, 2, 20, Some(("Ada", Some("teal"))))).clone();
+    peer.member.as_mut().unwrap().icon = Some("🦊".into());
+    let mut strip = AvatarStrip::default();
+    let snapshot = presence_snapshot(
+        scope,
+        vec![(
+            1,
+            1,
+            Arc::new(peer.clone()),
+            Arc::new(PresenceV1::OnlineOnly.into()),
+        )],
+    );
+    strip.update(Some(&context(&owner, scope, me.clone(), snapshot)));
+    assert_eq!(strip.people[0].icon.as_deref(), Some("🦊"));
+    assert_eq!(strip.people[0].color.as_deref(), Some("teal"));
+    peer.member.as_mut().unwrap().icon = Some("🐻".into());
+    peer.member.as_mut().unwrap().color = Some("orange".into());
+    let snapshot = presence_snapshot(
+        scope,
+        vec![(
+            1,
+            1,
+            Arc::new(peer),
+            Arc::new(PresenceV1::OnlineOnly.into()),
+        )],
+    );
+    strip.update(Some(&context(&owner, scope, me, snapshot)));
+    assert_eq!(strip.people[0].icon.as_deref(), Some("🐻"));
+    assert_eq!(strip.people[0].color.as_deref(), Some("orange"));
 }

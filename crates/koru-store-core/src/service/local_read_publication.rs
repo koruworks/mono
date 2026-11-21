@@ -232,6 +232,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Some(admitted) => {
                 let receipt = repo.shared_activation()?.ok_or_else(stale)?;
                 let governance = receipt.genesis.body.governance;
+                if repo.shared_resource_unavailable(admitted.genesis, document)? {
+                    return Err(shared_local::unavailable_resource());
+                }
                 let descriptor = repo.resource_descriptor(document)?.ok_or_else(stale)?;
                 let supported_format = match descriptor.kind {
                     ResourceKind::Content => 1,

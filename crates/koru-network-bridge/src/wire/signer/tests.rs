@@ -1324,6 +1324,7 @@ async fn format_three_facts_survive_the_agents_re_encoding() {
     .unwrap();
     let named = SignedFact::signing_bytes(&body(Action::SetMemberProfile(
         koru_store_core::collaboration::MemberProfile {
+            icon: None,
             name: "Member".into(),
             color: None,
         },

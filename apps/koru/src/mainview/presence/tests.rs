@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Which leaves of this window take part in presence, and where the avatar
-//! strip goes in their tab lanes.
+//! strip goes in the window caption.
 use super::*;
 use crate::mainview::harness::*;
 use crate::mainview::panes::SplitDir;
-use koru_draw::{geometry::Rect, theme};
+use koru_draw::theme;
 use koru_workspace_host::View;
 
 /// Stamp a document id on every document leaf, the way a store-backed tab has
@@ -100,37 +100,55 @@ fn quick_switch_blocks_the_underlying_documents_presence_until_dismissed() {
 }
 
 #[test]
-fn the_avatar_strip_takes_its_slot_from_the_tab_lane_not_the_document() {
-    let (mut v, _w) = on_document();
-    let root = PanePath::root();
-    let full = v.lane_rect_for(&root).expect("a lane");
+fn workspace_avatars_sit_after_the_branch_and_before_caption_controls() {
+    use koru_workspace::presence::{PresenceV1, WindowPresence};
+    use koru_workspace::testing::{
+        presence_member, presence_room, presence_snapshot, share_workspace_presence,
+    };
+    use std::sync::Arc;
+
+    let (mut v, mut w) = on_document();
+    v.set_viewport(1200., 600.);
     let content = v.content();
-    let view_rect = v.panes.view_rect_for(content, &root);
-    assert_eq!(
-        v.presence_header_rect(&root),
-        None,
-        "no strip unless shared"
+    assert_eq!(v.workspace_presence_rect(), None);
+    let workspace = w.ws.id().unwrap();
+    koru_workspace::testing::share_documents(&mut w, workspace, &[DocumentId::new()]);
+    let scope = share_workspace_presence(&mut w, workspace, DocumentId::new());
+    let mut owner = WindowPresence::new(uuid::Uuid::new_v4(), Arc::new(|| {}));
+    presence_room(
+        &mut owner,
+        scope,
+        presence_member(scope, 1, 10, Some(("Me", None))),
+        presence_snapshot(
+            scope,
+            vec![(
+                1,
+                1,
+                presence_member(scope, 2, 20, Some(("Claude", Some("purple")))),
+                Arc::new(PresenceV1::OnlineOnly.into()),
+            )],
+        ),
     );
-
-    v.presence_headers = vec![root.clone()];
-    let slot = v.presence_header_rect(&root).expect("a slot");
-    let lane = v.lane_rect_for(&root).expect("a lane");
-    assert_eq!(lane.x, full.x);
-    assert_eq!(lane.x + lane.w, slot.x, "tabs end where the strip begins");
-    assert_eq!(slot.x + slot.w, full.x + full.w, "the strip ends the lane");
-    assert_eq!((slot.y, slot.h), (full.y, full.h), "in the lane's own row");
-    let widest =
-        koru_document::presence::header_slot(Rect::new(0.0, 0.0, 10_000.0, full.h), true, 0.0)
-            .unwrap();
-    assert!(slot.w <= widest.w, "bounded width");
+    v.presence = Some(owner);
+    v.refresh_presence(&w);
+    let slot = v.workspace_presence_rect().expect("one collaborator");
+    let full = koru_shell_chrome::caption::tab_strip_with_leading(
+        v.regions.caption,
+        super::super::WINDOW_BUTTONS,
+        super::super::CONTEXT_TOGGLE,
+        super::super::reminder_bell(),
+        v.leading(),
+    );
+    assert_eq!(slot.x + slot.w, full.x + full.w);
+    let branch = v.branch_pill_for(Some("collab"), 100.).unwrap();
+    assert!(branch.x + branch.w <= slot.x, "branch precedes avatars");
+    assert!(v.caption_lane().x + v.caption_lane().w <= slot.x);
     assert_eq!(v.content(), content, "no document inset");
-    assert_eq!(v.panes.view_rect_for(v.content(), &root), view_rect);
 
-    // A narrow window keeps room for a tab and the new-tab button first.
-    v.set_viewport(360.0, 500.0);
-    if v.presence_header_rect(&root).is_some() {
-        let lane = v.lane_rect_for(&root).unwrap();
-        assert!(lane.w >= theme::TAB_MIN_W + theme::TAB_NEW_W);
+    assert_eq!(v.branch_pill_for(None, 0.), None);
+    v.set_viewport(360., 500.);
+    if let Some(slot) = v.workspace_presence_rect() {
+        assert!(slot.x - v.caption_lane().x >= theme::TAB_MIN_W + theme::TAB_NEW_W);
     }
 }
 
@@ -143,6 +161,7 @@ fn an_attached_controller_feeds_the_visible_leaf_and_withdraws_from_a_hidden_tab
     use koru_workspace::presence::WindowPresence;
     use koru_workspace::testing::{
         presence_member, presence_room, presence_snapshot, share_documents,
+        share_workspace_presence,
     };
     let paint = |view: &mut MainView, workspace: &koru_workspace::Workspace| {
         view.draw_frame(
@@ -172,12 +191,19 @@ fn an_attached_controller_feeds_the_visible_leaf_and_withdraws_from_a_hidden_tab
     let workspace_id = w.ws.id().expect("a workspace id");
     share_documents(&mut w, workspace_id, &[notes]);
     let notes_scope = w.presence_scope_for_document(notes).expect("shared");
+    let workspace_scope = share_workspace_presence(&mut w, workspace_id, DocumentId::new());
     let mut owner = WindowPresence::new(uuid::Uuid::new_v4(), std::sync::Arc::new(|| {}));
     presence_room(
         &mut owner,
         notes_scope,
         presence_member(notes_scope, 1, 10, Some(("Me", None))),
         presence_snapshot(notes_scope, Vec::new()),
+    );
+    presence_room(
+        &mut owner,
+        workspace_scope,
+        presence_member(workspace_scope, 1, 10, Some(("Me", None))),
+        presence_snapshot(workspace_scope, Vec::new()),
     );
     v.presence = Some(owner);
     paint(&mut v, &w);
@@ -206,6 +232,17 @@ fn an_attached_controller_feeds_the_visible_leaf_and_withdraws_from_a_hidden_tab
     assert!(
         !leaf_context(&v, "Notes"),
         "the hidden tab's context was withdrawn"
+    );
+    let welcome = v
+        .tabs()
+        .position(|tab| matches!(tab.view, TabView::Welcome(_)))
+        .unwrap();
+    v.tabs_mut().select(welcome);
+    paint(&mut v, &w);
+    assert_eq!(
+        v.presence_headers,
+        [PanePath::root()],
+        "workspace avatars survive non-document views"
     );
 }
 
@@ -273,4 +310,245 @@ fn drawing_a_refused_workspace_schedules_no_probe() {
         "drawing a refused workspace asked the Store again"
     );
     assert_eq!(w.next_due(), None);
+}
+
+#[test]
+fn named_task_list_presence_tracks_repointing_and_requires_its_workspace_catalog() {
+    let (mut view, _) = container();
+    let current = view.current_workspace();
+    let lists = [koru_core::ids::ListId::new(), koru_core::ids::ListId::new()];
+    view.list_table = lists
+        .iter()
+        .enumerate()
+        .map(|(ordinal, id)| koru_core::system::ListNode {
+            entry: koru_core::system::ListEntry {
+                id: *id,
+                name: format!("List {ordinal}"),
+                parent: None,
+                color: None,
+                order: None,
+                created_ms: None,
+                deleted_ms: None,
+            },
+            parent: None,
+            depth: 0,
+            ordinal,
+            has_children: false,
+        })
+        .collect();
+    for list in lists {
+        assert!(view.open_tasks_tab(RailTarget::List(list), false));
+        assert_eq!(
+            view.focused_task_target(current),
+            Some(RailTarget::List(list))
+        );
+        assert_eq!(
+            view.focused_task_target(Some(koru_core::WorkspaceId::new())),
+            None
+        );
+        assert_eq!(view.focused_task_target(None), None);
+        assert!(
+            view.presence_documents().is_empty(),
+            "list ids must not become document rooms"
+        );
+    }
+    view.list_table.clear();
+    assert_eq!(
+        view.focused_task_target(current),
+        None,
+        "removed lists withdraw their destination"
+    );
+}
+
+#[test]
+fn all_builtin_task_buckets_publish_destinations_without_document_adapters() {
+    let (mut view, _) = container();
+    let current = view.current_workspace();
+    for bucket in Bucket::ALL {
+        let target = RailTarget::Bucket(bucket);
+        assert!(view.open_tasks_tab(target, false));
+        assert_eq!(view.focused_task_target(current), Some(target));
+        assert!(view.presence_documents().is_empty());
+        assert_eq!(
+            view.focused_task_target(Some(koru_core::WorkspaceId::new())),
+            None
+        );
+    }
+}
+
+#[test]
+fn collaborator_controls_update_document_cursors_without_changing_signed_profiles() {
+    use koru_workspace::presence::{PresenceScope, PresenceV1, WindowPresence};
+    use koru_workspace::testing::{
+        presence_member, presence_room, presence_snapshot, share_documents,
+        share_workspace_presence,
+    };
+    use std::sync::Arc;
+    let (mut view, mut workspace) = on_document();
+    let documents = stamp_documents(&mut view);
+    let document = labelled(&documents, "Notes");
+    let workspace_id = workspace.ws.id().unwrap();
+    share_documents(&mut workspace, workspace_id, &[document]);
+    let document_scope = workspace.presence_scope_for_document(document).unwrap();
+    let room = share_workspace_presence(&mut workspace, workspace_id, DocumentId::new());
+    let mut owner = WindowPresence::new(uuid::Uuid::new_v4(), Arc::new(|| {}));
+    for scope in [room, document_scope] {
+        presence_room(
+            &mut owner,
+            scope,
+            presence_member(scope, 1, 10, Some(("Me", Some("orange")))),
+            presence_snapshot(
+                scope,
+                vec![(
+                    1,
+                    1,
+                    presence_member(scope, 2, 20, Some(("Peer", Some("purple")))),
+                    Arc::new(PresenceV1::OnlineOnly.into()),
+                )],
+            ),
+        );
+    }
+    view.presence = Some(owner);
+    view.refresh_presence(&workspace);
+    assert!(
+        !view.collaborator_available(room, 1),
+        "own profile has no external controls"
+    );
+    assert!(view.collaborator_available(room, 2));
+    assert!(view.collaborator_styles.get(2).show_name);
+    assert!(view.collaborator_action(room, 2, super::super::MenuAction::CollaboratorName(true)));
+    assert!(!view.collaborator_styles.get(2).show_name);
+    assert!(view.collaborator_action(room, 2, super::super::MenuAction::CollaboratorName(false)));
+    assert!(view.collaborator_action(
+        room,
+        2,
+        super::super::MenuAction::CollaboratorSwatch {
+            color: "teal",
+            selected: false
+        }
+    ));
+    let context = view
+        .presence_context(&workspace, &PanePath::root())
+        .unwrap();
+    let peer = &context.peers()[0];
+    assert_eq!(
+        context.appearance(peer),
+        koru_document::presence::CollaboratorStyle {
+            color: "teal",
+            show_name: true
+        }
+    );
+    assert_eq!(
+        peer.metadata().member.as_ref().unwrap().color.as_deref(),
+        Some("purple")
+    );
+    assert!(
+        !view.collaborator_action(
+            PresenceScope {
+                document: uuid::Uuid::new_v4(),
+                ..room
+            },
+            2,
+            super::super::MenuAction::CollaboratorName(true)
+        ),
+        "a stale room cannot change presentation"
+    );
+}
+
+#[test]
+fn go_to_location_captures_a_task_destination_once_without_following() {
+    use koru_workspace::presence::{
+        Navigator, Presence, TaskBucket, View as PeerLocation, WindowPresence,
+    };
+    use koru_workspace::testing::{
+        presence_member, presence_room, presence_snapshot, share_documents,
+        share_workspace_presence,
+    };
+    use std::sync::Arc;
+    let (mut view, mut workspace) = on_document();
+    let workspace_id = workspace.ws.id().unwrap();
+    let document = labelled(&stamp_documents(&mut view), "Notes");
+    share_documents(&mut workspace, workspace_id, &[document]);
+    let room = share_workspace_presence(&mut workspace, workspace_id, DocumentId::new());
+    let mut owner = WindowPresence::new(uuid::Uuid::new_v4(), Arc::new(|| {}));
+    presence_room(
+        &mut owner,
+        room,
+        presence_member(room, 1, 10, Some(("Me", None))),
+        presence_snapshot(
+            room,
+            vec![(
+                1,
+                1,
+                presence_member(room, 2, 20, Some(("Steven", None))),
+                Arc::new(Presence {
+                    view: PeerLocation::TaskBucket {
+                        bucket: TaskBucket::Today,
+                    },
+                    navigator: Some(Navigator::Tasks),
+                    ..Presence::online()
+                }),
+            )],
+        ),
+    );
+    view.presence = Some(owner);
+    view.refresh_presence(&workspace);
+    let peer = &view
+        .presence
+        .as_ref()
+        .unwrap()
+        .snapshot(room)
+        .unwrap()
+        .peers()[0];
+    assert_eq!(super::super::follow::member_name(peer), "Steven");
+    assert!(
+        !koru_editor::presence::public_name(super::super::follow::member_name(peer)).contains('�')
+    );
+    assert!(view.collaborator_action(
+        room,
+        2,
+        super::super::MenuAction::CollaboratorFollow {
+            following: false,
+            paused: false
+        }
+    ));
+    assert!(view.follow.is_some());
+    assert!(view.collaborator_action(room, 2, super::super::MenuAction::CollaboratorGoToLocation));
+    assert!(view.follow.is_none());
+    // The person moves before the window applies the click; our captured choice stays Today.
+    presence_room(
+        view.presence.as_mut().unwrap(),
+        room,
+        presence_member(room, 1, 10, Some(("Me", None))),
+        presence_snapshot(
+            room,
+            vec![(
+                2,
+                1,
+                presence_member(room, 2, 20, Some(("Steven", None))),
+                Arc::new(Presence {
+                    view: PeerLocation::TaskBucket {
+                        bucket: TaskBucket::Later,
+                    },
+                    ..Presence::online()
+                }),
+            )],
+        ),
+    );
+    view.drive_follow(&workspace);
+    assert_eq!(
+        view.focused_task_target(workspace.current()),
+        Some(crate::panes::explore::rail::RailTarget::Bucket(
+            crate::panes::explore::rail::Bucket::Today
+        ))
+    );
+    assert!(view.location_jump.is_none());
+    assert!(view.follow.is_none());
+    view.drive_follow(&workspace);
+    assert_eq!(
+        view.focused_task_target(workspace.current()),
+        Some(crate::panes::explore::rail::RailTarget::Bucket(
+            crate::panes::explore::rail::Bucket::Today
+        ))
+    );
 }

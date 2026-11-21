@@ -738,7 +738,9 @@ fn preview_feedback(
             ("shared_attachment_save", Some(size), None)
         }
         AttachmentStatus::Available { .. } => return None,
-        AttachmentStatus::Queued | AttachmentStatus::Arriving => {
+        AttachmentStatus::Queued
+        | AttachmentStatus::Arriving
+        | AttachmentStatus::Receiving { .. } => {
             ("shared_attachment_arriving", None, Some(Watch::Active))
         }
         AttachmentStatus::LargePicture { size } if size <= INPUT_LIMIT as u64 => {

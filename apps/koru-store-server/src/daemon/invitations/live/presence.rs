@@ -155,6 +155,7 @@ fn member_of(
         .into_iter()
         .find(|view| view.profile == profile)?;
     let member = MemberProfile {
+        icon: view.icon,
         name: view.name?,
         color: view.color,
     };

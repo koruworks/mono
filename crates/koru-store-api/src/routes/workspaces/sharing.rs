@@ -19,6 +19,15 @@ pub type AbsentFilesFuture<'a> =
 pub trait SharingService: Send + Sync {
     fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_>;
     fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_>;
+    /// Refresh only this Profile's signed public appearance in its memberships.
+    fn refresh_member_profile(
+        &self,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+    ) -> AppearanceFuture<'_> {
+        let _ = (workspace, profile);
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
     /// A role change, a removal or the local member's Leave: planned against
     /// governance as it stands, signed by this device and applied as one
     /// fact, or refused with the rule. A service that cannot manage members

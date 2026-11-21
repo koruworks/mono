@@ -708,6 +708,45 @@ impl Hub {
         }
     }
 
+    /// Reallocate local sources after their signed public appearance changes.
+    /// Metadata is immutable per source; the existing room-rejoin protocol
+    /// replaces it without restarting the app or its content connection.
+    pub fn refresh_local_profile(
+        &self,
+        workspace: WorkspaceId,
+        profile: koru_store_core::ProfileId,
+    ) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let mut refresh = Vec::new();
+        for (document, room) in &inner.rooms {
+            if room.workspace != workspace {
+                continue;
+            }
+            for source in room.sources.values() {
+                if source.metadata.actor.profile == profile
+                    && let Origin::Local(who) = source.origin
+                    && let Some(watcher) = room.watchers.get(&who)
+                {
+                    refresh.push((who, *document, watcher.sender.clone()));
+                }
+            }
+        }
+        for (who, document, sender) in refresh {
+            Self::leave_locked(&mut inner, &self.events, who, document);
+            let message = ProtocolMessage::RoomError {
+                crdt: CRDT,
+                room_id: Room::Document(document).to_id(),
+                code: loro_protocol::protocol::RoomErrorCode::RejoinSuggested,
+                message: "public profile appearance changed; join again".into(),
+            };
+            if let Ok(bytes) = loro_protocol::encoding::encode(&message) {
+                let _ = sender.send(QueuedFrame::control(bytes));
+            }
+        }
+    }
+
     /// A window left a document's presence room.
     pub fn leave(&self, who: ConnectionId, document: DocumentId) {
         if let Ok(mut inner) = self.inner.lock() {
@@ -914,6 +953,50 @@ impl Hub {
     }
 }
 
+/// Repair a previously published appearance once a current desktop joins.
+/// Uses the same signed member refresh as an appearance edit; an already-current
+/// record is a no-op. A refused repair never turns an otherwise valid read off.
+pub async fn refresh_profile_for_join(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    message: &ProtocolMessage,
+) {
+    let ProtocolMessage::JoinRequest { room_id, auth, .. } = message else {
+        return;
+    };
+    if !caller.allows(koru_store_core::model::Scope::ManageSharing) {
+        tracing::debug!("presence appearance refresh skipped: connection lacks manage_sharing");
+        return;
+    }
+    if JoinAuth::decode(auth).is_err() {
+        return;
+    }
+    let Some(Room::Document(document)) = Room::parse(room_id) else {
+        return;
+    };
+    let Some(authority) = state.collaboration_authority() else {
+        return;
+    };
+    let target = (|| {
+        let mut store = state.store.lock().ok()?;
+        let mut local = store.local_client();
+        let workspace = local.locate(document).ok()??;
+        let permit = local
+            .prepare_local_read_publication(workspace, document)
+            .ok()?;
+        let identity = local
+            .local_presence_identity(&permit, authority.as_ref())
+            .ok()?;
+        Some((workspace, identity.actor.profile))
+    })();
+    if let Some((workspace, profile)) = target
+        && let Some(service) = state.sharing_service()
+        && let Err(error) = service.refresh_member_profile(workspace, profile).await
+    {
+        tracing::warn!(%workspace, code = error.code().as_str(), "presence appearance refresh deferred");
+    }
+}
+
 /// One local presence connection's message, already decoded and known to
 /// speak [`CRDT`]. `Err` closes the connection: a malformed frame or one the
 /// Store only ever sends.
@@ -965,7 +1048,11 @@ pub fn handle(
                 // others never see; said once a minute, so a run where carets
                 // stay missing shows why (no content, no names).
                 if refusal_worth_saying() {
-                    tracing::info!(connection = who.0, ?refused, "a window's presence change was refused");
+                    tracing::info!(
+                        connection = who.0,
+                        ?refused,
+                        "a window's presence change was refused"
+                    );
                 } else {
                     tracing::debug!(connection = who.0, ?refused, "presence change refused");
                 }
@@ -1171,7 +1258,7 @@ impl RemotePresence {
         self.members = Some(members);
     }
 
-    /// The peer's name and color, as this side's governance states them
+    /// The peer's name, color and emoji, as this side's governance states them
     /// now. Sources admitted from here on carry them; when they changed, the
     /// peer's sources already shown are shown again with them.
     pub fn set_member(&mut self, member: Option<MemberProfile>) {

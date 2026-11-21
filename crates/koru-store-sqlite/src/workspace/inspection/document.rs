@@ -33,6 +33,14 @@ impl SqliteWorkspace {
         if metadata == 0 || payload == 0 || budget.journal_rows == 0 {
             return Err(Error::bare(Code::PayloadTooLarge));
         }
+        if let Some(receipt) = self.shared_activation()?
+            && self.shared_resource_unavailable(receipt.genesis_id, document)?
+        {
+            return Err(Error::new(
+                Code::VersionUnavailable,
+                "This resource is not available on this device.",
+            ));
+        }
         // Bound allocations before using the ordinary row decoder. The pinned
         // query-only snapshot prevents a writer replacing bytes after this check.
         let fields: Option<(i64, Option<i64>)> = self

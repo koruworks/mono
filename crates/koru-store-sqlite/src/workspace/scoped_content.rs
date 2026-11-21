@@ -185,10 +185,9 @@ impl SqliteWorkspace {
 
     /// A collaborator's Manifest change coming in: both positions compared
     /// and the local read checked under one workspace writer; then, inside
-    /// the caller's reservation, every added resource described and planted
-    /// as an empty document row, and the Manifest's journal appended, in one
-    /// transaction. An id already described here, or whose bytes are already
-    /// held here, refuses the whole change.
+    /// the caller's reservation, materializable rows, local-only unavailable
+    /// dispositions, and the Manifest journal are committed together.
+    /// A pre-existing local descriptor still refuses the whole change.
     pub(super) fn commit_live_manifest(
         &mut self,
         commit: &koru_store_core::scoped_content::ManifestCommit,
@@ -225,6 +224,12 @@ impl SqliteWorkspace {
                 || descriptor.resource == body.manifest
                 || descriptor.resource == body.governance
                 || !seen.insert(descriptor.resource)
+            {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
+        }
+        for (resource, _) in &commit.unavailable {
+            if *resource == body.manifest || *resource == body.governance || !seen.insert(*resource)
             {
                 return Err(Error::bare(Code::InvalidRequest));
             }
@@ -270,6 +275,35 @@ impl SqliteWorkspace {
                         descriptor.resource.to_storage(),
                         descriptor.workspace.to_storage(),
                         descriptor.genesis.0.as_slice()
+                    ],
+                )
+                .map_err(sql_failed)?;
+            }
+            for (resource, reason) in &commit.unavailable {
+                use koru_store_core::scoped_content::UnavailableResourceReason;
+                if collaboration::descriptor(&tx, *resource)?.is_some()
+                    || (*reason == UnavailableResourceReason::ParentUnavailable
+                        && tx
+                            .query_row(
+                                "SELECT EXISTS (SELECT 1 FROM loro_documents WHERE id=?1)",
+                                [resource.to_storage()],
+                                |row| row.get::<_, bool>(0),
+                            )
+                            .map_err(sql_failed)?)
+                {
+                    return Err(Error::bare(Code::IdempotencyConflict));
+                }
+                let reason = match reason {
+                    UnavailableResourceReason::LocalIdCollision => "local_id_collision",
+                    UnavailableResourceReason::ParentUnavailable => "parent_unavailable",
+                };
+                tx.execute(
+                    "INSERT INTO shared_unavailable_resources (genesis, resource_id, reason)
+                     VALUES (?1, ?2, ?3)",
+                    params![
+                        receipt.genesis_id.0.as_slice(),
+                        resource.to_storage(),
+                        reason
                     ],
                 )
                 .map_err(sql_failed)?;

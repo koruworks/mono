@@ -236,3 +236,19 @@ fn the_defaults_decline_both() {
         Some(1.0 + theme::ZOOM_STEP)
     );
 }
+
+#[test]
+fn stationary_pointer_reprojects_after_dpi_and_zoom_changes() {
+    let physical = (600.0, 360.0);
+    assert_eq!(pointer_in_view(physical, 1.0, 1.0), (600.0, 360.0));
+    assert_eq!(pointer_in_view(physical, 1.5, 2.0), (200.0, 120.0));
+    assert_eq!(pointer_in_view(physical, 2.0, 0.5), (600.0, 360.0));
+    // Drawing applies the receiver's scale exactly once, independently.
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for zoom in [0.5, 1.0, 1.25, 2.0] {
+            let local = pointer_in_view(physical, scale, zoom);
+            assert!((local.0 * scale * zoom - physical.0).abs() < 0.001);
+            assert!((local.1 * scale * zoom - physical.1).abs() < 0.001);
+        }
+    }
+}

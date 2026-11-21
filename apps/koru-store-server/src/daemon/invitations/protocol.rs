@@ -77,6 +77,7 @@ impl Summary {
         .validate()?;
         if let Some(name) = &self.inviter_name {
             koru_store_core::collaboration::MemberProfile {
+                icon: None,
                 name: name.clone(),
                 color: self.inviter_color.clone(),
             }

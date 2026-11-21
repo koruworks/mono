@@ -523,3 +523,24 @@ fn f2_has_a_row_to_rename_only_once_one_is_selected() {
     assert!(press(&mut view, Control::WorkspaceRow(rows[0].id)));
     assert_eq!(view.selected_workspace(), Some(app_workspace(rows[0].id)));
 }
+
+#[test]
+fn an_invited_workspace_keeps_its_chip_when_open() {
+    let (mut view, _, _, rows) = manage_with(|personal, _| {
+        let mut invited = row("Shared", personal, 0);
+        invited.invited = true;
+        vec![invited, row("Mine", personal, 1)]
+    });
+    view.set_current_workspace(Some(app_workspace(rows[0].id)));
+    let s = section(&view);
+    assert_eq!(
+        s.row(rows[0].id)
+            .unwrap()
+            .tags
+            .iter()
+            .map(|(_, tag)| *tag)
+            .collect::<Vec<_>>(),
+        ["Invited", "Open"]
+    );
+    assert!(s.row(rows[1].id).unwrap().tags.is_empty());
+}

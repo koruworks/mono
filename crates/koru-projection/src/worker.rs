@@ -956,6 +956,7 @@ impl<S: Source> Projector<S> {
             .as_ref()
             .map(|gate| gate.lock().unwrap_or_else(|error| error.into_inner()));
         if let Err(error) = self.source.before_replace_listing(workspace) {
+            tracing::warn!(%workspace, "could not publish the projection listing: {error}");
             self.stats.last_error = Some(error);
             return None;
         }

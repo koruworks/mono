@@ -5,7 +5,8 @@
 use koru_store_core::presence::PresenceId as Uuid;
 pub use koru_store_core::presence::envelope::SourceMeta;
 pub use koru_store_core::presence::{
-    FollowTarget, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, Pointer, Presence, PresenceV1, View,
+    FollowTarget, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, Navigator, Pointer, Presence, PresenceV1,
+    SurfaceViewport, TaskBucket, TaskCaret, View,
 };
 use loro::awareness::EphemeralStore;
 use std::{

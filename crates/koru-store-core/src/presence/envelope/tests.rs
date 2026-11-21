@@ -217,6 +217,9 @@ fn frozen_live_admission_and_all_operation_roundtrips() {
 fn a_view_payload_rides_the_unchanged_live_frame() {
     use crate::presence::{FollowTarget, View};
     let state = Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: PresenceV1::OnlineOnly,
         view: View::Elsewhere { document: id(9) },
         pointer: None,
@@ -247,6 +250,7 @@ fn a_view_payload_rides_the_unchanged_live_frame() {
 fn exact_appearance_maxima_and_utf8_scalar_policy() {
     let mut meta = metadata();
     meta.member = Some(MemberProfile {
+        icon: None,
         name: "😀".repeat(200),
         color: Some("c".repeat(4096)),
     });
@@ -256,7 +260,10 @@ fn exact_appearance_maxima_and_utf8_scalar_policy() {
         metadata: meta.clone(),
     };
     let bytes = allocation.encode().unwrap();
-    assert_eq!(bytes.len(), MAX_ALLOCATION_BYTES);
+    // Without an icon the original allocation stays byte-for-byte unchanged;
+    // MAX_ALLOCATION_BYTES also reserves the optional icon payload.
+    assert_eq!(bytes.len(), 5112);
+    assert!(bytes.len() <= MAX_ALLOCATION_BYTES);
     assert_eq!(SourceAllocation::decode(&bytes).unwrap(), allocation);
     let admitted = ServerObservation::Admitted {
         owner: id(1),
@@ -335,4 +342,33 @@ fn malformed_scope_generation_lengths_ops_and_trailing_data_are_refused() {
     assert!(OwnRequest::decode(&invalid).is_err());
     assert!(LiveObservation::decode(&vec![0; MAX_LIVE_BYTES + 1]).is_err());
     assert!(ServerObservation::decode(&vec![0; MAX_OBSERVATION_BYTES + 1]).is_err());
+}
+
+#[test]
+fn public_emoji_round_trips_without_changing_old_member_bytes() {
+    let mut meta = metadata();
+    meta.member = Some(MemberProfile {
+        name: "Ana".into(),
+        color: Some("teal".into()),
+        icon: None,
+    });
+    let old = SourceAllocation {
+        receive_owner: id(1),
+        subscription: id(2),
+        metadata: meta.clone(),
+    };
+    let old_bytes = old.encode().unwrap();
+    assert_eq!(SourceAllocation::decode(&old_bytes).unwrap(), old);
+    meta.member.as_mut().unwrap().icon = Some("🦊".into());
+    let new = SourceAllocation {
+        metadata: meta,
+        ..old.clone()
+    };
+    let bytes = new.encode().unwrap();
+    assert_eq!(SourceAllocation::decode(&bytes).unwrap(), new);
+    assert!(SourceAllocation::decode(&bytes[..bytes.len() - 1]).is_err());
+    assert_eq!(old.encode().unwrap(), old_bytes);
+    let mut invalid = new;
+    invalid.metadata.member.as_mut().unwrap().icon = Some("blob:private".into());
+    assert!(invalid.encode().is_err());
 }

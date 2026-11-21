@@ -150,6 +150,18 @@ impl MainView {
         self.navigate_store_document(node, OpenWhere::NewTab)
     }
 
+    fn listing_navigation_target(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<koru_workspace_host::NavigationTarget> {
+        let (_, profile, _, workspace) = self.pane_context.as_ref()?;
+        Some(koru_workspace_host::NavigationTarget::ListedDocument {
+            profile: *profile,
+            workspace: (*workspace)?,
+            document,
+        })
+    }
+
     fn navigate_store_document(&mut self, node: NodeId, where_: OpenWhere) -> bool {
         let Some(entries) = &self.entries else {
             return false;
@@ -158,6 +170,12 @@ impl MainView {
             return false;
         };
         let id = entry.id;
+        if self.explore.resource_unavailable(id) {
+            return true;
+        }
+        let Some(target) = self.listing_navigation_target(id) else {
+            return true;
+        };
         self.record_jump();
         let (branch, disposition) = match where_ {
             OpenWhere::NewTab => {
@@ -175,10 +193,7 @@ impl MainView {
         };
         Self::log_open(node, branch, "explore-menu");
         self.ask_pane(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
-                document: id,
-                node: None,
-            },
+            target,
             match_text: None,
             disposition,
         });
@@ -196,14 +211,23 @@ impl MainView {
                 entries
                     .iter()
                     .find(|e| e.id.as_uuid() == node.as_uuid())
+                    .filter(|e| !self.explore.resource_unavailable(e.id))
                     .map(|e| e.id)
             })
             .collect();
         if documents.is_empty() {
             return false;
         }
+        let Some((_, profile, _, Some(workspace))) = self.pane_context.as_ref() else {
+            return true;
+        };
+        let (profile, workspace) = (*profile, *workspace);
         self.record_jump();
-        self.ask_pane(koru_workspace_host::PaneRequest::OpenDocumentsInNewWindow { documents })
+        self.ask_pane(koru_workspace_host::PaneRequest::OpenDocumentsInNewWindow {
+            profile,
+            workspace,
+            documents,
+        })
     }
 
     /// Ask the shell for a Store document by the uuid an explore row or pill
@@ -252,14 +276,17 @@ impl MainView {
             return false;
         };
         let id = entry.id;
+        if self.explore.resource_unavailable(id) {
+            return true;
+        }
+        let Some(target) = self.listing_navigation_target(id) else {
+            return true;
+        };
         if record {
             self.record_jump();
         }
         self.ask_pane(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
-                document: id,
-                node: None,
-            },
+            target,
             match_text: None,
             disposition,
         });
@@ -980,7 +1007,18 @@ impl MainView {
             return false;
         };
         let id = entry.id;
-        if let Some(i) = self.tabs().showing_document(id) {
+        if self.explore.resource_unavailable(id) {
+            return true;
+        }
+        let Some(target) = self.listing_navigation_target(id) else {
+            return true;
+        };
+        let listed_home = self.current_workspace();
+        if let Some(i) = self.tabs().position(|tab| {
+            tab.document == Some(id)
+                && tab.draft.is_none()
+                && listed_home.is_none_or(|workspace| tab.home_workspace() == Some(workspace))
+        }) {
             Self::log_open(node, "already-showing", "explore-store");
             self.record_jump();
             self.focus_tab(i);
@@ -995,10 +1033,7 @@ impl MainView {
             self.pending_lands.push_back((id, OpenWhere::NewTab));
         }
         self.ask_pane(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
-                document: id,
-                node: None,
-            },
+            target,
             match_text: None,
             disposition: koru_workspace_host::SearchTargetDisposition::CurrentWindow,
         });

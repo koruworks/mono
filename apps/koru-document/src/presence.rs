@@ -19,6 +19,8 @@ use koru_workspace::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+mod appearance;
+pub use appearance::{CollaboratorStyle, CollaboratorStyles};
 mod avatars;
 pub use avatars::AvatarStrip;
 pub use avatars::{header_slot, header_slots};
@@ -34,8 +36,41 @@ pub struct Context {
     scope: PresenceScope,
     snapshot: Arc<DocumentSnapshot>,
     own: Arc<SourceMeta>,
+    window_pointers: bool,
+    styles: Option<Arc<CollaboratorStyles>>,
 }
 impl Context {
+    pub fn with_styles(mut self, styles: Arc<CollaboratorStyles>) -> Self {
+        self.styles = Some(styles);
+        self
+    }
+
+    pub fn appearance(&self, peer: &PeerView) -> CollaboratorStyle {
+        let profile = peer.metadata().actor.profile.as_uuid().as_u128();
+        self.styles.as_deref().map_or_else(
+            || CollaboratorStyles::default().get(profile),
+            |styles| styles.get(profile),
+        )
+    }
+
+    fn same_styles(&self, other: &Self) -> bool {
+        match (&self.styles, &other.styles) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// The container paints pointers over all its panes in one continuous layer.
+    pub fn with_window_pointers(mut self) -> Self {
+        self.window_pointers = true;
+        self
+    }
+
+    pub fn window_pointers(&self) -> bool {
+        self.window_pointers
+    }
+
     /// The room this context speaks of.
     pub fn scope(&self) -> PresenceScope {
         self.scope
@@ -60,6 +95,8 @@ impl Context {
             scope,
             snapshot: owner.snapshot(scope)?.clone(),
             own,
+            window_pointers: false,
+            styles: None,
         })
     }
 }
@@ -67,6 +104,7 @@ impl Context {
 struct CachedPeer {
     source: PeerView,
     retry_text: bool,
+    style: CollaboratorStyle,
 }
 
 #[derive(Default)]
@@ -89,6 +127,10 @@ pub(super) struct PresenceView {
     decoded: u64,
 }
 impl PresenceView {
+    pub(super) fn animating(&self) -> bool {
+        self.context.as_ref().is_some_and(Context::is_current) && self.layer.animating()
+    }
+
     pub(super) fn document(&self) -> Option<DocumentId> {
         let context = self
             .context
@@ -103,6 +145,8 @@ impl PresenceView {
             (Some(old), Some(new)) => {
                 old.witness.same_owner(&new.witness)
                     && old.scope == new.scope
+                    && old.window_pointers == new.window_pointers
+                    && old.same_styles(new)
                     && Arc::ptr_eq(&old.snapshot, &new.snapshot)
                     && Arc::ptr_eq(&old.own, &new.own)
             }
@@ -165,8 +209,10 @@ impl PresenceView {
             for peer in peers {
                 let old = self.cached.get(&peer.key());
                 let fresh = old.is_none();
-                let appearance_changed =
-                    old.is_none_or(|old| !std::ptr::eq(old.source.metadata(), peer.metadata()));
+                let style = context.appearance(peer);
+                let appearance_changed = old.is_none_or(|old| {
+                    old.style != style || !std::ptr::eq(old.source.metadata(), peer.metadata())
+                });
                 let state_changed =
                     old.is_none_or(|old| !std::ptr::eq(old.source.state(), peer.state()));
                 // A scroll or a pointer move replaces the state without moving
@@ -177,27 +223,40 @@ impl PresenceView {
                 if appearance_changed {
                     let member = peer.metadata().member.as_ref();
                     let name = member.map(|member| member.name.clone());
-                    let color = member.and_then(|member| member.color.clone());
+                    let color = Some(style.color.to_owned());
+                    let icon = member.and_then(|member| member.icon.clone());
                     if fresh {
                         self.layer.set_peer(
                             PeerPresentation {
                                 key: peer.key().bytes(),
                                 public_name: name,
+                                icon,
+                                show_name: style.show_name,
                                 color,
                                 selection: None,
                             },
                             MAX_SESSIONS_PER_DOCUMENT,
                         );
                     } else {
-                        self.layer.set_appearance(peer.key().bytes(), name, color);
+                        self.layer.set_appearance(
+                            peer.key().bytes(),
+                            name,
+                            icon,
+                            color,
+                            style.show_name,
+                        );
                     }
                 }
                 // After `set_peer`: a fresh peer has no place in the layer
                 // to hold a pointer before it.
-                if state_changed {
-                    self.layer
-                        .set_pointer(peer.key().bytes(), pointer_of(peer.state()));
-                }
+                self.layer.set_pointer(
+                    peer.key().bytes(),
+                    if context.window_pointers {
+                        None
+                    } else {
+                        pointer_of(peer.state())
+                    },
+                );
                 let mut retry_text = old.is_some_and(|old| old.retry_text);
                 if selection_changed || retry {
                     self.decoded += 1;
@@ -233,6 +292,7 @@ impl PresenceView {
                     CachedPeer {
                         source: peer.clone(),
                         retry_text,
+                        style,
                     },
                 );
             }
@@ -338,11 +398,12 @@ impl BuiltInDocument {
             owner.clear_location();
         }
         let context = scope.and_then(|scope| Context::from_window(owner, scope));
-        // The caption reserves the strip only once this window holds a
-        // positive presence join, never for a shared document whose
-        // presence is not up.
-        self.presence.header = context.is_some();
+        let workspace_context = owner
+            .workspace_scope()
+            .and_then(|scope| Context::from_window(owner, scope));
+        self.presence.header = workspace_context.is_some();
         self.presence.apply(context);
+        self.presence.avatars.update(workspace_context.as_ref());
     }
     /// The member whose avatar is under `(x, y)` in this document's strip on
     /// the last frame (the space the strip was drawn in), with the presence
@@ -353,7 +414,13 @@ impl BuiltInDocument {
             .context
             .as_ref()
             .filter(|context| context.witness.is_current())?;
-        Some((context.scope, self.presence.avatars.person_at(x, y)?))
+        let scope = self
+            .presence
+            .owner
+            .as_ref()
+            .and_then(WindowPresence::workspace_scope)
+            .unwrap_or(context.scope);
+        Some((scope, self.presence.avatars.person_at(x, y)?))
     }
     /// The presence room this document is shown in, while its window holds
     /// a positive join for it.

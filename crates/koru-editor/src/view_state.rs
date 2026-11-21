@@ -159,7 +159,7 @@ pub enum ImagesBlocked {
     /// files is not built yet (the shared-files proposal, phase 6). The
     /// Store refuses the upload; this is the same answer said up front.
     SharedWorkspace,
-    /// Pictures can use a verified upload. Page file chips still cannot be added.
+    /// Pictures and file attachments can use a verified upload.
     SharedWriter { offline: bool },
 }
 
@@ -1255,6 +1255,10 @@ pub struct ViewState {
     /// document app drains it after the press that set it and opens the
     /// viewer over the page with the drawing from `diagrams`.
     pub wants_open_diagram: Option<NodeId>,
+    /// Open a picture in the same media viewer; the host supplies scoped pixels.
+    pub wants_open_picture: Option<NodeId>,
+    /// Copy an inline picture into the workspace Files projection.
+    pub wants_store_picture: Option<NodeId>,
     /// *Copy image* asked on a drawn diagram from its own control: which
     /// block's drawing to put on the clipboard. The picture is the shell's
     /// to rasterise, so the editor only asks, the way it asks for *Open*;
@@ -1405,6 +1409,8 @@ impl Default for ViewState {
             diagram_requests: Vec::new(),
             wants_save_diagram_as: None,
             wants_open_diagram: None,
+            wants_open_picture: None,
+            wants_store_picture: None,
             wants_copy_diagram: None,
             task_warning: koru_ui::Tooltip::default(),
             copy: koru_ui::CopyAffordance::default(),

@@ -278,8 +278,8 @@ impl MainView {
     }
 
     /// Where the pane at `path` draws its mark, window space: the right end
-    /// of its header, left of the avatars, its room taken before theirs
-    /// (`MainView::header_slots`). `None` when it shows none, or when the
+    /// of its tab header (`MainView::header_slots`). Workspace avatars live
+    /// separately in the window caption. `None` when it shows none, or when the
     /// header cannot spare the room beside its tabs.
     pub(super) fn delivery_mark_slot(&self, path: &PanePath) -> Option<Rect> {
         self.header_slots(path)?.1

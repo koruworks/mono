@@ -41,6 +41,7 @@ fn pending() -> Job {
             binding: BindingEvidenceId([5; 32]),
         },
         member_profile: MemberProfile {
+            icon: None,
             name: "Member".into(),
             color: None,
         },

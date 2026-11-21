@@ -32,10 +32,8 @@ fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selecti
     );
     while View::take_pane_request(&mut view).is_some() {}
     assert!(View::open_file_search_target(&mut view, node));
-    assert_eq!(
-        View::take_pane_request(&mut view),
-        Some(PaneRequest::OpenFile(file))
-    );
+    assert!(matches!(View::take_pane_request(&mut view),
+        Some(PaneRequest::FileListing { operation: koru_workspace_host::FileListingOperation::Open { documents, external: false }, .. }) if documents == vec![file]));
     // The shipping host sees ManagerView, whose defaults must not swallow
     // the asynchronous image delivery before it reaches this container.
     let mut hosted = crate::manager_view::ManagerView::Container(view);
@@ -59,15 +57,11 @@ fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selecti
     assert!(view.lifted_viewer_semantics(koru_i18n::Lang::En).is_some());
     assert!(view.lifted_viewer_act(Action::ZoomIn));
     assert!(view.lifted_viewer_act(Action::SaveAs));
-    assert_eq!(
-        View::take_pane_request(&mut view),
-        Some(PaneRequest::SaveFile(file))
-    );
+    assert!(matches!(View::take_pane_request(&mut view),
+        Some(PaneRequest::FileListing { operation: koru_workspace_host::FileListingOperation::Save(documents), .. }) if documents == vec![file]));
     assert!(view.lifted_viewer_act(Action::OpenExternally));
-    assert_eq!(
-        View::take_pane_request(&mut view),
-        Some(PaneRequest::OpenFileExternally(file))
-    );
+    assert!(matches!(View::take_pane_request(&mut view),
+        Some(PaneRequest::FileListing { operation: koru_workspace_host::FileListingOperation::Open { documents, external: true }, .. }) if documents == vec![file]));
     assert!(View::key(
         &mut view,
         &mut workspace.ws,

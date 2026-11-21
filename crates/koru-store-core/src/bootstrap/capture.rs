@@ -175,6 +175,15 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
     if repo.shared_activation()?.as_ref() != Some(receipt) {
         return Err(invalid());
     }
+    if !repo
+        .shared_unavailable_resources(receipt.genesis_id)?
+        .is_empty()
+    {
+        return Err(Error::new(
+            Code::VersionUnavailable,
+            "This device cannot supply a Join because some shared resources are not available here.",
+        ));
+    }
     let proof = repo.initial_attachment_cut(receipt)?;
     let initial = InitialCut::decode(&proof)?;
     if !initial.matches(&receipt.genesis.body)? {

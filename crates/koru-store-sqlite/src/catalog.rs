@@ -342,6 +342,14 @@ impl Catalog for SqliteCatalog {
     ) -> Result<()> {
         self.publish_at_observation(expected, publish)
     }
+    fn publish_manifest_locations(
+        &mut self,
+        expected: koru_store_core::local_read_publication::CatalogObservation,
+        locations: &[(DocumentId, Option<WorkspaceId>)],
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_at_manifest_locations(expected, locations, publish)
+    }
     fn admission_coordinator(
         &self,
         target: koru_store_core::admission::Target,
@@ -1796,18 +1804,7 @@ impl Catalog for SqliteCatalog {
     // ------------------------------------------------------------- locations
 
     fn locate(&self, document: DocumentId) -> Result<Option<WorkspaceId>> {
-        let found: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT workspace_id FROM document_locations WHERE document_id = ?1",
-                params![document.to_storage()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(sql_failed)?;
-        // A row naming something that is not a uuid is a stale row, not a
-        // failure: the index is derived, so the answer is simply "unknown".
-        Ok(found.as_deref().and_then(WorkspaceId::parse))
+        locate_document(&self.connection, document)
     }
 
     fn record_location(&mut self, document: DocumentId, workspace: WorkspaceId) -> Result<()> {
@@ -2658,4 +2655,17 @@ pub(super) fn write_root_publication(
         };
     }
     Ok(())
+}
+
+fn locate_document(connection: &Connection, document: DocumentId) -> Result<Option<WorkspaceId>> {
+    let owner: Option<String> = connection
+        .query_row(
+            "SELECT workspace_id FROM document_locations WHERE document_id = ?1",
+            params![document.to_storage()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    // A malformed derived index row has unknown ownership.
+    Ok(owner.as_deref().and_then(WorkspaceId::parse))
 }

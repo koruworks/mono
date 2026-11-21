@@ -17,6 +17,7 @@
 //! before anything is served.
 
 use std::sync::{Arc, Weak};
+mod shared;
 
 use koru_projection::Consumer;
 use koru_projection::worker::Sweeps;
@@ -116,6 +117,32 @@ impl Port {
             .state
             .upgrade()
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        // Explicit shared-workspace searches read authorized snapshots. The
+        // private index never holds shared content. Classify only inside the
+        // caller grant; a global query continues to omit shared workspaces.
+        let named: Vec<koru_store_core::WorkspaceId> = request
+            .query
+            .workspaces
+            .iter()
+            .copied()
+            .filter(|workspace| ceiling.allows(*workspace))
+            .collect();
+        let includes_shared = {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| Error::bare(Code::Internal))?;
+            named.iter().try_fold(false, |found, workspace| {
+                store
+                    .has_shared_authority(*workspace)
+                    .map(|shared| found || shared)
+            })?
+        };
+        if includes_shared {
+            let mut request = request.clone();
+            request.query.workspaces = named.clone();
+            return shared::search(&state, &request, &named, before_publication);
+        }
         // Preserve the original trusted local personal-history capability;
         // never infer it from a query body or the effective private workspace set.
         let recent_queries = request
@@ -129,19 +156,6 @@ impl Port {
             .map(|limit| self.search.recent_queries(limit))
             .transpose()
             .map_err(failed)?;
-        // A workspace the caller's grant covers and its query names, which is
-        // shared, answers the typed refusal: the index never holds shared
-        // content, and "nothing found" would be a quiet lie. Checked only
-        // inside the grant, so a caller cannot learn whether a workspace it
-        // may not see is shared; a global query still just omits them.
-        let named: Vec<koru_store_core::WorkspaceId> = request
-            .query
-            .workspaces
-            .iter()
-            .copied()
-            .filter(|workspace| ceiling.allows(*workspace))
-            .collect();
-        state.refuse_shared_scope(&named, koru_store_core::shared_local::Refused::Search)?;
         let scope = private_scope(&state, ceiling)?;
         let Some(query) = scoped_query(&scope, &request.query) else {
             let mut answer = empty_response(request);

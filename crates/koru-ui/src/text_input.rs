@@ -304,6 +304,34 @@ impl TextInput {
         self.field.caret()
     }
 
+    /// The painted caret in the supplied field rectangle. No text is exposed.
+    pub fn caret_geometry(&mut self, engine: &mut TextEngine, r: Rect) -> Option<Rect> {
+        let trailing = self.trailing();
+        let (input, scroll) = self.field.prepare(
+            engine,
+            (r.w - trailing - text_field::PAD * 2.).max(1.),
+            true,
+        );
+        let layout = input.try_layout()?;
+        let bb = input.cursor_geometry(theme::caret_w())?;
+        let y = text_field::baseline_centred_y(layout, r.y, r.h);
+        let (baseline, ascent, descent) = TextEngine::line_ink(layout, bb);
+        let caret = theme::caret_rect(
+            bb,
+            baseline,
+            ascent,
+            descent,
+            r.x + text_field::PAD - scroll,
+            y,
+        );
+        Some(Rect::new(
+            caret.x0 as f32,
+            caret.y0 as f32,
+            caret.width() as f32,
+            caret.height() as f32,
+        ))
+    }
+
     pub fn set_text(&mut self, engine: &mut TextEngine, text: &str) {
         self.field.set_text(engine, text);
     }

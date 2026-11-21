@@ -228,7 +228,7 @@ pub(super) fn validate_seal(
         // commitment. Compare those exact bytes, then stream every grant;
         // neither a count alone nor a second parse/hash is the retry proof.
         check_retry(connection, staged, receipt)?;
-        return validate_grants(connection, staged.cut());
+        return validate_available_initial_cut(connection, receipt, staged.cut());
     }
     let row:Option<(i64,Vec<u8>,Vec<u8>,Vec<u8>,i64,i64)> = connection.query_row(
         "SELECT format,genesis,digest,canonical_cut,resource_count,hash_count FROM shared_attachment_seal WHERE singleton=1",[],
@@ -254,7 +254,26 @@ pub(super) fn validate_seal(
     {
         return Err(Error::bare(Code::CorruptState));
     }
-    validate_grants(connection, &cut)
+    validate_available_initial_cut(connection, receipt, &cut)
+}
+
+fn validate_available_initial_cut(
+    connection: &Connection,
+    receipt: &ActivationReceipt,
+    cut: &InitialCut,
+) -> Result<()> {
+    let unavailable: std::collections::BTreeSet<_> =
+        super::unavailable_resource_ids(connection, receipt.genesis_id)?
+            .into_iter()
+            .collect();
+    if cut
+        .resources
+        .iter()
+        .any(|resource| unavailable.contains(&resource.resource))
+    {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    validate_grants(connection, cut)
 }
 
 fn validate_grants(connection: &Connection, cut: &InitialCut) -> Result<()> {

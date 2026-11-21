@@ -21,12 +21,16 @@
 //! status holds).
 
 use super::MainView;
+use crate::panes::explore::{
+    NavigatorMode,
+    rail::{Bucket, RailTarget},
+};
 use koru_core::{DocumentId, NodeId};
 use koru_draw::geometry::Rect;
 use koru_i18n::{Key, fill, t};
 use koru_workspace::Workspace;
 use koru_workspace::presence::{
-    FollowTarget, OwnerWitness, PeerView, PresenceScope, ViewPlace,
+    FollowTarget, Navigator, OwnerWitness, PeerView, PresenceScope, ViewPlace,
     follow::{FollowStep, follow_step},
 };
 use std::time::{Duration, Instant};
@@ -35,6 +39,8 @@ use vello::{Scene, kurbo::Affine};
 /// How long an asked-for document may take to open before it is asked for
 /// again: the navigation is a round trip to the shell and the Store.
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// A room can clear before its navigation announcement arrives.
+const ROOM_HANDOFF_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Status {
@@ -59,7 +65,25 @@ pub(super) struct Follow {
     /// it to. An unchanged place is not applied again.
     applied: Option<(u64, ViewPlace)>,
     /// The document last asked for, and when.
-    opening: Option<(DocumentId, Instant)>,
+    pub(super) opening: Option<(DocumentId, Instant)>,
+    media: Option<(DocumentId, Option<NodeId>)>,
+    pub(super) surface_applied: Option<(
+        u64,
+        koru_workspace::presence::View,
+        Option<koru_workspace::presence::SurfaceViewport>,
+    )>,
+    /// First missing-peer observation; brief room transitions do not flash Lost.
+    missing_since: Option<Instant>,
+}
+
+/// A frozen destination, never a live subscription to the peer's movements.
+pub(super) struct LocationJump {
+    step: FollowStep,
+    room: PresenceScope,
+    navigator: Option<Navigator>,
+    owner: OwnerWitness,
+    requested: bool,
+    until: Instant,
 }
 
 /// What the follow chips show and where their buttons were drawn.
@@ -90,6 +114,9 @@ impl Follow {
             status: Status::Following,
             applied: None,
             opening: None,
+            media: None,
+            surface_applied: None,
+            missing_since: None,
         }
     }
 
@@ -110,11 +137,16 @@ impl Follow {
 
 /// A member's name as the strip shows it, or the placeholder.
 pub(super) fn display_name(peer: &PeerView) -> String {
+    koru_editor::presence::public_name(member_name(peer))
+}
+
+/// Raw name for components (such as NamedCaret) that own sanitizing/isolation.
+pub(super) fn member_name(peer: &PeerView) -> &str {
     peer.metadata()
         .member
         .as_ref()
-        .map(|member| koru_editor::presence::public_name(&member.name))
-        .unwrap_or_else(|| t(crate::format::lang(), Key::PresenceNameUnavailable).to_owned())
+        .map(|member| member.name.as_str())
+        .unwrap_or_else(|| t(crate::format::lang(), Key::PresenceNameUnavailable))
 }
 
 /// Of a Profile's windows in a room, the one to follow: the one that says it
@@ -178,6 +210,72 @@ pub(super) fn key_moves_the_view(
     )
 }
 
+/// Changing document rooms briefly drops the old peer before the new room
+/// supplies it. Keep the same window-level indicator during that bounded
+/// handoff; an unavailable destination or an expired handoff still reports it.
+fn follow_status(
+    step: FollowStep,
+    opening: Option<(DocumentId, Instant)>,
+    missing_since: Option<Instant>,
+    now: Instant,
+) -> Status {
+    match step {
+        FollowStep::Unreachable => Status::Unreachable,
+        FollowStep::Lost => {
+            let joining =
+                opening.is_some_and(|(_, at)| now.saturating_duration_since(at) < REOPEN_AFTER);
+            let changing_rooms = missing_since
+                .is_some_and(|at| now.saturating_duration_since(at) < ROOM_HANDOFF_GRACE);
+            if joining || changing_rooms {
+                Status::Following
+            } else {
+                Status::Lost
+            }
+        }
+        _ => Status::Following,
+    }
+}
+
+/// Navigator state is independent of the document in the content pane.
+pub(super) fn wire_navigator(mode: NavigatorMode) -> Navigator {
+    match mode {
+        NavigatorMode::Documents => Navigator::Documents,
+        NavigatorMode::Files => Navigator::Files,
+        NavigatorMode::Tasks => Navigator::Tasks,
+        NavigatorMode::Chats => Navigator::Chats,
+        NavigatorMode::Home => Navigator::Home,
+        NavigatorMode::Agents => Navigator::Agents,
+        NavigatorMode::Artifacts => Navigator::Artifacts,
+        NavigatorMode::Canvases => Navigator::Canvases,
+        NavigatorMode::Socials => Navigator::Socials,
+    }
+}
+
+fn local_task_bucket(bucket: koru_workspace::presence::TaskBucket) -> Bucket {
+    use koru_workspace::presence::TaskBucket as Wire;
+    match bucket {
+        Wire::Today => Bucket::Today,
+        Wire::Next => Bucket::Next,
+        Wire::Upcoming => Bucket::Upcoming,
+        Wire::Later => Bucket::Later,
+        Wire::Completed => Bucket::Completed,
+    }
+}
+
+fn local_navigator(mode: Navigator) -> NavigatorMode {
+    match mode {
+        Navigator::Documents => NavigatorMode::Documents,
+        Navigator::Files => NavigatorMode::Files,
+        Navigator::Tasks => NavigatorMode::Tasks,
+        Navigator::Chats => NavigatorMode::Chats,
+        Navigator::Home => NavigatorMode::Home,
+        Navigator::Agents => NavigatorMode::Agents,
+        Navigator::Artifacts => NavigatorMode::Artifacts,
+        Navigator::Canvases => NavigatorMode::Canvases,
+        Navigator::Socials => NavigatorMode::Socials,
+    }
+}
+
 impl MainView {
     /// The presence room of the focused tab, when it is a shared document
     /// this window publishes for.
@@ -196,13 +294,12 @@ impl MainView {
     /// workspace: the only documents following ever opens.
     fn follow_may_open(
         &self,
-        workspace: &Workspace,
+        current_workspace: Option<koru_core::WorkspaceId>,
         room: PresenceScope,
         document: DocumentId,
     ) -> bool {
-        workspace
-            .current()
-            .is_some_and(|current| current.as_uuid() == room.workspace)
+        current_workspace.is_some_and(|current| current.as_uuid() == room.workspace)
+            && !self.explore.resource_unavailable(document)
             && self.entries.as_ref().is_some_and(|entries| {
                 entries
                     .iter()
@@ -210,10 +307,127 @@ impl MainView {
             })
     }
 
+    fn apply_follow_tasks(
+        &mut self,
+        current: Option<koru_core::WorkspaceId>,
+        room: PresenceScope,
+        target: RailTarget,
+    ) -> bool {
+        if current.is_none_or(|current| current.as_uuid() != room.workspace)
+            || self
+                .presence
+                .as_ref()
+                .and_then(|owner| owner.workspace_scope())
+                != Some(room)
+            || matches!(target, RailTarget::Reminders)
+            || matches!(target, RailTarget::List(list) if !self.list_table.iter().any(|node| node.entry.id == list))
+        {
+            return false;
+        }
+        if self.focused_task_target(current) != Some(target) && !self.open_tasks_tab(target, false)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn apply_follow_navigator(&mut self, navigator: Navigator, focused: Option<PresenceScope>) {
+        let mode = local_navigator(navigator);
+        if self.explore.navigator_mode() == mode {
+            return;
+        }
+        match mode {
+            NavigatorMode::Documents => self.explore.show_documents(),
+            NavigatorMode::Files => self.explore.show_files(),
+            NavigatorMode::Tasks => self.explore.show_tasks(),
+            NavigatorMode::Chats => self.explore.show_chats(),
+            NavigatorMode::Home => self.explore.show_home(),
+            NavigatorMode::Agents => self.explore.show_agents(),
+            NavigatorMode::Artifacts => self.explore.show_artifacts(),
+            NavigatorMode::Canvases => self.explore.show_canvases(),
+            NavigatorMode::Socials => self.explore.show_socials(),
+        }
+        if matches!(mode, NavigatorMode::Documents | NavigatorMode::Canvases)
+            && let Some(room) = focused
+        {
+            let node = NodeId::from_uuid(room.document);
+            self.explore.set_selected(Some(node));
+            self.explore.reveal(node);
+        }
+        self.explore_stale = true;
+    }
+
+    fn drive_location_jump(&mut self, workspace: &Workspace) {
+        let Some(mut jump) = self.location_jump.take() else {
+            return;
+        };
+        if Instant::now() > jump.until
+            || workspace
+                .current()
+                .is_none_or(|id| id.as_uuid() != jump.room.workspace)
+            || self
+                .presence
+                .as_ref()
+                .is_none_or(|owner| !owner.witness().same_owner(&jump.owner))
+        {
+            return;
+        }
+        let focused = self.focused_room(workspace);
+        match jump.step {
+            FollowStep::Open(document) => {
+                if self.follow_may_open(workspace.current(), jump.room, document) {
+                    self.request_store_document_here(NodeId::from_uuid(document.as_uuid()), false);
+                }
+            }
+            FollowStep::TaskList { room, list } => {
+                self.apply_follow_tasks(workspace.current(), room, RailTarget::List(list));
+            }
+            FollowStep::TaskBucket { room, bucket } => {
+                self.apply_follow_tasks(
+                    workspace.current(),
+                    room,
+                    RailTarget::Bucket(local_task_bucket(bucket)),
+                );
+            }
+            FollowStep::Go(place) => {
+                if let Some(adapter) = self.tabs_mut().active_mut().view.presence_adapter_mut() {
+                    adapter.go_to(place);
+                }
+            }
+            FollowStep::Media {
+                room,
+                document,
+                node,
+            } => {
+                if node.is_some() && self.panes.focused().active_tab().document != Some(document) {
+                    if !jump.requested {
+                        if !self.follow_may_open(workspace.current(), room, document)
+                            || !self.request_store_document_here(
+                                NodeId::from_uuid(document.as_uuid()),
+                                false,
+                            )
+                        {
+                            return;
+                        }
+                        jump.requested = true;
+                    }
+                    self.location_jump = Some(jump);
+                    return;
+                }
+                self.apply_follow_media(workspace, room, document, node);
+            }
+            FollowStep::Stay | FollowStep::Lost | FollowStep::Unreachable => return,
+        }
+        if let Some(navigator) = jump.navigator {
+            self.apply_follow_navigator(navigator, focused);
+        }
+    }
+
     /// One frame of following: say whom this window follows, then move the
     /// focused view where the person is. Called before the tabs draw, so a
     /// scroll lands in the same frame.
     pub(super) fn drive_follow(&mut self, workspace: &Workspace) {
+        self.drive_location_jump(workspace);
         if self.follow.as_ref().is_some_and(|follow| {
             self.presence
                 .as_ref()
@@ -238,21 +452,110 @@ impl MainView {
         let Some(owner) = self.presence.as_ref() else {
             return;
         };
-        let step = follow_step(owner, target, focused, |room, document| {
-            self.follow_may_open(workspace, room, document)
+        let located = owner.locate(target);
+        let current_name = located.as_ref().map(|(_, peer)| display_name(peer));
+        let surface = located.as_ref().map(|(_, peer)| {
+            (
+                peer.state().view,
+                peer.state().viewport,
+                peer.state().pointer,
+            )
         });
-        let now = Instant::now();
-        let status = match step {
-            FollowStep::Unreachable => Status::Unreachable,
-            FollowStep::Lost => Status::Lost,
-            FollowStep::Stay | FollowStep::Open(_) | FollowStep::Go(_) => Status::Following,
+        let pointer = located.as_ref().and_then(|(room, peer)| {
+            (focused == Some(*room) && peer.state().view.is_here())
+                .then_some(peer.state().pointer)
+                .flatten()
+        });
+        let step = follow_step(owner, target, focused, |room, document| {
+            self.follow_may_open(workspace.current(), room, document)
+        });
+        // Apply the leader's actual section, even if the document and scroll
+        // anchor have not moved. A Tasks sidebar can accompany a document.
+        let navigator = owner
+            .locate(target)
+            .and_then(|(room, peer)| {
+                (owner.workspace_scope() == Some(room)
+                    || (focused == Some(room) && peer.state().view.is_here()))
+                .then_some(peer.state().navigator)
+                .flatten()
+            })
+            .or_else(|| {
+                matches!(
+                    step,
+                    FollowStep::TaskList { .. } | FollowStep::TaskBucket { .. }
+                )
+                .then_some(Navigator::Tasks)
+            });
+        if let Some(navigator) = navigator {
+            self.apply_follow_navigator(navigator, focused);
+        }
+        let media = match step {
+            FollowStep::Media { document, node, .. } => Some((document, node)),
+            _ => None,
         };
+        if let Some(previous) = self
+            .follow
+            .as_ref()
+            .and_then(|follow| follow.media)
+            .filter(|previous| Some(*previous) != media)
+        {
+            self.close_follow_media(previous.0, previous.1);
+        }
+        let now = Instant::now();
         let Some(follow) = self.follow.as_mut() else {
             return;
         };
-        follow.status = status;
+        follow.media = media;
+        if let Some(name) = current_name {
+            follow.name = name;
+        }
+        if step == FollowStep::Lost {
+            follow.missing_since.get_or_insert(now);
+        } else {
+            follow.missing_since = None;
+        }
+        follow.status = follow_status(step, follow.opening, follow.missing_since, now);
+        if follow
+            .opening
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= REOPEN_AFTER)
+        {
+            follow.opening = None;
+        }
         match step {
             FollowStep::Stay | FollowStep::Unreachable | FollowStep::Lost => {}
+            FollowStep::Media {
+                room,
+                document,
+                node,
+            } => {
+                follow.applied = None;
+                if !self.apply_follow_media(workspace, room, document, node)
+                    && let Some(follow) = self.follow.as_mut()
+                {
+                    follow.status = Status::Unreachable;
+                }
+            }
+            FollowStep::TaskBucket { room, bucket } => {
+                follow.opening = None;
+                follow.applied = None;
+                if !self.apply_follow_tasks(
+                    workspace.current(),
+                    room,
+                    RailTarget::Bucket(local_task_bucket(bucket)),
+                ) && let Some(follow) = self.follow.as_mut()
+                {
+                    follow.status = Status::Unreachable;
+                }
+            }
+            FollowStep::TaskList { room, list } => {
+                follow.opening = None;
+                follow.applied = None;
+                if !self.apply_follow_tasks(workspace.current(), room, RailTarget::List(list))
+                    && let Some(follow) = self.follow.as_mut()
+                {
+                    follow.status = Status::Unreachable;
+                }
+            }
             FollowStep::Open(document) => {
                 let asked = follow.opening.is_some_and(|(asked, at)| {
                     asked == document && now.saturating_duration_since(at) < REOPEN_AFTER
@@ -282,70 +585,173 @@ impl MainView {
                 let Some(follow) = self.follow.as_mut() else {
                     return;
                 };
-                if follow
+                if !follow
                     .applied
                     .is_some_and(|(tab, applied)| tab == tab_id && applied == place)
+                    && adapter.go_to(place)
                 {
-                    return;
-                }
-                if adapter.go_to(place) {
                     follow.applied = Some((tab_id, place));
                 }
+                // A different wrap/zoom can put the mouse below the follower's
+                // viewport even when both share the same top row. Recheck it
+                // independently of the deduplicated scroll anchor.
+                if let Some(pointer) = pointer {
+                    adapter.reveal_pointer(pointer);
+                }
             }
+        }
+        if let Some((destination, viewport, pointer)) = surface {
+            self.apply_surface_follow(destination, viewport, pointer);
+        }
+        // Opening a Tasks tab may select its own sidebar. Restore the leader’s
+        // independently published section after ordinary tab navigation.
+        if let Some(navigator) = navigator {
+            self.apply_follow_navigator(navigator, focused);
         }
     }
 
-    /// Start following whoever's avatar is under `(x, y)`, or stop or
-    /// resume when it is the person already followed. `true` when the
-    /// press was on an avatar.
+    /// The header opens presentation controls; following is an explicit choice.
     pub(super) fn follow_avatar_press(&mut self, x: f32, y: f32) -> bool {
-        let mut hit = None;
-        for path in self.presence_headers.clone() {
-            let Some(bounds) = self.presence_header_rect(&path) else {
-                continue;
-            };
-            if !bounds.contains(x, y) {
-                continue;
-            }
-            if let Some(group) = self.panes.group(&path)
-                && let Some(adapter) = group.active_tab().view.presence_adapter()
-            {
-                hit = adapter.presence_avatar_at(x, y);
-            }
-            break;
-        }
-        let Some((room, profile)) = hit else {
+        let Some(profile) = self.workspace_avatars.person_at(x, y) else {
             return false;
         };
-        let Some(owner) = self.presence.as_ref() else {
-            return false;
-        };
-        if owner
-            .own_target(room)
-            .is_some_and(|own| own.profile.as_u128() == profile)
-        {
-            // One's own avatar follows nobody.
-            return true;
-        }
-        let Some((target, name)) = owner
-            .snapshot(room)
-            .and_then(|snapshot| target_in(snapshot.peers(), profile))
+        let Some(room) = self
+            .presence
+            .as_ref()
+            .and_then(|owner| owner.workspace_scope())
         else {
-            return true;
+            return false;
         };
-        match self.follow.as_mut() {
-            Some(follow) if follow.target.profile == target.profile => {
-                if follow.paused {
-                    follow.paused = false;
-                    follow.target = target;
-                    follow.applied = None;
-                } else {
-                    self.follow = None;
-                }
-            }
-            _ => self.follow = Some(Follow::new(target, name, owner.witness())),
+        if !self.collaborator_available(room, profile) {
+            return false;
         }
-        self.follow_chip_refresh();
+        let style = self.collaborator_styles.get(profile);
+        let follow = self
+            .follow
+            .as_ref()
+            .filter(|follow| follow.target.profile.as_u128() == profile);
+        let items = vec![
+            super::MenuAction::CollaboratorFollow {
+                following: follow.is_some(),
+                paused: follow.is_some_and(|follow| follow.paused),
+            },
+            super::MenuAction::CollaboratorGoToLocation,
+            super::MenuAction::Divider,
+            super::MenuAction::CollaboratorName(style.show_name),
+            super::MenuAction::CollaboratorColor(style.color),
+        ];
+        self.submenu = None;
+        self.nested = None;
+        self.menu = Some(super::ContextMenu::new(
+            &mut self.engine,
+            super::MenuSubject::Collaborator { room, profile },
+            (x, y),
+            items,
+        ));
+        true
+    }
+
+    pub(super) fn collaborator_available(&self, room: PresenceScope, profile: u128) -> bool {
+        self.presence.as_ref().is_some_and(|owner| {
+            owner.workspace_scope() == Some(room)
+                && owner
+                    .own_target(room)
+                    .is_some_and(|own| own.profile.as_u128() != profile)
+                && owner
+                    .snapshot(room)
+                    .is_some_and(|snapshot| target_in(snapshot.peers(), profile).is_some())
+        })
+    }
+
+    pub(super) fn collaborator_action(
+        &mut self,
+        room: PresenceScope,
+        profile: u128,
+        action: super::MenuAction,
+    ) -> bool {
+        if !self.collaborator_available(room, profile) {
+            return false;
+        }
+        match action {
+            super::MenuAction::CollaboratorGoToLocation => {
+                let Some(owner) = self.presence.as_ref() else {
+                    return false;
+                };
+                let Some((target, _)) = owner
+                    .snapshot(room)
+                    .and_then(|snapshot| target_in(snapshot.peers(), profile))
+                else {
+                    return false;
+                };
+                let Some((scope, peer)) = owner.locate(target) else {
+                    return false;
+                };
+                let step = follow_step(owner, target, None, |scope, document| {
+                    self.follow_may_open(
+                        Some(koru_core::WorkspaceId::from_uuid(room.workspace)),
+                        scope,
+                        document,
+                    )
+                });
+                if matches!(
+                    step,
+                    FollowStep::Stay | FollowStep::Unreachable | FollowStep::Lost
+                ) {
+                    return false;
+                }
+                self.location_jump = Some(LocationJump {
+                    step,
+                    room: scope,
+                    navigator: peer.state().navigator,
+                    owner: owner.witness(),
+                    requested: false,
+                    until: Instant::now() + REOPEN_AFTER,
+                });
+                self.follow = None;
+                self.presence.as_mut().unwrap().set_following(None);
+                self.follow_chip_refresh();
+            }
+            super::MenuAction::CollaboratorName(_) => {
+                let mut style = self.collaborator_styles.get(profile);
+                style.show_name = !style.show_name;
+                std::sync::Arc::make_mut(&mut self.collaborator_styles).set(profile, style);
+            }
+            super::MenuAction::CollaboratorSwatch { color, .. } => {
+                if !koru_draw::theme::ACCENT_TOKENS.contains(&color) {
+                    return false;
+                }
+                let mut style = self.collaborator_styles.get(profile);
+                style.color = color;
+                std::sync::Arc::make_mut(&mut self.collaborator_styles).set(profile, style);
+            }
+            super::MenuAction::CollaboratorFollow { .. } => {
+                self.location_jump = None;
+                let Some(owner) = self.presence.as_ref() else {
+                    return false;
+                };
+                let Some((target, name)) = owner
+                    .snapshot(room)
+                    .and_then(|snapshot| target_in(snapshot.peers(), profile))
+                else {
+                    return false;
+                };
+                match self.follow.as_mut() {
+                    Some(follow) if follow.target.profile == target.profile => {
+                        if follow.paused {
+                            follow.paused = false;
+                            follow.surface_applied = None;
+                            follow.target = target;
+                            follow.applied = None;
+                        } else {
+                            self.follow = None;
+                        }
+                    }
+                    _ => self.follow = Some(Follow::new(target, name, owner.witness())),
+                }
+                self.follow_chip_refresh();
+            }
+            _ => return false,
+        }
         true
     }
 
@@ -359,6 +765,16 @@ impl MainView {
             follow.applied = None;
             self.follow_chip_refresh();
         }
+    }
+
+    pub(super) fn follow_deadline(&self) -> Option<Instant> {
+        let follow = self.follow.as_ref()?;
+        if follow.paused || follow.status != Status::Following {
+            return None;
+        }
+        let joining = follow.opening.map(|(_, at)| at + REOPEN_AFTER);
+        let changing_rooms = follow.missing_since.map(|at| at + ROOM_HANDOFF_GRACE);
+        joining.into_iter().chain(changing_rooms).max()
     }
 
     pub(super) fn following_now(&self) -> bool {
@@ -442,10 +858,9 @@ impl MainView {
         first
     }
 
-    /// Where the chips sit: the follower's status at the foot of the focused
-    /// view, the followed side's at its head.
+    /// Window-owned overlays: navigation and pane focus do not re-anchor them.
     fn follow_chip_places(&mut self) -> (Rect, f32, f32) {
-        let over = self.focused_view_rect();
+        let over = self.content();
         let foot = over.y + over.h;
         let head = self
             .follow_chips
@@ -468,6 +883,7 @@ impl MainView {
                         && follow.paused
                     {
                         follow.paused = false;
+                        follow.surface_applied = None;
                         follow.applied = None;
                     } else {
                         self.follow = None;
@@ -510,25 +926,20 @@ impl MainView {
         }
     }
 
-    /// The mouse pointer over the focused document, for the others (W16):
-    /// where it is in the view's own terms (for a page, the row under it and
-    /// a point in that row), never a window position.
+    /// Publish a pointer in its own region: the public left navigator or
+    /// accepted document content. Rail and tab headers withdraw it.
     pub(super) fn share_pointer(&mut self, x: f32, y: f32) {
-        let rect = self.focused_view_rect();
-        let inside = rect.contains(x, y);
-        let (lx, ly) = self.to_leaf(x, y);
-        let at = self
-            .panes
-            .group(self.panes.focused_path())
-            .map(|group| group.active_tab())
-            .filter(|tab| inside && tab.draft.is_none() && tab.whats_new.is_none())
-            .and_then(|tab| tab.view.presence_adapter())
-            .and_then(|adapter| Some((adapter.presence_scope()?, adapter.pointer_at(lx, ly)?)));
+        self.shared_pointer_position = Some((x, y));
+        let at = self.scoped_pointer_at(x, y);
         if let Some(owner) = self.presence.as_mut() {
             match at {
-                Some((room, pointer)) => owner.set_pointer(Some(room), Some(pointer)),
+                Some((room, Some(pointer))) => owner.set_pointer(Some(room), Some(pointer)),
+                Some((_, None)) => {} // Retry after prepared layout; not a departure.
                 None => owner.set_pointer(None, None),
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

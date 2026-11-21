@@ -201,6 +201,43 @@ impl Governance {
         )
     }
 
+    /// Publish this member's own public appearance without changing membership.
+    /// Viewers may update themselves too; an absent or differently pinned actor
+    /// cannot. Equal values spend no fact budget.
+    pub fn plan_member_profile(
+        &self,
+        actor: &Actor,
+        member: super::MemberProfile,
+        authority: &dyn Authority,
+    ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
+        authority.check_current(self.genesis()?.body.basis.workspace, actor)?;
+        let projection = self.project(authority)?;
+        let generation = match projection.members.get(&actor.profile) {
+            Some((generation, _, Some(_)))
+                if self.is_pinned() && projection.pin(actor.profile) == Some(actor.binding) =>
+            {
+                *generation
+            }
+            _ => return Ok(Err(MemberRefusal::NotMember)),
+        };
+        member.validate()?;
+        if projection.profiles.get(&actor.profile) == Some(&member) {
+            return Ok(Ok(MemberPlan::AlreadyInEffect));
+        }
+        let required = match generation {
+            Generation::Granted(id) => Some(id),
+            Generation::Initial => None,
+        };
+        self.plan_fact(
+            actor,
+            generation,
+            required,
+            Action::SetMemberProfile(member),
+            &projection,
+            authority,
+        )
+    }
+
     /// Plan the Owner's change of the workspace's name, icon and color by
     /// `actor` against this unit as it stands: one `SetAppearance` fact of
     /// the projected appearance with `change` applied, or nothing when that

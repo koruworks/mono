@@ -53,7 +53,7 @@ const STORE_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(1);
 /// direct `koru-docstore` dependency of its own.
 pub use koru_docstore::BlobStore;
 
-/// Why this window is not reaching the store, and what that costs.
+/// Storage trouble: a failed connection or retained local work needing attention.
 ///
 /// **Two facts, deliberately together.** `message` is why the connection is
 /// unhappy and `owed` is how many edits the store has not confirmed — and only
@@ -67,6 +67,9 @@ pub use koru_docstore::BlobStore;
 /// and these fields are what it is given ([ADR-262](../../../docs/decisions/README.md)).
 #[derive(Clone, Debug)]
 pub struct StoreTrouble {
+    /// Retained local work needs attention, but no live Store session is down.
+    /// Keep its warning visible without disabling actions that need the Store.
+    pub recovery_only: bool,
     /// The transport's own diagnosis — an endpoint, a protocol mismatch, an OS
     /// error. **Not product copy and deliberately not translated**: it is what
     /// tells a running-but-incompatible store apart from no store at all, and a
@@ -88,6 +91,12 @@ pub struct StoreTrouble {
     /// anything typed is missing from the store's disk, and — the part somebody
     /// can act on — whether it is at least on theirs.
     pub unconfirmed: Unconfirmed,
+}
+
+impl StoreTrouble {
+    pub fn is_offline(&self) -> bool {
+        !self.recovery_only
+    }
 }
 
 /// Where a workspace's pictures live.
@@ -1507,6 +1516,16 @@ impl Workspace {
         self.open_document_in(workspace, id)
     }
 
+    /// Open a listing entry without reusing another workspace's cached tab.
+    pub fn open_listed_document(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        id: koru_core::DocumentId,
+    ) -> Result<(), koru_store_core::Error> {
+        self.check_open_document_home(workspace, id)?;
+        self.open_document_in(workspace, id)
+    }
+
     pub fn open_document_in(
         &mut self,
         workspace: koru_core::WorkspaceId,
@@ -1659,15 +1678,49 @@ impl Workspace {
         &mut self,
         id: koru_core::DocumentId,
     ) -> Result<koru_core::WorkspaceId, koru_store_core::errors::Error> {
-        self.ensure_document_with_seed(id, None)
+        self.ensure_document_with_seed(id, None, None)
+    }
+
+    /// Park a listing entry under the workspace that named it.
+    pub fn ensure_listed_document(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        id: koru_core::DocumentId,
+    ) -> Result<koru_core::WorkspaceId, koru_store_core::errors::Error> {
+        self.ensure_document_with_seed(id, None, Some(workspace))
+    }
+
+    fn check_open_document_home(
+        &self,
+        workspace: koru_core::WorkspaceId,
+        document: koru_core::DocumentId,
+    ) -> Result<(), koru_store_core::Error> {
+        if self
+            .doc_sessions
+            .get(&document)
+            .is_some_and(|session| session.workspace() != explore::store_workspace(workspace))
+        {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::VersionUnavailable,
+                "This resource is not available in this workspace.",
+            ));
+        }
+        Ok(())
     }
 
     fn ensure_document_with_seed(
         &mut self,
         id: koru_core::DocumentId,
         new_task_list_title: Option<&str>,
+        listing: Option<koru_core::WorkspaceId>,
     ) -> Result<koru_core::WorkspaceId, koru_store_core::errors::Error> {
+        if let Some(workspace) = listing {
+            self.check_open_document_home(workspace, id)?;
+        }
         if self.active == Some(id) || self.others.contains_key(&id) {
+            if let Some(workspace) = listing {
+                return Ok(workspace);
+            }
             // Prefer a live locate so a background tab stamped under the wrong
             // window workspace can still learn its real home.
             let located = self.store_client().and_then(|client| {
@@ -1683,11 +1736,13 @@ impl Workspace {
         // Locate first — the same catalog click uses. Joining `self.current`
         // with the pill's id 404s when the document lives in another workspace
         // or the pill still carries a pre-move id.
-        let located = self.store_client().and_then(|client| {
-            client
-                .locate_document(explore::store_document(id))
-                .ok()
-                .map(|location| koru_core::WorkspaceId::from_uuid(location.workspace.as_uuid()))
+        let located = listing.or_else(|| {
+            self.store_client().and_then(|client| {
+                client
+                    .locate_document(explore::store_document(id))
+                    .ok()
+                    .map(|location| koru_core::WorkspaceId::from_uuid(location.workspace.as_uuid()))
+            })
         });
         let workspace = located.or(self.current).ok_or_else(|| {
             koru_store_core::errors::Error::new(
@@ -1923,7 +1978,8 @@ impl Workspace {
     /// fine; one that has been reconnecting for a minute with eleven edits owed
     /// is not, and the difference is not visible from the socket alone.
     ///
-    /// `None` when every session is live. Otherwise the *worst* — a session that
+    /// `None` when every session is live and no retained recovery needs attention.
+    /// Otherwise the *worst* connection failure — a session that
     /// has stopped outranks one that is retrying — because one document failing
     /// to save is the whole window failing to save as far as anybody cares.
     pub fn store_trouble(&self) -> Option<StoreTrouble> {
@@ -1933,13 +1989,6 @@ impl Workspace {
         // one worth naming — and the one the escalation threshold is measured
         // against.
         let mut since: Option<(std::time::Instant, String)> = None;
-        if let Some(message) = &recovery_reason {
-            if recovery_active {
-                since = Some((self.recovery.since, message.clone()));
-            } else {
-                fatal = Some(message.clone());
-            }
-        }
 
         for session in self
             .doc_sessions
@@ -1985,6 +2034,17 @@ impl Workspace {
             }
         }
 
+        // A retained branch is not a failed connection. Actual session trouble
+        // takes precedence; otherwise keep recovery visible under its own kind.
+        let recovery_only = fatal.is_none() && since.is_none();
+        if recovery_only && let Some(message) = &recovery_reason {
+            if recovery_active {
+                since = Some((self.recovery.since, message.clone()));
+            } else {
+                fatal = Some(message.clone());
+            }
+        }
+
         let owed = self.owed();
         // **Only once there is trouble to describe.** `unconfirmed` asks each
         // open document for its version, and this runs on every tick of every
@@ -1992,6 +2052,7 @@ impl Workspace {
         // in. Both arms below are already the unhappy path.
         if let Some(message) = fatal {
             return Some(StoreTrouble {
+                recovery_only,
                 message,
                 owed,
                 since: None,
@@ -2001,6 +2062,7 @@ impl Workspace {
         }
         let unconfirmed = since.is_some().then(|| self.unconfirmed());
         since.map(|(at, message)| StoreTrouble {
+            recovery_only,
             message,
             owed,
             since: Some(at),
@@ -2772,6 +2834,7 @@ impl Workspace {
             draining += d.stop();
         }
         if manifest_changed {
+            self.refresh_local_listing_status();
             self.entries_changed = true;
             // A creation echo may introduce the row that the earlier title
             // reconcile could not rename yet. Reconcile against that row in

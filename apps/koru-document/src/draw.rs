@@ -49,12 +49,12 @@ pub struct WindowChrome {
     pub title: String,
     /// A local-search match in the standalone caption title, if any.
     pub search: Option<koru_editor::SearchHighlight>,
-    /// What the **Offline** chip should say, and whether its popover is open.
+    /// Status detail, whether its popover is open, and whether it is recovery-only.
     ///
     /// `None` while the store is being reached, which is when there is nothing
     /// to say. Worded by `koru_workspace::Unconfirmed`, so this window and the
     /// container cannot describe the same state two ways.
-    pub offline: Option<(String, bool)>,
+    pub offline: Option<(String, bool, bool)>,
 }
 
 /// Everything this view draws over its rows: its title bar, if it has one, and
@@ -100,7 +100,10 @@ pub(crate) fn draw_chrome(
             &state.title,
             state.search.as_ref(),
             bar_bg,
-            state.offline.as_ref().map(|(d, open)| (d.as_str(), *open)),
+            state
+                .offline
+                .as_ref()
+                .map(|(d, open, recovery)| (d.as_str(), *open, *recovery)),
             state.presence_slot,
             avatars,
         );

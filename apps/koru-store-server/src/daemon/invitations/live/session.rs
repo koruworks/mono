@@ -4166,7 +4166,7 @@ async fn hold(
                         &bytes,
                         presence_publisher.as_mut(),
                         || authority.check_current(workspace, &peer).is_ok(),
-                        |document| ours.contains(&document) && Some(document) != manifest_id,
+                        |document| ours.contains(&document) || Some(document) == manifest_id,
                     ) {
                         if taken {
                             quiet_until = Instant::now() + silence;

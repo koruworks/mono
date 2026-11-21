@@ -37,6 +37,13 @@ fn store_explore_with_active_ai_chat_tab_requests_a_new_tab() {
     let chat = v.tabs().active();
     let document = koru_core::DocumentId::new();
     let row = koru_core::NodeId::from_uuid(document.as_uuid());
+    View::set_pane_context(
+        &mut v,
+        vec![],
+        koru_core::ProfileId::new(),
+        vec![],
+        Some(koru_core::WorkspaceId::new()),
+    );
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -97,6 +104,13 @@ fn store_explore_from_cold_welcome_opens_the_loaded_document() {
     let root = a_document(&mut w.ws, "Notes");
     let document = koru_core::DocumentId::new();
     let row = koru_core::NodeId::from_uuid(document.as_uuid());
+    View::set_pane_context(
+        &mut v,
+        vec![],
+        koru_core::ProfileId::new(),
+        vec![],
+        Some(koru_core::WorkspaceId::new()),
+    );
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -413,5 +427,64 @@ fn explore_with_an_active_agent_tab_opens_a_new_tab_and_keeps_the_agent() {
         "no tab was consumed: {} -> {}",
         before,
         v.tabs().len()
+    );
+}
+
+#[test]
+fn a_listing_never_routes_a_colliding_document_outside_its_workspace() {
+    use koru_core::{DocumentId, NodeId, ProfileId, WorkspaceId};
+    use koru_workspace_host::{FileListingOperation, NavigationTarget, PaneRequest};
+
+    let (mut v, w) = on_document();
+    let profile = ProfileId::new();
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let file = DocumentId::new();
+    let entry = |id, kind: &str| koru_core::explore::ExploreEntry {
+        id,
+        parent: None,
+        ordinal: 0,
+        title: "Listed".into(),
+        kind: kind.into(),
+        mime: None,
+        note: None,
+        trashed_at: None,
+        trashed_by: None,
+    };
+    View::set_entries(
+        &mut v,
+        vec![
+            entry(document, koru_core::explore::KIND_DOCUMENT),
+            entry(file, koru_core::explore::KIND_FILE),
+        ],
+        None,
+    );
+    let row = NodeId::from_uuid(document.as_uuid());
+    View::set_pane_context(&mut v, vec![], profile, vec![], None);
+    assert!(v.apply(&w.ws, Outcome::OpenNode(row)));
+    assert!(
+        View::take_pane_request(&mut v).is_none(),
+        "a missing listing origin holds the action"
+    );
+    View::set_pane_context(&mut v, vec![], profile, vec![], Some(workspace));
+
+    assert!(v.apply(&w.ws, Outcome::OpenNode(row)));
+    assert!(matches!(View::take_pane_request(&mut v),
+        Some(PaneRequest::Navigate { target: NavigationTarget::ListedDocument {
+            profile: actual_profile, workspace: actual_workspace, document: actual_document,
+        }, .. }) if (actual_profile, actual_workspace, actual_document) == (profile, workspace, document)));
+    assert!(v.ask_pane(PaneRequest::SaveFile(file)));
+    assert!(matches!(View::take_pane_request(&mut v),
+        Some(PaneRequest::FileListing { profile: actual_profile, workspace: actual_workspace,
+            operation: FileListingOperation::Save(files),
+        }) if (actual_profile, actual_workspace) == (profile, workspace) && files == vec![file]));
+
+    v.explore
+        .set_unavailable_resources([document, file].into_iter().collect());
+    assert!(v.apply(&w.ws, Outcome::OpenNode(row)));
+    assert!(v.ask_pane(PaneRequest::OpenFile(file)));
+    assert!(
+        View::take_pane_request(&mut v).is_none(),
+        "marked resources produce no content action"
     );
 }

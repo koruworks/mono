@@ -56,6 +56,10 @@ pub(crate) use koru_ui::menu::EDGE_MARGIN;
 /// because the list it lives in is a cache of a document two processes write to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MenuSubject {
+    Collaborator {
+        room: koru_workspace::presence::PresenceScope,
+        profile: u128,
+    },
     RailOverflow,
     /// The caption `+` button: create or import rather than acting on a tab.
     NewTab,
@@ -212,6 +216,17 @@ pub const GITHUB_URL: &str = "https://github.com/koruworks/mono";
 /// What a menu item does. Resolved by the container, not here.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum MenuAction {
+    CollaboratorGoToLocation,
+    CollaboratorFollow {
+        following: bool,
+        paused: bool,
+    },
+    CollaboratorName(bool),
+    CollaboratorColor(&'static str),
+    CollaboratorSwatch {
+        color: &'static str,
+        selected: bool,
+    },
     RailView {
         mode: crate::panes::explore::NavigatorMode,
         slot: usize,
@@ -661,11 +676,7 @@ thread_local! {
 }
 
 pub fn closed_shared_feature(action: MenuAction, workspace: bool, document: bool) -> bool {
-    (workspace
-        && matches!(
-            action,
-            MenuAction::ImportAs | MenuAction::ImportFiles | MenuAction::ImportFormat(_)
-        ))
+    (workspace && matches!(action, MenuAction::ImportFormat(_)))
         || (document
             && matches!(
                 action,
@@ -1103,6 +1114,33 @@ impl MenuAction {
 
     pub fn label(self) -> Cow<'static, str> {
         match self {
+            MenuAction::CollaboratorFollow { following, paused } => {
+                return Cow::Borrowed(if paused {
+                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::FollowResume)
+                } else if following {
+                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::FollowStop)
+                } else {
+                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::CollaboratorFollow)
+                });
+            }
+            MenuAction::CollaboratorGoToLocation => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::CollaboratorGoToLocation,
+            ),
+            MenuAction::CollaboratorName(_) => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::CollaboratorShowName)
+            }
+            MenuAction::CollaboratorColor(_) => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::A11yTaskColorPicker)
+            }
+            MenuAction::CollaboratorSwatch { color, selected } => {
+                return koru_ui::MenuItem::label(&crate::tasks_view::ColorPick::Color {
+                    token: color,
+                    checked: selected,
+                })
+                .into_owned()
+                .into();
+            }
             MenuAction::RailView { mode, .. } => {
                 return Cow::Borrowed(mode.label_in(crate::format::lang()));
             }
@@ -1768,6 +1806,15 @@ impl koru_ui::MenuItem for MenuAction {
         (*self).filled_icon()
     }
 
+    fn checked(&self) -> Option<bool> {
+        match self {
+            Self::CollaboratorSwatch { selected, .. } | Self::CollaboratorName(selected) => {
+                Some(*selected)
+            }
+            _ => None,
+        }
+    }
+
     fn brand_icon(&self) -> Option<&'static koru_draw::brand::BrandIcon> {
         (*self).brand_icon()
     }
@@ -1778,6 +1825,7 @@ impl koru_ui::MenuItem for MenuAction {
     fn swatch(&self) -> Option<Option<&str>> {
         match self {
             MenuAction::ListSwatch(token) => Some(Some(token)),
+            MenuAction::CollaboratorSwatch { color, .. } => Some(Some(color)),
             _ => None,
         }
     }
@@ -2866,6 +2914,23 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
     }
     if self_ == MenuAction::Attributes {
         return Some(attribute_items());
+    }
+    if let MenuAction::CollaboratorColor(current) = self_ {
+        return Some(
+            crate::tasks_view::color_picker_items(Some(current))
+                .into_iter()
+                .filter_map(|item| match item {
+                    crate::tasks_view::ColorPick::Color { token, checked } => {
+                        Some(MenuAction::CollaboratorSwatch {
+                            color: token,
+                            selected: checked,
+                        })
+                    }
+                    // A collaborator always has an assigned color; no Clear action.
+                    _ => None,
+                })
+                .collect(),
+        );
     }
     if self_ == MenuAction::ListColor {
         return Some(list_color_items());

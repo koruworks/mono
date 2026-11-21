@@ -2618,6 +2618,9 @@ impl View for ManagerView {
         fn set_file_fetching(&mut self, file: koru_core::DocumentId, fetching: bool);
         fn set_remote_files(&mut self, remote: Vec<koru_core::DocumentId>) -> bool;
         fn show_notice_open_another_profile(&mut self, message: String) -> bool;
+        fn show_file_action_busy(&mut self, message: String) -> bool;
+        fn begin_attachment_download(&mut self, id: u128, message: String) -> bool;
+        fn update_attachment_download(&mut self, id: u128, message: String, fraction: Option<f32>, finished: bool) -> bool;
         fn take_wants_run_pills(&mut self) -> Vec<koru_workspace_host::runpill::RunPill>;
         fn take_wants_schedule_pills(&mut self) -> Vec<koru_workspace_host::schedulepill::SchedulePill>;
         // A canvas tab claims the zoom gestures from the display zoom (CANVAS

@@ -211,6 +211,7 @@ pub struct BuiltInDocument {
     viewer: Option<MediaViewer>,
     /// The block the viewer's drawing belongs to, for its *Save as…*.
     viewer_node: Option<NodeId>,
+    picture_viewer_scope: Option<koru_draw::image::ImageViewScope>,
     /// Where the viewer lives when a container lifts it over its own chrome:
     /// the whole window, not this view's pane. `None` in a window of the
     /// document's own, where the pane is the window.
@@ -468,6 +469,7 @@ impl BuiltInDocument {
                     confirm: None,
                     viewer: None,
                     viewer_node: None,
+                    picture_viewer_scope: None,
                     viewer_lift: None,
                     wants_copy_diagram: None,
                     wants_save_reading: None,
@@ -556,6 +558,7 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            picture_viewer_scope: None,
             viewer_lift: None,
             wants_copy_diagram: None,
             wants_save_reading: None,
@@ -613,6 +616,7 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            picture_viewer_scope: None,
             viewer_lift: None,
             wants_copy_diagram: None,
             wants_save_reading: None,
@@ -1130,10 +1134,13 @@ impl BuiltInDocument {
                     .find(|highlight| highlight.node == root)
                     .cloned()
             }),
-            offline: self
-                .store_trouble
-                .as_ref()
-                .map(|t| (caption::store_detail(caption::lang(), t), self.offline_open)),
+            offline: self.store_trouble.as_ref().map(|t| {
+                (
+                    caption::store_detail(caption::lang(), t),
+                    self.offline_open,
+                    t.recovery_only,
+                )
+            }),
         })
     }
 
@@ -1263,6 +1270,7 @@ impl BuiltInDocument {
         // Named by the diagram's own accessible title when it has one; the
         // viewer names an untitled one *Diagram* in the reader's language.
         let title = prepared.scene().acc_title.clone().unwrap_or_default();
+        self.picture_viewer_scope = None;
         self.viewer = Some(MediaViewer::open(
             Stage::Diagram(prepared),
             ViewerOptions {
@@ -1275,6 +1283,86 @@ impl BuiltInDocument {
         true
     }
 
+    /// Queue a picture viewer until its scoped image pixels are available.
+    pub fn cancel_picture_viewer_request(&mut self) {
+        self.editor.view.wants_open_picture = None;
+        self.editor.view.wants_open_diagram = None;
+    }
+
+    pub fn request_picture_viewer(&mut self, node: NodeId) -> bool {
+        if !self
+            .editor
+            .body
+            .rows
+            .iter()
+            .any(|row| row.id == node && row.image.is_some())
+        {
+            return false;
+        }
+        self.editor.view.wants_open_picture = Some(node);
+        true
+    }
+
+    fn prepare_picture_viewer(&mut self, images: &koru_draw::ImageCache, ws: &WorkspaceDoc) {
+        if self
+            .picture_viewer_scope
+            .is_some_and(|scope| scope != images.view_scope())
+        {
+            self.viewer = None;
+            self.viewer_node = None;
+            self.picture_viewer_scope = None;
+            self.editor.view.wants_open_picture = None;
+        }
+        let Some(node) = self.editor.view.wants_open_picture else {
+            return;
+        };
+        let Some(image) = self
+            .editor
+            .body
+            .rows
+            .iter()
+            .find(|row| row.id == node)
+            .and_then(|row| row.image.as_ref())
+        else {
+            self.editor.view.wants_open_picture = None;
+            return;
+        };
+        let Some(levels) = images.cached_levels(&image.hash.0) else {
+            return;
+        };
+        let natural = (
+            image.width.unwrap_or(levels[0].image.width),
+            image.height.unwrap_or(levels[0].image.height),
+        );
+        let Some(image) = koru_ui::media_viewer::ViewerImage::from_cached_levels(levels, natural)
+        else {
+            return;
+        };
+        let title = ws
+            .read(node)
+            .ok()
+            .and_then(|node| node.meta.name)
+            .unwrap_or_else(|| koru_i18n::t(caption::lang(), koru_i18n::Key::CanvasImage).into());
+        self.menu = None;
+        self.bubble = None;
+        self.bubble_pinned = None;
+        self.viewer = Some(MediaViewer::open(
+            Stage::Bitmap {
+                image: std::sync::Arc::new(image),
+            },
+            ViewerOptions {
+                title,
+                actions: ActionSet::PICTURE
+                    .without(koru_ui::media_viewer::Action::OpenExternally)
+                    .with(koru_ui::media_viewer::Action::Copy),
+            },
+            self.viewer_viewport(),
+        ));
+        self.viewer_node = Some(node);
+        self.picture_viewer_scope = Some(images.view_scope());
+        self.editor.view.wants_open_picture = None;
+    }
+
     /// Whether the viewer is up.
     pub fn diagram_viewer_open(&self) -> bool {
         self.viewer.is_some()
@@ -1283,6 +1371,10 @@ impl BuiltInDocument {
     /// The viewer, for a host or a test to read its zoom and pan.
     pub fn diagram_viewer(&self) -> Option<&MediaViewer> {
         self.viewer.as_ref()
+    }
+
+    pub fn diagram_viewer_mut(&mut self) -> Option<&mut MediaViewer> {
+        self.viewer.as_mut()
     }
 
     /// The block whose drawing the viewer shows.
@@ -1351,8 +1443,10 @@ impl BuiltInDocument {
     /// copy's drawing waits for `View::take_wants_copy_diagram` and the
     /// shell's clipboard.
     fn drain_diagram_requests(&mut self) {
-        if let Some(node) = self.editor.view.wants_open_diagram.take() {
-            self.open_diagram_viewer(node);
+        if let Some(node) = self.editor.view.wants_open_diagram
+            && self.open_diagram_viewer(node)
+        {
+            self.editor.view.wants_open_diagram = None;
         }
         if let Some(node) = self.editor.view.wants_copy_diagram.take() {
             self.wants_copy_diagram = self.drawn_diagram(node);
@@ -1369,6 +1463,17 @@ impl BuiltInDocument {
             // Not offered for a diagram: the drawing is already Koru's own.
             Outcome::Handled | Outcome::OpenExternally => {}
             Outcome::Copy => {
+                if let Some(node) = self.viewer_node
+                    && let Some(image) = self
+                        .editor
+                        .body
+                        .rows
+                        .iter()
+                        .find(|row| row.id == node)
+                        .and_then(|row| row.image.as_ref())
+                {
+                    self.editor.view.wants_copy_image = Some(image.hash.0.clone());
+                }
                 if let Some(prepared) = self.viewer.as_ref().and_then(MediaViewer::diagram) {
                     self.wants_copy_diagram = Some(prepared.clone());
                     self.editor.view.wants_toast = Some(koru_ui::CopyAffordance::TOAST.to_string());
@@ -1383,6 +1488,7 @@ impl BuiltInDocument {
             Outcome::Close => {
                 self.viewer = None;
                 self.viewer_node = None;
+                self.picture_viewer_scope = None;
             }
         }
         true
@@ -2952,6 +3058,41 @@ impl BuiltInDocument {
                     // The view only names the picture's bytes; the fetch,
                     // the dialog and the write are the shell's. Drained by
                     // `View::take_wants_save_reading`.
+                    Some(context_menu::Choice::PictureOpen) => {
+                        if let Some(row) =
+                            self.editor.body.focused().filter(|row| row.image.is_some())
+                        {
+                            self.editor.view.wants_open_picture = Some(row.id);
+                        }
+                        None
+                    }
+                    Some(context_menu::Choice::PictureRename) => {
+                        if self.editor.view.read_only {
+                            return;
+                        }
+                        if let Some(node) = self
+                            .editor
+                            .body
+                            .focused()
+                            .filter(|row| row.image.is_some())
+                            .map(|row| row.id)
+                        {
+                            self.editor.start_image_rename(ws, node);
+                        }
+                        None
+                    }
+                    Some(context_menu::Choice::PictureStoreFile) => {
+                        if self.editor.view.read_only {
+                            return;
+                        }
+                        self.editor.view.wants_store_picture = self
+                            .editor
+                            .body
+                            .focused()
+                            .filter(|row| row.image.is_some())
+                            .map(|row| row.id);
+                        None
+                    }
                     Some(context_menu::Choice::ViewPictureText) => {
                         if let Some((parent, koru_draw::image::ImageViewScope::Shared { .. })) =
                             self.editor.view().clipboard_picture_origin

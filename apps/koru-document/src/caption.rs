@@ -132,6 +132,7 @@ pub(crate) fn store_detail(
             document_list: trouble.unconfirmed.document_list,
             not_buffered: trouble.unconfirmed.not_buffered.is_some(),
             fatal: trouble.fatal,
+            recovery_only: trouble.recovery_only,
             message: &trouble.message,
         },
     )
@@ -180,7 +181,7 @@ pub(crate) fn draw(
     title: &str,
     search: Option<&koru_editor::SearchHighlight>,
     bar_bg: vello::peniko::Color,
-    offline: Option<(&str, bool)>,
+    offline: Option<(&str, bool, bool)>,
     presence_slot: Option<Rect>,
     avatars: &mut crate::presence::AvatarStrip,
 ) {
@@ -228,7 +229,7 @@ pub(crate) fn draw(
     if let Some(slot) = presence_slot {
         avatars.draw(scene, root, engine, slot);
     }
-    if let (Some(chip), Some((detail, open))) = (chip, offline) {
+    if let (Some(chip), Some((detail, open, recovery_only))) = (chip, offline) {
         // **The words are this window's, not the chip's** — see the container's
         // matching call in `apps/koru/src/mainview/draw.rs`. All three lines
         // come out of the same `koru-i18n` rows there and here, so the two
@@ -241,8 +242,8 @@ pub(crate) fn draw(
             engine,
             chip,
             koru_shell_chrome::status_chip::Text {
-                label: koru_i18n::t(lang, koru_i18n::Key::StoreOfflineChip),
-                title: koru_i18n::t(lang, koru_i18n::Key::StoreOfflineTitle),
+                label: koru_i18n::store::chip_label(lang, recovery_only),
+                title: koru_i18n::store::chip_title(lang, recovery_only),
                 detail,
             },
             open,

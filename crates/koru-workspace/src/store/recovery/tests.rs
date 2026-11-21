@@ -510,3 +510,68 @@ fn a_missing_ancestor_delta_is_not_coverage_just_because_import_applies_nothing(
         coverage::complete(&source.export(loro::ExportMode::all_updates()).unwrap()).unwrap();
     assert!(coverage::frame_covered(&accepted, &delta, Some(&base)).unwrap());
 }
+
+#[test]
+fn legacy_delta_converges_with_concurrent_changes_without_losing_either() {
+    let original = loro::LoroDoc::new();
+    original.get_map("data").insert("base", "shared").unwrap();
+    original.commit();
+    let base = original.oplog_vv();
+    let remote = original.fork();
+    remote
+        .get_map("data")
+        .insert("remote", "retained on peer")
+        .unwrap();
+    remote.commit();
+    original
+        .get_map("data")
+        .insert("local", "saved offline")
+        .unwrap();
+    original.commit();
+    let delta = original.export(loro::ExportMode::updates(&base)).unwrap();
+    let snapshot = remote.export(loro::ExportMode::Snapshot).unwrap();
+    let merged = merge_legacy(&snapshot, &delta, Some(&base)).unwrap();
+    assert!(merged.oplog_vv().includes_vv(&original.oplog_vv()));
+    assert!(merged.oplog_vv().includes_vv(&remote.oplog_vv()));
+    remote.import(&delta).unwrap();
+    assert_eq!(merged.get_deep_value(), remote.get_deep_value());
+    let empty = loro::LoroDoc::new()
+        .export(loro::ExportMode::Snapshot)
+        .unwrap();
+    assert!(merge_legacy(&empty, &delta, Some(&base)).is_err());
+    assert!(merge_legacy(&empty, &delta, None).is_err());
+}
+
+#[test]
+fn refused_recovery_retries_so_restored_access_can_resume_it() {
+    let recovery = Recovery::default();
+    let sink = recovery.sink();
+    let record = record(loro::VersionVector::new());
+    let (template, _) =
+        StoreSession::for_system_test(record.workspace, record.registration.document);
+    let key = (record.workspace, record.registration.branch_id);
+    let mut pending = HashMap::new();
+    let mut kept = HashMap::new();
+    finish_source(
+        &sink,
+        key,
+        PendingSource {
+            notice: Notice {
+                template,
+                preserved: shared::Preserved {
+                    name: revisions::RevisionName { replica: 1, rev: 1 },
+                    directory: PathBuf::from("virtual"),
+                    record,
+                },
+            },
+            next: Instant::now(),
+            retries: 0,
+        },
+        Ok(Outcome::Held("waiting for edit access".into())),
+        &mut pending,
+        &mut kept,
+    );
+    assert!(pending.contains_key(&key));
+    assert!(pending[&key].next > Instant::now());
+    assert!(kept[&key].locally_safe);
+}

@@ -253,6 +253,7 @@ impl Worker {
     pub(super) fn start(
         window: PresenceId,
         client: Client,
+        origin: Option<(String, Option<std::path::PathBuf>)>,
         lives: Lifetimes,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
@@ -279,6 +280,23 @@ impl Worker {
                     }
                 }
                 let _end = End(own.clone());
+                // Discover on the worker, never while drawing. This uses the
+                // existing Agent-vouched sharing credential so the Store can
+                // refresh signed self-appearance on Join. Keep the ordinary
+                // reader if discovery fails; no permission check is bypassed.
+                let client = match origin {
+                    Some((segment, root)) => {
+                        match crate::fromstore::profile_appearance_client(&segment, root.as_deref()) {
+                            Ok(authorized) => authorized,
+                            Err(error) => {
+                                tracing::warn!(code = error.code().as_str(),
+                                    "presence appearance connection unavailable; retaining ordinary reader");
+                                client
+                            }
+                        }
+                    }
+                    None => client,
+                };
                 run(&own, window, client, &lives);
             })?;
         Ok(Self { shared, completion })

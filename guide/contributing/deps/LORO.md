@@ -307,6 +307,15 @@ must use the actual captured chain as the expected state, not assume a separate
 same-VV snapshot has an identical root-container inventory. The Cloud export
 tests compare both VV and deep content after replaying that exact chain.
 
+Private workspace-backup import encounters the same empty-root behavior.
+`bootstrap::snapshot::admit_private_backup` rebuilds from verified operations
+and compares content after treating only empty top-level maps/lists as absent.
+It still checks structure, clocks, bounds and every nonempty value, and installs
+only the rebuilt snapshot. The ordinary `admit_received` peer policy remains
+strict. The existing root-catalog deletion/duplicate test exposed this case;
+weakening all snapshot admission or installing the original unchecked state
+would solve a different problem and lose the guard.
+
 Cloud causal admission must inspect `ImportStatus.pending`, not only `Ok`.
 An import may both apply an independent subset and retain missing-ancestor ops.
 The Cloud Store boundary preflights on a disposable fork and rejects the whole

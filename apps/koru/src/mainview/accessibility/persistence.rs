@@ -500,7 +500,7 @@ impl MainView {
             if let Some(chip) = self.offline_chip() {
                 children.push(
                     SemanticNode::new(cx.surface(SAVE, part::CHIP), Role::Button)
-                        .with_label(t(cx.lang, Key::StoreOfflineTitle))
+                        .with_label(koru_i18n::store::chip_title(cx.lang, trouble.recovery_only))
                         .with_bounds(chip)
                         // No `expanded` for the popover: it would cost the
                         // button its Invoke pattern and `accesskit_windows`
@@ -557,6 +557,7 @@ impl MainView {
                 rev.byte(1);
                 rev.u64(trouble.owed as u64);
                 rev.bool(trouble.fatal);
+                rev.bool(trouble.recovery_only);
                 rev.u64(trouble.unconfirmed.documents as u64);
                 rev.bool(trouble.unconfirmed.document_list);
                 rev.bool(trouble.unconfirmed.not_buffered.is_some());

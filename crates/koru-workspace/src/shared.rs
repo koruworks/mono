@@ -287,6 +287,8 @@ pub(crate) enum Known {
 pub(crate) struct Standing {
     pub(crate) known: Known,
     private_image_confirmed: bool,
+    unavailable_resources: HashSet<StoreDocumentId>,
+    listing_probe_pending: bool,
     own_copy_basis: Option<OwnCopyBasisV1>,
     attachment_epoch: u64,
     /// The identity the Store stated, compared with every later statement.
@@ -348,6 +350,8 @@ impl Standing {
         Self {
             known,
             private_image_confirmed: false,
+            unavailable_resources: HashSet::new(),
+            listing_probe_pending: false,
             own_copy_basis: None,
             attachment_epoch: 0,
             identity: None,
@@ -852,6 +856,10 @@ impl Workspace {
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
         standing.private_image_confirmed = shared.is_none() && stated.is_none();
+        standing.unavailable_resources = stated
+            .into_iter()
+            .flat_map(|standing| standing.unavailable_resources.iter().copied())
+            .collect();
         let previous_former = standing.own_copy_basis;
         standing.own_copy_basis = stated.and_then(stated_own_copy_basis);
         if previous_former != standing.own_copy_basis {
@@ -1196,6 +1204,12 @@ impl Workspace {
         {
             changed |= self.enter(workspace, SharedState::IdentityMismatch);
         }
+        if let Some(standing) = self.standings.get_mut(&workspace)
+            && standing.probe.is_none()
+            && std::mem::take(&mut standing.listing_probe_pending)
+        {
+            standing.ask_soon();
+        }
         let waker = self.waker.clone();
         let due = self.standings.get(&workspace).is_some_and(|standing| {
             standing.probe.is_none() && standing.next_probe.is_some_and(|at| at <= Instant::now())
@@ -1335,6 +1349,28 @@ impl Workspace {
         }
     }
 
+    /// Request local listing metadata after a received Manifest change.
+    pub(crate) fn refresh_local_listing_status(&mut self) {
+        if let Some(workspace) = self.current.map(explore::store_workspace)
+            && let Some(standing) = self.standings.get_mut(&workspace)
+            && standing.shared().is_some()
+        {
+            standing.listing_probe_pending = true;
+            if standing.probe.is_none() {
+                standing.ask_soon();
+            }
+        }
+    }
+
+    /// Resources the current workspace lists without usable local bytes.
+    pub fn unavailable_listed_resources(&self) -> impl Iterator<Item = koru_core::DocumentId> + '_ {
+        self.current
+            .and_then(|workspace| self.standings.get(&explore::store_workspace(workspace)))
+            .into_iter()
+            .flat_map(|standing| standing.unavailable_resources.iter().copied())
+            .map(explore::koru_document)
+    }
+
     /// When the next standing probe is due, if one is scheduled: the clock a
     /// quiet window sleeps on. A probe in flight wakes the window itself.
     pub(crate) fn next_shared_due(&self) -> Option<Instant> {
@@ -1376,6 +1412,21 @@ impl Workspace {
             return false;
         };
         let noticed = standing.notice.is_some();
+        // Keep authority failures diagnosable without logging names or content.
+        // In particular a transport error must never be mistaken for a removal.
+        match &answer {
+            Ok(Some(stated)) if stated.ended.is_some() => tracing::warn!(
+                %workspace, ended = ?stated.ended, role = ?stated.role,
+                "shared standing: Store reports membership ended"
+            ),
+            Err(error) if koru_store_core::local_pending::states_authoritative_denial(error) => {
+                tracing::warn!(
+                    %workspace, code = error.code().as_str(), standing = ?error.standing(),
+                    "shared standing: Store authoritatively refused access"
+                )
+            }
+            _ => {}
+        }
         // A workspace not known yet, or believed private: the first answer
         // decides what it is.
         if standing.shared().is_none() {
@@ -1386,6 +1437,8 @@ impl Workspace {
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
                     standing.own_copy_basis = stated_own_copy_basis(&stated);
+                    standing.unavailable_resources =
+                        stated.unavailable_resources.iter().copied().collect();
                     standing.known = Known::Shared(Shared {
                         role: stated.role,
                         state: state.clone(),
@@ -1450,6 +1503,7 @@ impl Workspace {
         let previous_member = standing.basis.clone();
         let previous_former = standing.own_copy_basis;
         let previous_role = standing.shared().map(|shared| shared.role);
+        let mut availability_changed = false;
         let next = match answer {
             Ok(sharing) => match (&standing.identity, sharing) {
                 (None, Some(stated)) => {
@@ -1457,6 +1511,10 @@ impl Workspace {
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
                     standing.own_copy_basis = stated_own_copy_basis(&stated);
+                    let unavailable: HashSet<_> =
+                        stated.unavailable_resources.iter().copied().collect();
+                    availability_changed = standing.unavailable_resources != unavailable;
+                    standing.unavailable_resources = unavailable;
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1467,6 +1525,10 @@ impl Workspace {
                 {
                     standing.basis = stated.publication_basis.clone();
                     standing.own_copy_basis = stated_own_copy_basis(&stated);
+                    let unavailable: HashSet<_> =
+                        stated.unavailable_resources.iter().copied().collect();
+                    availability_changed = standing.unavailable_resources != unavailable;
+                    standing.unavailable_resources = unavailable;
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1551,7 +1613,7 @@ impl Workspace {
             // document. Start it once more; a second stop leaves it stopped.
             if matches!(leaving, Some(SharedState::Writable)) {
                 self.resume_stopped(workspace);
-                return authority_changed;
+                return authority_changed || availability_changed;
             }
             // Held only while unconfirmed: the Store never said this member
             // lost standing, so what waited is sent. Anything else the Store
@@ -1563,7 +1625,7 @@ impl Workspace {
                 || !matches!(leaving, Some(SharedState::Unconfirmed { .. }));
             return self.leave_for_writable(workspace, discard);
         }
-        self.enter(workspace, next) || authority_changed
+        self.enter(workspace, next) || authority_changed || availability_changed
     }
 
     /// Enter a state in which `workspace` is not written: hold every one of
@@ -1897,6 +1959,7 @@ impl Workspace {
                                         genesis: genesis.clone(),
                                         role: MemberRole::Unknown,
                                         may_write: false,
+                                        unavailable_resources: Vec::new(),
                                         own_copy_basis: None,
                                         publication_basis: None,
                                         ended: None,

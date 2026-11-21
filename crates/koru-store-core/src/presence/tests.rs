@@ -97,6 +97,9 @@ fn malformed_lengths_discriminants_and_trailing_bytes_are_refused() {
 
 fn here() -> Presence {
     Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: PresenceV1::OnlineOnly,
         view: View::Here {
             top: Uuid::from_u128(1),
@@ -130,6 +133,9 @@ fn frozen_view_payload_vectors() {
     assert_eq!(Presence::decode(&expected).unwrap(), here());
 
     let elsewhere = Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         view: View::Elsewhere {
             document: Uuid::from_u128(7),
         },
@@ -304,6 +310,9 @@ fn block_bounds_and_canonical_order_are_enforced() {
 /// A canvas view: its camera, a pointer over it, following someone.
 fn on_canvas() -> Presence {
     Presence {
+        navigator: None,
+        viewport: None,
+        task_caret: None,
         selection: PresenceV1::OnlineOnly,
         view: View::Canvas {
             center_x: -300,
@@ -469,4 +478,571 @@ fn malformed_canvas_payloads_are_refused() {
     let mut flag = good.clone();
     flag[13] = 3;
     assert!(Presence::decode(&flag).is_err());
+}
+
+#[test]
+fn surface_pointer_wire_vectors_are_bounded_to_a_current_document_view() {
+    for mut state in [here(), on_canvas()] {
+        state.pointer = Some(Pointer::Surface {
+            x: 0x1234,
+            y: 0xabcd,
+        });
+        state.following = None;
+        let bytes = state.encode().unwrap();
+        let pointer_at = if state.is_canvas() { 13 } else { 23 };
+        assert_eq!(&bytes[pointer_at..], &[3, 0x12, 0x34, 0xab, 0xcd, 0]);
+        assert_eq!(Presence::decode(&bytes).unwrap(), state);
+        assert!(Presence::decode(&bytes[..bytes.len() - 1]).is_err());
+        let mut unknown = bytes.clone();
+        unknown[pointer_at] = 4;
+        assert!(Presence::decode(&unknown).is_err());
+        assert!(state.first_rung().pointer.is_none());
+    }
+    for view in [
+        View::Unstated,
+        View::Away,
+        View::Elsewhere {
+            document: Uuid::from_u128(9),
+        },
+    ] {
+        let state = Presence {
+            view,
+            pointer: Some(Pointer::Surface { x: 0, y: u16::MAX }),
+            ..here()
+        };
+        assert!(state.encode().is_err());
+    }
+    // Hand-crafted payloads cannot attach surface coordinates to an Away view.
+    assert!(Presence::decode(&[2, 0, 3, 3, 0, 0, 0, 0, 0]).is_err());
+}
+
+#[test]
+fn actual_navigator_round_trips_independently_of_document_content() {
+    for base in [here(), on_canvas()] {
+        for navigator in [
+            Navigator::Documents,
+            Navigator::Files,
+            Navigator::Tasks,
+            Navigator::Chats,
+            Navigator::Home,
+            Navigator::Agents,
+            Navigator::Artifacts,
+            Navigator::Canvases,
+            Navigator::Socials,
+        ] {
+            let mut state = base.clone();
+            state.navigator = Some(navigator);
+            let bytes = state.encode().unwrap();
+            assert_eq!(bytes[0], NAVIGATOR_VERSION);
+            assert_eq!(Presence::decode(&bytes).unwrap(), state);
+            assert!(state.read_as(Reads::FirstRung).navigator.is_none());
+            assert!(state.read_as(Reads::Views).navigator.is_none());
+            assert_eq!(state.read_as(Reads::Canvas), state);
+            assert!(Presence::decode(&bytes[..bytes.len() - 1]).is_err());
+            let mut unknown = bytes.clone();
+            *unknown.last_mut().unwrap() = 10;
+            assert!(Presence::decode(&unknown).is_err());
+            let mut trailing = bytes;
+            trailing.push(0);
+            assert!(Presence::decode(&trailing).is_err());
+            for view in [View::Unstated] {
+                state.view = view;
+                state.pointer = None;
+                assert!(state.encode().is_err());
+            }
+        }
+    }
+    // A workspace can announce its section without identifying private content.
+    for view in [
+        View::Away,
+        View::Elsewhere {
+            document: Uuid::from_u128(9),
+        },
+    ] {
+        let state = Presence {
+            view,
+            navigator: Some(Navigator::Documents),
+            ..Presence::online()
+        };
+        assert_eq!(Presence::decode(&state.encode().unwrap()).unwrap(), state);
+        assert_eq!(state.selection, PresenceV1::OnlineOnly);
+        assert_eq!(state.pointer, None);
+    }
+}
+
+#[test]
+fn task_list_destination_roundtrips_without_document_selection() {
+    let state = Presence {
+        view: View::TaskList {
+            list: Uuid::from_u128(42),
+        },
+        following: Some(FollowTarget {
+            profile: Uuid::from_u128(7),
+            window: Uuid::from_u128(8),
+        }),
+        ..Presence::online()
+    };
+    let bytes = state.encode().unwrap();
+    assert_eq!(bytes[0], TASK_LIST_VERSION);
+    assert_eq!(Presence::decode(&bytes).unwrap(), state);
+    assert_eq!(state.read_as(Reads::Views).view, View::Away);
+    for version in [VERSION, VIEW_VERSION, CANVAS_VERSION, NAVIGATOR_VERSION] {
+        let mut malformed = bytes.clone();
+        malformed[0] = version;
+        assert!(Presence::decode(&malformed).is_err());
+    }
+    for end in 0..bytes.len() {
+        assert!(Presence::decode(&bytes[..end]).is_err());
+    }
+    let mut malformed = bytes;
+    malformed.push(0);
+    assert!(Presence::decode(&malformed).is_err());
+    assert!(
+        Presence {
+            view: View::TaskList { list: Uuid::nil() },
+            ..state.clone()
+        }
+        .encode()
+        .is_err()
+    );
+    assert!(
+        Presence {
+            selection: PresenceV1::SelectionUnavailable,
+            ..state.clone()
+        }
+        .encode()
+        .is_err()
+    );
+    let surface = Presence {
+        pointer: Some(Pointer::Surface { x: 1, y: 2 }),
+        ..state.clone()
+    };
+    assert_eq!(surface.encode().unwrap()[0], SURFACE_VERSION);
+    assert_eq!(
+        Presence::decode(&surface.encode().unwrap()).unwrap(),
+        surface
+    );
+    let with_sidebar = Presence {
+        navigator: Some(Navigator::Files),
+        ..state
+    };
+    assert_eq!(
+        Presence::decode(&with_sidebar.encode().unwrap()).unwrap(),
+        with_sidebar
+    );
+}
+
+#[test]
+fn built_in_task_destinations_are_bounded_and_roundtrip() {
+    for bucket in [
+        TaskBucket::Today,
+        TaskBucket::Next,
+        TaskBucket::Upcoming,
+        TaskBucket::Later,
+        TaskBucket::Completed,
+    ] {
+        let state = Presence {
+            view: View::TaskBucket { bucket },
+            ..Presence::online()
+        };
+        let bytes = state.encode().unwrap();
+        assert_eq!(bytes, vec![TASK_LIST_VERSION, 0, 6, bucket as u8, 0, 0]);
+        assert_eq!(Presence::decode(&bytes).unwrap(), state);
+        for end in 0..bytes.len() {
+            assert!(Presence::decode(&bytes[..end]).is_err());
+        }
+        assert!(
+            Presence {
+                selection: PresenceV1::SelectionUnavailable,
+                ..state.clone()
+            }
+            .encode()
+            .is_err()
+        );
+        let surface = Presence {
+            pointer: Some(Pointer::Surface { x: 0, y: 0 }),
+            ..state
+        };
+        assert_eq!(
+            Presence::decode(&surface.encode().unwrap()).unwrap(),
+            surface
+        );
+    }
+    for unknown in [0, 6, 255] {
+        assert!(Presence::decode(&[TASK_LIST_VERSION, 0, 6, unknown, 0, 0]).is_err());
+    }
+}
+
+#[test]
+fn region_pointer_messages_round_trip_and_reject_invalid_destinations() {
+    let node = Uuid::from_u128(12);
+    for pointer in [
+        Pointer::Text {
+            node,
+            byte: 123,
+            downstream: true,
+            x: -64,
+            y: 320,
+        },
+        Pointer::Picture {
+            node,
+            x: 16384,
+            y: 49151,
+        },
+        Pointer::Whitespace {
+            before: Some(node),
+            after: Some(node),
+            x: 49151,
+            y: 32768,
+        },
+        Pointer::Whitespace {
+            before: Some(node),
+            after: Some(Uuid::from_u128(13)),
+            x: -2048,
+            y: 12345,
+        },
+        Pointer::Whitespace {
+            before: Some(node),
+            after: None,
+            x: 49151,
+            y: 900 * 64,
+        },
+        Pointer::Whitespace {
+            before: None,
+            after: Some(node),
+            x: 49151,
+            y: -900 * 64,
+        },
+        Pointer::Sidebar {
+            navigator: Navigator::Documents,
+            node: Some(node),
+            x: 12,
+            y: 34,
+        },
+        Pointer::Sidebar {
+            navigator: Navigator::Tasks,
+            node: None,
+            x: 12,
+            y: 34,
+        },
+    ] {
+        let state = Presence {
+            pointer: Some(pointer),
+            ..here()
+        };
+        let bytes = state.encode().unwrap();
+        assert_eq!(Presence::decode(&bytes).unwrap(), state);
+        assert!(Presence::decode(&bytes[..bytes.len() - 1]).is_err());
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(Presence::decode(&trailing).is_err());
+    }
+    let sidebar = Presence {
+        view: View::Away,
+        pointer: Some(Pointer::Sidebar {
+            navigator: Navigator::Documents,
+            node: None,
+            x: 0,
+            y: u16::MAX,
+        }),
+        ..Presence::online()
+    };
+    assert_eq!(
+        Presence::decode(&sidebar.encode().unwrap()).unwrap(),
+        sidebar
+    );
+    assert!(
+        Presence {
+            view: View::Unstated,
+            ..sidebar.clone()
+        }
+        .encode()
+        .is_err()
+    );
+    assert!(
+        Presence {
+            pointer: Some(Pointer::Sidebar {
+                navigator: Navigator::Chats,
+                node: None,
+                x: 0,
+                y: 0
+            }),
+            ..sidebar
+        }
+        .encode()
+        .is_err()
+    );
+    assert!(
+        Presence {
+            pointer: Some(Pointer::Text {
+                node: Uuid::nil(),
+                byte: 0,
+                downstream: false,
+                x: 0,
+                y: 0
+            }),
+            ..here()
+        }
+        .encode()
+        .is_err()
+    );
+}
+
+#[test]
+fn whitespace_requires_a_real_document_anchor() {
+    for (before, after) in [
+        (None, None),
+        (Some(Uuid::nil()), None),
+        (None, Some(Uuid::nil())),
+    ] {
+        assert!(
+            Presence {
+                pointer: Some(Pointer::Whitespace {
+                    before,
+                    after,
+                    x: 0,
+                    y: 0
+                }),
+                ..here()
+            }
+            .encode()
+            .is_err()
+        );
+    }
+    let value = Presence {
+        pointer: Some(Pointer::Whitespace {
+            before: Some(Uuid::from_u128(12)),
+            after: None,
+            x: 0,
+            y: 900 * 64,
+        }),
+        ..here()
+    };
+    assert!(
+        Presence {
+            view: View::Away,
+            ..value.clone()
+        }
+        .encode()
+        .is_err()
+    );
+    let bytes = value.encode().unwrap();
+    for end in 0..bytes.len() {
+        assert!(Presence::decode(&bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn media_destinations_roundtrip_and_reject_partial_or_nil_identifiers() {
+    for node in [None, Some(Uuid::from_u128(8))] {
+        for navigator in [None, Some(Navigator::Files), Some(Navigator::Documents)] {
+            let state = Presence {
+                view: View::Media {
+                    document: Uuid::from_u128(7),
+                    node,
+                },
+                navigator,
+                ..Presence::online()
+            };
+            let bytes = state.encode().unwrap();
+            assert_eq!(bytes[0], MEDIA_VERSION);
+            assert_eq!(Presence::decode(&bytes).unwrap(), state);
+            for end in 0..bytes.len() {
+                assert!(Presence::decode(&bytes[..end]).is_err());
+            }
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert!(Presence::decode(&trailing).is_err());
+            assert!(
+                Presence {
+                    selection: PresenceV1::SelectionUnavailable,
+                    ..state.clone()
+                }
+                .encode()
+                .is_err()
+            );
+            assert!(
+                Presence {
+                    view: View::Media {
+                        document: Uuid::nil(),
+                        node
+                    },
+                    ..state.clone()
+                }
+                .encode()
+                .is_err()
+            );
+            assert!(
+                Presence {
+                    view: View::Media {
+                        document: Uuid::from_u128(7),
+                        node: Some(Uuid::nil())
+                    },
+                    ..state
+                }
+                .encode()
+                .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn task_and_media_viewports_round_trip_and_reject_cross_surface_payloads() {
+    let id = Uuid::from_u128(42);
+    for (view, pointer, viewport) in [
+        (
+            View::TaskBucket {
+                bucket: TaskBucket::Today,
+            },
+            Pointer::Task {
+                document: id,
+                node: id,
+                x: 123,
+                y: 456,
+            },
+            SurfaceViewport::Tasks {
+                top: Some((id, id)),
+                offset: -125,
+            },
+        ),
+        (
+            View::Media {
+                document: id,
+                node: None,
+            },
+            Pointer::Media {
+                x: -100,
+                y: 750_000,
+            },
+            SurfaceViewport::Media {
+                x: 500_000,
+                y: 750_000,
+                zoom: 4770,
+            },
+        ),
+    ] {
+        let state = Presence {
+            view,
+            pointer: Some(pointer),
+            viewport: Some(viewport),
+            navigator: Some(Navigator::Tasks),
+            ..Presence::online()
+        };
+        let bytes = state.encode().unwrap();
+        assert_eq!(bytes[0], SURFACE_VERSION);
+        assert_eq!(Presence::decode(&bytes).unwrap(), state);
+        for end in 0..bytes.len() {
+            assert!(Presence::decode(&bytes[..end]).is_err());
+        }
+        assert!(
+            Presence {
+                view: View::Away,
+                ..state.clone()
+            }
+            .encode()
+            .is_err()
+        );
+        assert_eq!(state.without_canvas().viewport, None);
+    }
+    assert!(
+        Presence {
+            view: View::Media {
+                document: id,
+                node: None
+            },
+            viewport: Some(SurfaceViewport::Media {
+                x: 0,
+                y: 0,
+                zoom: 0
+            }),
+            ..Presence::online()
+        }
+        .encode()
+        .is_err()
+    );
+}
+
+#[test]
+fn task_carets_and_landmarks_round_trip_without_text_and_reject_invalid_views() {
+    let id = Uuid::from_u128(42);
+    for task in [None, Some((id, id))] {
+        for part in [0, 1, 2, 16, 18, 19] {
+            let state = Presence {
+                view: View::TaskBucket {
+                    bucket: TaskBucket::Today,
+                },
+                navigator: Some(Navigator::Tasks),
+                pointer: Some(Pointer::TaskPart {
+                    document: id,
+                    node: id,
+                    part,
+                    x: -250_000,
+                    y: 32768,
+                }),
+                viewport: Some(SurfaceViewport::Tasks {
+                    top: Some((id, id)),
+                    offset: 0,
+                }),
+                task_caret: Some(TaskCaret { task, x: 4_000_000 }),
+                ..Presence::online()
+            };
+            let bytes = state.encode().unwrap();
+            assert_eq!(bytes[0], TASK_CARET_VERSION);
+            assert_eq!(Presence::decode(&bytes).unwrap(), state);
+            for end in 0..bytes.len() {
+                assert!(Presence::decode(&bytes[..end]).is_err());
+            }
+            let mut trailing = bytes;
+            trailing.push(0);
+            assert!(Presence::decode(&trailing).is_err());
+            assert!(state.first_rung().task_caret.is_none());
+            assert!(state.without_canvas().task_caret.is_none());
+            assert!(
+                Presence {
+                    view: View::Away,
+                    ..state.clone()
+                }
+                .encode()
+                .is_err()
+            );
+            assert!(
+                Presence {
+                    task_caret: Some(TaskCaret {
+                        task: Some((id, Uuid::nil())),
+                        x: 0
+                    }),
+                    ..state.clone()
+                }
+                .encode()
+                .is_err()
+            );
+            assert!(
+                Presence {
+                    pointer: Some(Pointer::TaskPart {
+                        document: id,
+                        node: id,
+                        part: 255,
+                        x: 0,
+                        y: 0
+                    }),
+                    ..state
+                }
+                .encode()
+                .is_err()
+            );
+        }
+    }
+    let capture = Presence {
+        view: View::TaskBucket {
+            bucket: TaskBucket::Today,
+        },
+        task_caret: Some(TaskCaret { task: None, x: 0 }),
+        ..Presence::online()
+    };
+    assert_eq!(
+        capture.encode().unwrap().len(),
+        14,
+        "only a field identifier and geometry, never draft text"
+    );
 }

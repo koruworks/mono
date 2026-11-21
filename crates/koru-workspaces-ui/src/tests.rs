@@ -37,5 +37,6 @@ pub(crate) fn row(name: &str, at: char) -> Row {
         last_opened_at: None,
         authority: crate::Authority::Verified,
         listing_differs: false,
+        invited: false,
     }
 }

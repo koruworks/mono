@@ -27,6 +27,7 @@ fn meta() -> SourceMeta {
         generation: Generation::Initial,
         endpoint: [7; 32],
         member: Some(MemberProfile {
+            icon: None,
             name: "Public person".into(),
             color: Some("blue".into()),
         }),

@@ -3176,9 +3176,10 @@ a collaborator refresh the counts and the open list. A temporary checking
 state can appear after joining or a permission change while Koru confirms
 which tasks it can show.
 
-Tasks stay in the document where they were written. Following someone in a
-document containing tasks works like following any other document. The
-aggregate Tasks tab does not yet publish a follow location.
+Tasks stay in the document where they were written. Following works across
+shared documents, named task lists, and Today, Next, Upcoming, Later, and
+Completed. The left sidebar follows the person’s selected section independently
+of the open tab.
 
 Five queues, each with the number of open tasks beside it:
 
@@ -4864,8 +4865,10 @@ over it while you drag.
 The selected picture is a block. Drag its six-dot handle on the left, or drag
 the picture itself, to move it above or below another block. Press `Enter` to
 move into the following block; if the picture is last, Koru creates an empty
-paragraph below it. Double-click the picture or its row in Explore to rename it;
-unnamed pictures keep their generated `Image N` label.
+paragraph below it. Double-click the picture to open its image viewer.
+Right-click and choose **Rename** to name it, or **Store as file** to add a copy
+to the workspace’s Files while keeping the picture in the document. Unnamed
+pictures keep their generated `Image N` label.
 
 A selected picture answers the alignment keys (`Ctrl+L`/`E`/`R`) the same
 way prose does — left, centre or right within the column — and `Ctrl+C` copies
@@ -5488,11 +5491,47 @@ For Evernote, an already-running Store write is allowed to finish; the current
 uncommitted source and its temporary resource spools are then dropped. Notes
 whose Store commits already completed remain valid.
 
-#### Pictures and standalone files in a shared workspace
+#### Pictures and files in a shared workspace
 
-A Writer can insert pictures and import standalone files. To copy a picture from another document, copy its picture row and paste it on its own. Koru checks that you can read the source and write to the destination before adding the new row. Keep the source picture in place until the paste succeeds.
+A Writer can insert pictures, import standalone files, and use `/attachment`
+to attach files to a document. Attachments also appear in the workspace’s Files. To copy a picture from another document, copy its picture row and paste it on its own. Koru checks that you can read the source and write to the destination before adding the new row. Keep the source picture in place until the paste succeeds.
 
-A Viewer can see authorized pictures and open or save standalone files. Page file chips and mixed rich-text pastes containing pictures remain unavailable in shared pages. Import a standalone file from the workspace instead.
+Opening a shared attachment shows a bottom toast while its bytes arrive. It
+shows the received percentage, then checks the file before reporting **Ready**.
+If no peer can supply it yet, it says that it is waiting for a connected peer.
+Closing this toast only hides progress. Raster images and PDFs can open after
+verification; other types currently need **Save** before opening outside Koru.
+
+While following someone, opening or closing a shared image or diagram viewer
+also opens or closes your preview. Files previews open inside Koru. Following
+keeps the same image center and magnification relative to each window’s fitted
+size, including scrolling and panning. The other person’s mouse points to the
+same place in the image. Your own viewer interaction pauses following.
+
+Task lists and Today, Next, Upcoming, Later and Completed support following
+and mouse pointers too. Positions within a task follow its title, checkbox or
+individual pill, so differing pane widths keep the pointer beside the same item.
+Blank areas use the task view’s size. Following scrolls to the same task and
+keeps the leader’s task pointer visible.
+
+While someone edits a task title or types in Add a task, people viewing the same
+task list or queue see their text caret and name in their collaborator color.
+Caret thickness and height follow your local settings. Unsubmitted draft text
+stays on the author’s device; the shared task text changes when they confirm it.
+
+Double-click a document picture to open it; **Open image** in its context menu
+shows the **Double-click** hint.
+
+Search works within the current shared workspace for document text, tasks and
+file names. It reads the shared content available on this device. Global search
+does not include shared workspaces, and shared searches do not enter personal
+search history. Extracted attachment text is not included in this search yet.
+
+A shared listing can mark an item as unavailable on this device when its identity conflicts with another local item. Koru keeps the other local item separate and continues receiving later workspace changes. The unavailable item cannot be opened here, and this incomplete copy cannot supply a Join or a retained-copy backup. Another member with a complete copy can supply the Join.
+
+A Viewer can see authorized pictures and open or save files, including file
+attachments on a page. Mixed rich-text pastes containing pictures remain
+unavailable in shared pages.
 
 Choose **View extracted text** on a picture in a shared page or a standalone file to see words already supplied by a workspace member. Koru labels the words **Member-supplied text**. You can read them even when the picture or file is still arriving.
 
@@ -6336,6 +6375,58 @@ reopening the last one. `--pick-profile` does the same without the key.
 Profiles can be renamed and assigned an emoji and colour from their row menu.
 An unset emoji falls back to the profile's initials.
 
+### Pointers in a shared workspace
+
+Shared mouse pointers use separate coordinates for the left navigator and the
+open document or canvas. Text follows the pointed-at character when lines wrap;
+pictures use positions within the image. Whitespace uses the document column
+and the surrounding blocks: blank rows have their own space, gaps follow the
+blocks above and below, and space after the document stays below its last block.
+Moving between text and whitespace, or between the left pane and the same
+document, makes a short continuous transition. The arrow keeps its orientation
+near edges; overflow is clipped instead of mirroring it. Opening
+or closing the left pane does not shift a document pointer into another region.
+
+Left-pane pointers appear only when the same Documents, Files or Tasks section
+is visible. Document/file rows and named task lists use row identities when
+available; a hidden row or closed pane hides its pointer. When you are not
+following someone, their mouse pointer (including in the left pane) appears only
+when you both have the same document active. Following allows that person’s
+pointer in the matching visible region. Pointers never open panes or tabs.
+The rail, tab headers and private views are excluded. While following a document,
+your view also scrolls to keep the other person’s mouse pointer visible when
+different wrapping, zoom or viewport height would otherwise put it off-screen.
+
+Each desktop accounts for its own display scaling and app zoom, including
+zooming without moving the mouse. Movement keeps the short smoothing buffer.
+A temporarily unavailable layout or an off-screen position does not discard the
+mouse cursor’s motion history. Turning pointer sharing off removes the pointer
+when that update arrives.
+
+The header shows the other members' Profile emojis and backgrounds in circular
+avatars, after the branch label (when visible) and before the context control.
+They stay visible throughout the workspace, including on different pages. Your own Profile is
+not repeated there. Click a person's avatar for **Follow**, **Go to location**,
+**Show name** and **Color**. **Go to location** opens their current shared tab or
+preview once, without following subsequent movements. It also ends an active
+Follow. While following, the same menu offers **Stop** or **Resume**.
+
+Each person receives a collaboration color from the base palette, used for both
+their mouse pointer and text caret. Text carets show the current Profile name
+in a colored label by default. Other people's text carets use your local caret
+height and thickness settings. Name labels use white text for every collaboration
+color. The color chooser uses the task-list picker rows, with the selected color
+checked on the right. Shared diagram selections outline the displayed diagram
+frame instead of filling the whole row. Mouse pointers
+show the Profile emoji in a small
+round badge beside the arrow, without a name or shadow. **Show name** controls
+the text-caret label, with its checkmark on the right. Renaming a Profile updates its shared participant name;
+older collaboration aliases do not replace the current Profile name. Color and
+name-visibility choices affect your view for this window session and do not
+change anyone's Profile. Typed / and @
+pickers belong to the person typing; switching away closes your typed picker
+and leaves its text in the document.
+
 ## Where your work is kept
 
 **Koru does not ask you for a folder.** Everything you write — workspaces,
@@ -6890,3 +6981,10 @@ approval cannot be answered: update Koru or the agent, then try again.
 Gemini is no longer offered in the terminal **+** menu or **Delegate**. Older
 run history is preserved. Antigravity opens as a tab and answers in a chat,
 but is not a delegation choice.
+
+
+### Saved changes and restored editing access
+
+Changes saved on your computer can synchronize when you have editing access to the shared workspace. If you temporarily lose that access, the saved copy is kept; once editing access returns, Koru retries synchronization automatically. A previous permission refusal does not require copying your work into a new document. Read-only access lets you receive updates but does not let you publish changes.
+
+Koru confirms synchronization only after the Store acknowledges the changes. Missing document history, damaged saved data or unavailable attachment content can still need attention; the original local copy remains preserved.

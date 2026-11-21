@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The views a window publishes presence for: those whose arm has a view
-//! adapter (`view_adapter.rs`). Embedded result/task editors and every other
-//! view kind remain unsupported; no method is added to the shared View trait.
+//! adapter (`view_adapter.rs`). Named task lists publish a workspace destination
+//! without a document adapter. Embedded result/task editors remain unsupported;
+//! no method is added to the shared View trait.
 use super::{MainView, panes::PanePath, tab::Tab, view_adapter::PresenceArm};
 use koru_core::DocumentId;
 use koru_document::presence::Context;
 use koru_workspace::{Workspace, presence::ViewDisposition};
 use koru_workspace_host::routing::Blockers;
 
-#[cfg(test)]
 use super::tab::TabView;
+use crate::panes::explore::rail::{Bucket, RailTarget};
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn wire_task_bucket(bucket: Bucket) -> koru_workspace::presence::TaskBucket {
+    use koru_workspace::presence::TaskBucket as Wire;
+    match bucket {
+        Bucket::Today => Wire::Today,
+        Bucket::Next => Wire::Next,
+        Bucket::Upcoming => Wire::Upcoming,
+        Bucket::Later => Wire::Later,
+        Bucket::Completed => Wire::Completed,
+    }
+}
 
 fn disposition(tab: &Tab) -> ViewDisposition {
     if tab.draft.is_some() || tab.whats_new.is_some() {
@@ -50,26 +62,74 @@ impl MainView {
 
     pub(super) fn refresh_presence(&mut self, workspace: &Workspace) {
         self.steer_presence(workspace);
-        // A strip only where this window holds a positive presence join for
-        // the leaf's document: a shared workspace whose presence is not up
-        // (or a Store that does not offer it) reserves no empty space.
-        self.presence_headers = if self.profile_wait_visible() {
-            Default::default()
-        } else {
+        let context = self
+            .presence
+            .as_ref()
+            .and_then(|owner| Context::from_window(owner, owner.workspace_scope()?))
+            .filter(|_| !self.profile_wait_visible());
+        if let Some(context) = &context {
+            let mut joined: Vec<_> = context
+                .peers()
+                .iter()
+                .map(|peer| peer.metadata().actor.profile.as_uuid().as_u128())
+                .filter(|profile| !self.collaborator_styles.contains(*profile))
+                .collect();
+            joined.sort_unstable();
+            joined.dedup();
+            if !joined.is_empty() {
+                let styles = std::sync::Arc::make_mut(&mut self.collaborator_styles);
+                for profile in joined {
+                    styles.join(profile);
+                }
+            }
+        }
+        self.workspace_avatars.update(context.as_ref());
+        // One window header, independent of the active document or view kind.
+        self.presence_headers = if context.is_some() {
             self.panes
                 .leaf_rects(self.content())
                 .into_iter()
                 .filter(|(_, rect)| rect.w > 0.0 && rect.h > 0.0)
-                .filter(|(path, _)| self.presence_context(workspace, path).is_some())
+                .take(1)
                 .map(|(path, _)| path)
                 .collect()
+        } else {
+            Vec::new()
         };
     }
 
-    fn presence_input_blocked(&self) -> bool {
+    pub(super) fn presence_input_blocked(&self) -> bool {
         self.profile_wait_visible()
             || self.blockers() != Blockers::None
             || self.quick_switch.is_some()
+    }
+
+    /// Lists are workspace destinations, not document selection adapters.
+    pub(super) fn focused_task_target(
+        &self,
+        current: Option<koru_core::WorkspaceId>,
+    ) -> Option<RailTarget> {
+        let tab = self.panes.group(self.panes.focused_path())?.active_tab();
+        if current.is_none()
+            || tab.home_workspace() != current
+            || tab.draft.is_some()
+            || tab.whats_new.is_some()
+        {
+            return None;
+        }
+        let TabView::Tasks(tasks) = &tab.view else {
+            return None;
+        };
+        let target = tasks.target();
+        match target {
+            RailTarget::List(list) => self
+                .list_table
+                .iter()
+                .any(|node| node.entry.id == list)
+                .then_some(target),
+            RailTarget::Bucket(_) => Some(target),
+            RailTarget::Reminders => None,
+        }
     }
 
     fn steer_presence(&mut self, workspace: &Workspace) {
@@ -78,7 +138,11 @@ impl MainView {
         } else {
             self.presence_documents()
         };
-        let blocked = self.presence_input_blocked();
+        let media = self.shared_media_destination(workspace);
+        let blocked = self.presence_input_blocked() && media.is_none();
+        let task_target = (!blocked)
+            .then(|| self.focused_task_target(workspace.current()))
+            .flatten();
         let tab = self
             .panes
             .group(self.panes.focused_path())
@@ -89,6 +153,7 @@ impl MainView {
         let _ = owner.reconcile(workspace, documents);
         let Some(tab) = tab else {
             owner.focus(0, None, None, None, ViewDisposition::Unsupported);
+            owner.set_navigator(None);
             return;
         };
         let disposition = if blocked {
@@ -102,12 +167,35 @@ impl MainView {
         let actual = tab
             .document
             .and_then(|document| workspace.document(document));
-        owner.focus(
-            tab.id,
-            tab.view.root(),
-            scope,
-            actual.map(|doc| doc.peer_id()),
-            disposition,
+        if let Some((room, (document, node))) = owner.workspace_scope().zip(media) {
+            owner.focus_media(
+                tab.id,
+                room,
+                document.as_uuid(),
+                node.map(|node| node.as_uuid()),
+            );
+        } else if let Some((room, target)) =
+            task_target.and_then(|target| Some((owner.workspace_scope()?, target)))
+        {
+            match target {
+                RailTarget::List(list) => owner.focus_task_list(tab.id, room, list.as_uuid()),
+                RailTarget::Bucket(bucket) => {
+                    owner.focus_task_bucket(tab.id, room, wire_task_bucket(bucket))
+                }
+                RailTarget::Reminders => unreachable!("personal reminders are not published"),
+            }
+        } else {
+            owner.focus(
+                tab.id,
+                tab.view.root(),
+                scope,
+                actual.map(|doc| doc.peer_id()),
+                disposition,
+            );
+        }
+        owner.set_navigator(
+            (!blocked && disposition != ViewDisposition::PrivateRecovery)
+                .then(|| super::follow::wire_navigator(self.explore.navigator_mode())),
         );
     }
 
@@ -121,7 +209,11 @@ impl MainView {
             return None;
         }
         let scope = workspace.presence_scope_for_document(tab.document?)?;
-        Context::from_window(self.presence.as_ref()?, scope)
+        Context::from_window(self.presence.as_ref()?, scope).map(|context| {
+            context
+                .with_window_pointers()
+                .with_styles(self.collaborator_styles.clone())
+        })
     }
 
     /// A tab handed a context last frame and not this one keeps nothing: its
@@ -145,6 +237,9 @@ impl MainView {
     }
 
     pub(super) fn capture_focused_presence(&mut self, workspace: &Workspace) {
+        if self.capture_surface_viewport() {
+            return;
+        }
         if self.presence_input_blocked() {
             if let Some(owner) = &mut self.presence {
                 owner.clear_location();

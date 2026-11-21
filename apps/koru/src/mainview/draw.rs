@@ -55,6 +55,7 @@ pub(crate) fn store_detail(
             document_list: trouble.unconfirmed.document_list,
             not_buffered: trouble.unconfirmed.not_buffered.is_some(),
             fatal: trouble.fatal,
+            recovery_only: trouble.recovery_only,
             message: &trouble.message,
         },
     )
@@ -155,6 +156,7 @@ impl MainView {
 
         let c = self.content();
         if c.w <= 0.0 || c.h <= 0.0 {
+            self.remote_pointers = Default::default();
             crate::mainview::nav_debug::nav_debug!(
                 "[koru:nav] draw empty content w={} h={}",
                 c.w as i32,
@@ -162,6 +164,7 @@ impl MainView {
             );
             self.draw_caption_band(scene, root);
             self.draw_caption(scene, root, &workspace.ws);
+            self.draw_offline_popover(scene, root);
             self.draw_reminder_surfaces(scene, root);
             self.draw_menu(scene, root);
             self.draw_tooltip(scene, root);
@@ -335,6 +338,11 @@ impl MainView {
         }
         self.withdraw_stale_presence(presence_fed);
         self.capture_focused_presence(workspace);
+        // Mouse input can precede a zoom/resize reflow. Resolve it again from
+        // the prepared layout; the controller suppresses unchanged packets.
+        if let Some((x, y)) = self.shared_pointer_position {
+            self.share_pointer(x, y);
+        }
         // Active split preview: drawn over the target pane inside the content clip.
         if let Some(intent) = self.split_intent.as_ref() {
             if let Some(view_rect) = self.panes.view_rect_for(self.content(), &intent.target) {
@@ -610,6 +618,9 @@ impl MainView {
         // The rail's inline field, over the row the rail reserved for it.
         self.draw_new_list(scene, root);
         self.draw_lifted_viewer(scene, root);
+        // Caption popovers cross pane boundaries: above all pane paint and
+        // card borders, below menus and modal dialogs.
+        self.draw_offline_popover(scene, root);
         self.draw_menu(scene, root);
         // Where the menu would be: it is opened in a menu's place, and its
         // targets' names are tooltips drawn after it.
@@ -631,6 +642,7 @@ impl MainView {
         self.draw_toast(scene, root, now);
         // The follow status and followers chips (W16), toasts that hold.
         self.draw_follow(scene, root);
+        self.draw_pointers(scene, root, workspace);
         if let Some(switch) = self.quick_switch.as_mut() {
             switch.draw(scene, root, &mut self.engine, self.viewport);
         }
@@ -836,7 +848,6 @@ impl MainView {
         };
         let hovered_new = over_header && self.hover == Some(Hit::NewTab);
         let scroll_drag_active = is_focused && self.tab_scroll_drag().is_some();
-        let presence_header = self.presence_header_rect(path);
         let Some(group) = self.panes.group_mut(path) else {
             return;
         };
@@ -856,11 +867,6 @@ impl MainView {
             &self.note_documents,
             ws,
         );
-        if let Some(bounds) = presence_header
-            && let Some(adapter) = group.active_mut().view.presence_adapter_mut()
-        {
-            adapter.draw_presence_header(scene, root, bounds);
-        }
         self.draw_delivery_mark(scene, root, path);
     }
 
@@ -1117,6 +1123,11 @@ impl MainView {
         }
         self.draw_branch_pill(scene, root);
         self.draw_offline_chip(scene, root);
+        let avatars = self
+            .workspace_presence_rect()
+            .unwrap_or(Rect::new(0., 0., 0., 0.));
+        self.workspace_avatars
+            .draw(scene, root, &mut self.engine, avatars);
 
         if WINDOW_BUTTONS {
             self.draw_window_buttons(scene, root, cap);
@@ -1409,11 +1420,32 @@ impl MainView {
             &mut self.engine,
             chip,
             koru_shell_chrome::status_chip::Text {
-                label: koru_i18n::t(lang, koru_i18n::Key::StoreOfflineChip),
-                title: koru_i18n::t(lang, koru_i18n::Key::StoreOfflineTitle),
+                label: koru_i18n::store::chip_label(lang, trouble.recovery_only),
+                title: koru_i18n::store::chip_title(lang, trouble.recovery_only),
                 detail: &store_detail(lang, &trouble),
             },
-            self.offline_open,
+            false,
+        );
+    }
+
+    fn draw_offline_popover(&mut self, scene: &mut Scene, root: Affine) {
+        if !self.offline_open {
+            return;
+        }
+        let (Some(chip), Some(trouble)) = (self.offline_chip(), self.store_trouble.as_ref()) else {
+            return;
+        };
+        let lang = crate::format::lang();
+        koru_shell_chrome::status_chip::draw_popover(
+            scene,
+            root,
+            &mut self.engine,
+            chip,
+            koru_shell_chrome::status_chip::Text {
+                label: koru_i18n::store::chip_label(lang, trouble.recovery_only),
+                title: koru_i18n::store::chip_title(lang, trouble.recovery_only),
+                detail: &store_detail(lang, trouble),
+            },
         );
     }
 

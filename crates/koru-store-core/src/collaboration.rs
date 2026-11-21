@@ -232,7 +232,7 @@ pub fn effect_digest(role: Role, disclosure: Disclosure) -> Result<crate::admiss
 }
 
 /// What a member states about themselves to the other members: the confirmed
-/// person name and the Profile's color token, exactly what
+/// person name and the Profile's color token and emoji, exactly what
 /// `Store::profile_public_identity` projects, and nothing else of the Profile
 /// (no picture, no organizational label). Governance format 3 only.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -241,12 +241,19 @@ pub fn effect_digest(role: Role, disclosure: Disclosure) -> Result<crate::admiss
 pub struct MemberProfile {
     pub name: String,
     pub color: Option<String>,
+    /// Optional public emoji; absent fields retain the original signed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 // A person's name is not diagnostic output, and facts are logged with `?`.
 impl std::fmt::Debug for MemberProfile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { name: _, color } = self;
+        let Self {
+            name: _,
+            color,
+            icon: _,
+        } = self;
         f.debug_struct("MemberProfile")
             .field("name", &format_args!("<redacted>"))
             .field("color", color)
@@ -256,13 +263,23 @@ impl std::fmt::Debug for MemberProfile {
 
 impl MemberProfile {
     /// The name exactly as `validate_name` would confirm it (trimmed, at most
-    /// 200 characters, never empty) and the color token within Q9's 4 KiB.
+    /// 200 characters, never empty), with color and public emoji each within
+    /// Q9's 4 KiB bound. Uploaded picture references are not public emoji.
     pub fn validate(&self) -> Result<()> {
         if crate::model::validate_name(self.name.clone(), "member name")? != self.name {
             return Err(Error::bare(Code::InvalidRequest));
         }
-        if self.color.as_ref().is_some_and(|value| value.len() > 4096) {
+        if self.color.as_ref().is_some_and(|value| value.len() > 4096)
+            || self.icon.as_ref().is_some_and(|value| value.len() > 4096)
+        {
             return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        if self
+            .icon
+            .as_deref()
+            .is_some_and(|icon| icon.starts_with("blob:"))
+        {
+            return Err(Error::bare(Code::InvalidRequest));
         }
         Ok(())
     }

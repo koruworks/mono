@@ -17,8 +17,8 @@ pub struct LocalPendingProbeRequest {
     pub branches: Vec<LocalPendingRegistration>,
 }
 
-/// Denial is returned as data only after the affected branches are durably
-/// Held; persistence/identity failures instead fail the whole request.
+/// Branch states report current publication eligibility. Historical stored
+/// holds do not veto restored write access; capture identity stays immutable.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LocalPendingProbeReply {
     pub sharing: Option<SharedStanding>,

@@ -184,7 +184,8 @@ fn a_popped_out_document_says_when_the_store_is_away() {
     // The wording comes from `Unconfirmed`, so this window and the container
     // cannot describe one state two ways.
     let chrome = view.window_chrome().expect("chrome");
-    let (detail, open) = chrome.offline.expect("something to say");
+    let (detail, open, recovery_only) = chrome.offline.expect("something to say");
+    assert!(!recovery_only);
     assert!(detail.contains("2 documents have changes"), "{detail}");
     assert!(!open);
 
@@ -227,6 +228,7 @@ fn store_trouble(
         owed: 0,
         since: Some(std::time::Instant::now()),
         fatal,
+        recovery_only: false,
         unconfirmed: koru_workspace::Unconfirmed {
             documents,
             document_list,
@@ -273,6 +275,7 @@ fn the_two_captions_say_the_same_thing_about_the_store() {
                                     document_list,
                                     not_buffered,
                                     fatal,
+                                    recovery_only: false,
                                     message: &trouble.message,
                                 }
                             ),
@@ -6009,4 +6012,88 @@ fn a_failed_image_leaves_nothing_behind() {
         !View::end_image_import(&mut view, ImageTicket(2)),
         "a ticket this tab never drew is not its business"
     );
+}
+
+#[test]
+fn a_standalone_store_diagnostic_change_requests_a_repaint() {
+    let (ws, view) = document();
+    let mut view = view.owns_the_window(&ws);
+    let initial = offline(1);
+    assert!(View::set_store_trouble(&mut view, Some(initial.clone())));
+    let mut next = initial;
+    next.since = Some(std::time::Instant::now());
+    assert!(!View::set_store_trouble(&mut view, Some(next.clone())));
+    next.message = "retained shared work is held for explicit recovery".into();
+    assert!(View::set_store_trouble(&mut view, Some(next)));
+    assert_eq!(
+        view.store_trouble.as_ref().unwrap().message,
+        "retained shared work is held for explicit recovery"
+    );
+}
+
+#[test]
+fn a_standalone_recovery_warning_does_not_claim_storage_is_offline() {
+    let (ws, view) = document();
+    let mut view = view.owns_the_window(&ws);
+    let mut trouble = offline(1);
+    trouble.recovery_only = true;
+    trouble.fatal = true;
+    assert!(View::set_store_trouble(&mut view, Some(trouble)));
+    let (detail, _, recovery_only) = view.window_chrome().unwrap().offline.unwrap();
+    assert!(recovery_only);
+    assert!(detail.contains("A copy is saved on this computer"));
+    assert!(!detail.contains("Connection stopped"));
+}
+
+#[test]
+fn inline_picture_viewer_waits_for_scoped_pixels_and_closes_on_scope_change() {
+    let (mut ws, mut view) = document();
+    let scope = koru_draw::image::ImageViewScope::Shared {
+        workspace: 4,
+        document: 8,
+        genesis: [1; 64],
+    };
+    let image = ws
+        .insert(
+            Parent::Node(view.editor.body.root.unwrap()),
+            Node::image(
+                koru_core::node::BlobHash("photo".into()),
+                "image/png",
+                Some(16),
+                Some(8),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    view.editor.body.rebuild(&ws);
+    let mut cache = koru_draw::ImageCache::for_workspace();
+    {
+        let _scope = cache.in_view_scope(scope);
+        assert!(view.request_picture_viewer(image));
+        view.prepare_picture_viewer(&cache, &ws);
+        assert!(!view.diagram_viewer_open());
+        assert_eq!(view.editor.view.wants_open_picture, Some(image));
+    }
+    let brush = vello::peniko::ImageBrush::new(vello::peniko::ImageData {
+        data: vello::peniko::Blob::new(std::sync::Arc::new(vec![255; 16 * 8 * 4])),
+        format: vello::peniko::ImageFormat::Rgba8,
+        alpha_type: vello::peniko::ImageAlphaType::Alpha,
+        width: 16,
+        height: 8,
+    });
+    assert!(cache.insert_shared(scope, "photo", brush, None));
+    {
+        let _scope = cache.in_view_scope(scope);
+        view.prepare_picture_viewer(&cache, &ws);
+        assert_eq!(view.diagram_viewer_node(), Some(image));
+        assert!(matches!(
+            view.diagram_viewer().unwrap().stage(),
+            Stage::Bitmap { .. }
+        ));
+        assert!(view.viewer_act(koru_ui::media_viewer::Action::Copy));
+        assert_eq!(view.editor.view.wants_copy_image.as_deref(), Some("photo"));
+    }
+    let _scope = cache.in_view_scope(koru_draw::image::ImageViewScope::Hidden);
+    view.prepare_picture_viewer(&cache, &ws);
+    assert!(!view.diagram_viewer_open());
 }

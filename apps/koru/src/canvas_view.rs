@@ -929,7 +929,7 @@ impl View for CanvasView {
     }
 
     fn animating(&self) -> bool {
-        self.surface.animating()
+        self.surface.animating() || self.presence.animating()
     }
 
     /// Another window or a peer changed the document. The version comparison

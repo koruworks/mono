@@ -166,12 +166,20 @@ pub struct Commit {
 /// Manifest, after scoped staging, never a deserializable DTO. `check` names
 /// the Manifest's own descriptor and both positions the change was judged
 /// at (its `content_version` is the Manifest's); `added` are the content
-/// resources the change introduces, derived by the receiver: each gets its
-/// descriptor and an empty document row in the same transaction as the
-/// Manifest's journal append, and its content follows as ordinary edits.
+/// usable resources the receiver derives from the change. Each gets its
+/// descriptor and an empty document row. Unavailable resources receive
+/// only a local disposition in the same transaction as the journal append.
 pub struct ManifestCommit {
     pub check: Commit,
     pub added: Vec<ResourceDescriptor>,
+    pub unavailable: Vec<(DocumentId, UnavailableResourceReason)>,
+}
+
+/// Local disposition only. It is never part of signed Manifest or Join data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnavailableResourceReason {
+    LocalIdCollision,
+    ParentUnavailable,
 }
 
 pub struct Snapshot {

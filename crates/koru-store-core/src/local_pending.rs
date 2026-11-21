@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Root-local publication status, never replicated content or authorship proof.
-//! Immutable revision artifacts own bytes; the workspace repository owns status.
+//! Immutable revision artifacts own bytes. Stored status records past observations;
+//! publication and probe eligibility use current write access.
 
 use crate::collaboration::{Actor, Expected, FactId};
 pub use crate::ids::LocalPendingBranchId;
@@ -92,7 +93,8 @@ pub struct LocalPendingRegistration {
     pub observed_held: bool,
 }
 
-/// Stored immutable identity plus terminal status; contains no branch bytes.
+/// Stored immutable capture identity and historical status; contains no branch bytes.
+/// A stored Held observation does not override current publication permission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalPendingBranch {
     pub branch_id: LocalPendingBranchId,

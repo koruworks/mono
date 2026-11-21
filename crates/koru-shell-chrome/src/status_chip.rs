@@ -59,6 +59,9 @@ pub struct Text<'a> {
 /// than letting it spill into the tabs.
 pub const CHIP_W: f32 = 68.0;
 
+/// Outer width, including padding, in logical pixels.
+const POPOVER_MAX_W: f32 = 400.0;
+
 /// The chip's rect at the right-hand end of a band.
 ///
 /// The caller decides which band: the container hands the tab strip, so the
@@ -85,7 +88,6 @@ pub fn draw(
     text: Text<'_>,
     open: bool,
 ) {
-    let p = theme::p();
     // **The one chip component, inverted** — `bubble_bg`, the tooltip's
     // recipe, and no new colour. The inverted surface reads as an instrument
     // rather than as part of the page — which is exactly what this is — and
@@ -104,19 +106,30 @@ pub fn draw(
             koru_ui::label_chip::State::default(),
         );
 
-    if !open {
-        return;
+    if open {
+        draw_popover(scene, root, engine, chip, text);
     }
+}
 
+/// Draw only the floating detail, after the host has painted its panes.
+/// Hosts with separate caption and overlay passes draw the chip with `open=false`.
+pub fn draw_popover(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    chip: Rect,
+    text: Text<'_>,
+) {
+    let p = theme::p();
     let pad = 12.0;
     let gap = 4.0;
     // Diagnostics can include an endpoint or protocol error. Keep that useful
     // text in the window instead of growing a one-line popover off-screen.
-    let available = (chip.x + chip.w - 8.0 - pad * 2.0).max(180.0);
-    let content_w = available.min(620.0);
+    let max_w = (chip.x + chip.w - 8.0).clamp(pad * 2.0 + 1.0, POPOVER_MAX_W);
+    let content_w = max_w - pad * 2.0;
     let title_layout = engine.simple_layout_wrapped(text.title, theme::role::row(), content_w);
     let detail_layout = engine.simple_layout_wrapped(text.detail, theme::role::hint(), content_w);
-    let w = title_layout.width().max(detail_layout.width()) + pad * 2.0;
+    let w = (title_layout.width().max(detail_layout.width()) + pad * 2.0).min(max_w);
     let h = title_layout.height() + gap + detail_layout.height() + pad * 2.0;
     // Right-aligned under the chip, and kept inside the window: the chip lives
     // at the right-hand end of its band, so a left-aligned sheet would hang off
@@ -124,9 +137,11 @@ pub fn draw(
     let x = (chip.x + chip.w - w).max(4.0);
     let y = chip.y + chip.h + 6.0;
 
-    scene::floating_panel(scene, root, x, y, w, h, &scene::Panel::popover(10.0));
-    scene::draw_layout_first_line(scene, root, &title_layout, x + pad, y + pad, Some(p.text));
-    scene::draw_layout_first_line(
+    let _panel = scene::floating_panel_scope(scene, root, x, y, w, h, &scene::Panel::popover(10.0));
+    // These are paragraphs, not truncated caption labels. Paint every line
+    // the panel measured, including the diagnostic at the end of the detail.
+    scene::draw_layout(scene, root, &title_layout, x + pad, y + pad, Some(p.text));
+    scene::draw_layout(
         scene,
         root,
         &detail_layout,

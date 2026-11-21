@@ -2805,6 +2805,7 @@ fn this_devices_own_history_verifies_from_the_unit_whatever_is_published() {
             dependencies: Default::default(),
             action: koru_store_core::collaboration::Action::SetMemberProfile(
                 koru_store_core::collaboration::MemberProfile {
+                    icon: None,
                     name: name.into(),
                     color: None,
                 },

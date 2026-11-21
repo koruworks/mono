@@ -787,7 +787,11 @@ impl CollaboratorHub {
     /// loopback is refused, a remembered loopback address and one of this
     /// machine's own are left out, so this never turns a dial the rules would
     /// let through into a refused one. Lookup still runs beside them.
-    fn route(&self, address: &CollaboratorAddress, own: &[std::net::IpAddr]) -> CollaboratorAddress {
+    fn route(
+        &self,
+        address: &CollaboratorAddress,
+        own: &[std::net::IpAddr],
+    ) -> CollaboratorAddress {
         let mut address = address.clone();
         if !address.direct_addresses.is_empty() {
             return address;

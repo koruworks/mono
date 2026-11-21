@@ -927,7 +927,9 @@ async fn shared_attachment_corrupt_holder_cannot_install_receiver_bytes_or_proof
         while update.status != AttachmentStatus::Unavailable {
             assert!(matches!(
                 update.status,
-                AttachmentStatus::Queued | AttachmentStatus::Arriving
+                AttachmentStatus::Queued
+                    | AttachmentStatus::Arriving
+                    | AttachmentStatus::Receiving { .. }
             ));
             update = service
                 .wait_attachment_status(WaitAttachmentStatus {

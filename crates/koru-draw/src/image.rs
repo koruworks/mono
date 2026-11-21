@@ -769,6 +769,33 @@ impl ImageCache {
         }
     }
 
+    /// Clone decoded brushes for a viewer using the current drawing scope.
+    /// No decode or resampling runs on the window thread.
+    pub fn cached_levels(&self, hash: &str) -> Option<Vec<ImageBrush>> {
+        let full = self.get(hash)?;
+        let mut levels = vec![(**full).clone()];
+        let scope = self.view_scope();
+        if scope.attachment_pixels() {
+            if let Some(mip) = self
+                .shared_pixels
+                .get(&scope)
+                .and_then(|images| images.get(hash))
+                .and_then(|image| image.mip.as_ref())
+            {
+                levels.push((**mip).clone());
+            }
+        } else {
+            let mips = self.mips.lock().unwrap_or_else(|p| p.into_inner());
+            levels.extend(
+                mips.iter()
+                    .filter(|((key, _), _)| key == hash)
+                    .map(|(_, mip)| (**mip).clone()),
+            );
+        }
+        levels.sort_by_key(|image| std::cmp::Reverse(image.image.width.max(image.image.height)));
+        Some(levels)
+    }
+
     /// The image for `hash` resampled so its larger axis is no more than
     /// `wanted` device pixels, cached by quantised size.
     ///
@@ -988,6 +1015,12 @@ mod tests {
         ] {
             let _scope = cache.in_view_scope(scope);
             assert_eq!(cache.get("same").map(|b| b.image.width), expected);
+            assert_eq!(
+                cache
+                    .cached_levels("same")
+                    .map(|levels| levels[0].image.width),
+                expected
+            );
         }
     }
 

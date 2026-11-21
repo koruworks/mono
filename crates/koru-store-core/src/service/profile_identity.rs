@@ -33,8 +33,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(self.open_profiles[&id].collaboration_display_name())
     }
 
-    /// What a coworker would be allowed to see of this Profile: its confirmed
-    /// person name and color token, or `NeedsName`. Nothing else of the
+    /// What a coworker would be allowed to see of this Profile: its current
+    /// Profile name, color and emoji after sharing confirmation, or `NeedsName`. Nothing else of the
     /// Profile or the root catalog is reachable through it.
     ///
     /// The holder is `ProfileReserved`. Only a live Profile has a public
@@ -45,9 +45,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         id: ProfileId,
     ) -> Result<crate::profile_units::PublicIdentityState> {
         self.refuse_holder(id, "shown to a coworker")?;
-        self.profile(id)?;
+        let profile = self.profile(id)?;
         self.ensure_profile_manifest(id)?;
-        self.open_profiles[&id].public_identity()
+        Ok(match self.open_profiles[&id].public_identity()? {
+            crate::profile_units::PublicIdentityState::Ready(identity) => {
+                crate::profile_units::PublicIdentityState::Ready(
+                    identity.with_profile_name(profile.name),
+                )
+            }
+            crate::profile_units::PublicIdentityState::NeedsName => {
+                crate::profile_units::PublicIdentityState::NeedsName
+            }
+        })
     }
 
     pub fn set_profile_collaboration_display_name(
