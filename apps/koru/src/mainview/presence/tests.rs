@@ -276,6 +276,47 @@ fn a_lost_membership_makes_the_copy_read_only_and_says_so() {
     );
 }
 
+/// A Viewer is read-only before the removal, so the removal is its own edge:
+/// the demotion says read-only, and the later removal still says the
+/// workspace is no longer shared. Found in acceptance, where only the
+/// demotion was ever said.
+#[test]
+fn removing_a_viewer_still_says_it_is_no_longer_shared() {
+    use koru_workspace::testing::{demote_sharing, lose_sharing, share_documents};
+    let (mut v, mut w) = on_document();
+    let stamped = stamp_documents(&mut v);
+    let notes = labelled(&stamped, "Notes");
+    let workspace_id = w.ws.id().expect("a workspace id");
+    share_documents(&mut w, workspace_id, &[notes]);
+    v.refresh_shared_read_only(&w);
+    let said = |v: &MainView| {
+        v.toast
+            .as_ref()
+            .map(|(toast, _)| toast.message().to_owned())
+    };
+    demote_sharing(&mut w, workspace_id);
+    v.refresh_shared_read_only(&w);
+    assert_eq!(
+        said(&v).as_deref(),
+        Some(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::SharingReadonly
+        ))
+    );
+    v.toast = None;
+    v.refresh_shared_read_only(&w);
+    assert!(said(&v).is_none(), "an unchanged Viewer is told again");
+    lose_sharing(&mut w, workspace_id);
+    v.refresh_shared_read_only(&w);
+    assert_eq!(
+        said(&v).as_deref(),
+        Some(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::SharingNoLongerShared
+        ))
+    );
+}
+
 /// **Drawing a refused workspace asks the Store nothing.** Every frame
 /// refreshes which documents are read-only; that must not count as the
 /// person trying to write, or a former member viewing their copy would keep

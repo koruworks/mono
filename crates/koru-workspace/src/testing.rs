@@ -102,6 +102,25 @@ pub fn lose_sharing(owner: &mut Workspace, workspace: koru_core::WorkspaceId) {
     );
 }
 
+/// The Store states this member is now a Viewer: still a member, no longer
+/// a writer. The step before a removal that [`lose_sharing`] alone skips.
+pub fn demote_sharing(owner: &mut Workspace, workspace: koru_core::WorkspaceId) {
+    let client = owner
+        .doc_sessions
+        .values()
+        .find(|session| session.workspace() == explore::store_workspace(workspace))
+        .map(|session| session.client().clone())
+        .expect("share_documents opened this workspace's documents");
+    owner.hold_standing_for_tests(
+        explore::store_workspace(workspace),
+        crate::shared::Shared {
+            role: koru_api_client::MemberRole::Viewer,
+            state: crate::shared::SharedState::ReadOnly,
+        },
+        client,
+    );
+}
+
 /// One pass of the shared-workspace rules, as a store-backed window's tick
 /// runs it: probe answers collected, edit attempts turned into probes, what
 /// is due started. A host test's window has no store loop of its own.

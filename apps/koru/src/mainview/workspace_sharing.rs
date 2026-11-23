@@ -2160,7 +2160,12 @@ impl MainView {
                     )
                 })
         };
-        if read_only && !self.shared_read_only_current {
+        // Said on either edge: the page turning read-only, or the membership
+        // ending. A Viewer is read-only already, so a removal that only
+        // watched the first edge said nothing at all.
+        let newly_read_only = read_only && !self.shared_read_only_current;
+        let newly_lost = lost && !self.shared_lost_current;
+        if newly_read_only || newly_lost {
             // A member who was removed, or left, reads that the workspace is
             // no longer shared with them, not merely that it is read-only.
             self.show_notice(
@@ -2173,6 +2178,7 @@ impl MainView {
             );
         }
         self.shared_read_only_current = read_only;
+        self.shared_lost_current = lost;
         self.shared_read_only_kind = {
             let tab = self.tabs_mut().active_mut();
             let document = tab.document;

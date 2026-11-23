@@ -1044,6 +1044,10 @@ pub struct MainView {
     shared_workspace_current: bool,
     shared_document_current: bool,
     shared_read_only_current: bool,
+    /// Whether the shared document in front belongs to a membership that has
+    /// ended. Tracked apart from `shared_read_only_current` because a Viewer
+    /// is already read-only when removed, and the removal must still be said.
+    shared_lost_current: bool,
     /// Why the shared document in front is read-only, when its sharing is
     /// why: what its accessible save status says instead of the newer-build
     /// sentence. Set with `shared_read_only_current`.
@@ -2125,6 +2129,7 @@ impl MainView {
             shared_workspace_current: false,
             shared_document_current: false,
             shared_read_only_current: false,
+            shared_lost_current: false,
             shared_read_only_kind: None,
             strip_seen: None,
             shared_workspaces: std::collections::BTreeMap::new(),
