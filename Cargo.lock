@@ -5788,6 +5788,7 @@ dependencies = [
  "koru-artifact-core",
  "koru-artifact-sqlite",
  "koru-artifact-wire",
+ "koru-auth-core",
  "koru-channel",
  "koru-delegate-api",
  "koru-delegate-core",

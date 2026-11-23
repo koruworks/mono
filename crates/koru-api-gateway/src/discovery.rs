@@ -13,10 +13,7 @@
 use std::sync::Arc;
 
 use koru_api_discovery::{ClientHello, GatewayHello, GatewayResponse, SessionCredential};
-use koru_api_gateway_core::{
-    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MIGRATE_SCOPE,
-    WORKSPACE_SHARING_SCOPE, now_millis,
-};
+use koru_api_gateway_core::{Admission, GatewayState, SCOPE_POLICY, now_millis};
 
 /// **Ordering (2): claim the root before Store opens.**
 ///
@@ -90,12 +87,12 @@ impl Policy {
         // them together — a window naming only `workspace.migrate` was admitted
         // ordinary and lost the scope it asked for, silently. A third scope made
         // that a bug waiting rather than a latent one, so the predicate now
-        // names the set `effective_scopes` gates on.
-        let asks = hello.requested_scopes.iter().any(|scope| {
-            scope == WORKSPACE_DESTROY_SCOPE
-                || scope == WORKSPACE_MIGRATE_SCOPE
-                || scope == WORKSPACE_SHARING_SCOPE
-        });
+        // asks the catalog's own vouched-only set, the one auth's scope rules
+        // gate on.
+        let asks = hello
+            .requested_scopes
+            .iter()
+            .any(|scope| SCOPE_POLICY.is_vouched(scope));
         let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
         else {
             return Admission::Ordinary;

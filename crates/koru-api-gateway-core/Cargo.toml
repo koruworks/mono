@@ -19,6 +19,9 @@ koru-ai-core = { path = "../koru-ai-core" }
 koru-ai-server = { path = "../../apps/koru-ai-server" }
 koru-ai-wire = { path = "../koru-ai-wire" }
 koru-api-wire = { path = "../koru-api-wire" }
+# Local API sessions: the bearer table and the scope rules. The gateway hands
+# it the scope catalog (`session::SCOPE_POLICY`).
+koru-auth-core = { path = "../koru-auth-core" }
 # The Artifact Store's typed port, model and wire. The store itself
 # (`koru-artifact-sqlite`) is opened by the host and handed down, so this
 # crate links the port and not the database — except under test.

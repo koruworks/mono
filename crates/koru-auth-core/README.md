@@ -36,6 +36,20 @@ and descriptions are those Store had.
   - `members`: planning a role change, removal, Leave, member profile or
     appearance as the one body to sign, or the refusal a person reads.
 
+- `session`: local API sessions. `SessionAuthority` is the in-memory table
+  of live bearers keyed by each bearer's blake3 hash: mint (`koru_api_` and
+  two simple v4 UUIDs, one hour from the caller's `now`), resolve, revoke.
+  `Principal` is what a bearer stands for — a free-form label the caller
+  chose (not a Profile) and its scopes. `Admission` (`Ordinary`/`Vouched`)
+  is the outcome of a host's proof check; `ScopePolicy` is the catalog a
+  host hands in and holds the filtering rules: an empty request gets the
+  defaults then the always-granted family; a named request is kept in its
+  own order, duplicates included, keeping what is requestable, always
+  granted, or vouched-only for a vouched caller. A resolve drops every
+  session expired by its `now` through an expiry index, so it costs what
+  expired rather than every live session; mint and revoke never sweep.
+  Sessions are not persisted: a new table knows no earlier bearer.
+
 Errors are this crate's own (`GovernanceError`, `PinError`, `NameError`,
 `OriginError`, the codec errors). Store maps them to the codes and details its
 callers saw before (`InvalidRequest`, `PayloadTooLarge`, `Forbidden`,
@@ -70,11 +84,24 @@ Store still holds, deliberately:
   write-path refusals `HistoryFull`, `names_full` and the unit size bound map
   to.
 
+The gateway (`koru-api-gateway-core`) still holds, deliberately:
+
+- The scope catalog: every scope constant and its doc comment, and the
+  `SCOPE_POLICY` built from them and from the artifact, delegate and
+  process-session scope strings. This crate never names a scope and links no
+  API crate to learn one.
+- Its `SessionAuthority`, a thin wrapper that builds this crate's table with
+  that catalog, and the `GatewayPrincipal`/`Admission` names (re-exports).
+- The edges: reading the HTTP bearer, Agent launch-grant validation (the
+  proof behind `Vouched`), and `store_caller`, the mapping of a principal's
+  scopes to a Store caller.
+
 These values describe claims; evaluating them grants nothing by itself.
 Device adapters still verify device chains and account statements against
 their trust views and service keys.
 
 This crate has no Store, Loro, database, transport, async runtime or host
-dependency. It does not open an auth database or change a persisted format.
+dependency; the session table's lock is a std mutex. It does not open an auth
+database or change a persisted format.
 The optional `schema` feature describes the schema-bearing values for wire
 schema generation.

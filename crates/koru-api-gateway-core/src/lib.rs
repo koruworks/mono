@@ -8,7 +8,7 @@ mod run_mcp;
 mod runs;
 mod schedules;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -28,14 +28,18 @@ use koru_store_wire::search::{MAX_PAGE_SIZE, SearchRequest, SearchResponse};
 
 mod docs_viewer;
 pub mod mini_app_pins;
+mod session;
 mod session_bridge;
 mod session_routes;
 pub mod settings;
 pub mod workspaces;
 
+use session::effective_scopes;
+pub use session::{Admission, GatewayPrincipal, SCOPE_POLICY, SessionAuthority};
 pub use session_bridge::{BridgeError, BridgeSubscription, SessionBridge};
 
-pub const SESSION_TTL_MILLIS: i64 = 60 * 60 * 1_000;
+/// A bearer's lifetime is auth's session policy.
+pub use koru_auth_core::session::SESSION_TTL_MILLIS;
 /// Spelled again in `koru-api-client`, which does not link this crate;
 /// `the_control_scope_literals_agree` in the gateway's tests pins the copies.
 pub const CONTROL_SCOPE: &str = "gateway.control";
@@ -140,169 +144,6 @@ pub const SETTINGS_READ_SCOPE: &str = "settings.read";
 /// `store.manage_workspaces` together.
 pub const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const SEARCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GatewayPrincipal {
-    pub label: String,
-    pub scopes: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-struct Session {
-    principal: GatewayPrincipal,
-    expires_at_millis: i64,
-}
-
-#[derive(Debug, Default)]
-pub struct SessionAuthority {
-    sessions: Mutex<HashMap<[u8; 32], Session>>,
-}
-
-/// What the gateway knows about a caller when it mints a bearer.
-///
-/// **Two states, and the second one is the whole of R9's first-party split.**
-/// `Ordinary` is every local caller: admitted by channel and API version, its
-/// `product` a free-form string it chose. `Vouched` means the Agent — the
-/// process that launches Koru's own windows — confirmed at admission that it
-/// launched this one, by minting a grant the caller presented and the gateway
-/// spent against it.
-///
-/// It is not a scope and it is not a role. It decides one thing:
-/// whether [`WORKSPACE_DESTROY_SCOPE`] can be granted at all.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Admission {
-    #[default]
-    Ordinary,
-    Vouched,
-}
-
-impl SessionAuthority {
-    /// Mint a bearer for an ordinary local caller.
-    pub fn mint(
-        &self,
-        label: impl Into<String>,
-        requested_scopes: &[String],
-        now_millis: i64,
-    ) -> (String, i64) {
-        self.mint_admitted(label, requested_scopes, Admission::Ordinary, now_millis)
-    }
-
-    pub fn mint_admitted(
-        &self,
-        label: impl Into<String>,
-        requested_scopes: &[String],
-        admission: Admission,
-        now_millis: i64,
-    ) -> (String, i64) {
-        let bearer = format!(
-            "koru_api_{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let expires_at_millis = now_millis.saturating_add(SESSION_TTL_MILLIS);
-        let scopes = effective_scopes(requested_scopes, admission);
-        self.sessions.lock().expect("gateway sessions").insert(
-            token_hash(&bearer),
-            Session {
-                principal: GatewayPrincipal {
-                    label: label.into(),
-                    scopes,
-                },
-                expires_at_millis,
-            },
-        );
-        (bearer, expires_at_millis)
-    }
-
-    pub fn resolve(&self, bearer: &str, now_millis: i64) -> Option<GatewayPrincipal> {
-        let mut sessions = self.sessions.lock().ok()?;
-        sessions.retain(|_, session| session.expires_at_millis > now_millis);
-        sessions
-            .get(&token_hash(bearer))
-            .map(|session| session.principal.clone())
-    }
-
-    pub fn revoke(&self, bearer: &str) -> bool {
-        self.sessions
-            .lock()
-            .is_ok_and(|mut sessions| sessions.remove(&token_hash(bearer)).is_some())
-    }
-}
-
-fn token_hash(bearer: &str) -> [u8; 32] {
-    *blake3::hash(bearer.as_bytes()).as_bytes()
-}
-
-fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
-    const DEFAULT: &[&str] = &[
-        "store.read_documents",
-        "store.edit_documents",
-        "store.read_tasks",
-        MANAGE_WORKSPACES_SCOPE,
-        "ai.chat",
-        EVENTS_READ_SCOPE,
-        "events.write",
-        // Reading settings is ordinary: a window, a plugin and a script all
-        // need to know what the theme is to draw anything at all.
-        SETTINGS_READ_SCOPE,
-        // Reading what a run produced and registering a result are what a
-        // window and an MCP tool do; the family's own permission rows are
-        // the second gate (D11, owner-only in M1).
-        koru_artifact_api::ArtifactScope::Read.as_str(),
-        koru_artifact_api::ArtifactScope::Write.as_str(),
-        // Delegating work and reading a run's activity are what a window
-        // does; the run's own authority (P1.11) is the second gate.
-        koru_delegate_api::DelegateScope::Read.as_str(),
-        koru_delegate_api::DelegateScope::Write.as_str(),
-    ];
-    const ALLOWED: &[&str] = &[
-        "store.read_documents",
-        "store.edit_documents",
-        "store.read_tasks",
-        MANAGE_WORKSPACES_SCOPE,
-        "ai.chat",
-        "ai.manage_providers",
-        "ai.read_usage",
-        EVENTS_READ_SCOPE,
-        "events.write",
-        SETTINGS_READ_SCOPE,
-        // Requestable but never default. See SETTINGS_WRITE_SCOPE.
-        SETTINGS_WRITE_SCOPE,
-        koru_artifact_api::ArtifactScope::Read.as_str(),
-        koru_artifact_api::ArtifactScope::Write.as_str(),
-        koru_delegate_api::DelegateScope::Read.as_str(),
-        koru_delegate_api::DelegateScope::Write.as_str(),
-    ];
-    // **`workspace.destroy`, `workspace.migrate` and `workspace.sharing` are
-    // in neither list, and that is the split.** Every other narrow scope is
-    // reachable by naming it; these three are reachable only by naming one
-    // *and* having been vouched for. A caller that asks without a grant is
-    // admitted without the scope.
-    let vouched = matches!(admission, Admission::Vouched);
-    if requested.is_empty() {
-        // An empty request is a caller that named nothing, and a destructive
-        // permission is never something nobody asked for.
-        return DEFAULT
-            .iter()
-            .chain(koru_session_api::ALL_SCOPES)
-            .map(|scope| (*scope).to_owned())
-            .collect();
-    }
-    requested
-        .iter()
-        .filter(|scope| {
-            ALLOWED.contains(&scope.as_str())
-                || koru_session_api::ALL_SCOPES.contains(&scope.as_str())
-                || scope.as_str() == CONTROL_SCOPE
-                || (vouched
-                    && matches!(
-                        scope.as_str(),
-                        WORKSPACE_DESTROY_SCOPE | WORKSPACE_MIGRATE_SCOPE | WORKSPACE_SHARING_SCOPE
-                    ))
-        })
-        .cloned()
-        .collect()
-}
 
 /// One mobile projection of the public operation catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3805,18 +3646,6 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn expiry_revocation_and_restart_invalidation_are_explicit() {
-        let authority = SessionAuthority::default();
-        let (token, expires) = authority.mint("test", &[], 100);
-        assert!(authority.resolve(&token, expires - 1).is_some());
-        assert!(authority.resolve(&token, expires).is_none());
-        let (token, _) = authority.mint("test", &[], 100);
-        assert!(authority.revoke(&token));
-        assert!(authority.resolve(&token, 101).is_none());
-        assert!(SessionAuthority::default().resolve(&token, 101).is_none());
     }
 
     // ------------------------------------------- the catalog, and who may move it

@@ -4,7 +4,8 @@
 //! and a shared workspace's signed governance facts with their pure
 //! evaluation: canonical hashing and ids, format 3's pins and the zero-edge
 //! origin check, history verification over facts, projection through the
-//! `koru_collab_governance` reducer, and member planning.
+//! `koru_collab_governance` reducer, and member planning; and the local API
+//! session table with its scope rules, over a catalog the host hands in.
 //!
 //! These values describe claims. Device adapters still verify device chains
 //! and account statements against their trust views and keys, the
@@ -24,6 +25,7 @@ pub mod governance;
 pub mod ids;
 pub mod name;
 pub mod origin;
+pub mod session;
 pub mod vouch;
 
 pub use ids::{
