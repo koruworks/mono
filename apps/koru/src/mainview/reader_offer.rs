@@ -80,7 +80,7 @@ impl MainView {
             .iter()
             .map(|action| action.label(lang))
             .collect();
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, Some(action), Instant::now())
                 .with_line(line.sentence, labels),
             ToastPayload::ImportReading {
@@ -88,7 +88,7 @@ impl MainView {
                 line: line.actions,
                 terms: reading.state.offer,
             },
-        ));
+        );
         true
     }
 
@@ -100,16 +100,30 @@ impl MainView {
         }
     }
 
-    /// How many answers the toast's line has: none without a line.
+    /// The notice carrying a line the keyboard can reach: the newest import
+    /// summary that still offers to read what it brought.
+    pub(super) fn toast_line_owner(&self) -> Option<koru_ui::NoticeId> {
+        self.notices
+            .find(|p| matches!(p, ToastPayload::ImportReading { .. }))
+            .filter(|entry| !entry.toast.line_actions().is_empty())
+            .map(|entry| entry.id())
+    }
+
+    /// How many answers that notice's line has: none without one.
     pub(super) fn toast_line_count(&self) -> usize {
-        self.toast
-            .as_ref()
-            .map_or(0, |(toast, _)| toast.line_actions().len())
+        self.toast_line_owner()
+            .and_then(|id| self.notices.get(id))
+            .map_or(0, |entry| entry.toast.line_actions().len())
     }
 
     /// **Press the line's answer `index`**, from the pointer or the keyboard.
     pub(super) fn press_toast_line(&mut self, index: usize) -> bool {
-        let Some((_, ToastPayload::ImportReading { line, terms, .. })) = self.toast.as_ref() else {
+        let Some(id) = self.toast_line_owner() else {
+            return false;
+        };
+        let Some(ToastPayload::ImportReading { line, terms, .. }) =
+            self.notices.get(id).map(|entry| &entry.payload)
+        else {
             return false;
         };
         let Some(&action) = line.get(index) else {
@@ -125,11 +139,11 @@ impl MainView {
                 self.ask_pane(PaneRequest::ReaderAnswer(ReaderAnswer::NotNow));
                 // The answer was given: the line goes, the summary stays, and
                 // its action goes where it always did.
-                if let Some((toast, payload)) = self.toast.as_mut() {
-                    toast.clear_line();
-                    if let ToastPayload::ImportReading { go, .. } = payload {
+                if let Some(entry) = self.notices.get_mut(id) {
+                    entry.toast.clear_line();
+                    if let ToastPayload::ImportReading { go, .. } = &mut entry.payload {
                         let go = std::mem::replace(go, Box::new(ToastPayload::None));
-                        *payload = *go;
+                        entry.payload = *go;
                     }
                 }
                 true
@@ -155,7 +169,7 @@ impl MainView {
             },
         )));
         let lang = crate::format::lang();
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 t(lang, Key::ReaderDownloadPreparing).to_owned(),
                 Some(LineAction::Stop.label(lang)),
@@ -163,7 +177,7 @@ impl MainView {
             )
             .with_progress(koru_ui::ProgressMode::Indeterminate),
             ToastPayload::ReaderDownload,
-        ));
+        );
         true
     }
 
@@ -173,7 +187,11 @@ impl MainView {
     pub(super) fn stop_reader_download(&mut self) {
         self.ask_pane(PaneRequest::ReaderAnswer(ReaderAnswer::Stop));
         let lang = crate::format::lang();
-        if let Some((toast, ToastPayload::ReaderDownload)) = self.toast.as_mut() {
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::ReaderDownload))
+        {
+            let toast = &mut entry.toast;
             toast.set_progress(
                 t(lang, Key::ReaderDownloadStopping).to_owned(),
                 koru_ui::ProgressMode::Indeterminate,
@@ -187,7 +205,8 @@ impl MainView {
     /// does the toast.
     pub(super) fn decline_reader_from_toast(&mut self) {
         self.ask_pane(PaneRequest::ReaderAnswer(ReaderAnswer::NotNow));
-        self.toast = None;
+        self.notices
+            .remove_where(|p| matches!(p, ToastPayload::ReaderEnded { .. }));
     }
 
     /// **The Store's answer about the download Turn on started**: its
@@ -198,12 +217,17 @@ impl MainView {
     /// away rather than leaving it standing, and the line in search is still
     /// there.
     pub(super) fn reader_answered_toast(&mut self, state: Option<&ReaderState>) -> bool {
-        let Some((toast, ToastPayload::ReaderDownload)) = self.toast.as_mut() else {
+        let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::ReaderDownload))
+        else {
             return false;
         };
+        let id = entry.id();
+        let toast = &mut entry.toast;
         let lang = crate::format::lang();
         let Some(state) = state else {
-            self.toast = None;
+            self.notices.remove(id);
             return true;
         };
         let running = state
@@ -220,7 +244,7 @@ impl MainView {
                 toast.set_action(line.actions.first().map(|action| action.label(lang)));
             }
             Some(line) => {
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(
                         line.sentence,
                         Some(LineAction::TryAgain.label(lang)),
@@ -230,9 +254,11 @@ impl MainView {
                     ToastPayload::ReaderEnded {
                         terms: state.offer.clone(),
                     },
-                ));
+                );
             }
-            None => self.toast = None,
+            None => {
+                self.notices.remove(id);
+            }
         }
         true
     }

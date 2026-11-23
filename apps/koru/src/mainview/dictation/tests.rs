@@ -407,7 +407,7 @@ fn a_press_on_the_chip_is_the_one_click_that_does_not_discard() {
 #[test]
 fn a_refusal_is_said_in_the_toast_and_never_as_a_code() {
     let (mut v, _w) = on_document();
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
     assert!(View::dictation_refused(
         &mut v,
         Refusal {
@@ -415,7 +415,7 @@ fn a_refusal_is_said_in_the_toast_and_never_as_a_code() {
             surface: false,
         }
     ));
-    let (toast, _) = v.toast.as_ref().expect("a toast");
+    let (toast, _) = v.toast().expect("a toast");
     assert_eq!(
         toast.message(),
         koru_i18n::t(crate::format::lang(), koru_i18n::Key::VoiceErrorMicrophone)
@@ -611,10 +611,10 @@ fn stop_asks_for_cancellation_and_keeps_the_toast() {
     let content = v.regions.content;
     let floor = v.toast_floor();
     let action = v
-        .toast
-        .as_ref()
+        .notices
+        .newest()
         .expect("a progress toast")
-        .0
+        .toast
         .action_rect(&mut v.engine, content, floor)
         .expect("Stop is on the chip");
 
@@ -625,7 +625,7 @@ fn stop_asks_for_cancellation_and_keeps_the_toast() {
         View::take_pane_request(&mut v),
         Some(koru_workspace_host::PaneRequest::CancelVoiceDownload)
     );
-    assert!(v.toast.is_some(), "Stop does not close the toast");
+    assert!(v.toast().is_some(), "Stop does not close the toast");
 }
 
 /// **The close button only hides progress.** It never changes the operation —
@@ -637,17 +637,17 @@ fn closing_the_progress_toast_cancels_nothing() {
     let content = v.regions.content;
     let floor = v.toast_floor();
     let close = v
-        .toast
-        .as_ref()
+        .notices
+        .newest()
         .expect("a progress toast")
-        .0
+        .toast
         .close_rect(&mut v.engine, content, floor)
         .expect("the chip has a close box");
 
     let hit = v.toast_mouse_down(&w.ws, close.x + close.w * 0.5, close.y + close.h * 0.5);
 
     assert!(hit);
-    assert!(v.toast.is_none(), "the chip is hidden");
+    assert!(v.toast().is_none(), "the chip is hidden");
     assert_eq!(
         View::take_pane_request(&mut v),
         None,
@@ -669,7 +669,7 @@ fn an_accepted_stop_takes_its_own_action_away() {
         "Downloading\u{2026} Canceling".into()
     ));
 
-    let (toast, _) = v.toast.as_ref().expect("the chip is still up");
+    let toast = &v.notices.newest().expect("the chip is still up").toast;
     assert!(toast.message().contains("Canceling"));
     assert!(
         toast.action_rect(&mut v.engine, content, floor).is_none(),
@@ -684,14 +684,14 @@ fn an_accepted_stop_takes_its_own_action_away() {
 fn a_stage_after_the_chip_was_closed_does_not_bring_it_back() {
     let (mut v, _w) = container();
     View::show_voice_download(&mut v, "Downloading\u{2026} 40%".into(), Some(0.4));
-    v.toast = None;
+    v.notices.clear();
 
     assert!(View::update_voice_download(
         &mut v,
         "Downloading\u{2026} 50%".into(),
         Some(0.5)
     ));
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// Clearing a model download leaves a different toast alone. Two things can
@@ -702,5 +702,5 @@ fn clearing_the_download_does_not_take_another_toast() {
     View::show_notice(&mut v, "Moved to Trash".into());
 
     assert!(!View::clear_voice_download(&mut v));
-    assert!(v.toast.is_some());
+    assert!(v.toast().is_some());
 }

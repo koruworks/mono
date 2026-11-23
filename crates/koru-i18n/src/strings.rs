@@ -2655,6 +2655,8 @@ pub enum Key {
     /// reminder?* — answered out of what the Store gave back, never out of a
     /// pill that appeared while a save was still in flight.
     A11yReminderOnThisItem,
+    /// The group a window's notices are published in for a screen reader.
+    A11yNotices,
     /// One saved reminder whose schedule the Store has not confirmed yet.
     /// Deliberately not `ReminderSaving`: that is the popover's own progress
     /// line, and this is what a *pill* says about itself when asked.
@@ -4013,6 +4015,8 @@ pub enum Key {
     UiLabTooltipPurpose,
     UiLabToastName,
     UiLabToastPurpose,
+    UiLabNoticeStackName,
+    UiLabNoticeStackPurpose,
     UiLabProgressBarName,
     UiLabProgressBarPurpose,
     UiLabProgressRingName,
@@ -4741,7 +4745,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3613] = [
+    pub const ALL: [Key; 3616] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -6613,6 +6617,7 @@ impl Key {
         Key::LauncherImport,
         Key::LauncherHint,
         Key::A11yReminderOnThisItem,
+        Key::A11yNotices,
         Key::A11yReminderUnconfirmed,
         Key::A11yReminderNewsSaved,
         Key::A11yDiagramBoxesOne,
@@ -7698,6 +7703,8 @@ impl Key {
         Key::UiLabTooltipPurpose,
         Key::UiLabToastName,
         Key::UiLabToastPurpose,
+        Key::UiLabNoticeStackName,
+        Key::UiLabNoticeStackPurpose,
         Key::UiLabProgressBarName,
         Key::UiLabProgressBarPurpose,
         Key::UiLabProgressRingName,
@@ -19013,6 +19020,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::LauncherImport, en: "Import", es: "Importar", pt_br: "Importar", de: "Importieren", fr: "Importer", ar: "استيراد", zh_hans: "导入", ja: "インポート" },
     Row { key: Key::LauncherHint, en: "Hold Alt to choose where it opens, Shift to pick a list or profile", es: "Mantén Alt para elegir dónde se abre, Mayús para elegir una lista o un perfil", pt_br: "Segure Alt para escolher onde abre, Shift para escolher uma lista ou um perfil", de: "Alt halten, um den Ort zu wählen, Umschalt für eine Liste oder ein Profil", fr: "Maintenez Alt pour choisir où l’ouvrir, Maj pour choisir une liste ou un profil", ar: "اضغط Alt مطولًا لاختيار مكان الفتح، وShift لاختيار قائمة أو ملف تعريف", zh_hans: "按住 Alt 选择打开位置，按住 Shift 选择列表或配置", ja: "Alt を押したままで開く場所を、Shift でリストまたはプロファイルを選択" },
     Row { key: Key::A11yReminderOnThisItem, en: "Reminders on this item", es: "Recordatorios de este elemento", pt_br: "Lembretes deste item", de: "Erinnerungen zu diesem Eintrag", fr: "Rappels sur cet élément", ar: "التذكيرات على هذا العنصر", zh_hans: "此条目的提醒", ja: "この項目のリマインダー" },
+    Row { key: Key::A11yNotices, en: "Notifications", es: "Notificaciones", pt_br: "Notificações", de: "Benachrichtigungen", fr: "Notifications", ar: "الإشعارات", zh_hans: "通知", ja: "通知" },
     Row { key: Key::A11yReminderUnconfirmed, en: "Not confirmed by storage yet", es: "Aún no confirmado por el almacenamiento", pt_br: "Ainda não confirmado pelo armazenamento", de: "Vom Speicher noch nicht bestätigt", fr: "Pas encore confirmé par le stockage", ar: "لم يؤكِّده التخزين بعد", zh_hans: "存储尚未确认", ja: "ストレージがまだ確認していません" },
     Row { key: Key::A11yReminderNewsSaved, en: "Reminder saved.", es: "Recordatorio guardado.", pt_br: "Lembrete salvo.", de: "Erinnerung gespeichert.", fr: "Rappel enregistré.", ar: "تم حفظ التذكير.", zh_hans: "提醒已保存。", ja: "リマインダーを保存しました。" },
     // The count fragments a diagram's narration is built from, filled with
@@ -20523,6 +20531,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabTooltipPurpose, en: "A short explanation with an optional shortcut, shown after a pause.", es: "Una breve explicación con un atajo opcional, que aparece tras una pausa.", pt_br: "Uma breve explicação com um atalho opcional, mostrada após uma pausa.", de: "Eine kurze Erklärung mit optionalem Kürzel, nach einer Pause gezeigt.", fr: "Une brève explication avec un raccourci facultatif, affichée après une pause.", ar: "شرح قصير مع اختصار اختياري، يظهر بعد توقف قصير.", zh_hans: "停顿后出现的简短说明，可附快捷键。", ja: "少し待つと表示される短い説明。ショートカットは任意。" },
     Row { key: Key::UiLabToastName, en: "Toast", es: "Notificación breve", pt_br: "Notificação breve", de: "Kurzmeldung", fr: "Notification brève", ar: "إشعار عابر", zh_hans: "轻提示", ja: "トースト" },
     Row { key: Key::UiLabToastPurpose, en: "A brief message with one action and a close button.", es: "Un mensaje breve con una acción y un botón de cerrar.", pt_br: "Uma mensagem breve com uma ação e um botão de fechar.", de: "Eine kurze Meldung mit einer Aktion und einem Schließen-Knopf.", fr: "Un bref message avec une action et un bouton de fermeture.", ar: "رسالة قصيرة بإجراء واحد وزر إغلاق.", zh_hans: "带一个操作和关闭按钮的简短消息。", ja: "操作 1 つと閉じるボタンを持つ短いメッセージ。" },
+    Row { key: Key::UiLabNoticeStackName, en: "Notice stack", es: "Pila de avisos", pt_br: "Pilha de avisos", de: "Hinweisstapel", fr: "Pile de notifications", ar: "مجموعة الإشعارات", zh_hans: "提示堆叠", ja: "通知スタック" },
+    Row { key: Key::UiLabNoticeStackPurpose, en: "Every toast at the foot of a surface in one owner: newest at the bottom, up to three at once, none drawn over another.", es: "Todas las notificaciones al pie de una superficie con un único dueño: la más reciente abajo, hasta tres a la vez, ninguna encima de otra.", pt_br: "Todas as notificações no rodapé de uma superfície com um único dono: a mais recente embaixo, até três de cada vez, nenhuma sobre outra.", de: "Alle Kurzmeldungen am Fuß einer Fläche in einer Hand: die neueste unten, bis zu drei zugleich, keine über einer anderen.", fr: "Toutes les notifications au pied d'une surface sous un seul propriétaire : la plus récente en bas, jusqu'à trois à la fois, aucune par-dessus une autre.", ar: "كل الإشعارات أسفل السطح في مالك واحد: الأحدث في الأسفل، حتى ثلاثة معًا، ولا يُرسم أحدها فوق آخر.", zh_hans: "界面底部的所有轻提示由同一个所有者管理：最新的在最下方，最多同时三条，互不遮挡。", ja: "画面下部のすべてのトーストを一か所で管理します。新しいものが一番下、同時に最大 3 件、重なりません。" },
     Row { key: Key::UiLabProgressBarName, en: "Progress bar", es: "Barra de progreso", pt_br: "Barra de progresso", de: "Fortschrittsbalken", fr: "Barre de progression", ar: "شريط التقدم", zh_hans: "进度条", ja: "プログレスバー" },
     Row { key: Key::UiLabProgressBarPurpose, en: "A bar showing a known fraction, or moving while the amount is unknown.", es: "Una barra que muestra una fracción conocida, o que se mueve mientras se desconoce la cantidad.", pt_br: "Uma barra que mostra uma fração conhecida, ou que se move enquanto a quantidade é desconhecida.", de: "Ein Balken, der einen bekannten Anteil zeigt oder sich bewegt, solange die Menge unbekannt ist.", fr: "Une barre qui montre une fraction connue, ou qui bouge tant que la quantité est inconnue.", ar: "شريط يعرض نسبة معروفة، أو يتحرك ما دامت الكمية مجهولة.", zh_hans: "显示已知比例的进度条，比例未知时显示动态。", ja: "既知の割合を示すか、量が不明な間は動き続けるバー。" },
     Row { key: Key::UiLabProgressRingName, en: "Progress ring", es: "Anillo de progreso", pt_br: "Anel de progresso", de: "Fortschrittsring", fr: "Anneau de progression", ar: "حلقة التقدم", zh_hans: "进度环", ja: "プログレスリング" },

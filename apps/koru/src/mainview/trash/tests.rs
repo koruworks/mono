@@ -89,7 +89,7 @@ fn the_delete_key_does_not_bin_a_sidebar_node() {
     );
 
     assert!(!w.ws.in_trash(doc));
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// Choosing **Move to trash** from a row's menu. `mouse_down` runs the action and then
@@ -130,7 +130,7 @@ fn the_row_menu_actually_bins_it() {
         w.ws.in_trash(doc),
         "the explicit menu action reached the document"
     );
-    assert!(v.toast.is_some());
+    assert!(v.toast().is_some());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn three_nested_documents_trash_without_a_confirm() {
 
     assert!(v.confirm.is_none(), "six paragraphs are not six items");
     assert!(w.ws.in_trash(doc));
-    assert!(v.toast.is_some(), "and it says so");
+    assert!(v.toast().is_some(), "and it says so");
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn four_nested_documents_ask_first() {
     );
     assert!(dialog.body().contains("contains 4 nested items"));
     assert!(!w.ws.in_trash(doc), "and nothing has happened yet");
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// Cancelling clears the request as well as the dialog. A pending deletion that
@@ -298,7 +298,7 @@ fn confirming_goes_through_the_same_door() {
 
     assert!(w.ws.in_trash(doc));
     // The toast is raised by the drain, so the confirmed path gets one too.
-    let (toast, payload) = v.toast.as_ref().expect("a toast either way");
+    let (toast, payload) = v.toast().expect("a toast either way");
     assert!(matches!(
         payload,
         crate::mainview::ToastPayload::Restore(nodes) if nodes == &vec![doc]
@@ -446,14 +446,14 @@ fn restoring_elsewhere_raises_a_toast_in_the_window_that_binned_it() {
     let doc = a_document(&mut w.ws, "Spec");
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
-    v.toast = None;
+    v.notices.clear();
 
     // The other window puts it back.
     w.ws.restore(doc, Some("Ash")).unwrap();
     v.explore_stale = true;
     v.refresh_explore(&w.ws, true);
 
-    let (toast, payload) = v.toast.as_ref().expect("a toast");
+    let (toast, payload) = v.toast().expect("a toast");
     assert!(
         matches!(payload, crate::mainview::ToastPayload::None),
         "there is nothing left to undo"
@@ -467,13 +467,13 @@ fn the_hand_off_toast_drops_the_by_clause_when_there_is_no_label() {
     let doc = a_document(&mut w.ws, "Spec");
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
-    v.toast = None;
+    v.notices.clear();
 
     w.ws.restore(doc, None).unwrap();
     v.explore_stale = true;
     v.refresh_explore(&w.ws, true);
 
-    let (toast, _) = v.toast.as_ref().expect("a toast");
+    let (toast, _) = v.toast().expect("a toast");
     assert_eq!(toast.message(), "\u{201C}Spec\u{201D} was restored");
 }
 
@@ -618,7 +618,7 @@ fn saving_a_copy_forks_it_and_leaves_the_original_binned() {
         Some("Notes (copy)")
     );
     assert_eq!(v.document_root(), Some(live[0]), "and it is now open");
-    assert!(v.toast.is_some(), "and it says so");
+    assert!(v.toast().is_some(), "and it says so");
 }
 
 /// The copy is a live document, so the tab showing it must not still be wearing
@@ -779,7 +779,7 @@ fn ctrl_z_takes_back_a_delete_while_the_toast_is_up() {
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
     assert!(w.ws.in_trash(doc));
-    assert!(v.toast.is_some(), "the toast is offering it");
+    assert!(v.toast().is_some(), "the toast is offering it");
 
     View::key(
         &mut v,
@@ -790,7 +790,7 @@ fn ctrl_z_takes_back_a_delete_while_the_toast_is_up() {
     );
 
     assert!(!w.ws.in_trash(doc), "and the keystroke took it back");
-    assert!(v.toast.is_none(), "the offer is spent");
+    assert!(v.toast().is_none(), "the offer is spent");
 }
 
 /// **Bounded by the toast.** Once the offer has gone, Ctrl+Z belongs to whatever
@@ -801,7 +801,7 @@ fn ctrl_z_is_not_claimed_once_the_toast_has_gone() {
     let doc = v.document_root().expect("a document tab");
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
-    v.toast = None;
+    v.notices.clear();
 
     assert!(!v.undo_key_takes_back_a_trash(&Key::Character("z".into()), koru_keys::PRIMARY));
     assert!(w.ws.in_trash(doc), "still binned");
@@ -815,11 +815,11 @@ fn ctrl_z_is_not_claimed_by_a_toast_with_no_action() {
     let doc = a_document(&mut w.ws, "Spec");
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
-    v.toast = None;
+    v.notices.clear();
     w.ws.restore(doc, Some("Ana")).unwrap();
     v.explore_stale = true;
     v.refresh_explore(&w.ws, true);
-    assert!(v.toast.is_some(), "a toast, but not an offer");
+    assert!(v.toast().is_some(), "a toast, but not an offer");
 
     assert!(!v.undo_key_takes_back_a_trash(&Key::Character("z".into()), koru_keys::PRIMARY));
 }
@@ -838,4 +838,64 @@ fn only_plain_ctrl_z_takes_it_back() {
     assert!(!v.undo_key_takes_back_a_trash(&Key::Character("y".into()), koru_keys::PRIMARY));
     assert!(!v.undo_key_takes_back_a_trash(&Key::Character("z".into()), ModifiersState::empty()));
     assert!(w.ws.in_trash(doc), "none of them touched it");
+}
+
+/// **Two deletions, two ways back.** Each Undo is its own notice in the stack,
+/// newest at the bottom, and pressing the older one where it is drawn takes
+/// back that deletion and leaves the other offer standing.
+#[test]
+fn two_deletions_stack_and_each_undo_takes_back_its_own() {
+    let (mut v, mut w) = container();
+    let spec = a_document(&mut w.ws, "Spec");
+    let plan = a_document(&mut w.ws, "Plan");
+    v.pending_trash = Some((spec, false));
+    v.drain_trash_all(&mut w.ws);
+    v.pending_trash = Some((plan, false));
+    v.drain_trash_all(&mut w.ws);
+    assert!(w.ws.in_trash(spec) && w.ws.in_trash(plan));
+
+    let content = v.regions.content;
+    let floor = v.toast_floor();
+    let places = v.notices.places(&mut v.engine, content, floor);
+    assert_eq!(places.len(), 2, "both offers are up");
+    let (older, at) = places[1];
+    assert!(matches!(
+        &v.notices.get(older).unwrap().payload,
+        crate::mainview::ToastPayload::Restore(nodes) if nodes == &vec![spec]
+    ));
+    let undo = v
+        .notices
+        .get(older)
+        .unwrap()
+        .toast
+        .action_rect(&mut v.engine, content, at)
+        .expect("Undo on the older offer");
+    let (x, y) = undo.centre();
+    assert!(v.toast_mouse_down(&w.ws, x, y));
+    v.drain_trash_all(&mut w.ws);
+
+    assert!(!w.ws.in_trash(spec), "the older deletion came back");
+    assert!(w.ws.in_trash(plan), "and the newer one did not");
+    assert!(matches!(
+        v.toast().map(|(_, payload)| payload),
+        Some(crate::mainview::ToastPayload::Restore(nodes)) if nodes == &vec![plan]
+    ));
+}
+
+/// Ctrl+Z means the newest offer: the deletion made last comes back first.
+#[test]
+fn ctrl_z_takes_back_the_newest_of_two_deletions() {
+    let (mut v, mut w) = container();
+    let spec = a_document(&mut w.ws, "Spec");
+    let plan = a_document(&mut w.ws, "Plan");
+    v.pending_trash = Some((spec, false));
+    v.drain_trash_all(&mut w.ws);
+    v.pending_trash = Some((plan, false));
+    v.drain_trash_all(&mut w.ws);
+
+    assert!(v.undo_key_takes_back_a_trash(&Key::Character("z".into()), koru_keys::PRIMARY));
+    v.drain_trash_all(&mut w.ws);
+    assert!(!w.ws.in_trash(plan));
+    assert!(w.ws.in_trash(spec), "the older offer is still standing");
+    assert_eq!(v.notices.len(), 1);
 }

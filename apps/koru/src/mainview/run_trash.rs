@@ -118,10 +118,10 @@ impl MainView {
                     &[&number::decimal(lang, many as u64)],
                 ),
             };
-            self.toast = Some((
+            self.notices.push(
                 Toast::new(message, None, Instant::now()),
                 ToastPayload::None,
-            ));
+            );
             return true;
         };
         // **The run's name for one, a count for several.** A list of names
@@ -309,10 +309,10 @@ impl MainView {
                         FolderOutcome::Kept => Key::RunDeletedFolderKept,
                         FolderOutcome::Absent => Key::RunDeletedFolderAbsent,
                     };
-                    self.toast = Some((
+                    self.notices.push(
                         Toast::new(fill(t(lang, key), &[&name]), None, Instant::now()),
                         ToastPayload::None,
-                    ));
+                    );
                 }
                 DeletionAnswer::Refused { run, verb, code } => {
                     let name = RunName::of(run).to_string();
@@ -326,10 +326,10 @@ impl MainView {
                         // it; what a person reads is that nothing changed.
                         _ => fill(t(lang, Key::RunDeleteFailed), &[&name]),
                     };
-                    self.toast = Some((
+                    self.notices.push(
                         Toast::new(message, None, Instant::now()),
                         ToastPayload::None,
-                    ));
+                    );
                 }
             }
         }
@@ -345,10 +345,10 @@ impl MainView {
                     &[&number::decimal(lang, many as u64)],
                 ),
             };
-            self.toast = Some((
+            self.notices.push(
                 Toast::new(message, None, Instant::now()),
                 ToastPayload::None,
-            ));
+            );
         }
         if !trashed.is_empty() {
             let message = match trashed.len() {
@@ -361,12 +361,12 @@ impl MainView {
                     &[&number::decimal(lang, many as u64)],
                 ),
             };
-            self.toast = Some((
+            self.notices.push(
                 Toast::new(message, Some(t(lang, Key::TrashUndo)), Instant::now()),
                 // **One Undo for the whole set**: taking back the last of
                 // four is not an undo of what was asked for.
                 ToastPayload::RestoreRuns(trashed),
-            ));
+            );
         }
         // The listing on screen is now a lie in both halves.
         self.run_index.refresh();

@@ -203,10 +203,10 @@ impl MainView {
         // document, not the window layout.
         self.close_tabs_showing(ws, node);
         self.explore_stale = true;
-        self.toast = Some((
+        self.notices.push(
             Toast::new(trashed_message(&name, nested), Some("Undo"), Instant::now()),
             super::ToastPayload::Restore(vec![node]),
-        ));
+        );
         true
     }
 
@@ -214,6 +214,7 @@ impl MainView {
         let Some(nodes) = self.pending_restore.take() else {
             return false;
         };
+        let asked = nodes.clone();
         // **A run goes to the delegate worker first.** Its restore is two
         // halves and only the second is a manifest edit; sending it down the
         // document path would find no such document and fail in silence.
@@ -242,7 +243,11 @@ impl MainView {
         }
         if acted {
             self.explore_stale = true;
-            self.toast = None;
+            // The offer to take these back has been taken up.
+            self.notices.remove_where(|p| {
+                matches!(p, super::ToastPayload::Restore(offered)
+                    if offered.iter().any(|node| asked.contains(node)))
+            });
         }
         acted
     }
@@ -269,14 +274,14 @@ impl MainView {
                 title: title.clone(),
             });
             self.explore_stale = true;
-            self.toast = Some((
+            self.notices.push(
                 Toast::new(
                     format!("Saved a copy as \u{201C}{title}\u{201D}"),
                     None,
                     Instant::now(),
                 ),
                 super::ToastPayload::None,
-            ));
+            );
             return true;
         }
         let Some(node) = nodes.first().copied() else {
@@ -292,14 +297,14 @@ impl MainView {
         // showing, and that is about to be the copy — which is not in the bin.
         self.explore_stale = true;
         self.open_node(ws, copy);
-        self.toast = Some((
+        self.notices.push(
             Toast::new(
                 format!("Saved a copy as \u{201C}{title}\u{201D}"),
                 None,
                 Instant::now(),
             ),
             super::ToastPayload::None,
-        ));
+        );
         true
     }
 
@@ -451,42 +456,52 @@ impl MainView {
     pub(super) fn toast_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let content = self.regions.content;
         let floor = self.toast_floor();
-        let Some((toast, _)) = self.toast.as_mut() else {
-            return false;
-        };
-        toast.mouse_move(&mut self.engine, content, floor, x, y);
-        toast.over_chip()
+        self.notices
+            .mouse_move(&mut self.engine, content, floor, x, y);
+        self.notices.over_chip()
     }
 
     /// A press on the toast. `true` if it was ours.
     pub(super) fn toast_mouse_down(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let _ = ws;
         let content = self.regions.content;
         let floor = self.toast_floor();
-        let Some((toast, payload)) = self.toast.as_mut() else {
+        let Some(press) = self
+            .notices
+            .mouse_down(&mut self.engine, content, floor, x, y)
+        else {
             return false;
         };
         // An answer on the toast's line (OCR Plan 3.3) is the line's: the
         // toast reports which, and this view knows what each one means.
-        if let Some(index) = toast.line_action_at(&mut self.engine, content, floor, x, y) {
-            let _ = ws;
+        if let Some(index) = press.line {
             return self.press_toast_line(index);
         }
-        let out = toast.mouse_down(&mut self.engine, content, floor, x, y);
-        let inside = toast.contains(&mut self.engine, content, floor, x, y);
+        let Some(payload) = self
+            .notices
+            .get(press.id)
+            .map(|entry| entry.payload.clone())
+        else {
+            return true;
+        };
+        // The follow chips answer for themselves (`follow.rs`).
+        if matches!(
+            payload,
+            super::ToastPayload::FollowStatus | super::ToastPayload::Followers(_)
+        ) {
+            return self.press_follow_chip(press.id, press.outcome, payload);
+        }
         // A summary carrying the line goes where the plain summary goes.
-        let payload = match payload.clone() {
+        let payload = match payload {
             super::ToastPayload::ImportReading { go, .. } => *go,
             other => other,
         };
-        match out {
+        match press.outcome {
             koru_ui::toast::Outcome::Action => {
-                // Move-to undo takes priority when that toast is the one up.
-                if self.move_undo.is_some() {
-                    let _ = self.undo_move();
-                    let _ = ws;
-                    return true;
-                }
                 match payload {
+                    super::ToastPayload::UndoMove => {
+                        let _ = self.undo_move();
+                    }
                     // **Undo on a run** is the worker's restore plus the
                     // document coming back out; the toast names the run
                     // rather than a node for exactly that reason.
@@ -522,7 +537,6 @@ impl MainView {
                     }
                     super::ToastPayload::ImportProgress => {
                         self.ask_pane(koru_workspace_host::PaneRequest::CancelImport);
-                        let _ = ws;
                         return true;
                     }
                     // **Stop, not dismiss.** The toast stays up saying
@@ -531,20 +545,17 @@ impl MainView {
                     // and the same one the import above follows.
                     super::ToastPayload::VoiceDownload => {
                         self.ask_pane(koru_workspace_host::PaneRequest::CancelVoiceDownload);
-                        let _ = ws;
                         return true;
                     }
                     // The reader's download: Stop, keeping the toast while it
                     // stops, as voice's does.
                     super::ToastPayload::ReaderDownload => {
                         self.stop_reader_download();
-                        let _ = ws;
                         return true;
                     }
                     // A download that ended: Try again, which resumes.
                     super::ToastPayload::ReaderEnded { terms } => {
                         self.turn_on_reader(terms);
-                        let _ = ws;
                         return true;
                     }
                     // Normalised to its `go` above.
@@ -561,10 +572,12 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
-                    super::ToastPayload::AttachmentDownload(_) | super::ToastPayload::None => {}
+                    super::ToastPayload::AttachmentDownload(_)
+                    | super::ToastPayload::FollowStatus
+                    | super::ToastPayload::Followers(_)
+                    | super::ToastPayload::None => {}
                 }
-                self.toast = None;
-                let _ = ws;
+                self.notices.remove(press.id);
                 true
             }
             // The second action — *Undo* on a capture's toast, the only chip
@@ -580,18 +593,19 @@ impl MainView {
                     }
                     _ => {}
                 }
-                self.toast = None;
-                let _ = ws;
+                self.notices.remove(press.id);
                 true
             }
             koru_ui::toast::Outcome::Dismiss => {
-                self.toast = None;
-                self.move_undo = None;
+                if matches!(payload, super::ToastPayload::UndoMove) {
+                    self.move_undo = None;
+                }
+                self.notices.remove(press.id);
                 true
             }
             // A press on the chip but off its controls is still ours: it sits
             // over the document, and falling through would move the caret.
-            koru_ui::toast::Outcome::Miss => inside,
+            koru_ui::toast::Outcome::Miss => true,
         }
     }
 
@@ -641,21 +655,26 @@ impl MainView {
         if koru_editor::input::keymap::ctrl_letter(key, None) != Some('z') {
             return false;
         }
-        // Move-to toast carries no trash nodes; reverse via move_undo.
-        if self.move_undo.is_some() && self.toast.is_some() {
-            return self.undo_move();
-        }
-        // Only while a toast is offering Restore, and only when it has something
-        // to take back — the hand-off toast ("… was restored") and export Show
+        // The newest offer of a way back is the one Ctrl+Z means: a *Move
+        // to…* reverses through `move_undo`, a trash through `restore`. Only
+        // while a toast is offering one, and only when it has something to
+        // take back — the hand-off toast ("… was restored") and export Show
         // carry no restore list.
+        let Some(entry) = self.notices.find(|p| {
+            matches!(p, super::ToastPayload::UndoMove)
+                || matches!(p, super::ToastPayload::Restore(nodes) if !nodes.is_empty())
+        }) else {
+            return false;
+        };
+        let id = entry.id();
         // **Everything the toast was about.** Taking back only the first of
         // them would be worse than offering nothing.
-        let nodes = match self.toast.as_ref().map(|(_, p)| p) {
-            Some(super::ToastPayload::Restore(nodes)) if !nodes.is_empty() => nodes.clone(),
-            _ => return false,
+        let nodes = match &entry.payload {
+            super::ToastPayload::Restore(nodes) => nodes.clone(),
+            _ => return self.undo_move(),
         };
         self.pending_restore = Some(nodes);
-        self.toast = None;
+        self.notices.remove(id);
         true
     }
 
@@ -678,20 +697,32 @@ impl MainView {
     /// Drop the toast once it has expired. Called from the frame's advance
     /// block; dropping it is what lets `animating` reach `false`.
     pub(super) fn tick_toast(&mut self, now: Instant) -> bool {
-        let expired = self
-            .toast
-            .as_ref()
-            .is_some_and(|(t, _)| t.alpha(now).is_none());
-        if expired {
-            self.toast = None;
+        let expired = self.notices.tick(now);
+        // A *Move to…* whose offer faded can no longer be taken back.
+        if expired
+            && self.move_undo.is_some()
+            && !self
+                .notices
+                .any(|p| matches!(p, super::ToastPayload::UndoMove))
+        {
+            self.move_undo = None;
         }
         expired
+    }
+
+    /// **The notice pushed last**, for a test asking what the window just
+    /// said: with one notice up it is *the* toast, as it always was.
+    #[cfg(test)]
+    pub(crate) fn toast(&self) -> Option<(&koru_ui::Toast, &super::ToastPayload)> {
+        self.notices
+            .newest()
+            .map(|entry| (&entry.toast, &entry.payload))
     }
 
     /// Whether the toast wants another frame. **Only during its fade** — see
     /// `koru_ui::toast`.
     pub(super) fn toast_animating(&self, now: Instant) -> bool {
-        self.toast.as_ref().is_some_and(|(t, _)| t.animating(now))
+        self.notices.animating(now)
     }
 
     pub(super) fn draw_toast(&mut self, scene: &mut Scene, root: Affine, now: Instant) {
@@ -700,22 +731,16 @@ impl MainView {
         // The keyboard's place on the line, if `F6` put it there, is told to
         // the chip first: it holds the chip and draws the ring.
         let line_focus = self.toast_line_focus();
-        if let Some((toast, _)) = self.toast.as_mut() {
-            toast.set_line_focus(line_focus);
+        let line_owner = self.toast_line_owner();
+        for entry in self.notices.iter_mut() {
+            let focus = (Some(entry.id()) == line_owner)
+                .then_some(line_focus)
+                .flatten();
+            entry.toast.set_line_focus(focus);
         }
-        let Some((toast, _)) = self.toast.as_ref() else {
-            return;
-        };
-        let Some(alpha) = toast.alpha(now) else {
-            return;
-        };
-        // Split out so the borrow of `self.toast` ends before the engine is
-        // borrowed mutably.
-        let toast = std::mem::take(&mut self.toast);
-        if let Some((t, payload)) = toast {
-            t.draw(scene, root, &mut self.engine, content, floor, alpha, now);
-            self.toast = Some((t, payload));
-        }
+        self.follow_chip_refresh();
+        self.notices
+            .draw(scene, root, &mut self.engine, content, floor, now);
     }
 
     pub(super) fn draw_confirm(&mut self, scene: &mut Scene, root: Affine) {
@@ -934,10 +959,10 @@ impl MainView {
                 Some(who) => format!("\u{201C}{name}\u{201D} was restored by {who}"),
                 None => format!("\u{201C}{name}\u{201D} was restored"),
             };
-            self.toast = Some((
+            self.notices.push(
                 Toast::new(message, None, Instant::now()),
                 super::ToastPayload::None,
-            ));
+            );
         }
     }
 

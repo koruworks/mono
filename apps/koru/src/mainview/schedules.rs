@@ -80,7 +80,7 @@ impl MainView {
         }
         while let Some(answer) = self.schedule_index.take_lifecycle_result() {
             if answer.result.is_err() {
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(
                         koru_i18n::t(
                             crate::format::lang(),
@@ -91,13 +91,13 @@ impl MainView {
                         std::time::Instant::now(),
                     ),
                     super::ToastPayload::None,
-                ));
+                );
             }
             changed = true;
         }
         while let Some(answer) = self.schedule_index.take_retire_result() {
             if answer.result.is_err() {
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(
                         koru_i18n::t(crate::format::lang(), koru_i18n::Key::ScheduleDeleteFailed)
                             .to_owned(),
@@ -105,7 +105,7 @@ impl MainView {
                         std::time::Instant::now(),
                     ),
                     super::ToastPayload::None,
-                ));
+                );
             }
             changed = true;
         }

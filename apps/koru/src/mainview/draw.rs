@@ -649,9 +649,8 @@ impl MainView {
         self.draw_recording(scene, root);
         // Above the update banner, below the modals: a toast is transient and a
         // dialog is not, so a dialog must never end up behind one.
+        // The follow status and followers chips (W16) are notices in it.
         self.draw_toast(scene, root, now);
-        // The follow status and followers chips (W16), toasts that hold.
-        self.draw_follow(scene, root);
         self.draw_pointers(scene, root, workspace);
         if let Some(switch) = self.quick_switch.as_mut() {
             switch.draw(scene, root, &mut self.engine, self.viewport);

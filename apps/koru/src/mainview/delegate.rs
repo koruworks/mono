@@ -989,14 +989,14 @@ impl MainView {
             .is_some_and(|job| job.correlation.edit)
             .then_some(koru_i18n::Key::DelegateScheduleSaving)
             .unwrap_or(key);
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 koru_i18n::t(crate::format::lang(), key).to_owned(),
                 None,
                 std::time::Instant::now(),
             ),
             super::ToastPayload::None,
-        ));
+        );
         true
     }
 
@@ -1073,14 +1073,14 @@ impl MainView {
         // with a surface carrying another exact request. The old answer is
         // still real, but it may only become a toast; it must never mutate the
         // new draft.
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 toast_line(&answer.phase, answer.correlation.edit),
                 None,
                 std::time::Instant::now(),
             ),
             super::ToastPayload::None,
-        ));
+        );
         true
     }
 

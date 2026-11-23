@@ -968,7 +968,7 @@ impl MainView {
                     // the index's next refresh.
                     self.explore.show_tasks();
                     self.explore.rail_mut().set_selected(None);
-                    self.toast = Some((
+                    self.notices.push(
                         koru_ui::Toast::new(
                             koru_i18n::t(crate::format::lang(), koru_i18n::Key::TaskListGone)
                                 .to_owned(),
@@ -976,7 +976,7 @@ impl MainView {
                             Instant::now(),
                         ),
                         ToastPayload::None,
-                    ));
+                    );
                     crate::tasks::debug_line(format_args!("search landing: list gone"));
                 }
                 true
@@ -1265,14 +1265,14 @@ impl MainView {
         // **The one sentence**, shared with the in-place writes' guard: a
         // task that stopped being one is told about in the same words
         // whichever leg noticed.
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 koru_workspace_host::tasks::TASK_GONE.to_owned(),
                 None,
                 std::time::Instant::now(),
             ),
             super::ToastPayload::None,
-        ));
+        );
         self.tasks_changed();
         true
     }
@@ -1364,7 +1364,7 @@ impl MainView {
             // as a row that was never made.
             Some(super::Landing::Announce { message, target }) => {
                 if let Some(node) = landed.node {
-                    self.toast = Some((
+                    self.notices.push(
                         koru_ui::Toast::new(message, Some("View task"), std::time::Instant::now())
                             .with_secondary("Undo"),
                         super::ToastPayload::TaskAdded {
@@ -1372,7 +1372,7 @@ impl MainView {
                             node,
                             target,
                         },
-                    ));
+                    );
                     changed = true;
                 }
             }
@@ -1566,10 +1566,10 @@ impl MainView {
         } else {
             error
         };
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message.to_owned(), None, std::time::Instant::now()),
             super::ToastPayload::None,
-        ));
+        );
         true
     }
 

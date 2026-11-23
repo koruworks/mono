@@ -260,23 +260,23 @@ fn attachment_notice_updates_only_its_own_visible_transfer() {
     use koru_workspace_host::View;
     let (mut view, _) = crate::mainview::harness::container();
     view.begin_attachment_download(1, "Downloading".into());
-    view.toast = None;
+    view.notices.clear();
     view.update_attachment_download(1, "50%".into(), Some(0.5), false);
-    assert!(view.toast.is_none(), "a dismissed transfer stays dismissed");
+    assert!(
+        view.toast().is_none(),
+        "a dismissed transfer stays dismissed"
+    );
     view.begin_attachment_download(2, "Another attachment".into());
     view.update_attachment_download(1, "Ready".into(), None, true);
     assert!(matches!(
-        view.toast.as_ref().map(|(_, p)| p),
+        view.toast().map(|(_, p)| p),
         Some(ToastPayload::AttachmentDownload(2))
     ));
-    assert_eq!(
-        view.toast.as_ref().unwrap().0.message(),
-        "Another attachment"
-    );
+    assert_eq!(view.toast().unwrap().0.message(), "Another attachment");
     view.update_attachment_download(2, "Ready".into(), None, true);
-    assert_eq!(view.toast.as_ref().unwrap().0.message(), "Ready");
+    assert_eq!(view.toast().unwrap().0.message(), "Ready");
     assert!(matches!(
-        view.toast.as_ref().map(|(_, p)| p),
+        view.toast().map(|(_, p)| p),
         Some(ToastPayload::AttachmentDownload(2))
     ));
 }
@@ -294,7 +294,7 @@ fn attachment_progress_through_the_window_wrapper_stays_until_finished() {
         unreachable!()
     };
     assert_eq!(
-        view.toast.as_ref().unwrap().0.alpha(later),
+        view.toast().unwrap().0.alpha(later),
         Some(1.0),
         "pending download must not expire like a plain notice"
     );
@@ -302,30 +302,24 @@ fn attachment_progress_through_the_window_wrapper_stays_until_finished() {
     let ManagerView::Container(view) = &window else {
         unreachable!()
     };
-    assert_eq!(
-        view.toast.as_ref().unwrap().0.message(),
-        "Waiting for download"
-    );
+    assert_eq!(view.toast().unwrap().0.message(), "Waiting for download");
     assert!(window.update_attachment_download(7, "Downloading · 50%".into(), Some(0.5), false));
     let ManagerView::Container(view) = &window else {
         unreachable!()
     };
-    let toast = &view.toast.as_ref().unwrap().0;
+    let toast = &view.toast().unwrap().0;
     assert_eq!(toast.message(), "Downloading · 50%");
     assert_eq!(toast.alpha(later), Some(1.0));
     assert!(window.show_file_action_busy("Another file action is already running".into()));
     let ManagerView::Container(view) = &window else {
         unreachable!()
     };
-    assert_eq!(
-        view.toast.as_ref().unwrap().0.message(),
-        "Downloading · 50%"
-    );
+    assert_eq!(view.toast().unwrap().0.message(), "Downloading · 50%");
     assert!(window.update_attachment_download(7, "Ready · 100%".into(), None, true));
     let ManagerView::Container(view) = &window else {
         unreachable!()
     };
-    let toast = &view.toast.as_ref().unwrap().0;
+    let toast = &view.toast().unwrap().0;
     assert_eq!(toast.message(), "Ready · 100%");
     assert_eq!(
         toast.alpha(later),
@@ -345,7 +339,7 @@ fn busy_file_action_without_a_transfer_still_explains_why_it_did_not_start() {
         unreachable!()
     };
     assert_eq!(
-        view.toast.as_ref().unwrap().0.message(),
+        view.toast().unwrap().0.message(),
         "Another file action is already running"
     );
 }

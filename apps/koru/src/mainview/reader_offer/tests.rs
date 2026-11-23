@@ -90,7 +90,7 @@ fn press(v: &mut MainView, ws: &mut koru_core::WorkspaceDoc, key: NamedKey) -> b
 fn the_summary_gains_its_line_and_keeps_its_action() {
     let (mut v, _workspace) = on_document();
     let notebook = summary(&mut v);
-    let (toast, payload) = v.toast.as_ref().expect("a summary");
+    let (toast, payload) = v.toast().expect("a summary");
     assert_eq!(toast.message(), "Import succeeded.");
     assert_eq!(toast.action(), Some("View Notebook"));
     assert_eq!(
@@ -133,7 +133,7 @@ fn without_its_conditions_the_summary_is_the_plain_one() {
             koru_workspace_host::ImportNoticeTarget::File(file),
             reading(count, state),
         ));
-        let (toast, payload) = v.toast.as_ref().unwrap();
+        let (toast, payload) = v.toast().unwrap();
         assert_eq!(toast.line_sentence(), None);
         assert_eq!(toast.action(), Some("View file"));
         assert_eq!(*payload, ToastPayload::ShowFile(file));
@@ -155,7 +155,7 @@ fn turn_on_installs_with_the_terms_shown_and_shows_progress_with_stop() {
             from: InstallFrom::Offer,
         })]
     );
-    let (toast, payload) = v.toast.as_ref().unwrap();
+    let (toast, payload) = v.toast().unwrap();
     assert_eq!(*payload, ToastPayload::ReaderDownload);
     assert_eq!(toast.action(), Some("Stop"));
     assert_eq!(toast.message(), "Preparing the download…");
@@ -165,22 +165,19 @@ fn turn_on_installs_with_the_terms_shown_and_shows_progress_with_stop() {
         &mut v,
         Some(&installing(InstallStage::Downloading, 12 * mib, 24 * mib)),
     ));
-    assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
-        "Downloading — 12 of 24 MB"
-    );
+    assert_eq!(v.toast().unwrap().0.message(), "Downloading — 12 of 24 MB");
 
     // Stop: asked once, and offered no more while it stops.
     v.stop_reader_download();
     assert_eq!(reader_answers(&mut v), [ReaderAnswer::Stop]);
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), None);
+    assert_eq!(v.toast().unwrap().0.action(), None);
 
     // It stopped: Try again (which resumes) and Not now.
     assert!(View::reader_answered(
         &mut v,
         Some(&installing(InstallStage::Stopped, 12 * mib, 24 * mib)),
     ));
-    let (toast, payload) = v.toast.as_ref().unwrap();
+    let (toast, payload) = v.toast().unwrap();
     assert_eq!(toast.message(), "The download was stopped.");
     assert_eq!(toast.action(), Some("Try again"));
     assert_eq!(toast.secondary(), Some("Not now"));
@@ -203,7 +200,7 @@ fn turn_on_installs_with_the_terms_shown_and_shows_progress_with_stop() {
         &mut v,
         Some(&installing(InstallStage::Installed, 24 * mib, 24 * mib)),
     ));
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// **Not now** asks the shell to decline; the line goes and the summary
@@ -214,7 +211,7 @@ fn not_now_declines_and_leaves_the_summary() {
     let notebook = summary(&mut v);
     assert!(v.press_toast_line(1));
     assert_eq!(reader_answers(&mut v), [ReaderAnswer::NotNow]);
-    let (toast, payload) = v.toast.as_ref().expect("the summary stays");
+    let (toast, payload) = v.toast().expect("the summary stays");
     assert_eq!(toast.line_sentence(), None);
     assert_eq!(toast.action(), Some("View Notebook"));
     assert_eq!(*payload, ToastPayload::Open(notebook));
@@ -229,15 +226,15 @@ fn the_download_never_recreates_a_closed_toast() {
     assert!(!View::reader_answered(&mut v, Some(&offered())));
     summary(&mut v);
     v.press_toast_line(0);
-    v.toast = None;
+    v.notices.clear();
     assert!(!View::reader_answered(
         &mut v,
         Some(&installing(InstallStage::Downloading, 1, 4)),
     ));
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
     v.turn_on_reader(Some(terms()));
     assert!(View::reader_answered(&mut v, None));
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// **By pointer**: each answer is pressed where the toast draws it.
@@ -248,7 +245,7 @@ fn each_answer_is_pressed_where_it_is_drawn() {
     let content = v.regions.content;
     let floor = v.toast_floor();
     let rects = {
-        let (toast, _) = v.toast.as_ref().unwrap();
+        let toast = &v.notices.newest().unwrap().toast;
         toast.line_rects(&mut v.engine, content, floor)
     };
     assert_eq!(rects.len(), 2);
@@ -300,7 +297,7 @@ fn f6_reaches_the_answers_and_enter_presses_them() {
             ..
         })]
     ));
-    assert_eq!(v.toast.as_ref().unwrap().1, ToastPayload::ReaderDownload);
+    assert_eq!(*v.toast().unwrap().1, ToastPayload::ReaderDownload);
 }
 
 /// The stop is there only while the line is: a faded or replaced summary
@@ -311,7 +308,7 @@ fn a_summary_that_went_leaves_no_stop_behind() {
     summary(&mut v);
     assert!(press(&mut v, &mut workspace.ws, NamedKey::F6));
     assert_eq!(v.toast_line_focus(), Some(0));
-    v.toast = None;
+    v.notices.clear();
     press(&mut v, &mut workspace.ws, NamedKey::Escape);
     assert_eq!(v.toast_line_focus(), None, "the stop went with the toast");
     assert!(reader_answers(&mut v).is_empty());

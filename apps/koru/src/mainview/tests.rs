@@ -286,7 +286,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
         "Import succeeded.".into(),
         koru_workspace_host::ImportNoticeTarget::Notebook(notebook),
     ));
-    let (toast, payload) = v.toast.as_ref().unwrap();
+    let (toast, payload) = v.toast().unwrap();
     assert_eq!(toast.action(), Some("View Notebook"));
     assert!(matches!(payload, ToastPayload::Open(id) if *id == notebook));
 
@@ -307,7 +307,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
         "Import succeeded.".into(),
         koru_workspace_host::ImportNoticeTarget::File(file),
     ));
-    let (toast, payload) = v.toast.as_ref().unwrap();
+    let (toast, payload) = v.toast().unwrap();
     assert_eq!(toast.action(), Some("View file"));
     assert!(matches!(payload, ToastPayload::ShowFile(id) if *id == file));
 
@@ -347,7 +347,7 @@ fn a_live_profile_deletion_notice_offers_the_profile_switcher() {
         &mut v,
         "A Profile was deleted from Koru".into(),
     ));
-    let (toast, payload) = v.toast.as_ref().expect("a deletion notice");
+    let (toast, payload) = v.toast().expect("a deletion notice");
     assert_eq!(toast.action(), Some("Open another Profile"));
     assert!(matches!(payload, ToastPayload::OpenProfiles));
 }
@@ -361,10 +361,10 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         koru_workspace_host::ImportNoticeProgress::Indeterminate,
     ));
     assert!(matches!(
-        v.toast.as_ref().map(|(_, payload)| payload),
+        v.toast().map(|(_, payload)| payload),
         Some(ToastPayload::ImportProgress)
     ));
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), Some("Stop"));
+    assert_eq!(v.toast().unwrap().0.action(), Some("Stop"));
 
     assert!(View::update_import_progress(
         &mut v,
@@ -372,7 +372,7 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         koru_workspace_host::ImportNoticeProgress::Determinate(0.5),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.toast().unwrap().0.message(),
         "Importing content… Converting 50%"
     );
 
@@ -381,18 +381,18 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         "Importing content… Canceling".into(),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.toast().unwrap().0.message(),
         "Importing content… Canceling"
     );
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), None);
+    assert_eq!(v.toast().unwrap().0.action(), None);
 
-    v.toast = None;
+    v.notices.clear();
     assert!(View::update_import_progress(
         &mut v,
         "Importing content… Converting 75%".into(),
         koru_workspace_host::ImportNoticeProgress::Determinate(0.75),
     ));
-    assert!(v.toast.is_none(), "a worker update must not reopen it");
+    assert!(v.toast().is_none(), "a worker update must not reopen it");
 }
 
 #[test]
@@ -638,7 +638,7 @@ fn file_rows_move_to_trash_through_the_manifest_path() {
         View::take_pane_request(&mut v),
         Some(PaneRequest::TrashDocuments(vec![file]))
     );
-    assert!(v.toast.is_some(), "the reversible move offers Undo");
+    assert!(v.toast().is_some(), "the reversible move offers Undo");
 }
 
 #[test]
@@ -4809,8 +4809,8 @@ fn selecting_manage_asks_the_shell_for_nothing_and_does_not_arm_an_idle_poll() {
 
 /// **The notice** (trash-recovery P4): a workspace in the Trash here that
 /// the account still has is said once by a toast naming it; the toast's
-/// action opens the question and restores nothing by itself; and a toast
-/// already on screen is not replaced — the row waits to be said.
+/// action opens the question and restores nothing by itself; and while the
+/// notice stack is full the row waits to be said rather than being lost.
 #[test]
 fn a_workspace_trashed_here_but_live_in_the_account_is_announced_once_and_its_action_asks() {
     use koru_workspaces_ui::{Authorization, ProfileRow, Recovery, TrashedInAccountRow};
@@ -4837,17 +4837,21 @@ fn a_workspace_trashed_here_but_live_in_the_account_is_announced_once_and_its_ac
         });
     }
 
-    // Something else is being said: the row is not taken, so not lost.
-    assert!(View::show_notice(&mut v, "Saved".into()));
+    // As much is being said as the stack shows: the row is not taken, so
+    // not lost.
+    for n in 0..koru_ui::notices::VISIBLE {
+        assert!(View::show_notice(&mut v, format!("Saved {n}")));
+    }
     v.poll_manage_workspaces();
-    assert_eq!(
-        v.toast.as_ref().map(|(toast, _)| toast.message()),
-        Some("Saved")
+    assert!(
+        !v.notices
+            .any(|p| matches!(p, ToastPayload::RestoreWorkspaceTo { .. })),
+        "the row waits for room"
     );
 
-    v.toast = None;
+    v.notices.clear();
     assert!(v.poll_manage_workspaces());
-    let (toast, payload) = v.toast.as_ref().expect("the notice");
+    let (toast, payload) = v.toast().expect("the notice");
     assert_eq!(
         toast.message(),
         "PM is in the Trash on this device but still in your Koru account."
@@ -4860,9 +4864,9 @@ fn a_workspace_trashed_here_but_live_in_the_account_is_announced_once_and_its_ac
     ));
 
     // Once: put away, the next poll says nothing more.
-    v.toast = None;
+    v.notices.clear();
     v.poll_manage_workspaces();
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 
     // The action opens the question; the press alone restores nothing.
     assert!(v.ask_restore_workspace_to(pm, work));
@@ -5135,7 +5139,7 @@ fn trashing_an_explore_row_asks_the_shell_to_trash_the_document() {
         View::take_pane_request(&mut v),
         Some(koru_workspace_host::PaneRequest::TrashDocuments(vec![doc])),
     );
-    let (_, payload) = v.toast.as_ref().expect("no undo was offered");
+    let (_, payload) = v.toast().expect("no undo was offered");
     assert!(
         matches!(
             payload,
@@ -5330,7 +5334,7 @@ fn undo_takes_back_every_document_the_toast_was_about() {
     assert!(v.confirm.is_some(), "nine went without asking");
     v.settle_confirm(true);
 
-    let (toast, payload) = v.toast.as_ref().expect("no undo was offered");
+    let (toast, payload) = v.toast().expect("no undo was offered");
     let crate::mainview::ToastPayload::Restore(undoes) = payload else {
         panic!("expected Restore payload, got {payload:?}");
     };
@@ -12269,7 +12273,7 @@ fn a_failed_capture_puts_the_words_back_in_the_row() {
         &command,
         "this workspace has no store to keep tasks in"
     ));
-    assert!(v.toast.is_some(), "and it says so");
+    assert!(v.toast().is_some(), "and it says so");
 }
 
 // ------------------------------------------------- lists and membership (V-4)
@@ -12492,7 +12496,10 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
         let crate::manager_view::ManagerView::Container(v) = &pane else {
             panic!("container")
         };
-        assert!(v.toast.is_none(), "the first landed on the page: no toast");
+        assert!(
+            v.toast().is_none(),
+            "the first landed on the page: no toast"
+        );
     }
     let receipt = koru_workspace_host::tasks::Landed {
         node: Some(node),
@@ -12502,7 +12509,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
         panic!("container")
     };
-    let (toast, payload) = v.toast.as_ref().expect("the toast");
+    let (toast, payload) = v.toast().expect("the toast");
     assert_eq!(toast.message(), "Added to Upcoming");
     assert_eq!(toast.action(), Some("View task"));
     assert_eq!(toast.secondary(), Some("Undo"));
@@ -12877,7 +12884,7 @@ fn a_live_task_row_still_opens_its_node() {
         View::open_search_target(&mut v, &w.ws, None, Some(task), None, None),
         "it still resolves, so the landing is made"
     );
-    assert!(v.toast.is_none(), "and nothing was refused");
+    assert!(v.toast().is_none(), "and nothing was refused");
 }
 
 /// **A row unmarked since the page was fetched opens nothing.** The reference
@@ -12910,7 +12917,7 @@ fn a_stale_task_row_does_not_open_the_paragraph_underneath_it() {
         "the landing is refused rather than falling back to the content"
     );
     assert!(
-        v.toast.is_some(),
+        v.toast().is_some(),
         "and it says so, rather than doing nothing visible"
     );
     assert!(v.context_tasks_stale, "the surfaces are asked again");
@@ -12945,7 +12952,7 @@ fn a_landing_this_window_did_not_ask_for_as_a_task_is_never_refused() {
         View::open_search_target(&mut v, &w.ws, None, Some(other), None, None),
         "a different row lands normally"
     );
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 // ------------------------------------------------------------- the rollover (V-5)

@@ -74,6 +74,7 @@ mod commands;
 pub(crate) mod document;
 mod launcher;
 mod menus;
+mod notices;
 pub(crate) mod persistence;
 mod place_chooser;
 pub(crate) mod reminders;
@@ -273,6 +274,9 @@ impl MainView {
         // anything, and somebody walking the chrome on their way into the
         // document passes both before they arrive. See `reminders.rs`.
         out.extend(self.reminder_semantics(cx));
+        // The notices at the foot of the content, readable and the newest
+        // spoken once. See `notices.rs`.
+        out.extend(self.notice_semantics(cx));
         out.push(self.content_semantics(cx, scope));
         out.extend(commands::semantics(self, cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
@@ -470,14 +474,16 @@ impl MainView {
             Some(ChromeStop::Apps(index)) => {
                 rev.byte(4).u64(index as u64);
             }
-            // The toast's line (OCR Plan 3.3). The toast publishes no node of
-            // its own yet, so native focus stays where it was; the byte keeps
-            // the fingerprint honest about where the keyboard is.
+            // The toast's line (OCR Plan 3.3). A notice publishes a readable
+            // node but no focusable line yet, so native focus stays where it
+            // was; the byte keeps the fingerprint honest about where the
+            // keyboard is.
             Some(ChromeStop::Toast(index)) => {
                 rev.byte(5).u64(index as u64);
             }
         }
         rev.u64(self.profile_wait.revision);
+        self.revise_notices(rev);
         rev.bool(self.sidebar.is_open());
         rev.bool(self.ai_visible()).bool(self.ai_focused);
         if self.sidebar.is_open() {

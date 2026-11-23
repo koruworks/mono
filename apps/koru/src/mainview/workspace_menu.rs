@@ -542,12 +542,13 @@ impl MainView {
 
     /// **Say once that a workspace is in the Trash here while the account
     /// still has it** (trash-recovery P4): a toast naming it, with *Restore*
-    /// opening the question. Only while the toast's place is free, so the
-    /// controller is not asked for a row this window could not show; the
+    /// opening the question. Only while the notice stack has room to show it
+    /// at once, so the controller is not asked for a row this window could
+    /// not show; the
     /// controller hands each row over once and tells the Store, which is
     /// what makes it once per device.
     fn announce_trashed_in_account(&mut self) -> bool {
-        if self.toast.is_some() {
+        if self.notices.len() >= koru_ui::notices::VISIBLE {
             return false;
         }
         let Some(row) = self.workspace_controller.borrow_mut().take_trash_notice() else {
@@ -556,7 +557,7 @@ impl MainView {
         let lang = crate::format::lang();
         tracing::info!(target: "koru::workspaces",
             "a workspace in the Trash on this device is still in the account");
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 koru_i18n::fill(
                     koru_i18n::t(lang, koru_i18n::Key::WorkspacesTrashedInAccountNotice),
@@ -569,7 +570,7 @@ impl MainView {
                 workspace: row.id,
                 profile: row.profile,
             },
-        ));
+        );
         true
     }
 

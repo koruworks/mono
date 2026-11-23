@@ -264,6 +264,33 @@ impl Toast {
         self.action
     }
 
+    /// Whether it carries a progress bar: a running operation, whose message
+    /// is a stage label that changes, not news.
+    pub fn has_progress(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    /// Whether it stays up until its owner takes it down — a status or a
+    /// running operation — rather than fading on its own.
+    pub fn is_held(&self) -> bool {
+        self.persistent || self.progress.is_some()
+    }
+
+    /// Start its hold again from `now`. A notice waiting behind others in a
+    /// [`NoticeStack`](crate::NoticeStack) has not been seen, so its five
+    /// seconds have not started.
+    pub fn restart_hold(&mut self, now: Instant) {
+        self.shown = now;
+    }
+
+    /// Forget where the pointer was: a chip that moved under a still pointer
+    /// is re-hovered on the next move, not left lit.
+    pub fn clear_hover(&mut self) {
+        self.hover = None;
+        self.line_hover = None;
+        self.over_chip = false;
+    }
+
     // ---------------------------------------------------------- geometry
 
     /// Message layout plus the action's position in the same text flow.

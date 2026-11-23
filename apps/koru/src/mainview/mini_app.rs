@@ -309,14 +309,14 @@ impl MainView {
         if let TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
             app.pending = None;
         }
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 koru_i18n::t(crate::format::lang(), key).to_owned(),
                 None,
                 Instant::now(),
             ),
             super::ToastPayload::None,
-        ));
+        );
     }
 }
 

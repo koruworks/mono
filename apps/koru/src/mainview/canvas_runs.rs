@@ -1075,10 +1075,10 @@ impl MainView {
         }
         let notices = self.canvas_runs.take_notices();
         if let Some(notice) = notices.last() {
-            self.toast = Some((
+            self.notices.push(
                 koru_ui::Toast::new(notice.clone(), None, std::time::Instant::now()),
                 super::ToastPayload::None,
-            ));
+            );
         }
         let read = !self.canvas_runs.read.is_empty();
         agents_changed || moved || !notices.is_empty() || read

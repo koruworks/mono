@@ -70,12 +70,13 @@ fn follow_status_does_not_blink_during_a_document_room_handoff() {
 
 #[test]
 fn follow_overlay_placement_is_owned_by_the_window_not_the_active_tab() {
+    // The chips are notices in the window's stack, placed against the
+    // window's content and floor, which opening another page leaves alone.
     let (mut view, mut workspace) = crate::mainview::harness::on_document();
-    let before = view.follow_chip_places();
+    let before = (view.content(), view.toast_floor());
     let document = crate::mainview::harness::a_document(&mut workspace.ws, "Another page");
     view.open_node(&workspace.ws, document);
-    assert_eq!(view.follow_chip_places(), before);
-    assert_eq!(before.0, view.content());
+    assert_eq!((view.content(), view.toast_floor()), before);
 }
 
 #[test]
@@ -143,4 +144,79 @@ fn following_reveals_a_pointer_below_a_shorter_viewport_without_scroll_churn() {
     let y = leaf.pointer_position(above).unwrap().1;
     assert!(y >= clip.y && y < clip.y + clip.h);
     assert!(leaf.view().scroll < scroll);
+}
+
+/// **The bug that asked for one notice stack** (identity-access acceptance
+/// F3): the follow status and a toast up together were drawn one over the
+/// other. They now stack, the newest at the bottom, and *Stop* is still
+/// pressable where the status is drawn.
+#[test]
+fn the_follow_status_and_a_toast_stack_rather_than_overlap() {
+    use koru_draw::geometry::Rect;
+    use koru_workspace::presence::WindowPresence;
+    let (mut view, workspace) = crate::mainview::harness::on_document();
+    let room = PresenceScope {
+        workspace: uuid::Uuid::new_v4(),
+        document: uuid::Uuid::new_v4(),
+    };
+    let peer = koru_workspace::testing::presence_member(room, 2, 20, Some(("Ana", None)));
+    let owner = WindowPresence::new(uuid::Uuid::new_v4(), std::sync::Arc::new(|| {}));
+    view.follow = Some(Follow::new(
+        FollowTarget {
+            profile: peer.actor.profile.as_uuid(),
+            window: peer.window,
+        },
+        "Ana".into(),
+        owner.witness(),
+    ));
+    view.follow_chip_refresh();
+    assert!(koru_workspace_host::View::show_notice(
+        &mut view,
+        "Saved".into()
+    ));
+
+    let (content, floor) = (view.content(), view.toast_floor());
+    let places = view.notices.places(&mut view.engine, content, floor);
+    assert_eq!(places.len(), 2, "both are up");
+    let rects: Vec<Rect> = places
+        .iter()
+        .map(|(id, at)| {
+            view.notices
+                .get(*id)
+                .unwrap()
+                .toast
+                .rect(&mut view.engine, content, *at)
+        })
+        .collect();
+    assert!(
+        rects[1].y + rects[1].h <= rects[0].y,
+        "the status is drawn over the toast: {rects:?}"
+    );
+    assert_eq!(
+        view.notices.get(places[0].0).unwrap().toast.message(),
+        "Saved",
+        "the newest is at the bottom"
+    );
+
+    let (status, at) = places[1];
+    let stop = view
+        .notices
+        .get(status)
+        .unwrap()
+        .toast
+        .action_rect(&mut view.engine, content, at)
+        .expect("Stop on the status");
+    let (x, y) = stop.centre();
+    assert!(view.toast_mouse_down(&workspace.ws, x, y));
+    assert!(view.follow.is_none(), "Stop stopped following");
+    assert!(
+        !view
+            .notices
+            .any(|p| matches!(p, ToastPayload::FollowStatus)),
+        "and its chip went"
+    );
+    assert_eq!(
+        view.toast().map(|(toast, _)| toast.message()),
+        Some("Saved")
+    );
 }

@@ -422,7 +422,7 @@ fn the_recording_arc_start_stop_saved() {
     }));
     assert!(v.recording_lifecycle.is_none());
     assert!(v.recording_request.is_none());
-    assert!(v.toast.is_some(), "the saved notice is on screen");
+    assert!(v.toast().is_some(), "the saved notice is on screen");
 }
 
 /// A stop asked while the shell's start worker held the answer lands the
@@ -461,7 +461,7 @@ fn a_failed_start_is_told_honestly() {
     }));
     assert!(v.recording_lifecycle.is_none());
     assert!(v.recording_request.is_none());
-    assert!(v.toast.is_some(), "the failure is said, not swallowed");
+    assert!(v.toast().is_some(), "the failure is said, not swallowed");
     assert_eq!(
         View::take_window_request(&mut v),
         None,

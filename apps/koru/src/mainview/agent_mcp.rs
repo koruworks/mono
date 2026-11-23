@@ -317,10 +317,10 @@ impl MainView {
                 fill(t(lang, Key::AgentMcpRemoveFailed), &[target.name(), &why])
             }
         };
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, None, Instant::now()),
             super::ToastPayload::None,
-        ));
+        );
     }
 }
 

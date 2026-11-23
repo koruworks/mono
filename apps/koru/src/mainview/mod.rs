@@ -621,8 +621,56 @@ pub(crate) enum ToastPayload {
         workspace: koru_store_core::ids::WorkspaceId,
         profile: koru_store_core::ids::ProfileId,
     },
+    /// *Moved to … — Undo*: its action takes back the *Move to…* that
+    /// `MainView::move_undo` remembers, every root of it.
+    UndoMove,
+    /// The follower's own status, *Following Ana — Stop* (`follow.rs`). Held
+    /// up while the status holds; its action stops or resumes.
+    FollowStatus,
+    /// The followed side, *Ana is following you*, and the message it was
+    /// built with, so a close can remember what was dismissed.
+    Followers(String),
     /// Message only — no action button.
     None,
+}
+
+/// **Which notices are one notice in new states**, so the stack replaces
+/// rather than stacks them (`koru_ui::notices`). An import's progress, its
+/// summary and the reader offer and download that follow it are one story
+/// told in one chip; a download is itself until it ends; the follow chips
+/// each exist once. Undo offers are each their own: a second deletion must
+/// not take away the first one's way back.
+impl koru_ui::Notice for ToastPayload {
+    fn same_notice(&self, other: &Self) -> bool {
+        use ToastPayload as P;
+        let import = |p: &P| {
+            matches!(
+                p,
+                P::ImportProgress
+                    | P::Open(_)
+                    | P::ShowFile(_)
+                    | P::ImportReading { .. }
+                    | P::ReaderDownload
+                    | P::ReaderEnded { .. }
+            )
+        };
+        match (self, other) {
+            (a, b) if import(a) && import(b) => true,
+            (P::AttachmentDownload(a), P::AttachmentDownload(b)) => a == b,
+            (
+                P::RestoreWorkspaceTo { workspace: a, .. },
+                P::RestoreWorkspaceTo { workspace: b, .. },
+            ) => a == b,
+            (P::VoiceDownload, P::VoiceDownload)
+            | (P::OpenSupport, P::OpenSupport)
+            | (P::OpenProfiles, P::OpenProfiles)
+            | (P::ReopenFeedback, P::ReopenFeedback)
+            | (P::UndoMove, P::UndoMove)
+            | (P::FollowStatus, P::FollowStatus)
+            | (P::Followers(_), P::Followers(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// What a task command's receipt is owed beyond the counts: nothing, a new
@@ -952,13 +1000,12 @@ pub struct MainView {
     files_reader: files_reader::FilesReader,
     file_images: file_images::FileImages,
     pending_file_paste_draft: Option<(u64, Vec<std::path::PathBuf>)>,
-    /// The transient chip at the foot of the content, and what its action means.
-    /// The toast, and what its action button does (if anything).
-    ///
-    /// Trash offers **Undo** with the roots to restore; export offers **Show**
-    /// with a path to reveal. A plain notice (including Move to… undo) carries
-    /// [`ToastPayload::None`].
-    toast: Option<(koru_ui::Toast, ToastPayload)>,
+    /// **Every notice at the foot of the content**, and what each one's
+    /// action means: one stack, newest at the bottom, at most three showing
+    /// (`koru_ui::notices`). Trash offers **Undo** with the roots to restore;
+    /// export offers **Show** with a path to reveal; the follow chips live
+    /// here too, so nothing at the foot is drawn over anything else.
+    notices: koru_ui::NoticeStack<ToastPayload>,
     /// The registration of Koru's bridge in an agent's configuration that is
     /// running (`agent_mcp.rs`), and what it will answer.
     agent_mcp: agent_mcp::Install,
@@ -2101,9 +2148,9 @@ impl MainView {
             files_reader: files_reader::FilesReader::default(),
             file_images: file_images::FileImages::default(),
             pending_file_paste_draft: None,
-            toast: None,
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
+            notices: koru_ui::NoticeStack::new(),
             move_to: None,
             font_picker: None,
             actor: None,
@@ -2512,10 +2559,10 @@ impl MainView {
         if !ids.is_empty() && self.open_move_to(ids) {
             return true;
         }
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new("Select a document to move".into(), None, Instant::now()),
             ToastPayload::None,
-        ));
+        );
         true
     }
 
@@ -2702,10 +2749,10 @@ impl MainView {
             } else {
                 format!("Moved {} nodes to {}", subjects.len(), dest.path_label)
             };
-            self.toast = Some((
+            self.notices.push(
                 koru_ui::Toast::new(msg, Some("Undo"), Instant::now()),
-                ToastPayload::None,
-            ));
+                ToastPayload::UndoMove,
+            );
             return true;
         }
 
@@ -2728,10 +2775,10 @@ impl MainView {
         } else {
             format!("Moved {} nodes to {}", subjects.len(), dest.path_label)
         };
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(msg, Some("Undo"), Instant::now()),
-            ToastPayload::None,
-        ));
+            ToastPayload::UndoMove,
+        );
         true
     }
 
@@ -2739,7 +2786,8 @@ impl MainView {
         let Some(undos) = self.move_undo.take() else {
             return false;
         };
-        self.toast = None;
+        self.notices
+            .remove_where(|p| matches!(p, ToastPayload::UndoMove));
         // Reverse order so same-parent ordinals stay valid when several roots
         // were appended as a contiguous block.
         for u in undos.into_iter().rev() {
@@ -6413,7 +6461,7 @@ impl MainView {
             self.close_tabs_showing_document(*node);
         }
         self.explore_stale = true;
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 crate::mainview::trash::trashed_batch_message(&name, rows.len(), moving),
                 Some("Undo"),
@@ -6424,7 +6472,7 @@ impl MainView {
             // parent rather than inside it, and restoring the parent brings it
             // anyway.
             ToastPayload::Restore(rows),
-        ));
+        );
         true
     }
 
@@ -10295,10 +10343,10 @@ impl MainView {
         let Some(message) = message else {
             return false;
         };
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, None, Instant::now()),
             ToastPayload::None,
-        ));
+        );
         true
     }
 
@@ -10431,14 +10479,14 @@ impl MainView {
                 } else {
                     koru_i18n::Key::AppMenuRemoveFailed
                 };
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(
                         koru_i18n::t(crate::format::lang(), key).to_owned(),
                         None,
                         Instant::now(),
                     ),
                     ToastPayload::None,
-                ));
+                );
             }
             for (_, group) in self.panes.iter_groups_mut() {
                 for tab in group.tabs_mut().iter_mut() {
@@ -10534,14 +10582,14 @@ impl MainView {
             Some(crate::feedback::outbox::Outcome::Sent) => false,
             Some(crate::feedback::outbox::Outcome::Failed { draft }) => {
                 crate::feedback::draft::save(*draft);
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(
                         "Your feedback couldn't be sent. It's been kept — reopen Feedback to try again.".to_string(),
                         Some("Reopen"),
                         now,
                     ),
                     ToastPayload::ReopenFeedback,
-                ));
+                );
                 true
             }
             None => false,
@@ -12326,11 +12374,12 @@ impl View for MainView {
             self.service_search_outputs();
             return handled;
         }
-        // Following (W16): its chips and the avatars come first; any other
-        // press in the followed view is the person's own and stops it.
+        // Following (W16): the notices (its chips among them) and the avatars
+        // come first; any other press in the followed view is the person's own
+        // and stops it.
         if self.blockers() == Blockers::None {
             if self.delivery_mark_press(x, y)
-                || self.follow_chip_press(x, y)
+                || self.toast_mouse_down(ws, x, y)
                 || self.follow_avatar_press(x, y)
             {
                 return true;
@@ -13283,10 +13332,8 @@ impl View for MainView {
         }
         // The toast sits over the document: the plain arrow across the whole
         // chip — never the I-beam the row underneath would earn.
-        if let Some((toast, _)) = &self.toast
-            && toast.over_chip()
-        {
-            return toast.cursor();
+        if let Some(cursor) = self.notices.cursor() {
+            return cursor;
         }
         // The *In Trash* band sits over the document, so without this the
         // editor underneath answers and the pointer becomes an I-beam over a
@@ -14316,14 +14363,14 @@ impl View for MainView {
             return false;
         }
         let lang = crate::format::lang();
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 koru_i18n::t(lang, koru_i18n::Key::SupportReplied).to_string(),
                 Some(koru_i18n::t(lang, koru_i18n::Key::SupportOpen)),
                 Instant::now(),
             ),
             ToastPayload::OpenSupport,
-        ));
+        );
         true
     }
 
@@ -15581,31 +15628,31 @@ impl View for MainView {
     }
 
     fn show_notice(&mut self, message: String) -> bool {
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, None, Instant::now()),
             ToastPayload::None,
-        ));
+        );
         true
     }
 
     fn show_notice_open_another_profile(&mut self, message: String) -> bool {
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, Some("Open another Profile"), Instant::now()),
             ToastPayload::OpenProfiles,
-        ));
+        );
         true
     }
 
     fn show_notice_reveal(&mut self, message: String, path: PathBuf) -> bool {
         let action = koru_workspace_host::reveal::is_supported().then_some("Show");
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, action, Instant::now()),
             if action.is_some() {
                 ToastPayload::Reveal(path)
             } else {
                 ToastPayload::None
             },
-        ));
+        );
         true
     }
 
@@ -15662,7 +15709,7 @@ impl View for MainView {
     }
 
     fn show_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(
                 message,
                 Some(koru_i18n::t(
@@ -15673,12 +15720,16 @@ impl View for MainView {
             )
             .with_progress(voice_progress(fraction)),
             ToastPayload::VoiceDownload,
-        ));
+        );
         true
     }
 
     fn update_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
-        if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::VoiceDownload))
+        {
+            let toast = &mut entry.toast;
             toast.set_progress(message, voice_progress(fraction), Instant::now());
         }
         // Consumed even when the toast is gone: this container owns the
@@ -15688,7 +15739,11 @@ impl View for MainView {
     }
 
     fn cancel_voice_download(&mut self, message: String) -> bool {
-        if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::VoiceDownload))
+        {
+            let toast = &mut entry.toast;
             toast.set_progress(
                 message,
                 koru_ui::ProgressMode::Indeterminate,
@@ -15702,32 +15757,26 @@ impl View for MainView {
     }
 
     fn clear_voice_download(&mut self) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::VoiceDownload)
-        ) {
-            self.toast = None;
-            return true;
-        }
-        false
+        self.notices
+            .remove_where(|p| matches!(p, ToastPayload::VoiceDownload))
     }
 
     fn show_file_action_busy(&mut self, message: String) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::AttachmentDownload(_))
-        ) {
+        if self
+            .notices
+            .any(|p| matches!(p, ToastPayload::AttachmentDownload(_)))
+        {
             return true;
         }
         self.show_notice(message)
     }
 
     fn begin_attachment_download(&mut self, id: u128, message: String) -> bool {
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, None, Instant::now())
                 .with_progress(koru_ui::ProgressMode::Indeterminate),
             ToastPayload::AttachmentDownload(id),
-        ));
+        );
         true
     }
 
@@ -15738,9 +15787,11 @@ impl View for MainView {
         fraction: Option<f32>,
         finished: bool,
     ) -> bool {
-        if let Some((toast, ToastPayload::AttachmentDownload(current))) = self.toast.as_mut()
-            && *current == id
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| *p == ToastPayload::AttachmentDownload(id))
         {
+            let toast = &mut entry.toast;
             if finished {
                 *toast = koru_ui::Toast::new(message, None, Instant::now());
             } else {
@@ -15770,15 +15821,19 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, Some("Stop"), Instant::now()).with_progress(progress),
             ToastPayload::ImportProgress,
-        ));
+        );
         true
     }
 
     fn cancel_import_progress(&mut self, message: String) -> bool {
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::ImportProgress))
+        {
+            let toast = &mut entry.toast;
             toast.set_progress(
                 message,
                 koru_ui::ProgressMode::Indeterminate,
@@ -15802,7 +15857,11 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(entry) = self
+            .notices
+            .find_mut(|p| matches!(p, ToastPayload::ImportProgress))
+        {
+            let toast = &mut entry.toast;
             toast.set_progress(message, progress, Instant::now());
         }
         // This container owns import feedback even when the person dismissed
@@ -15811,14 +15870,8 @@ impl View for MainView {
     }
 
     fn clear_import_progress(&mut self) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::ImportProgress)
-        ) {
-            self.toast = None;
-            return true;
-        }
-        false
+        self.notices
+            .remove_where(|p| matches!(p, ToastPayload::ImportProgress))
     }
 
     fn show_import_notice(
@@ -15827,10 +15880,10 @@ impl View for MainView {
         target: koru_workspace_host::ImportNoticeTarget,
     ) -> bool {
         let (action, payload) = reader_offer::import_notice_action(target);
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, Some(action), Instant::now()),
             payload,
-        ));
+        );
         true
     }
 
@@ -16909,10 +16962,10 @@ impl View for MainView {
     }
 
     fn transfer_failed(&mut self) -> bool {
-        let had = self.move_undo.is_some() || self.toast.is_some();
-        self.move_undo = None;
-        self.toast = None;
-        had
+        let had = self.move_undo.take().is_some();
+        self.notices
+            .remove_where(|p| matches!(p, ToastPayload::UndoMove))
+            || had
     }
 
     /// **Ctrl+Tab is the quick switch, hold-to-cycle.** The first press stands

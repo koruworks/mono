@@ -772,7 +772,7 @@ fn a_failed_resume_launch_starts_fresh_once_in_the_same_tab_with_a_toast() {
         PaneStatus::Starting
     );
     assert_eq!(
-        back.toast.as_ref().unwrap().0.message(),
+        back.toast().unwrap().0.message(),
         koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalResumeFailed)
     );
 
@@ -802,7 +802,7 @@ fn an_attached_resume_never_restarts_when_it_later_ends() {
     back.handle_session_event(BackendEvent::Sessions(vec![]));
     back.maintain_sessions();
     assert_eq!(session_tab_count(&back), 0);
-    assert!(back.toast.is_none());
+    assert!(back.toast().is_none());
     assert!(
         drained(&commands)
             .iter()
@@ -818,7 +818,7 @@ fn resume_does_not_start_fresh_for_an_unavailable_host_or_controller_conflict() 
         drained(&commands);
         back.handle_session_event(failed_launch(code));
         back.maintain_sessions();
-        assert!(back.toast.is_none());
+        assert!(back.toast().is_none());
         assert!(
             drained(&commands)
                 .iter()

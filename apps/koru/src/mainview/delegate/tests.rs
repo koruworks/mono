@@ -2563,7 +2563,7 @@ fn malformed_success_has_no_modal_pill_or_toast_side_effect() {
 
     assert!(!view.maintain_delegation());
     assert!(view.pending_run_pills.is_empty());
-    assert!(view.toast.is_none());
+    assert!(view.toast().is_none());
     assert!(matches!(
         view.delegation.as_ref().map(|modal| &modal.phase),
         Some(Phase::Sending)
@@ -2614,7 +2614,7 @@ fn closing_run_a_and_attempting_b_keeps_a_receiver_and_delivers_its_global_side_
         Some(correlation),
         "B cannot replace A's receiver"
     );
-    assert!(view.toast.is_some(), "the blocked opening is visible");
+    assert!(view.toast().is_some(), "the blocked opening is visible");
     let mut defensive_b = (*request).clone();
     defensive_b.token = super::modal::RequestToken::mint();
     defensive_b.submission = super::modal::Submission::RunOnce {
@@ -2626,7 +2626,7 @@ fn closing_run_a_and_attempting_b_keeps_a_receiver_and_delivers_its_global_side_
         Some(correlation),
         "even a future route that produces B's outcome cannot overwrite A"
     );
-    view.toast = None;
+    view.notices.clear();
 
     let run_document = a_document();
     send.send(super::job::Answer {
@@ -2640,7 +2640,7 @@ fn closing_run_a_and_attempting_b_keeps_a_receiver_and_delivers_its_global_side_
     .unwrap();
     assert!(view.maintain_delegation());
     assert!(view.delegate_job.is_none());
-    assert!(view.toast.is_some(), "hidden A reports its success");
+    assert!(view.toast().is_some(), "hidden A reports its success");
     assert_eq!(view.pending_run_pills.len(), 1);
     assert_eq!(view.pending_run_pills[0].document, anchor.document);
     assert_eq!(view.pending_run_pills[0].node, anchor.node);
@@ -2683,7 +2683,7 @@ fn closing_schedule_a_and_attempting_b_keeps_a_success_or_refusal_receiver() {
             view.delegate_job.as_ref().map(|job| job.correlation),
             Some(correlation)
         );
-        view.toast = None;
+        view.notices.clear();
 
         let phase = if succeeds {
             Phase::Scheduled { schedule }
@@ -2697,7 +2697,7 @@ fn closing_schedule_a_and_attempting_b_keeps_a_success_or_refusal_receiver() {
         assert!(view.maintain_delegation());
         assert!(view.delegate_job.is_none());
         assert!(
-            view.toast.is_some(),
+            view.toast().is_some(),
             "hidden A reports both success and refusal"
         );
         assert!(view.pending_run_pills.is_empty());

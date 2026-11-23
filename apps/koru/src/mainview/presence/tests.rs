@@ -259,14 +259,11 @@ fn a_lost_membership_makes_the_copy_read_only_and_says_so() {
     share_documents(&mut w, workspace_id, &[notes]);
     v.refresh_shared_read_only(&w);
     assert!(w.may_edit(notes), "a writer edits");
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
     lose_sharing(&mut w, workspace_id);
     assert!(!w.may_edit(notes), "a removed member edits");
     v.refresh_shared_read_only(&w);
-    let notice = v
-        .toast
-        .as_ref()
-        .map(|(toast, _)| toast.message().to_owned());
+    let notice = v.toast().map(|(toast, _)| toast.message().to_owned());
     assert_eq!(
         notice.as_deref(),
         Some(koru_i18n::t(
@@ -289,11 +286,7 @@ fn removing_a_viewer_still_says_it_is_no_longer_shared() {
     let workspace_id = w.ws.id().expect("a workspace id");
     share_documents(&mut w, workspace_id, &[notes]);
     v.refresh_shared_read_only(&w);
-    let said = |v: &MainView| {
-        v.toast
-            .as_ref()
-            .map(|(toast, _)| toast.message().to_owned())
-    };
+    let said = |v: &MainView| v.toast().map(|(toast, _)| toast.message().to_owned());
     demote_sharing(&mut w, workspace_id);
     v.refresh_shared_read_only(&w);
     assert_eq!(
@@ -303,7 +296,7 @@ fn removing_a_viewer_still_says_it_is_no_longer_shared() {
             koru_i18n::Key::SharingReadonly
         ))
     );
-    v.toast = None;
+    v.notices.clear();
     v.refresh_shared_read_only(&w);
     assert!(said(&v).is_none(), "an unchanged Viewer is told again");
     lose_sharing(&mut w, workspace_id);

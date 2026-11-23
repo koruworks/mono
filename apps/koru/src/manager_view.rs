@@ -72,10 +72,6 @@ pub struct DocumentPane {
     /// A pending request to restore the document as a container tab. The shell
     /// drains it and routes it to the container, then closes this window.
     wants_restore_tab: bool,
-    /// *Support replied · Open* over the document — the same widget the
-    /// document's search surface uses, so the notice reaches the active
-    /// window whatever kind it is (D18).
-    support_toast: Option<koru_ui::Toast>,
     /// The toast's *Open*, forwarded through `take_pane_request`.
     pending_request: Option<koru_workspace_host::PaneRequest>,
     /// True once a close is going ahead, so the dialog does not re-open in
@@ -97,14 +93,10 @@ pub struct DocumentPane {
     task_caret: crate::tasks::TaskCaret,
 }
 
-impl DocumentPane {
-    /// Where a toast sits over this window: the whole viewport, the toast's
-    /// own placement rule putting it at the bottom.
-    fn toast_area(&self) -> koru_draw::geometry::Rect {
-        let (w, h) = self.doc.editor.view.viewport;
-        koru_draw::geometry::Rect::new(0.0, 0.0, w, h)
-    }
+/// The document's own number for the *Support replied* notice in its stack.
+const SUPPORT_NOTICE: u32 = 1;
 
+impl DocumentPane {
     /// The toast's *Open*, drained by the shell like the container's requests.
     fn take_pane_request(&mut self) -> Option<koru_workspace_host::PaneRequest> {
         self.pending_request.take()
@@ -118,7 +110,6 @@ impl DocumentPane {
             resident: ws.id().zip(ws.stamped_document_id()),
             node: doc,
             close: None,
-            support_toast: None,
             pending_request: None,
             wants_restore_tab: false,
             closing: false,
@@ -263,25 +254,13 @@ impl View for DocumentPane {
             self.choose(CloseChoice::Close, false);
             return true;
         }
-        if self.support_toast.is_some() {
-            let over = self.toast_area();
-            let engine = &mut self.doc.editor.view.engine;
-            if let Some(toast) = self.support_toast.as_mut() {
-                match toast.mouse_down(engine, over, over.y + over.h, x, y) {
-                    koru_ui::toast::Outcome::Action => {
-                        self.support_toast = None;
-                        self.pending_request = Some(koru_workspace_host::PaneRequest::OpenSupport);
-                        return true;
-                    }
-                    koru_ui::toast::Outcome::Dismiss => {
-                        self.support_toast = None;
-                        return true;
-                    }
-                    koru_ui::toast::Outcome::Secondary | koru_ui::toast::Outcome::Miss => {}
-                }
-            }
+        let handled = BuiltInDocument::mouse_down(&mut self.doc, ws, x, y, ctrl);
+        // *Open* on the support notice, which sits in the document's own
+        // notice stack so it never covers search's.
+        if self.doc.take_host_action() == Some(SUPPORT_NOTICE) {
+            self.pending_request = Some(koru_workspace_host::PaneRequest::OpenSupport);
         }
-        BuiltInDocument::mouse_down(&mut self.doc, ws, x, y, ctrl)
+        handled
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
@@ -402,50 +381,26 @@ impl View for DocumentPane {
                 dialog.draw(scene, root, engine, viewport);
             }
         }
-        if self.support_toast.is_some() {
-            let now = std::time::Instant::now();
-            let over = self.toast_area();
-            let engine = &mut self.doc.editor.view.engine;
-            if let Some(toast) = self.support_toast.as_ref()
-                && let Some(alpha) = toast.alpha(now)
-            {
-                toast.draw(scene, root, engine, over, over.y + over.h, alpha, now);
-            }
-        }
     }
 
     /// *Support replied · Open* over the document (D18: the active window,
     /// whichever kind it is).
     fn show_support_reply(&mut self) -> bool {
         let lang = crate::format::lang();
-        self.support_toast = Some(koru_ui::Toast::new(
+        self.doc.show_host_notice(
             koru_i18n::t(lang, koru_i18n::Key::SupportReplied).to_string(),
             Some(koru_i18n::t(lang, koru_i18n::Key::SupportOpen)),
-            std::time::Instant::now(),
-        ));
+            SUPPORT_NOTICE,
+        );
         true
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        let toast = self
-            .support_toast
-            .as_ref()
-            .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(250));
-        match (toast, View::maintenance_deadline(&self.doc)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        View::maintenance_deadline(&self.doc)
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
-        let expired = self
-            .support_toast
-            .as_ref()
-            .is_some_and(|t| t.alpha(now).is_none());
-        if expired {
-            self.support_toast = None;
-        }
-        View::maintain(&mut self.doc, ws, now) || expired
+        View::maintain(&mut self.doc, ws, now)
     }
 
     fn document_root(&self) -> Option<NodeId> {

@@ -693,6 +693,23 @@ impl BuiltInDocument {
     /// the container, where the caption above is already the container's.
     ///
     /// [ADR-25]: ../../../docs/decisions/README.md
+    /// **Show a notice of the host's own** in this document's one notice
+    /// stack, beside search's: *Support replied — Open* over a popped-out
+    /// document. See [`search::DocumentNotice::Host`].
+    pub fn show_host_notice(&mut self, message: String, action: Option<&'static str>, tag: u32) {
+        self.search.show_host_notice(message, action, tag);
+    }
+
+    /// The host notice whose action was pressed, once.
+    pub fn take_host_action(&mut self) -> Option<u32> {
+        self.search.take_host_action()
+    }
+
+    /// This document's notices, oldest first.
+    pub fn notices(&self) -> &koru_ui::NoticeStack<search::DocumentNotice> {
+        self.search.notices()
+    }
+
     pub fn owns_the_window(mut self, ws: &WorkspaceDoc) -> Self {
         self.window_chrome = true;
         // Presence resolves this window's document by id on every frame: a

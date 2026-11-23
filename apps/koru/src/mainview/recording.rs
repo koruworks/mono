@@ -233,10 +233,10 @@ impl MainView {
                         &[code],
                     )
                 };
-                self.toast = Some((
+                self.notices.push(
                     koru_ui::Toast::new(line, None, Instant::now()),
                     super::ToastPayload::None,
-                ));
+                );
                 self.close_if_owed()
             }
             RecordingEvent::Stopped { clip_path } => {

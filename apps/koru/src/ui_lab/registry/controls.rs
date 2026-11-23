@@ -860,7 +860,7 @@ const LIST_RECORDS: [Entry; 6] = [
     ),
 ];
 
-const OVERLAY_RECORDS: [Entry; 11] = [
+const OVERLAY_RECORDS: [Entry; 12] = [
     record(
         "C-POPOVER",
         "KoruPopover",
@@ -1032,6 +1032,24 @@ const OVERLAY_RECORDS: [Entry; 11] = [
         &[
             widget("koru_ui::toast::Toast"),
             support("koru_ui::toast::Outcome"),
+        ],
+    ),
+    record(
+        "C-NOTICE-STACK",
+        "KoruNoticeStack",
+        Key::UiLabNoticeStackName,
+        Key::UiLabNoticeStackPurpose,
+        Kind::Widget,
+        C_OVERLAY,
+        &[],
+        ui("koru_ui::notices", "crates/koru-ui/src/notices.rs"),
+        desktop_and(Availability::NativeOwned, Availability::Unavailable),
+        &[
+            widget("koru_ui::notices::NoticeStack"),
+            support("koru_ui::notices::Notice"),
+            support("koru_ui::notices::NoticeId"),
+            support("koru_ui::notices::Entry"),
+            support("koru_ui::notices::Press"),
         ],
     ),
 ];
@@ -1352,7 +1370,7 @@ const SUPPORT_RECORDS: [Entry; 6] = [
 
 /// Every control record, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &{
-    let mut all = [BUTTON_ENTRY; 58];
+    let mut all = [BUTTON_ENTRY; 59];
     let mut at = 1;
     let groups: [&[Entry]; 8] = [
         &ACTION_RECORDS,

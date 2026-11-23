@@ -18,7 +18,9 @@ use koru_draw::{icons, scene, theme};
 use koru_editor::{Editing, Editor, SearchHighlight};
 use koru_ui::text_field::{Typed, baseline_centred_y};
 use koru_ui::toast::Outcome as ToastOutcome;
-use koru_ui::{ActionButton, ActionStyle, InputStyle, TextInput, Toast, Tooltip, TooltipContent};
+use koru_ui::{
+    ActionButton, ActionStyle, InputStyle, NoticeStack, TextInput, Toast, Tooltip, TooltipContent,
+};
 use unicode_segmentation::UnicodeSegmentation;
 use vello::Scene;
 use vello::kurbo::Affine;
@@ -36,6 +38,29 @@ const REPLACE_ROW_H: f32 = 48.0;
 const OPTION_ROW_H: f32 = 30.0;
 const WRAP_HOLD: Duration = Duration::from_millis(1_500);
 const PULSE: Duration = Duration::from_millis(140);
+
+/// **What a notice over a document's window is about.** The window has one
+/// notice stack (`koru_ui::notices`) and it lives here, beside the search
+/// that raises most of them; the window that hosts the document pushes its
+/// own notices into the same stack ([`LocalSearch::show_host_notice`]) so
+/// nothing at the foot is drawn over anything else.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum DocumentNotice {
+    /// *Replaced 12 matches — Undo*.
+    UndoReplace,
+    /// A report with nothing to press.
+    Plain,
+    /// The host's own notice, by the host's own number. Its action is the
+    /// host's to answer ([`LocalSearch::take_host_action`]).
+    Host(u32),
+}
+
+impl koru_ui::Notice for DocumentNotice {
+    fn same_notice(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::UndoReplace, Self::UndoReplace))
+            || matches!((self, other), (Self::Host(a), Self::Host(b)) if a == b)
+    }
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Subpanel {
@@ -153,7 +178,9 @@ pub struct LocalSearch {
     wrapped_until: Option<Instant>,
     hover: Option<Hit>,
     tooltip: Tooltip,
-    toast: Option<Toast>,
+    notices: NoticeStack<DocumentNotice>,
+    /// A host notice's action pressed, until the host takes it.
+    host_action: Option<u32>,
     undo: Option<UndoBatch>,
     standalone_title: Option<(NodeId, String)>,
     /// How many times [`refresh`](Self::refresh) has been asked to re-scan.
@@ -183,7 +210,8 @@ impl LocalSearch {
             wrapped_until: None,
             hover: None,
             tooltip: Tooltip::default(),
-            toast: None,
+            notices: NoticeStack::new(),
+            host_action: None,
             undo: None,
             standalone_title: None,
             refreshes: 0,
@@ -679,10 +707,8 @@ impl LocalSearch {
         // the same question would have made the toast claim the pointer for
         // the whole window. `over_chip` is the question that was always meant
         // — it is what `MainView::cursor_icon` asks for the same toast.
-        if let Some(toast) = &self.toast
-            && toast.over_chip()
-        {
-            return Some(toast.cursor());
+        if let Some(cursor) = self.notices.cursor() {
+            return Some(cursor);
         }
         if !self.open {
             return None;
@@ -752,20 +778,9 @@ impl LocalSearch {
                 now,
             );
         }
-        if let Some(toast) = &self.toast
-            && let Some(alpha) = toast.alpha(now)
-        {
-            let (over, floor) = toast_geometry(editor);
-            toast.draw(
-                canvas,
-                root,
-                &mut editor.view.engine,
-                over,
-                floor,
-                alpha,
-                now,
-            );
-        }
+        let (over, floor) = toast_geometry(editor);
+        self.notices
+            .draw(canvas, root, &mut editor.view.engine, over, floor, now);
     }
 
     pub fn refresh(&mut self, editor: &mut Editor) {
@@ -823,17 +838,25 @@ impl LocalSearch {
         self.activated
             .is_some_and(|started| now.saturating_duration_since(started) < PULSE)
             || self.tooltip.animating(now)
-            || self
-                .toast
-                .as_ref()
-                .is_some_and(|toast| toast.animating(now))
+            || self.notices.animating(now)
     }
 
     pub fn maintenance_deadline(&self) -> Option<Instant> {
-        [self.tooltip.maintenance_deadline(), self.wrapped_until]
-            .into_iter()
-            .flatten()
-            .min()
+        // A notice that fades on its own is dropped by `maintain`, so one is
+        // asked for while such a notice is up.
+        let notice = self
+            .notices
+            .iter()
+            .any(|entry| !entry.toast.is_held())
+            .then(|| Instant::now() + Duration::from_millis(250));
+        [
+            self.tooltip.maintenance_deadline(),
+            self.wrapped_until,
+            notice,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub fn maintain(&mut self, now: Instant) -> bool {
@@ -842,16 +865,37 @@ impl LocalSearch {
             self.wrapped_until = None;
             changed = true;
         }
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| toast.alpha(now).is_none())
-        {
-            self.toast = None;
-            self.undo = None;
+        if self.notices.tick(now) {
+            if !self
+                .notices
+                .any(|notice| *notice == DocumentNotice::UndoReplace)
+            {
+                self.undo = None;
+            }
             changed = true;
         }
         changed
+    }
+
+    /// **Show the host's own notice** in the window's one stack: *Support
+    /// replied — Open* over a popped-out document. `tag` is the host's to
+    /// choose; a press on the action is handed back by
+    /// [`take_host_action`](Self::take_host_action).
+    pub fn show_host_notice(&mut self, message: String, action: Option<&'static str>, tag: u32) {
+        self.notices.push(
+            Toast::new(message, action, Instant::now()),
+            DocumentNotice::Host(tag),
+        );
+    }
+
+    /// The host notice whose action was pressed since the last call.
+    pub fn take_host_action(&mut self) -> Option<u32> {
+        self.host_action.take()
+    }
+
+    /// The window's notices, oldest first.
+    pub fn notices(&self) -> &NoticeStack<DocumentNotice> {
+        &self.notices
     }
 
     fn layout(&self, editor: &Editor) -> Layout {
@@ -1452,11 +1496,18 @@ impl LocalSearch {
         } else {
             editor.view.active = true;
         }
-        self.toast = Some(Toast::new(
-            format!("Replaced {count} matches"),
-            (!undo_edits.is_empty()).then_some("Undo"),
-            Instant::now(),
-        ));
+        self.notices.push(
+            Toast::new(
+                format!("Replaced {count} matches"),
+                (!undo_edits.is_empty()).then_some("Undo"),
+                Instant::now(),
+            ),
+            if undo_edits.is_empty() {
+                DocumentNotice::Plain
+            } else {
+                DocumentNotice::UndoReplace
+            },
+        );
         self.undo = (!undo_edits.is_empty()).then_some(UndoBatch {
             replacement,
             edits: undo_edits,
@@ -1470,34 +1521,45 @@ impl LocalSearch {
         x: f32,
         y: f32,
     ) -> bool {
-        let Some(toast) = &mut self.toast else {
+        let (over, floor) = toast_geometry(editor);
+        let Some(press) = self
+            .notices
+            .mouse_down(&mut editor.view.engine, over, floor, x, y)
+        else {
             return false;
         };
-        let (over, floor) = toast_geometry(editor);
-        if !toast.contains(&mut editor.view.engine, over, floor, x, y) {
-            return false;
-        }
-        match toast.mouse_down(&mut editor.view.engine, over, floor, x, y) {
-            ToastOutcome::Action => self.undo_replace_all(ws, editor),
-            // This toast offers one action; a second is nothing here.
-            ToastOutcome::Secondary => {}
-            ToastOutcome::Dismiss => {
-                self.toast = None;
-                self.undo = None;
+        let Some(notice) = self.notices.get(press.id).map(|entry| entry.payload) else {
+            return true;
+        };
+        match (press.outcome, notice) {
+            (ToastOutcome::Action, DocumentNotice::UndoReplace) => {
+                self.undo_replace_all(ws, editor);
             }
-            ToastOutcome::Miss => {}
+            (ToastOutcome::Action, DocumentNotice::Host(tag)) => {
+                self.host_action = Some(tag);
+                self.notices.remove(press.id);
+            }
+            (ToastOutcome::Dismiss, _) => {
+                if notice == DocumentNotice::UndoReplace {
+                    self.undo = None;
+                }
+                self.notices.remove(press.id);
+            }
+            // These notices offer one action at most; a second is nothing
+            // here, and a press off the controls is still the chip's.
+            _ => {}
         }
         true
     }
 
     fn toast_mouse_move(&mut self, editor: &mut Editor, x: f32, y: f32) -> bool {
-        let Some(toast) = &mut self.toast else {
+        if self.notices.is_empty() {
             return false;
-        };
+        }
         let (over, floor) = toast_geometry(editor);
-        let contains = toast.contains(&mut editor.view.engine, over, floor, x, y);
-        toast.mouse_move(&mut editor.view.engine, over, floor, x, y);
-        contains
+        self.notices
+            .mouse_move(&mut editor.view.engine, over, floor, x, y);
+        self.notices.over_chip()
     }
 
     fn undo_replace_all(&mut self, ws: &mut WorkspaceDoc, editor: &mut Editor) {
@@ -1540,15 +1602,22 @@ impl LocalSearch {
         }
         editor.reflow();
         self.refresh_standalone_title(ws);
-        self.toast = None;
+        self.notices
+            .remove_where(|notice| *notice == DocumentNotice::UndoReplace);
     }
 
     fn undo_failed(&mut self) {
-        self.toast = Some(Toast::new(
-            "Couldn't undo replacements after other edits".to_owned(),
-            None,
-            Instant::now(),
-        ));
+        // The offer it answers is spent either way.
+        self.notices
+            .remove_where(|notice| *notice == DocumentNotice::UndoReplace);
+        self.notices.push(
+            Toast::new(
+                "Couldn't undo replacements after other edits".to_owned(),
+                None,
+                Instant::now(),
+            ),
+            DocumentNotice::Plain,
+        );
     }
 }
 
@@ -2407,7 +2476,7 @@ mod tests {
         assert_eq!(attrs.len(), 1, "the pill's attribute is still there");
         assert_eq!(attrs[0].label.as_deref(), Some("Dashboard"));
         assert_eq!(
-            search.toast.as_ref().unwrap().message(),
+            search.notices.newest().unwrap().toast.message(),
             "Replaced 1 matches",
             "the pill is not counted as replaced"
         );
@@ -2479,7 +2548,7 @@ mod tests {
             Some("other job")
         );
         assert_eq!(
-            search.toast.as_ref().unwrap().message(),
+            search.notices.newest().unwrap().toast.message(),
             "Replaced 3 matches"
         );
 

@@ -17,16 +17,16 @@
 //!
 //! What decides each step is `koru_workspace::presence::follow`; this file
 //! only applies it to tabs, through their view adapter (`view_adapter.rs`),
-//! and draws the two status chips (the existing toast, held up while the
-//! status holds).
+//! and keeps the two status chips up: held notices in the window's one
+//! notice stack (`koru_ui::notices`), so they stack with every other notice
+//! rather than being drawn over one.
 
-use super::MainView;
+use super::{MainView, ToastPayload};
 use crate::panes::explore::{
     NavigatorMode,
     rail::{Bucket, RailTarget},
 };
 use koru_core::{DocumentId, NodeId};
-use koru_draw::geometry::Rect;
 use koru_i18n::{Key, fill, t};
 use koru_workspace::Workspace;
 use koru_workspace::presence::{
@@ -34,7 +34,6 @@ use koru_workspace::presence::{
     follow::{FollowStep, follow_step},
 };
 use std::time::{Duration, Instant};
-use vello::{Scene, kurbo::Affine};
 
 /// How long an asked-for document may take to open before it is asked for
 /// again: the navigation is a round trip to the shell and the Store.
@@ -86,13 +85,11 @@ pub(super) struct LocationJump {
     until: Instant,
 }
 
-/// What the follow chips show and where their buttons were drawn.
+/// What the follow chips were built for. The chips themselves are notices
+/// in `MainView::notices`, as [`ToastPayload::FollowStatus`] and
+/// [`ToastPayload::Followers`].
 #[derive(Default)]
 pub(super) struct Chips {
-    /// The follower's status: *Following Ana — Stop*.
-    status: Option<(koru_ui::Toast, String)>,
-    /// The followed side: *Ana is following you*, keyed by who.
-    followers: Option<(koru_ui::Toast, String)>,
     /// What the status chip was built for: paused, status, whom.
     status_for: Option<(bool, Status, FollowTarget)>,
     /// The follower set the person closed the chip for.
@@ -783,14 +780,16 @@ impl MainView {
 
     /// Rebuild the status chip when what it says changes; a settled frame
     /// compares three small values and builds nothing.
-    fn follow_chip_refresh(&mut self) {
+    pub(super) fn follow_chip_refresh(&mut self) {
+        let showing = |p: &ToastPayload| matches!(p, ToastPayload::FollowStatus);
         let Some(follow) = &self.follow else {
-            self.follow_chips.status = None;
-            self.follow_chips.status_for = None;
+            if self.follow_chips.status_for.take().is_some() {
+                self.notices.remove_where(showing);
+            }
             return;
         };
         let key = (follow.paused, follow.status, follow.target);
-        if self.follow_chips.status_for == Some(key) && self.follow_chips.status.is_some() {
+        if self.follow_chips.status_for == Some(key) && self.notices.any(showing) {
             return;
         }
         self.follow_chips.status_for = Some(key);
@@ -801,8 +800,8 @@ impl MainView {
         } else {
             t(lang, Key::FollowStop)
         };
-        let toast = koru_ui::Toast::new(message.clone(), Some(action), Instant::now()).persistent();
-        self.follow_chips.status = Some((toast, message));
+        let toast = koru_ui::Toast::new(message, Some(action), Instant::now()).persistent();
+        self.notices.push(toast, ToastPayload::FollowStatus);
     }
 
     /// The followed side's chip, from who follows this window now. Answers
@@ -822,8 +821,9 @@ impl MainView {
                 &[&many.len().to_string()],
             )),
         };
+        let followers = |p: &ToastPayload| matches!(p, ToastPayload::Followers(_));
         let Some(base) = message else {
-            self.follow_chips.followers = None;
+            self.notices.remove_where(followers);
             self.follow_chips.dismissed = None;
             self.follow_chips.notice_with = None;
             return false;
@@ -842,88 +842,55 @@ impl MainView {
             base
         };
         if self.follow_chips.dismissed.as_deref() == Some(message.as_str()) {
-            self.follow_chips.followers = None;
+            self.notices.remove_where(followers);
             return false;
         }
         if self
-            .follow_chips
-            .followers
-            .as_ref()
-            .is_some_and(|(_, shown)| *shown == message)
+            .notices
+            .any(|p| matches!(p, ToastPayload::Followers(shown) if *shown == message))
         {
             return false;
         }
         let toast = koru_ui::Toast::new(message.clone(), None, Instant::now()).persistent();
-        self.follow_chips.followers = Some((toast, message));
+        self.notices.push(toast, ToastPayload::Followers(message));
         first
     }
 
-    /// Window-owned overlays: navigation and pane focus do not re-anchor them.
-    fn follow_chip_places(&mut self) -> (Rect, f32, f32) {
-        let over = self.content();
-        let foot = over.y + over.h;
-        let head = self
-            .follow_chips
-            .followers
-            .as_ref()
-            .map(|(toast, _)| toast.rect(&mut self.engine, over, foot).h)
-            .map_or(foot, |h| over.y + koru_ui::toast::MARGIN * 2.0 + h);
-        (over, foot, head)
-    }
-
-    /// A press on either chip. `true` when it was on one.
-    pub(super) fn follow_chip_press(&mut self, x: f32, y: f32) -> bool {
-        let (over, foot, head) = self.follow_chip_places();
-        if let Some((toast, _)) = self.follow_chips.status.as_mut() {
-            let outcome = toast.mouse_down(&mut self.engine, over, foot, x, y);
-            let inside = toast.contains(&mut self.engine, over, foot, x, y);
-            match outcome {
-                koru_ui::toast::Outcome::Action => {
-                    if let Some(follow) = self.follow.as_mut()
-                        && follow.paused
-                    {
-                        follow.paused = false;
-                        follow.surface_applied = None;
-                        follow.applied = None;
-                    } else {
-                        self.follow = None;
-                    }
-                    self.follow_chip_refresh();
-                    return true;
-                }
-                koru_ui::toast::Outcome::Dismiss => {
+    /// **A press on either chip**, handed over by the notice stack's press
+    /// (`trash.rs`). Stop ends following; Resume picks it up again; closing
+    /// the status ends it too, and closing the followed side's chip hides that
+    /// message until who follows changes.
+    pub(super) fn press_follow_chip(
+        &mut self,
+        id: koru_ui::NoticeId,
+        outcome: koru_ui::toast::Outcome,
+        payload: ToastPayload,
+    ) -> bool {
+        use koru_ui::toast::Outcome;
+        match (payload, outcome) {
+            (ToastPayload::FollowStatus, Outcome::Action) => {
+                if let Some(follow) = self.follow.as_mut()
+                    && follow.paused
+                {
+                    follow.paused = false;
+                    follow.surface_applied = None;
+                    follow.applied = None;
+                } else {
                     self.follow = None;
-                    self.follow_chip_refresh();
-                    return true;
                 }
-                _ if inside => return true,
-                _ => {}
+                self.follow_chip_refresh();
             }
-        }
-        if let Some((toast, message)) = self.follow_chips.followers.as_mut() {
-            let outcome = toast.mouse_down(&mut self.engine, over, head, x, y);
-            if outcome == koru_ui::toast::Outcome::Dismiss {
-                self.follow_chips.dismissed = Some(message.clone());
-                self.follow_chips.followers = None;
-                return true;
+            (ToastPayload::FollowStatus, Outcome::Dismiss) => {
+                self.follow = None;
+                self.follow_chip_refresh();
             }
-            if toast.contains(&mut self.engine, over, head, x, y) {
-                return true;
+            (ToastPayload::Followers(message), Outcome::Dismiss) => {
+                self.follow_chips.dismissed = Some(message);
+                self.notices.remove(id);
             }
+            _ => {}
         }
-        false
-    }
-
-    pub(super) fn draw_follow(&mut self, scene: &mut Scene, root: Affine) {
-        self.follow_chip_refresh();
-        let (over, foot, head) = self.follow_chip_places();
-        let now = Instant::now();
-        if let Some((toast, _)) = &self.follow_chips.status {
-            toast.draw(scene, root, &mut self.engine, over, foot, 1.0, now);
-        }
-        if let Some((toast, _)) = &self.follow_chips.followers {
-            toast.draw(scene, root, &mut self.engine, over, head, 1.0, now);
-        }
+        true
     }
 
     /// Publish a pointer in its own region: the public left navigator or

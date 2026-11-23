@@ -178,7 +178,7 @@ fn a_working_run_is_refused_with_a_sentence_and_no_question() {
     let (mut v, _w, run) = showing_a_run(RunStatus::running(), 0);
     assert!(v.queue_run_trash(vec![run]));
     assert!(v.confirm.is_none(), "no question was asked");
-    let (toast, _) = v.toast.as_ref().expect("it said why");
+    let (toast, _) = v.toast().expect("it said why");
     assert!(
         toast.message().contains(&RunName::of(run).to_string()),
         "{}",
@@ -194,7 +194,7 @@ fn a_run_that_is_no_longer_listed_asks_nothing() {
     let (mut v, _w, _run) = showing_a_run(RunStatus::Completed, 0);
     assert!(!v.queue_run_trash(vec![run_id(0xdead)]));
     assert!(v.confirm.is_none());
-    assert!(v.toast.is_none());
+    assert!(v.toast().is_none());
 }
 
 /// **The worker's answer moves the document and offers the way back.**
@@ -221,7 +221,7 @@ fn a_trashed_run_moves_its_document_and_offers_undo() {
         "the Run document went into the workspace's bin"
     );
     assert_eq!(v.tabs().len(), tabs - 1, "and its tab closed");
-    let (_, payload) = v.toast.as_ref().expect("a receipt");
+    let (_, payload) = v.toast().expect("a receipt");
     assert_eq!(
         *payload,
         crate::mainview::ToastPayload::RestoreRuns(vec![run])
@@ -274,7 +274,7 @@ fn the_empty_says_what_became_of_the_runs_folder() {
             )),
             "{folder:?}: the Run document was unregistered"
         );
-        let (toast, _) = v.toast.as_ref().expect("a receipt");
+        let (toast, _) = v.toast().expect("a receipt");
         assert!(
             toast.message().contains(want),
             "{folder:?}: {}",
@@ -301,7 +301,7 @@ fn a_refused_folder_leaves_the_run_in_the_bin() {
             .any(|request| matches!(request, koru_workspace_host::PaneRequest::PurgeDocuments(_))),
         "nothing was unregistered"
     );
-    let (toast, _) = v.toast.as_ref().expect("it said why");
+    let (toast, _) = v.toast().expect("it said why");
     assert!(
         toast.message().contains("still in the Trash"),
         "{}",
@@ -438,7 +438,7 @@ fn a_set_that_is_all_working_asks_nothing_and_counts_them() {
     let (mut v, _w, runs) = showing_runs(&[(RunStatus::running(), 0), (RunStatus::running(), 0)]);
     assert!(v.queue_run_trash(runs));
     assert!(v.confirm.is_none(), "no question was asked");
-    let (toast, _) = v.toast.as_ref().expect("it said why");
+    let (toast, _) = v.toast().expect("it said why");
     assert!(toast.message().contains('2'), "{}", toast.message());
 }
 
@@ -463,7 +463,7 @@ fn a_batch_of_trashed_runs_gets_one_receipt_and_one_undo() {
         .collect();
     assert_eq!(moved.len(), 2, "both Run documents went into the bin");
 
-    let (toast, payload) = v.toast.as_ref().expect("a receipt");
+    let (toast, payload) = v.toast().expect("a receipt");
     assert!(toast.message().contains('2'), "{}", toast.message());
     assert_eq!(
         *payload,
@@ -479,6 +479,6 @@ fn a_batch_of_trashed_runs_gets_one_receipt_and_one_undo() {
         });
     }
     assert!(v.drain_run_deletions());
-    let (toast, _) = v.toast.as_ref().expect("a receipt");
+    let (toast, _) = v.toast().expect("a receipt");
     assert!(toast.message().contains('2'), "{}", toast.message());
 }

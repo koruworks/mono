@@ -490,10 +490,10 @@ impl MainView {
     /// whole reason it was reached for rather than a second panel.
     pub(crate) fn report_dictation_refusal(&mut self, refusal: Refusal) -> bool {
         let message = koru_i18n::t(crate::format::lang(), refusal_key(refusal)).to_owned();
-        self.toast = Some((
+        self.notices.push(
             koru_ui::Toast::new(message, None, Instant::now()),
             super::ToastPayload::None,
-        ));
+        );
         true
     }
 
