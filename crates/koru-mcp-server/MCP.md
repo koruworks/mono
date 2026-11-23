@@ -1671,6 +1671,14 @@ before it answers, and bracketed in history.
 - Success is returned only after Store durability acknowledgement.
 - MCP mutations capture paired `mcp_before` and `mcp_after` history markers
   sharing a boundary id.
+- **In a shared workspace, `edit_document` edits as the current Writer.** The
+  batch is published under the membership that admitted it, pinned for the
+  whole call, so a Viewer, a former member, or a member removed while the
+  call is in flight is refused with `permission_denied` and nothing lands.
+  History is private to a device and is not captured for shared content, so
+  the answer has no `history`. A batch that names tags or custom attribute
+  keys is refused with `invalid_request`: those live in the workspace's
+  private System document, which shared edits do not open.
 - Restore is forward-moving: it creates new operations matching retained state
   rather than rewinding or replacing the live CRDT.
 - **A client changes only what it can read.** `edit_document`,

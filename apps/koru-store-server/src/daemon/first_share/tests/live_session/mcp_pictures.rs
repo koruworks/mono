@@ -142,7 +142,7 @@ async fn mcp_shared_tasks_use_the_admitting_writer_and_report_only_durable_edits
     let a = LiveNode::create(root_a.path(), 91).await;
     let b = LiveNode::create(root_b.path(), 92).await;
     let workspace = a.fixture.workspace;
-    let (document, task) = {
+    let (document, task, page, line) = {
         let mut store = a.fixture.state.store.lock().unwrap();
         let (document, _) = store
             .local_client()
@@ -175,7 +175,35 @@ async fn mcp_shared_tasks_use_the_admitting_writer_and_report_only_durable_edits
             )
             .unwrap();
         store.flush(workspace, document, at()).unwrap();
-        (document, task)
+        let (page, _) = store
+            .local_client()
+            .create_document(workspace, "Notes", "page", None, None, at())
+            .unwrap();
+        let mut notes = WorkspaceDoc::create(
+            koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+            "Notes",
+        )
+        .unwrap();
+        let title = notes
+            .insert(Parent::Root, koru_core::Node::document("Notes").unwrap())
+            .unwrap();
+        let line = notes
+            .insert(
+                Parent::Node(title),
+                koru_core::Node::paragraph("Draft notes").unwrap(),
+            )
+            .unwrap();
+        store
+            .apply_update(
+                workspace,
+                page,
+                notes.export_snapshot().unwrap(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(workspace, page, at()).unwrap();
+        (document, task, page, line)
     };
     a.fixture
         .share(ShareWorkspace::fresh(a.profile()))
@@ -221,9 +249,32 @@ async fn mcp_shared_tasks_use_the_admitting_writer_and_report_only_durable_edits
                     .oplog_vv()
             };
             let before = snapshot();
+            // edit_document in a shared workspace: the same Writer rule as
+            // update_task, no private history, and no private tag table.
+            let edit = |revision: &Value, from: &str, to: &str| {
+                json!({
+                    "workspace_id": workspace.to_storage(),
+                    "document_id": page.to_storage(),
+                    "base_revision": revision,
+                    "operations": [{
+                        "op": "replace_text",
+                        "node_id": line.to_storage(),
+                        "expected": from,
+                        "text": to,
+                    }]
+                })
+            };
             if viewer {
                 let error = executor.invoke(&scope, "update_task", request).unwrap_err();
                 assert_eq!(error.code, "permission_denied");
+                let error = executor
+                    .invoke(
+                        &scope,
+                        "edit_document",
+                        edit(&json!("0"), "Draft notes", "x"),
+                    )
+                    .unwrap_err();
+                assert_eq!(error.code, "permission_denied", "a Viewer edits");
                 assert_eq!(before, snapshot());
                 return;
             }
@@ -303,6 +354,53 @@ async fn mcp_shared_tasks_use_the_admitting_writer_and_report_only_durable_edits
                 snapshot(),
                 version,
                 "repeating completion adds no Store update"
+            );
+
+            let read = |executor: &WorkspaceToolExecutor| {
+                executor
+                    .invoke(
+                        &scope,
+                        "read_document",
+                        json!({
+                            "workspace_id": workspace.to_storage(),
+                            "document_id": page.to_storage(),
+                        }),
+                    )
+                    .unwrap()["revision"]
+                    .clone()
+            };
+            let edited = executor
+                .invoke(
+                    &scope,
+                    "edit_document",
+                    edit(&read(&executor), "Draft notes", "Final notes"),
+                )
+                .unwrap();
+            assert!(
+                edited.get("history").is_none(),
+                "a shared edit captured private history"
+            );
+            let notes =
+                WorkspaceDoc::from_snapshot(&client.snapshot(workspace, page).unwrap()).unwrap();
+            assert_eq!(
+                notes.read(line).unwrap().content.as_text(),
+                Some("Final notes"),
+                "a shared edit must be durable"
+            );
+            let mut tagged = edit(&read(&executor), "Final notes", "Final notes");
+            tagged["operations"] = json!([{
+                "op": "add_tag",
+                "node_id": line.to_storage(),
+                "expected": "Final notes",
+                "tag": "urgent",
+            }]);
+            assert_eq!(
+                executor
+                    .invoke(&scope, "edit_document", tagged)
+                    .unwrap_err()
+                    .code,
+                "invalid_request",
+                "a shared edit created a private tag"
             );
         })
     };

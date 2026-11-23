@@ -2436,15 +2436,37 @@ impl LocalBackend {
         let created = local_ids::resolve_edit(&mut a.operations)?;
         let ws = workspace(&a.workspace_id)?;
         let doc_id = document(&a.document_id)?;
+        // **A shared workspace edits as its current Writer**, through the
+        // same scoped publication the window and `update_task` use: a Viewer
+        // or a former member is refused here, and the private System document
+        // and private history are never touched for shared content.
+        let shared_writer = self
+            .local_sharing(ws)?
+            .map(|standing| shared_writer(standing, "editing a shared document"))
+            .transpose()?;
         self.ensure_readable(ws, doc_id, "document_id")?;
         let mut inline_context = self.inline_context(ws)?;
         // Provisional answers, minted on a fork of the system
         // document: enough to validate with, and nothing written. Any
         // creation the batch implies is held in `pending`, which
         // writes nothing if this function leaves before committing it.
-        let (provisional, mut pending) = self.attr_context(call, ws, &a.operations)?;
+        let (provisional, mut pending) = match &shared_writer {
+            Some(basis) => {
+                if !AttrRequests::read(&a.operations)?.is_empty() {
+                    return Err(ToolError::invalid(
+                        "tags and custom attributes are not available in a shared workspace yet",
+                    ));
+                }
+                inline_context.profile = CoreProfileId::from_uuid(basis.actor.profile.as_uuid());
+                (AttrContext::default(), PendingAttrs::Settled)
+            }
+            None => self.attr_context(call, ws, &a.operations)?,
+        };
         inline_context.attrs = provisional;
         let (mut editing, mut doc) = self.join_for_edit(call, ws, doc_id)?;
+        if let Some(basis) = &shared_writer {
+            pin_shared_writer(&mut editing.session, basis, "document")?;
+        }
         validate_base(&doc, &a.base_revision)?;
         let mut validation = doc.fork_for_read();
         apply_ops(&mut validation, &a.operations, &inline_context)?;
@@ -2481,16 +2503,31 @@ impl LocalBackend {
             Err(error) => return Err(ledger.failed(&[EffectKind::System], error, recovery)),
         }
         let boundary = uuid::Uuid::new_v4().to_string();
-        if call.device {
+        // History is a private, per-device store of versions; a shared
+        // document's versions are not captured into it (collaboration P21).
+        let private_history = call.device && shared_writer.is_none();
+        if private_history {
             self.capture(ws, doc_id, &editing.stored, "mcp_before", Some(&boundary))
                 .map_err(|error| ledger.refused(error, recovery))?;
         }
         let tasks = apply_ops(&mut doc, &a.operations, &inline_context)
             .map_err(|error| ledger.refused(error, recovery))?;
-        self.persist(&mut editing.session, &mut doc)
-            .map_err(|error| ledger.failed(&[EffectKind::Document], error, recovery))?;
+        match (&shared_writer, &mut editing.session) {
+            (Some(_), DocumentSession::Remote(session)) => {
+                publish_scoped_edit(session, &mut doc, "document")
+                    .map_err(|error| ledger.failed(&[EffectKind::Document], error, recovery))?
+            }
+            (Some(_), _) => {
+                return Err(ToolError::permission_denied(
+                    "this host has no shared document publication",
+                ));
+            }
+            (None, _) => self
+                .persist(&mut editing.session, &mut doc)
+                .map_err(|error| ledger.failed(&[EffectKind::Document], error, recovery))?,
+        }
         let mut answer = json!({"revision": revision(&doc)});
-        if call.device {
+        if private_history {
             // **After the durability wait**, best effort, one attempt. A
             // failed append keeps the task change and is never retried and
             // never fabricated later (SPEC §9), and the batch is the burst:
@@ -2534,7 +2571,7 @@ impl LocalBackend {
         }
         let shared_writer = self
             .local_sharing(ws)?
-            .map(shared_task_writer)
+            .map(|standing| shared_writer(standing, "changing a shared task"))
             .transpose()?;
         let shared_kind = if shared_writer.is_some() {
             Some(self.shared_task_document(ws, doc_id)?)
@@ -2544,20 +2581,7 @@ impl LocalBackend {
         };
         let (mut session, mut doc) = self.join(ws, doc_id)?;
         if let Some(basis) = &shared_writer {
-            let DocumentSession::Remote(session) = &mut session else {
-                return Err(ToolError::permission_denied(
-                    "this host has no shared task publication",
-                ));
-            };
-            session.pin_attachment_writer(basis).map_err(|error| {
-                if error.code() == koru_store_core::Code::Forbidden {
-                    ToolError::permission_denied(
-                        "the original writer can no longer update this task",
-                    )
-                } else {
-                    error.into()
-                }
-            })?;
+            pin_shared_writer(&mut session, basis, "task")?;
         }
         let retry = |code: &str, message: String| ToolError {
             code: code.into(),
@@ -6050,15 +6074,42 @@ fn note_priority_changed(
     });
 }
 
-fn shared_task_writer(
+/// The current Writer's publication basis, or the refusal a Viewer, a
+/// former member or a member without a basis gets for `doing`.
+fn shared_writer(
     standing: koru_store_wire::SharedStanding,
+    doing: &str,
 ) -> Result<koru_store_core::local_pending::LocalPublicationBasisV1, ToolError> {
     standing
         .publication_basis
         .filter(|_| standing.may_write && standing.ended.is_none())
         .ok_or_else(|| {
-            ToolError::permission_denied("changing a shared task requires current Writer access")
+            ToolError::permission_denied(format!("{doing} requires current Writer access"))
         })
+}
+
+/// Pin the original Writer on a shared room's session, so a removal while
+/// the edit is in flight refuses its publication rather than letting it
+/// land under another standing.
+fn pin_shared_writer(
+    session: &mut DocumentSession,
+    basis: &koru_store_core::local_pending::LocalPublicationBasisV1,
+    subject: &str,
+) -> Result<(), ToolError> {
+    let DocumentSession::Remote(session) = session else {
+        return Err(ToolError::permission_denied(format!(
+            "this host has no shared {subject} publication"
+        )));
+    };
+    session.pin_attachment_writer(basis).map_err(|error| {
+        if error.code() == koru_store_core::Code::Forbidden {
+            ToolError::permission_denied(format!(
+                "the original writer can no longer change this {subject}"
+            ))
+        } else {
+            error.into()
+        }
+    })
 }
 
 fn publish_scoped_edit(
