@@ -658,20 +658,3 @@ fn public_appearance_refresh_changes_no_membership_and_is_idempotent() {
         Err(MemberRefusal::NotMember)
     ));
 }
-
-#[test]
-fn absent_member_emoji_preserves_existing_signed_json() {
-    let old = br#"{"name":"Ana","color":"teal"}"#;
-    let member: MemberProfile = serde_json::from_slice(old).unwrap();
-    assert_eq!(member.icon, None);
-    assert_eq!(serde_json::to_vec(&member).unwrap(), old);
-    let with_icon = MemberProfile {
-        icon: Some("🦊".into()),
-        ..member
-    };
-    with_icon.validate().unwrap();
-    assert_eq!(
-        serde_json::from_slice::<MemberProfile>(&serde_json::to_vec(&with_icon).unwrap()).unwrap(),
-        with_icon
-    );
-}

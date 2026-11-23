@@ -153,7 +153,7 @@ impl SqliteWorkspace {
         if body.initial_attachments.is_some() != commit.sealed.is_some() {
             return Err(Error::bare(Code::Forbidden));
         }
-        let expected = body.manifest_head()?;
+        let expected = koru_store_core::collaboration::manifest_head(body)?;
         same_position(&tx, body.manifest, &expected)?;
         let existing = {
             let mut query = tx

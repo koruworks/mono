@@ -5925,6 +5925,8 @@ name = "koru-auth-core"
 version = "0.0.3"
 dependencies = [
  "blake3",
+ "ed25519-dalek 2.2.0",
+ "koru-collab-governance",
  "schemars 1.2.2",
  "serde",
  "serde_json",

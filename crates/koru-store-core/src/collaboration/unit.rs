@@ -22,7 +22,7 @@
 //! and the map, like the facts, is bounded by the unit's size bounds
 //! (`history`).
 
-use super::history::{self, HistoryFull, Past};
+use super::history::{self, HistoryFull};
 use super::pins::{self, PinError};
 use super::*;
 use crate::profile_units::binding::{BindingReference, evidence_key};
@@ -486,76 +486,16 @@ impl Governance {
         self.verify_pins_except(None)
     }
 
+    /// The rules above are the neutral core's
+    /// (`koru_auth_core::governance::history::verify_pinned_history`), over
+    /// exactly what this unit holds.
     fn verify_pins_except(&self, unsigned: Option<FactId>) -> Result<()> {
-        let genesis = self.genesis()?;
-        let facts = self.facts()?;
-        let references = self.references()?;
-        let owner = &genesis.body.basis.actor;
-        let order = history::causal_order(&facts).ok_or_else(|| {
-            Error::new(
-                Code::Forbidden,
-                "a fact depends on one this governance unit lacks",
-            )
-        })?;
-        let past = Past::of(&order, &facts);
-        let mut checked = Vec::with_capacity(facts.len());
-        let mut pinned = BTreeSet::from([owner.binding]);
-        for fact in facts.values() {
-            let id = fact.id()?;
-            if let Action::Grant {
-                target,
-                pin: Some(pin),
-                ..
-            } = &fact.body.action
-            {
-                if *target == owner.profile {
-                    return Err(PinError::OwnerTarget.into());
-                }
-                let reference = references.get(pin).ok_or(PinError::MissingReference)?;
-                if reference.profile() != *target {
-                    return Err(PinError::ProfileMismatch.into());
-                }
-                pinned.insert(*pin);
-            }
-            if let Generation::Granted(grant) = fact.body.issuer_generation {
-                if !past.contains(id, grant) {
-                    return Err(PinError::GenerationNotInPast.into());
-                }
-            }
-            let pin = pins::pin_of(
-                &genesis,
-                &facts,
-                fact.body.actor.profile,
-                fact.body.issuer_generation,
-            )?;
-            if fact.body.actor.binding != pin {
-                return Err(PinError::NotThePin.into());
-            }
-            checked.push((fact, pin));
-        }
-        if references.keys().any(|id| !pinned.contains(id)) {
-            return Err(PinError::Unpinned.into());
-        }
-        pins::verify_pinned(
-            &references,
-            owner,
-            owner.binding,
-            &SignedGenesis::signing_bytes(&genesis.body)?,
-            &genesis.signature,
-        )?;
-        for (fact, pin) in checked {
-            if Some(fact.id()?) == unsigned {
-                continue;
-            }
-            pins::verify_pinned(
-                &references,
-                &fact.body.actor,
-                pin,
-                &SignedFact::signing_bytes(&fact.body)?,
-                &fact.signature,
-            )?;
-        }
-        Ok(())
+        Ok(koru_auth_core::governance::history::verify_pinned_history(
+            &self.genesis()?,
+            &self.facts()?,
+            &self.references()?,
+            unsigned,
+        )?)
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>> {

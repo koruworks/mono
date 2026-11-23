@@ -233,7 +233,7 @@ impl Governance {
         let held = self.facts().map_err(not_permitted)?;
         let mut new = Vec::new();
         for fact in facts {
-            let id = fact.id().map_err(invalid)?;
+            let id = fact.id().map_err(|_| ForeignRefusal::Invalid)?;
             match held.get(&id) {
                 Some(known) if known == fact => {}
                 Some(_) => return Err(ForeignRefusal::Invalid),

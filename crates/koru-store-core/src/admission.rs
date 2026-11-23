@@ -37,16 +37,9 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct Digest(pub [u8; 32]);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum Mode {
-    OneOff,
-    Open,
-}
+// The digest and mode a signed invitation policy names are neutral values
+// (`koru_auth_core::admission`); this journal re-exports those same types.
+pub use koru_auth_core::admission::{Digest, Mode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Slot {

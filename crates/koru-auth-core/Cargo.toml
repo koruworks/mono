@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Neutral identity values and canonical binding evidence codecs"
+description = "Neutral identity values, binding evidence codecs and governance fact evaluation"
 
 [features]
 default = []
@@ -13,9 +13,9 @@ schema = ["dep:schemars"]
 
 [dependencies]
 blake3.workspace = true
+ed25519-dalek.workspace = true
+koru-collab-governance = { path = "../koru-collab-governance" }
 serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 schemars = { workspace = true, optional = true }
-
-[dev-dependencies]
-serde_json.workspace = true

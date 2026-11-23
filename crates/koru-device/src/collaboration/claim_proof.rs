@@ -27,10 +27,13 @@
 //! `Request::canonical()` itself.
 
 use crate::{DevicePublicKey, SignatureBytes};
-use koru_store_core::admission::{Digest, Invitation, Mode, Request, Target};
-use koru_store_core::collaboration::Actor;
-use koru_store_core::ids::{AdmissionInvitationId, ConversationId};
-use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
+use koru_auth_core::admission::{Digest, Mode};
+use koru_auth_core::governance::Actor;
+use koru_auth_core::{AdmissionInvitationId, ProfileId, WorkspaceId};
+// The claim's journal records (invitation, request, target) are Store's.
+use koru_store_core::admission::{Invitation, Request, Target};
+use koru_store_core::ids::ConversationId;
+use koru_store_core::{Code, Error, Result};
 
 /// The claim proof's domain. Ends at its only NUL, like every other domain
 /// this key signs under, so no message of another domain can equal one.

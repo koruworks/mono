@@ -610,7 +610,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             {
                 return Err(Error::bare(Code::IdempotencyConflict));
             }
-            let before = genesis.body.manifest_head()?;
+            let before = crate::collaboration::manifest_head(&genesis.body)?;
             let open = &self.open[&workspace];
             if open.manifest.has_shared_history() {
                 return Err(Error::bare(Code::Forbidden));

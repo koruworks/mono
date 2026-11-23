@@ -759,28 +759,14 @@ impl ApiClient {
 
 // ------------------------------------------------------------------ shared
 
-/// The one rule every user-supplied name obeys.
-///
-/// Length is counted in **characters, not bytes** — a 64-byte limit is 64
-/// letters in English and 21 in Japanese, which is not a limit, it is a
-/// different product in each language.
-///
-/// Nothing else is enforced. Names are not normalised, not case-folded, not
-/// stripped of bidi controls: they are the person's, and the store is not the
-/// place that decides what a name may look like.
+/// The one rule every user-supplied name obeys
+/// (`koru_auth_core::name::validate_name`, which says what it enforces and
+/// what it deliberately does not). It lives in the neutral core because
+/// signed governance facts carry workspace and member names under it; a
+/// refusal is `InvalidRequest` with its words.
 pub(crate) fn validate_name(name: String, what: &'static str) -> Result<String> {
-    const MAX_CHARS: usize = 200;
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(Error::new(Code::InvalidRequest, format!("{what} is empty")));
-    }
-    if trimmed.chars().count() > MAX_CHARS {
-        return Err(Error::new(
-            Code::InvalidRequest,
-            format!("{what} is longer than {MAX_CHARS} characters"),
-        ));
-    }
-    Ok(trimmed.to_string())
+    koru_auth_core::name::validate_name(name, what)
+        .map_err(|error| Error::new(Code::InvalidRequest, error.to_string()))
 }
 
 #[cfg(test)]

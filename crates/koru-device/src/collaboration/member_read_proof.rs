@@ -4,8 +4,9 @@
 //! The Agent parses the complete context and builds these bytes; an arbitrary
 //! digest or fabricated admission Request is never a signing input.
 use crate::{DevicePublicKey, SignatureBytes};
-use koru_store_core::collaboration::{Actor, BindingEvidenceId, FactId, Generation};
-use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
+use koru_auth_core::governance::{Actor, FactId, Generation};
+use koru_auth_core::{BindingEvidenceId, ProfileId, WorkspaceId};
+use koru_store_core::{Code, Error, Result};
 
 pub const DOMAIN: &[u8] = b"koru:workspace-member-read-proof:v1\0";
 pub const CONTEXT_LEN: usize = 242;

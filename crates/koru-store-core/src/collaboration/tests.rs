@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use crate::ids::{AdmissionInvitationId, AdmissionTransferId};
 use loro::{ExportMode, LoroDoc};
 
 // Model tests inject authenticated evidence; real Ed25519 is covered by the
@@ -678,7 +679,10 @@ fn every_authority_field_is_bound_and_shared_appearance_is_bounded() {
     value.color = Some("x".repeat(4096));
     assert!(value.validate().is_ok());
     value.icon.as_mut().unwrap().push('x');
-    assert_eq!(value.validate().unwrap_err().code(), Code::PayloadTooLarge);
+    assert_eq!(
+        Error::from(value.validate().unwrap_err()).code(),
+        Code::PayloadTooLarge
+    );
 }
 
 #[test]
@@ -756,74 +760,6 @@ fn policy(instance: u128) -> InvitationPolicy {
             transfer: AdmissionTransferId::from_uuid(uuid::Uuid::from_u128(77)),
         },
     }
-}
-
-#[test]
-fn invitation_genesis_v3_and_policy_fact_bytes_are_fixed_vectors() {
-    let g = sealed(genesis(), true);
-    assert_eq!(g.body.governance_format(), INVITATION_GOVERNANCE_FORMAT);
-    // Regression fingerprints of this codec; the Ed25519 known answer over
-    // the same literal lives with the device adapter. Intentional change
-    // needs a new domain version, never an edit here.
-    let literal = concat!(
-        "koru:workspace-governance:genesis:v3\0",
-        r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[91,93],"appearance":{"name":"Original","icon":null,"color":null},"initial_attachments":{"mode":"current_state_with_trash_v1","digest":[5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],"resources":0,"hashes":0},"invitations":{"version":1}}"#
-    );
-    assert_eq!(
-        SignedGenesis::signing_bytes(&g.body).unwrap(),
-        literal.as_bytes()
-    );
-    assert_eq!(
-        g.id().unwrap().key(),
-        blake3::hash(literal.as_bytes()).to_hex().to_string()
-    );
-    let issue = fact(
-        &g,
-        actor(1),
-        Generation::Initial,
-        &[],
-        Action::Issue(policy(30)),
-    );
-    let fact_literal = format!(
-        "koru:workspace-governance:fact:v1\0{}",
-        concat!(
-            r#"{"workspace":"00000000-0000-0000-0000-00000000000a","governance":"00000000-0000-0000-0000-00000000000c","genesis":GENESIS,"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]},"issuer_generation":"Initial","dependencies":[],"action":{"Issue":{"instance":"00000000-0000-0000-0000-00000000001e","mode":"OneOff","role":"Editor","disclosure":{"history":true,"trash":false},"expires_at_ms":86400000,"secret_digest":[6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],"redeemer":{"generation":1,"transfer":"00000000-0000-0000-0000-00000000004d"}}}}"#
-        )
-        .replace(
-            "GENESIS",
-            &serde_json::to_string(&g.id().unwrap()).unwrap()
-        )
-    );
-    assert_eq!(
-        SignedFact::signing_bytes(&issue.body).unwrap(),
-        fact_literal.as_bytes()
-    );
-    let cancel = fact(
-        &g,
-        actor(1),
-        Generation::Initial,
-        &[issue.id().unwrap()],
-        Action::Cancel {
-            invitation: policy(30).instance,
-        },
-    );
-    let encoded = serde_json::to_string(&cancel.body.action).unwrap();
-    assert_eq!(
-        encoded,
-        r#"{"Cancel":{"invitation":"00000000-0000-0000-0000-00000000001e"}}"#
-    );
-    // The unchanged legacy vectors keep their exact bytes alongside v3.
-    assert_eq!(
-        genesis().id().unwrap().key(),
-        "fcf8f2d7a2a1cda29220fa4255549585b3cfbadf26692ff89765cedb29955867"
-    );
-    // v3 needs the seal; an invitation marker alone is not a genesis shape.
-    let mut unsealed = genesis();
-    unsealed.body.invitations = Some(InvitationRules::V1);
-    assert!(SignedGenesis::signing_bytes(&unsealed.body).is_err());
-    let mut future = g.body.clone();
-    future.invitations = Some(InvitationRules { version: 2 });
-    assert!(SignedGenesis::signing_bytes(&future).is_err());
 }
 
 #[test]
@@ -1098,60 +1034,6 @@ fn format_three_actions() -> Vec<Action> {
 }
 
 #[test]
-fn admin_role_actions_have_fixed_tagged_encodings() {
-    // Regression fingerprints of this codec. Admin is a new tagged name under
-    // the unchanged fact domain, so no earlier fact's bytes move; the legacy
-    // and v3 vectors above stay byte-for-byte as they were.
-    let sevens = format!("[{}]", ["7"; 32].join(","));
-    let expected = [
-        r#"{"Grant":{"target":"00000000-0000-0000-0000-000000000002","expected":null,"role":"Admin"}}"#,
-        r#"{"SetRole":{"target":"00000000-0000-0000-0000-000000000002","expected":{"generation":"Initial","predecessor":null},"role":"Admin"}}"#,
-    ];
-    for (action, literal) in format_three_actions().iter().zip(expected) {
-        assert_eq!(serde_json::to_string(action).unwrap(), literal);
-        assert_eq!(&serde_json::from_str::<Action>(literal).unwrap(), action);
-        assert!(action.needs_format_three());
-    }
-    // A full signed body, pinned the same way as the Issue vector.
-    let g = sealed(genesis(), true);
-    let grant = fact(
-        &g,
-        actor(1),
-        Generation::Initial,
-        &[FactId([7; 32])],
-        format_three_actions()[0].clone(),
-    );
-    let literal = format!(
-        "koru:workspace-governance:fact:v1\0{}",
-        concat!(
-            r#"{"workspace":"00000000-0000-0000-0000-00000000000a","governance":"00000000-0000-0000-0000-00000000000c","genesis":GENESIS,"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]},"issuer_generation":"Initial","dependencies":[SEVENS],"action":{"Grant":{"target":"00000000-0000-0000-0000-000000000002","expected":null,"role":"Admin"}}}"#
-        )
-        .replace(
-            "GENESIS",
-            &serde_json::to_string(&g.id().unwrap()).unwrap()
-        )
-        .replace("SEVENS", &sevens)
-    );
-    assert_eq!(
-        SignedFact::signing_bytes(&grant.body).unwrap(),
-        literal.as_bytes()
-    );
-    assert_eq!(
-        grant.id().unwrap().key(),
-        blake3::hash(literal.as_bytes()).to_hex().to_string()
-    );
-    // Existing roles keep their names; Admin is a new name, not a renumbering.
-    for (role, name) in [
-        (Role::Viewer, "\"Viewer\""),
-        (Role::Editor, "\"Editor\""),
-        (Role::Owner, "\"Owner\""),
-        (Role::Admin, "\"Admin\""),
-    ] {
-        assert_eq!(serde_json::to_string(&role).unwrap(), name);
-    }
-}
-
-#[test]
 fn owner_precedence_projects_through_the_store_domain() {
     // The Owner promotes Editor 3 to Admin; Admin 2, concurrently and naming
     // 3 as an Editor, removes it. The Owner's decision wins.
@@ -1241,3 +1123,4 @@ mod pinned;
 mod rejoin;
 mod terminal;
 mod terminal_review;
+mod vectors;

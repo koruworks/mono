@@ -5,11 +5,14 @@
 //! This adapter never enrolls a collaborator into the same-person trust graph.
 
 use crate::{DevicePublicKey, DeviceSigningKey, SignatureBytes};
-use koru_store_core::collaboration::{
-    ActivationBasis, ActivationEvidence, Actor, Authority, FactBody, GenesisBody, SignedFact,
-    SignedGenesis,
+use koru_auth_core::WorkspaceId;
+use koru_auth_core::governance::{
+    ActivationBasis, Actor, FactBody, GenesisBody, SignedFact, SignedGenesis,
 };
-use koru_store_core::{Code, Error, Result, WorkspaceId};
+// The adapter implements Store's host port, whose activation evidence and
+// errors are Store's.
+use koru_store_core::collaboration::{ActivationEvidence, Authority};
+use koru_store_core::{Code, Error, Result};
 
 pub mod claim_proof;
 pub mod member_read_proof;

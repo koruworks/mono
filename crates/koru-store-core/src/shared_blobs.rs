@@ -41,6 +41,10 @@ pub(crate) use write::{FileCreation, PreparedAttachmentUpload};
 
 /// One canonical semantic VV. Zero entries are omitted; peers strictly ascend.
 /// Loro's encoded HashMap bytes are not a canonical signing representation.
+///
+/// The canonical rule and its bytes are the neutral core's
+/// (`koru_auth_core::governance::{check,encode,decode}_semantic_version`),
+/// because a sealed genesis signs them; this type adds the Loro conversions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SemanticVersion(Vec<(u64, i32)>);
@@ -56,40 +60,24 @@ impl SemanticVersion {
         Self(entries)
     }
     pub fn version(&self) -> Result<VersionVector> {
-        if self.0.iter().any(|(_, counter)| *counter <= 0)
-            || self.0.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-        {
-            return Err(invalid());
-        }
+        koru_auth_core::governance::check_semantic_version(&self.0)?;
         Ok(VersionVector::from_iter(self.0.iter().copied()))
     }
     pub fn bytes(&self) -> Result<Vec<u8>> {
-        self.version()?;
-        serde_json::to_vec(self).map_err(|_| invalid())
+        Ok(koru_auth_core::governance::encode_semantic_version(
+            &self.0,
+        )?)
     }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-        if value.bytes()? != bytes {
-            return Err(invalid());
-        }
-        Ok(value)
+        Ok(Self(koru_auth_core::governance::decode_semantic_version(
+            bytes,
+        )?))
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum CutMode {
-    #[serde(rename = "current_state_with_trash_v1")]
-    CurrentStateWithTrashV1,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Commitment {
-    pub mode: CutMode,
-    pub digest: FactId,
-    pub resources: u64,
-    pub hashes: u64,
-}
+// What a sealed genesis signs about its initial attachments is a neutral
+// governance value; the cut it commits to is computed and checked here.
+pub use koru_auth_core::governance::{Commitment, CutMode};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

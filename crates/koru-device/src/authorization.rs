@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use koru_auth_core::ProfileId;
-use koru_store_core::WorkspaceId;
+use koru_auth_core::{ProfileId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use crate::{

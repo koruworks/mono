@@ -103,6 +103,14 @@ impl From<Error> for SigningError {
     }
 }
 
+/// A governance value that does not encode is the Store's refusal, with the
+/// code and detail the Store maps it to.
+impl From<koru_store_core::collaboration::GovernanceError> for SigningError {
+    fn from(error: koru_store_core::collaboration::GovernanceError) -> Self {
+        Self::Store(error.into())
+    }
+}
+
 pub type SignerFuture<'a> =
     Pin<Box<dyn Future<Output = Result<[u8; 64], SigningError>> + Send + 'a>>;
 

@@ -89,3 +89,62 @@ fn profile_schema_preserves_the_existing_wire_description() {
         "The blake3 hash of a binding reference's canonical bytes\n(`profile_units::binding`). In governance format 3 the reference itself\ntravels in the unit's reference map under this id, and each membership\npins one. Never a local trust revision, new participant identity, or a\nclaim that workspace custody proves Profile trust."
     );
 }
+
+#[test]
+fn governance_ids_keep_their_store_prefixes_and_permissive_readers() {
+    let storage = "01234567-89ab-cdef-0123-456789abcdef";
+    let uuid = Uuid::parse_str(storage).unwrap();
+    fn check<T: fmt::Debug + fmt::Display + Serialize>(id: T, prefix: &str, storage: &str) {
+        assert_eq!(format!("{id:?}"), format!("{prefix}:01234567"));
+        assert_eq!(id.to_string(), storage);
+        assert_eq!(
+            serde_json::to_string(&id).unwrap(),
+            format!("\"{storage}\"")
+        );
+    }
+    check(WorkspaceId::from_uuid(uuid), "ws", storage);
+    check(DocumentId::from_uuid(uuid), "doc", storage);
+    check(
+        AdmissionInvitationId::from_uuid(uuid),
+        "invitation",
+        storage,
+    );
+    check(
+        AdmissionTransferId::from_uuid(uuid),
+        "admission-transfer",
+        storage,
+    );
+    // Not the strict v4 reader: an uppercase or simple spelling still reads.
+    assert_eq!(
+        WorkspaceId::parse("0123456789ABCDEF0123456789ABCDEF"),
+        Some(WorkspaceId::from_uuid(uuid))
+    );
+    assert_eq!(DocumentId::parse("Mein Arbeitsbereich"), None);
+    assert_eq!(
+        serde_json::from_value::<DocumentId>(serde_json::json!("invalid"))
+            .unwrap_err()
+            .to_string(),
+        "not a DocumentId"
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn governance_id_schemas_keep_their_names_and_descriptions() {
+    use schemars::JsonSchema;
+    fn description<T: JsonSchema>() -> serde_json::Value {
+        let schema = T::json_schema(&mut schemars::SchemaGenerator::default());
+        serde_json::to_value(schema).unwrap()["description"].clone()
+    }
+    assert_eq!(WorkspaceId::schema_name(), "WorkspaceId");
+    assert_eq!(
+        description::<WorkspaceId>(),
+        "WorkspaceId — a client-minted v4 UUID, hyphenated and lowercase. Immutable, and never derived from a name or a path."
+    );
+    assert_eq!(DocumentId::schema_name(), "DocumentId");
+    assert_eq!(
+        AdmissionInvitationId::schema_name(),
+        "AdmissionInvitationId"
+    );
+    assert_eq!(AdmissionTransferId::schema_name(), "AdmissionTransferId");
+}

@@ -37,20 +37,16 @@ use koru_auth_core::binding::{
     BindingBasis, BindingCodecError, BindingKind, BindingReference, DeviceIdentity, EdgeReference,
     GrantKind,
 };
+use koru_auth_core::governance::Actor;
+use koru_auth_core::origin::OriginError;
 use koru_auth_core::vouch::{DeviceVouchId, DeviceVouchV1};
 use koru_auth_core::{BindingEvidenceId, ProfileId};
-use koru_store_core::collaboration::Actor;
 use koru_store_core::{Code, Error};
 
-/// Trusted input, not a serializable credential. Only an authenticated host
-/// context may choose this exact own-Profile anchor (the Profile's origin
-/// device). A mutable Profile row is insufficient. This module does not
-/// discover or enroll anchors.
-#[derive(Clone, Copy, Debug)]
-pub struct OwnProfileAnchor {
-    pub profile: ProfileId,
-    pub identity: DeviceIdentity,
-}
+/// Trusted input, not a serializable credential: the neutral core owns it,
+/// because governance pins check the same origin claim
+/// ([`koru_auth_core::origin`]).
+pub use koru_auth_core::origin::OwnProfileAnchor;
 
 /// The one trust root a host hands in. It decides which kind can verify.
 #[derive(Clone, Copy, Debug)]
@@ -284,29 +280,27 @@ pub fn verify_historical(
 /// refuses with [`BindingError::MissingRoot`]. Whether the origin is still
 /// current is the host's decision (it supplies the root); this checks only
 /// the claim.
+///
+/// The claim itself is checked by [`koru_auth_core::origin::verify_origin`],
+/// the one implementation governance pins use too.
 pub fn verify_origin(
     root: &BindingRoot<'_>,
     reference: &BindingReference,
 ) -> Result<VerifiedBinding, BindingError> {
-    let (BindingBasis::DeviceChain { anchor, path }, BindingRoot::Device(trusted)) =
-        (reference.basis(), root)
-    else {
+    let BindingRoot::Device(trusted) = root else {
         return Err(BindingError::MissingRoot(reference.kind()));
     };
-    if !path.is_empty() {
-        return Err(BindingError::Path);
-    }
-    if trusted.profile != reference.profile() || trusted.identity != *anchor {
-        return Err(BindingError::Anchor);
-    }
-    if *anchor != reference.actor() {
-        return Err(BindingError::Path);
-    }
+    let origin =
+        koru_auth_core::origin::verify_origin(trusted, reference).map_err(|error| match error {
+            OriginError::AccountVouched => BindingError::MissingRoot(reference.kind()),
+            OriginError::LinkedDevice | OriginError::NotActor => BindingError::Path,
+            OriginError::Anchor => BindingError::Anchor,
+        })?;
     Ok(VerifiedBinding {
         profile: reference.profile(),
         actor: reference.actor(),
         evidence: reference.id()?,
-        anchor: BindingAnchor::Device { origin: *anchor },
+        anchor: BindingAnchor::Device { origin },
     })
 }
 
