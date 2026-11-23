@@ -169,6 +169,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // is a whole-Profile action: both stay private-only.
         let removable = match (&lifecycle, removal_attempt) {
             (Lifecycle::Delete, None) => self.require_removable_workspace(workspace)?,
+            (Lifecycle::Archive, None) => {
+                self.require_archivable_workspace(workspace)?;
+                super::root_lifecycle::Removable::Private
+            }
             _ => {
                 self.require_private_workspace_deletion(workspace)?;
                 super::root_lifecycle::Removable::Private

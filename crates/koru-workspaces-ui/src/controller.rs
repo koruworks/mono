@@ -1297,6 +1297,7 @@ impl WorkspacesController {
                 crate::REFUSAL_LISTING_PENDING => Key::ProfileWaitListing,
                 REFUSAL_DOCUMENTS_OPEN => Key::WorkspacesDocumentsOpen,
                 REFUSAL_NOT_PERMITTED => Key::WorkspacesNotPermitted,
+                crate::REFUSAL_SHARED_ARCHIVE => Key::WorkspacesSharedArchive,
                 REFUSAL_MOVE_PARTIAL => Key::WorkspacesMovePartialFailure,
                 REFUSAL_MOVE_NOT_PERMITTED => Key::WorkspacesMoveNotPermitted,
                 REFUSAL_MOVE_NO_SUCH_PROFILE => Key::WorkspacesMoveNoSuchProfile,

@@ -34,6 +34,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// Whether archiving `workspace` would be refused, answered without
+    /// changing anything: what the archive itself checks first. Asked before
+    /// anything that cannot be taken back, such as closing its terminals.
+    pub fn validate_workspace_archive(&mut self, workspace: WorkspaceId) -> Result<()> {
+        let owner = self.workspace_including_deleted(workspace)?.owner;
+        self.require_archivable_workspace(workspace)?;
+        self.refuse_profile_removal(owner)
+    }
+
     pub fn begin_profile_removal(
         &mut self,
         id: ProfileId,

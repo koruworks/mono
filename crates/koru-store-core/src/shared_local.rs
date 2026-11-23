@@ -186,6 +186,10 @@ pub enum Refused {
     Purge,
     /// Creating a kind this build does not open in shared workspaces.
     DocumentKind,
+    /// Archiving the workspace. The archived flag lives in the shared
+    /// manifest, so archiving would archive it for every member. A workspace
+    /// is archived once it is no longer shared.
+    Archive,
 }
 
 impl Refused {
@@ -205,6 +209,7 @@ impl Refused {
             Self::Usage => "usage",
             Self::Purge => "purge",
             Self::DocumentKind => "unsupported_shared_document_kind",
+            Self::Archive => "archive",
         }
     }
 
@@ -223,6 +228,7 @@ impl Refused {
         Self::Usage,
         Self::Purge,
         Self::DocumentKind,
+        Self::Archive,
     ];
 
     pub fn error(self) -> Error {

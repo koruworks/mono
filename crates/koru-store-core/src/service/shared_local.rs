@@ -484,6 +484,26 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// Whether `workspace` is shared, for an operation a shared workspace
+    /// refuses (moving it, archiving it). The open state answers first, then
+    /// storage; storage that cannot answer is opened and read, and a
+    /// workspace that cannot be read either counts as shared. An answer
+    /// nobody could give is never read as "private".
+    pub(super) fn shared_for_lifecycle(&mut self, workspace: WorkspaceId) -> Result<bool> {
+        Ok(match self.open.get(&workspace) {
+            Some(open) => open.shared.is_some(),
+            None => match self.backend.inspect_workspace_authority(workspace) {
+                Ok(shared) => shared,
+                Err(_) => {
+                    self.open_workspace_state(workspace, true)?;
+                    self.open
+                        .get(&workspace)
+                        .is_none_or(|open| open.shared.is_some())
+                }
+            },
+        })
+    }
+
     /// A shared workspace keeps its placement Profile: who acts for local
     /// clients is the seam's answer for that placement, and the acting
     /// membership is not yet recorded apart from it (TECHNICAL §4.1: moving
@@ -498,18 +518,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // storage. "Not shared" needs positive evidence: when the storage
         // cannot be inspected, the repository is opened and read instead,
         // and if that fails too the move is refused with its error.
-        let shared = match self.open.get(&workspace) {
-            Some(open) => open.shared.is_some(),
-            None => match self.backend.inspect_workspace_authority(workspace) {
-                Ok(shared) => shared,
-                Err(_) => {
-                    self.open_workspace_state(workspace, true)?;
-                    self.open
-                        .get(&workspace)
-                        .is_none_or(|open| open.shared.is_some())
-                }
-            },
-        };
+        let shared = self.shared_for_lifecycle(workspace)?;
         if shared
             && !self.already_placed_under(
                 workspace,

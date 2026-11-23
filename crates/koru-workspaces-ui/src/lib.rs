@@ -107,6 +107,8 @@ pub(crate) const REFUSAL_LISTING_PENDING: &str = "listing_pending";
 pub(crate) const REFUSAL_DOCUMENTS_OPEN: &str = "documents-open";
 pub(crate) const REFUSAL_NOT_PERMITTED: &str = "not-permitted";
 pub(crate) const REFUSAL_UNAVAILABLE: &str = "unavailable";
+/// Archiving a shared workspace, refused by the Store before anything closed.
+pub(crate) const REFUSAL_SHARED_ARCHIVE: &str = "shared-archive";
 /// A shared workspace's name, icon or color, which are its Owner's.
 pub(crate) const REFUSAL_APPEARANCE_NOT_OWNER: &str = "appearance-not-owner";
 /// The Owner's change of them, once the membership record keeps its room

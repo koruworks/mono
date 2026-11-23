@@ -389,6 +389,16 @@ async fn confirmation(
         Ok(row) => row,
         Err(response) => return response,
     };
+    // A refusal the Store would give is said before the person is asked to
+    // accept closing anything, not after the terminals are gone. Archive only:
+    // a deletion's answer depends on a Profile-removal attempt this request
+    // does not carry, so the operation itself asks before closing anything.
+    if request.action == WorkspaceLifecycleAction::Archive
+        && let Err(response) =
+            store_lifecycle_preflight(&state, &principal, &workspace, request.action, None).await
+    {
+        return response;
+    }
 
     // **The terminals, if this action would close any.** `restore` closes
     // nothing, so it asks the host nothing: a soft-deleted workspace's
@@ -509,6 +519,17 @@ async fn lifecycle(
     };
     if let Err(response) =
         removal_preflight(&state, &principal, &row, request.removal_attempt).await
+    {
+        return response;
+    }
+    if let Err(response) = store_lifecycle_preflight(
+        &state,
+        &principal,
+        &workspace,
+        request.action,
+        request.removal_attempt,
+    )
+    .await
     {
         return response;
     }
@@ -1080,6 +1101,39 @@ async fn apply(
             "Store returned invalid lifecycle facts",
         )
     })
+}
+
+/// **Ask the Store before closing anything.** Archive and soft delete close
+/// the workspace's terminals first, then ask the Store; a refusal the Store
+/// was always going to give — archiving a shared workspace, deleting one this
+/// device is still a member of — closed somebody's terminals for nothing and
+/// said only "the change did not save". The Store answers with its own rule,
+/// without changing anything, and its refusal is returned as it gave it.
+async fn store_lifecycle_preflight(
+    state: &Arc<GatewayState>,
+    principal: &GatewayPrincipal,
+    workspace: &str,
+    action: WorkspaceLifecycleAction,
+    attempt: Option<koru_store_core::ids::RemovalAttemptId>,
+) -> Result<(), Response> {
+    let (path, body) = match action {
+        WorkspaceLifecycleAction::Archive => {
+            (format!("/v1/workspaces/{workspace}/archive-check"), None)
+        }
+        WorkspaceLifecycleAction::SoftDelete => (
+            format!("/v1/workspaces/{workspace}/delete-check"),
+            serde_json::to_value(koru_store_wire::RemoveWorkspaceReplacing {
+                name: String::new(),
+                force: false,
+                removal_attempt: attempt,
+            })
+            .ok(),
+        ),
+        WorkspaceLifecycleAction::Restore => return Ok(()),
+    };
+    crate::store_json(state, principal, "POST", &path, body)
+        .await
+        .map(|_| ())
 }
 
 async fn removal_preflight(

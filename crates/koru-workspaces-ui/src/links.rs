@@ -1099,6 +1099,9 @@ pub(crate) fn classify(error: &WorkspaceError) -> &'static str {
             crate::REFUSAL_PARTIAL
         };
     }
+    if error.shared_refusal() == Some("archive") {
+        return crate::REFUSAL_SHARED_ARCHIVE;
+    }
     if error.is_permission_denied() {
         return crate::REFUSAL_NOT_PERMITTED;
     }

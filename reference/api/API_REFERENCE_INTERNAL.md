@@ -93,6 +93,8 @@ Generated from the route catalog. Do not edit.
 - PUT `/v1/profiles/{id}/workspace-order` — Replace a profile's complete workspace order atomically (Public)
 - DELETE `/v1/workspaces/{id}` — Soft-delete a workspace; its database and blobs remain recoverable (Public)
 - POST `/v1/workspaces/{id}/archive-replacing` — Archive a workspace, preparing its required replacement first (Public)
+- POST `/v1/workspaces/{id}/archive-check` — Ask whether archiving a workspace would be refused, without archiving it (Internal)
+- POST `/v1/workspaces/{id}/delete-check` — Ask whether soft-deleting a workspace would be refused, without deleting it (Internal)
 - POST `/v1/workspaces/{id}/delete-replacing` — Soft-delete a workspace, preparing its required replacement first (Public)
 - POST `/v1/workspaces/{id}/move-replacing` — Move a workspace and atomically publish its required source replacement (Public)
 - POST `/v1/workspaces/{id}/restore` — Restore a soft-deleted workspace (Public)

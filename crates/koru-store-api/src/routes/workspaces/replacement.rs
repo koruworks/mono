@@ -29,6 +29,36 @@ pub async fn archive_replacing(
     Ok(removal_response(outcome))
 }
 
+/// Whether [`archive_replacing`] would refuse, asked before anything that
+/// cannot be taken back: the gateway closes a workspace's terminals before
+/// archiving it, and a shared workspace's archive is refused. Changes nothing.
+pub async fn archive_check(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<WorkspaceId>,
+) -> ApiResult<StatusCode> {
+    caller.require(Scope::DestroyWorkspaces)?;
+    lock(&state)?.validate_workspace_archive(id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether [`delete_replacing`] would refuse, for the same reason as
+/// [`archive_check`]: the same validation the deletion runs first, through
+/// the same local client, without deleting.
+pub async fn delete_check(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<WorkspaceId>,
+    Json(body): Json<RemoveWorkspaceReplacing>,
+) -> ApiResult<StatusCode> {
+    caller.require(Scope::DestroyWorkspaces)?;
+    let mut guard = lock(&state)?;
+    guard
+        .local_client()
+        .validate_workspace_removal(id, body.removal_attempt)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn delete_replacing(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,

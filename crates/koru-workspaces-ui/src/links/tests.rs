@@ -616,3 +616,26 @@ fn the_worker_says_which_request_it_is_on_and_what_waits() {
     );
     assert_eq!(keyed.kind(), "restore_workspace_to");
 }
+
+/// Archiving a shared workspace is refused by the Store's check before
+/// anything closed; the surface says why, and offers no retry.
+#[test]
+fn a_shared_archive_refusal_says_why_and_offers_no_retry() {
+    use koru_api_client::{WorkspaceApiFailure, WorkspaceError};
+    use koru_api_wire::WorkspaceLifecycleAction;
+
+    let workspace = WorkspaceId::new();
+    let error = WorkspaceError::Api(WorkspaceApiFailure {
+        status: 409,
+        code: koru_api_client::SHARED_WORKSPACE_UNSUPPORTED.into(),
+        message: "archive".into(),
+        outcome: None,
+        migration: None,
+        cause: None,
+        retryable: false,
+    });
+    assert_eq!(super::classify(&error), crate::REFUSAL_SHARED_ARCHIVE);
+    let notice = super::refusal(workspace, WorkspaceLifecycleAction::Archive, &error, false);
+    assert_eq!(notice.text, crate::REFUSAL_SHARED_ARCHIVE);
+    assert!(notice.retry.is_none());
+}

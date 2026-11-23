@@ -992,6 +992,9 @@ pub enum Key {
     WorkspacesDocumentsOpen,
     /// S24, in one sentence: the terminals are gone and the change is not.
     WorkspacesPartialFailure,
+    /// Archive refused before anything closed: a shared workspace's archived
+    /// flag would archive it for every member.
+    WorkspacesSharedArchive,
     // ---- moving a workspace to another profile (SP-15a)
     /// The only profile is the one that owns it, so there is nowhere to go.
     WorkspacesMoveNoProfiles,
@@ -4738,7 +4741,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3612] = [
+    pub const ALL: [Key; 3613] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5512,6 +5515,7 @@ impl Key {
         Key::WorkspacesNotPermitted,
         Key::WorkspacesDocumentsOpen,
         Key::WorkspacesPartialFailure,
+        Key::WorkspacesSharedArchive,
         Key::WorkspacesMoveNoProfiles,
         Key::WorkspacesMoveTitle,
         Key::WorkspacesMoveBody,
@@ -13511,6 +13515,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::WorkspacesNotPermitted, en: "Koru could not confirm that this window is part of this Koru installation, so it cannot archive or remove workspaces.", es: "Koru no pudo confirmar que esta ventana forma parte de esta instalación de Koru, por lo que no puede archivar ni eliminar espacios de trabajo.", pt_br: "O Koru não conseguiu confirmar que esta janela faz parte desta instalação do Koru, portanto ela não pode arquivar nem remover espaços de trabalho.", de: "Koru konnte nicht bestätigen, dass dieses Fenster zu dieser Koru-Installation gehört. Daher kann es keine Arbeitsbereiche archivieren oder entfernen.", fr: "Koru n'a pas pu confirmer que cette fenêtre fait partie de cette installation de Koru : elle ne peut ni archiver ni supprimer d'espace de travail.", ar: "تعذّر على Koru التأكد من أن هذه النافذة جزء من تثبيت Koru هذا، لذا لا يمكنها أرشفة مساحات العمل أو إزالتها.", zh_hans: "Koru 无法确认此窗口属于此 Koru 安装，因此无法归档或删除工作区。", ja: "Koru はこのウィンドウがこのインストールの一部であることを確認できなかったため、ワークスペースをアーカイブや削除できません。" },
     Row { key: Key::WorkspacesDocumentsOpen, en: "This workspace still has open documents. Close them, then try again.", es: "Este espacio aún tiene documentos abiertos. Ciérralos y vuelve a intentarlo.", pt_br: "Este espaço ainda tem documentos abertos. Feche-os e tente novamente.", de: "In diesem Arbeitsbereich sind noch Dokumente geöffnet. Schließen Sie sie und versuchen Sie es erneut.", fr: "Cet espace a encore des documents ouverts. Fermez-les, puis réessayez.", ar: "لا تزال هناك مستندات مفتوحة في مساحة العمل هذه. أغلقها ثم أعد المحاولة.", zh_hans: "该工作区仍有打开的文档。请先关闭它们，然后重试。", ja: "このワークスペースにはまだ開いているドキュメントがあります。閉じてからやり直してください。" },
     Row { key: Key::WorkspacesPartialFailure, en: "Its terminals were closed, but the change did not save. The workspace is where it was.", es: "Sus terminales se cerraron, pero el cambio no se guardó. El espacio sigue donde estaba.", pt_br: "Os terminais foram fechados, mas a alteração não foi salva. O espaço continua onde estava.", de: "Die Terminals wurden geschlossen, die Änderung wurde aber nicht gespeichert. Der Arbeitsbereich ist unverändert.", fr: "Ses terminaux ont été fermés, mais la modification n'a pas été enregistrée. L'espace est resté où il était.", ar: "أُغلقت طرفياتها، لكن التغيير لم يُحفظ. مساحة العمل كما كانت.", zh_hans: "它的终端已关闭，但更改未保存。工作区仍在原处。", ja: "ターミナルは閉じられましたが、変更は保存されませんでした。ワークスペースは元のままです。" },
+    Row { key: Key::WorkspacesSharedArchive, en: "A shared workspace can't be archived while it is shared. Nothing was closed.", es: "Un espacio compartido no se puede archivar mientras esté compartido. No se cerró nada.", pt_br: "Um espaço compartilhado não pode ser arquivado enquanto estiver compartilhado. Nada foi fechado.", de: "Ein geteilter Arbeitsbereich kann nicht archiviert werden, solange er geteilt ist. Es wurde nichts geschlossen.", fr: "Un espace partagé ne peut pas être archivé tant qu'il est partagé. Rien n'a été fermé.", ar: "لا يمكن أرشفة مساحة عمل مشتركة ما دامت مشتركة. لم يُغلق أي شيء.", zh_hans: "共享的工作区在共享期间无法归档。没有关闭任何内容。", ja: "共有中のワークスペースはアーカイブできません。何も閉じられていません。" },
     Row { key: Key::WorkspacesMoveNoProfiles, en: "There is no other profile to move it to.", es: "No hay otro perfil al que moverlo.", pt_br: "Não há outro perfil para onde movê-lo.", de: "Es gibt kein anderes Profil, in das er verschoben werden könnte.", fr: "Il n'y a aucun autre profil vers lequel le déplacer.", ar: "لا يوجد ملف تعريف آخر لنقلها إليه.", zh_hans: "没有其他配置文件可供移动。", ja: "移動先となる別のプロファイルがありません。" },
     Row { key: Key::WorkspacesMoveTitle, en: "Move {} to {}?", es: "¿Mover {} a {}?", pt_br: "Mover {} para {}?", de: "{} nach {} verschieben?", fr: "Déplacer {} vers {} ?", ar: "نقل {} إلى {}؟", zh_hans: "将 {} 移动到 {}？", ja: "{} を {} に移しますか？" },
     Row { key: Key::WorkspacesMoveBody, en: "Its documents and its history are unchanged, and you can move it back.", es: "Sus documentos y su historial no cambian, y puedes devolverlo.", pt_br: "Seus documentos e seu histórico não mudam, e você pode movê-lo de volta.", de: "Seine Dokumente und sein Verlauf bleiben unverändert, und du kannst ihn zurück verschieben.", fr: "Ses documents et son historique ne changent pas, et vous pouvez le ramener.", ar: "لا تتغير مستنداتها ولا سجلّها، ويمكنك إعادتها.", zh_hans: "其中的文档和历史不会改变，你可以再移回来。", ja: "ドキュメントと履歴はそのままで、元に戻すこともできます。" },

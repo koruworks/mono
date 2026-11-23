@@ -460,3 +460,35 @@ fn a_non_local_flush_refuses_only_when_work_is_queued() {
     );
     assert_eq!(f.rows(), rows + 1);
 }
+
+/// Archiving writes the manifest's archived flag, which a shared manifest
+/// would carry to every member. The refusal is typed, so the window can say
+/// why, and the same check answers before anything is closed.
+#[test]
+fn archiving_a_shared_workspace_is_refused_by_name_and_checkable_first() {
+    let mut f = Fixture::new();
+    let checked = f.store.validate_workspace_archive(f.workspace).unwrap_err();
+    assert_eq!(Refused::of(&checked), Some(Refused::Archive), "{checked:?}");
+    let refused = f
+        .store
+        .archive_workspace_replacing(f.workspace, "Replacement", at())
+        .unwrap_err();
+    assert_eq!(Refused::of(&refused), Some(Refused::Archive));
+    assert!(!f.store.workspace(f.workspace).unwrap().archived);
+    let private = f
+        .store
+        .create_workspace(f.owner.profile, "Private", at())
+        .unwrap()
+        .id;
+    // This memory backend cannot inspect retention for any workspace, so a
+    // private one's full answer is covered by the replacement tests on
+    // real storage; here it is only never refused as shared.
+    let private = f.store.validate_workspace_archive(private);
+    assert!(
+        private
+            .as_ref()
+            .err()
+            .is_none_or(|error| Refused::of(error) != Some(Refused::Archive)),
+        "{private:?}"
+    );
+}

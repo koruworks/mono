@@ -62,7 +62,9 @@ mod replacement;
 pub mod scoped_blobs;
 pub mod sharing;
 pub(crate) mod trashed_in_account;
-pub use replacement::{archive_replacing, delete_replacing, move_replacing};
+pub use replacement::{
+    archive_check, archive_replacing, delete_check, delete_replacing, move_replacing,
+};
 
 /// What the API needs from the derived node projection to measure live files.
 ///

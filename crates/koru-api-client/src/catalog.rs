@@ -81,6 +81,10 @@ pub type WorkspaceResult<T> = Result<T, WorkspaceError>;
 /// travels this far.
 pub const WORKSPACE_IN_USE: &str = "workspace_in_use";
 
+/// The Store's refusal of a feature a shared workspace does not offer; the
+/// message names which (`koru_store_core::shared_local::Refused`).
+pub const SHARED_WORKSPACE_UNSUPPORTED: &str = "shared_workspace_unsupported";
+
 impl WorkspaceError {
     /// Whether the session simply may not do this.
     ///
@@ -128,6 +132,21 @@ impl WorkspaceError {
                 if failure.code == WORKSPACE_IN_USE
                     || failure.cause.as_deref() == Some(WORKSPACE_IN_USE)
         )
+    }
+
+    /// The shared-workspace feature the Store refused, when it refused one:
+    /// `archive` for archiving a shared workspace. Read from the code the
+    /// gateway passed through, or from the cause of a lifecycle refusal.
+    pub fn shared_refusal(&self) -> Option<&str> {
+        match self {
+            Self::Api(failure)
+                if failure.code == SHARED_WORKSPACE_UNSUPPORTED
+                    || failure.cause.as_deref() == Some(SHARED_WORKSPACE_UNSUPPORTED) =>
+            {
+                Some(failure.message.as_str())
+            }
+            _ => None,
+        }
     }
 
     /// Whether sending the same request again could work.

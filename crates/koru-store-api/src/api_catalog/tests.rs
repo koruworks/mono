@@ -498,9 +498,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // device before sharing (`…/sharing/absent-files`) is one more internal
     // read on a path of its own: 151 rows over 125 paths. Restore-to and account-live Trash add three
     // public rows and paths: 154 rows over 128 paths. Ten scoped attachment
-    // adapters and the task watch add eleven internal rows and paths.
-    assert_eq!(ROUTES.len(), 165, "a row was added or removed");
-    assert_eq!(paths.len(), 139, "a path was added or removed");
+    // adapters and the task watch add eleven internal rows and paths. The
+    // archive and delete checks the gateway asks before closing a
+    // workspace's terminals add two internal rows and paths.
+    assert_eq!(ROUTES.len(), 167, "a row was added or removed");
+    assert_eq!(paths.len(), 141, "a path was added or removed");
 }
 
 #[test]
@@ -680,6 +682,10 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             "/v1/internal/welcome-progress",
             "/v1/internal/welcome-progress/{row}",
             "/v1/internal/workspaces/catalog-watch",
+            // The gateway's question before closing a workspace's
+            // terminals: would the Store refuse this archive or deletion?
+            "/v1/workspaces/{id}/archive-check",
+            "/v1/workspaces/{id}/delete-check",
             "/v1/internal/workspaces/{id}/documents/seeded",
             "/v2/internal/workspaces/{id}/documents/seeded",
             // Ours: a Cloud diagnostic whose fields change whenever something

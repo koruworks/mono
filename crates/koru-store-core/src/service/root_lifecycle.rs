@@ -984,6 +984,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// **Archive is private-only, and says so.** Archiving writes the
+    /// manifest's archived flag, and a shared manifest crosses to every
+    /// member, so archiving would archive it for all of them. Refused as
+    /// [`Refused::Archive`](crate::shared_local::Refused::Archive), not as a
+    /// read-only store, so a surface can say what to do instead.
+    pub(super) fn require_archivable_workspace(&mut self, workspace: WorkspaceId) -> Result<()> {
+        if self.shared_for_lifecycle(workspace)? {
+            return Err(crate::shared_local::Refused::Archive.error());
+        }
+        self.require_private_workspace_deletion(workspace)
+    }
+
     pub(super) fn require_private_workspace_deletion(&self, workspace: WorkspaceId) -> Result<()> {
         match self.backend.inspect_workspace_retention(workspace) {
             WorkspaceRetentionInspection::Private => Ok(()),
