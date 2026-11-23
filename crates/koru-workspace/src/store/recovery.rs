@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use koru_store_core::ids::{DocumentId, WorkspaceId};
 use koru_store_core::local_pending::{
-    LocalPendingBranchId, LocalPendingResourceKind, LocalPendingStatus,
+    LocalPendingBranchId, LocalPendingHoldReason, LocalPendingResourceKind, LocalPendingStatus,
 };
 
 use super::{StoreSession, Synced, revisions};
@@ -421,9 +421,7 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
                 .unwrap_or("retained denial observation is not yet saved")
                 .into());
         }
-        return Ok(Outcome::Held(format!(
-            "saved changes are waiting for current edit access ({reason:?})"
-        )));
+        return Ok(Outcome::Held(held_reason(reason).into()));
     }
     // A missing/unavailable owned blob is not a membership denial. Keep this
     // original branch eligible and retry observation, without uploading bytes.
@@ -966,6 +964,23 @@ fn merge_legacy(
         return Err("saved changes are waiting for their document history".into());
     }
     Ok(doc)
+}
+
+/// Why the Store keeps a retained branch, as the sentence the recovery popover
+/// shows. Never the enum's name: `BasisChanged` is what a member who lost edit
+/// access saw, and it told them nothing. A member with no current publication
+/// basis reaches `BasisChanged` too, so both say "edit access".
+fn held_reason(reason: LocalPendingHoldReason) -> &'static str {
+    match reason {
+        LocalPendingHoldReason::ObservedDenied
+        | LocalPendingHoldReason::BasisChanged
+        | LocalPendingHoldReason::ScopeDenied => {
+            "you can no longer edit here, so these changes stay on this computer"
+        }
+        LocalPendingHoldReason::Unprovenanced => {
+            "these changes were made before this copy could say who wrote them, so they stay on this computer"
+        }
+    }
 }
 
 fn add_summary(summary: &mut Summary, document: DocumentId, manifest: bool, why: &str, safe: bool) {

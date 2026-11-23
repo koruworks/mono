@@ -575,3 +575,24 @@ fn refused_recovery_retries_so_restored_access_can_resume_it() {
     assert!(pending[&key].next > Instant::now());
     assert!(kept[&key].locally_safe);
 }
+
+#[test]
+fn a_held_branch_reason_is_a_sentence_not_an_enum_name() {
+    for reason in [
+        LocalPendingHoldReason::Unprovenanced,
+        LocalPendingHoldReason::ObservedDenied,
+        LocalPendingHoldReason::BasisChanged,
+        LocalPendingHoldReason::ScopeDenied,
+    ] {
+        let text = held_reason(reason);
+        assert!(
+            !text.contains(&format!("{reason:?}")) && !text.contains('('),
+            "{reason:?} reads as {text:?}"
+        );
+    }
+    assert_eq!(
+        held_reason(LocalPendingHoldReason::BasisChanged),
+        held_reason(LocalPendingHoldReason::ObservedDenied),
+        "a member without a current basis lost edit access, the same as a denied one"
+    );
+}

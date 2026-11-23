@@ -183,6 +183,38 @@ fn an_unregistered_candidate_is_held_without_starting_registration_or_a_timer() 
 }
 
 #[test]
+fn losing_edit_access_keeps_only_pages_someone_wrote_into() {
+    for typed in [false, true] {
+        let (mut ws, workspace, document, mut session, _) = recorded(SharedState::ReadOnly);
+        let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();
+        let baseline = doc.version();
+        if typed {
+            doc.insert(
+                Parent::Root,
+                Node::paragraph("typed before demotion").unwrap(),
+            )
+            .unwrap();
+        }
+        session.configure_shared(None, false);
+        let mut page = entry(workspace, document, doc);
+        page.phase = PagePhase::Empty;
+        page.baseline = baseline;
+        page.session = Some(session);
+        ws.pages.entries.insert(document, page);
+        ws.hold_pages_in(explore::store_workspace(workspace));
+        let page = &ws.pages.entries[&document];
+        assert!(page.held.as_ref().unwrap().is_read_only());
+        let session = page.session.as_ref().unwrap();
+        assert!(session.is_held());
+        assert_eq!(
+            session.is_stranded(),
+            typed,
+            "typed={typed}: only a page with writing is kept as unconfirmed work"
+        );
+    }
+}
+
+#[test]
 fn a_shared_page_denial_never_discards_its_original_replica_on_restore() {
     let (mut ws, workspace, document, mut session, _) = recorded(SharedState::ReadOnly);
     let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();

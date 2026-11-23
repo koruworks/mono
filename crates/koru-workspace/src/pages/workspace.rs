@@ -1226,11 +1226,21 @@ impl Workspace {
                 self.others.get_mut(id).or(entry.held.as_mut())
             };
             if let Some(doc) = doc {
+                // A page nobody has written into owes nothing: the save path
+                // skips it (`write_shared_page_revision`), so a hold must not
+                // keep its untouched genesis as unconfirmed work either. That
+                // is what reported two empty task-list notes as "changes"
+                // to a member who lost edit access.
+                let untouched = entry.phase == PagePhase::Empty && doc.version() == entry.baseline;
                 if let Some(session) = &mut entry.session {
-                    if explicit {
-                        session.observe_denied();
+                    if untouched {
+                        session.set_read_only();
+                    } else {
+                        if explicit {
+                            session.observe_denied();
+                        }
+                        session.hold(doc);
                     }
-                    session.hold(doc);
                 }
                 doc.set_read_only(true);
             }
