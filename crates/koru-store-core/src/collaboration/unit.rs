@@ -1,237 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The governance unit: a Loro document of three root maps.
+//! The governance unit, as Store holds and writes it.
 //!
-//! | Root | Key | Value | Formats |
-//! | --- | --- | --- | --- |
-//! | `meta` | `schema_version`, `workspace_id`, `governance_id`, `genesis` | the header; `genesis` is the signed genesis as canonical JSON | all |
-//! | `facts` | lowercase hex of the fact id | the signed fact as canonical JSON | all |
-//! | `references` | lowercase hex of a binding evidence id | lowercase hex of that binding reference's canonical bytes (`BindingReference::storage`) | 3 |
-//!
-//! Every root is append-only and audited over the whole history, including
-//! values a later write hides: one key keeps one value forever and nothing is
-//! deleted. In format 3 a reference is in the map only because a signed fact
-//! pins it — the genesis pins the Owner's, each Grant the admitted member's —
-//! and a map entry that no fact pins refuses the unit. Today an entry is
-//! always a zero-edge device chain, exactly 206 bytes (412 hex characters);
-//! through the Store's write paths an entry is added only together with a
-//! Grant the membership model applies, so the map never holds more than one
-//! entry per applied Grant plus the Owner's. History from elsewhere may hold
-//! entries pinned by Grants the model refused (their signers held their
-//! generations by structure, see [`Governance::verify_pins`]); they are inert,
-//! and the map, like the facts, is bounded by the unit's size bounds
-//! (`history`).
+//! Its Loro encoding (`meta`, `facts`, `references`), the complete
+//! source-history audit that runs before any signature, and format 3's
+//! verification of a unit from its own bytes are the permanent snapshot
+//! codec's (`koru_governance_codec::governance`, which documents the roots
+//! and their append-only rules) and the neutral core's
+//! (`koru_auth_core::governance::history`). [`Governance`] wraps that one
+//! implementation with what needs Store: the host [`Authority`] for formats
+//! 1 and 2 and for whether an actor is current, the activation receipt that
+//! says where trust starts, the write-path watermarks and reserve, and the
+//! apply-path trial. Its errors keep the codes and details Store's callers
+//! saw before the codec moved (`From<CodecError> for Error`).
 
 use super::history::{self, HistoryFull};
 use super::pins::{self, PinError};
 use super::*;
-use crate::profile_units::binding::{BindingReference, evidence_key};
-use crate::unit_doc::{Staged, UnitAddress, UnitDoc, integer, string};
-use crate::version::Compatibility;
-use loro::{
-    ContainerID, ContainerType, JsonMapOp, JsonOpContent, LoroDoc, LoroValue, VersionVector,
-};
-
-#[derive(Clone, Copy, Debug)]
-struct Scope {
-    workspace: WorkspaceId,
-    governance: DocumentId,
-    genesis: FactId,
-    /// Format 3: invitations, the Admin role, pins and the reference map,
-    /// member profiles. Fixed by the immutable genesis, never by a header
-    /// write.
-    invitations: bool,
-}
-
-impl UnitAddress for Scope {
-    type Refusal = Error;
-    fn validate(&self, doc: &LoroDoc) -> Result<Compatibility> {
-        if doc.is_shallow() {
-            return Err(refusal());
-        }
-        let meta = doc.get_map("meta");
-        if string(&meta, "workspace_id") != Some(self.workspace.to_storage())
-            || string(&meta, "governance_id") != Some(self.governance.to_storage())
-        {
-            return Err(refusal());
-        }
-        let genesis_text = string(&meta, "genesis").ok_or_else(refusal)?;
-        let genesis: SignedGenesis = serde_json::from_str(&genesis_text).map_err(|_| refusal())?;
-        if serde_json::to_string(&genesis).map_err(|_| refusal())? != genesis_text {
-            return Err(refusal());
-        }
-        if integer(&meta, "schema_version") != Some(genesis.body.governance_format())
-            || genesis.body.basis.workspace != self.workspace
-            || genesis.body.governance != self.governance
-            || genesis.id()? != self.genesis
-            || genesis.signature.len() != 64
-            || genesis.body.manifest == self.governance
-            || genesis.body.issues_invitations() != self.invitations
-        {
-            return Err(refusal());
-        }
-        genesis.body.appearance.validate()?;
-        let LoroValue::Map(roots) = doc.get_deep_value() else {
-            return Err(refusal());
-        };
-        if roots.iter().any(|(key, value)| {
-            !(["meta", "facts"].contains(&key.as_str())
-                || (self.invitations && key.as_str() == "references"))
-                || !matches!(value, LoroValue::Map(_))
-        }) {
-            return Err(refusal());
-        }
-        // Inspect ALL history, including values hidden by later LWW writes.
-        // A deletion followed by a restoration is still a forbidden deletion.
-        let history = doc.export_json_updates_without_peer_compression(
-            &VersionVector::default(),
-            &doc.oplog_vv(),
-        );
-        if self.invitations {
-            // The fact count first, from keys alone, before any value is read.
-            let mut keys = BTreeSet::new();
-            for change in &history.changes {
-                for op in &change.ops {
-                    if let (
-                        ContainerID::Root { name, .. },
-                        JsonOpContent::Map(JsonMapOp::Insert { key, .. }),
-                    ) = (&op.container, &op.content)
-                    {
-                        if name.as_str() == "facts"
-                            && keys.insert(key.as_str())
-                            && keys.len() > history::MAX_FACTS + history::MAX_MEMBER_PROFILES
-                        {
-                            return Err(history::too_large());
-                        }
-                    }
-                }
-            }
-        }
-        let mut immutable = BTreeMap::new();
-        let mut references = BTreeMap::new();
-        // Format 3's size bounds, checked as history is read and before any
-        // signature (`history`): a unit beyond them is invalid everywhere.
-        let (mut profiles, mut membership) = (0usize, 0usize);
-        for change in history.changes {
-            for op in change.ops {
-                let ContainerID::Root {
-                    name,
-                    container_type: ContainerType::Map,
-                } = op.container
-                else {
-                    return Err(refusal());
-                };
-                let JsonOpContent::Map(JsonMapOp::Insert { key, value }) = op.content else {
-                    return Err(refusal());
-                };
-                if name.as_str() == "meta" {
-                    let expected = match key.as_str() {
-                        "schema_version" => LoroValue::I64(genesis.body.governance_format()),
-                        "workspace_id" => LoroValue::String(self.workspace.to_storage().into()),
-                        "governance_id" => LoroValue::String(self.governance.to_storage().into()),
-                        "genesis" => LoroValue::String(genesis_text.clone().into()),
-                        _ => return Err(refusal()),
-                    };
-                    if value != expected {
-                        return Err(refusal());
-                    }
-                } else if name.as_str() == "facts" {
-                    let LoroValue::String(encoded) = value else {
-                        return Err(refusal());
-                    };
-                    let earlier = immutable.insert(key.to_string(), encoded.clone());
-                    if earlier.as_ref().is_some_and(|old| *old != encoded) {
-                        return Err(refusal());
-                    }
-                    let fact: SignedFact =
-                        serde_json::from_str(encoded.as_str()).map_err(|_| refusal())?;
-                    if self.invitations {
-                        if fact.body.dependencies.len() > history::MAX_DEPENDENCIES {
-                            return Err(history::too_large());
-                        }
-                        if earlier.is_none() {
-                            let (count, bound) = if fact.body.action.is_member_profile() {
-                                (&mut profiles, history::MAX_MEMBER_PROFILES)
-                            } else {
-                                (&mut membership, history::MAX_FACTS)
-                            };
-                            *count += 1;
-                            if *count > bound {
-                                return Err(history::too_large());
-                            }
-                        }
-                    }
-                    self.check_fact(&fact)?;
-                    if key.as_str() != fact.id()?.key()
-                        || serde_json::to_string(&fact).map_err(|_| refusal())? != encoded.as_str()
-                    {
-                        return Err(refusal());
-                    }
-                } else if name.as_str() == "references" && self.invitations {
-                    // Same id, same bytes, forever; the id is the blake3 hash
-                    // of the bytes, which decode as a reference that can be a
-                    // pin. Whether a fact pins it is `Governance::verify`'s.
-                    let LoroValue::String(text) = value else {
-                        return Err(refusal());
-                    };
-                    if references
-                        .insert(key.to_string(), text.clone())
-                        .is_some_and(|old| old != text)
-                    {
-                        return Err(refusal());
-                    }
-                    // Each entry needs a pinning Grant or the genesis.
-                    if references.len() > history::MAX_FACTS + 1 {
-                        return Err(history::too_large());
-                    }
-                    let reference =
-                        BindingReference::from_storage(text.as_str()).map_err(|_| refusal())?;
-                    if evidence_key(reference.id().map_err(|_| refusal())?) != key.as_str() {
-                        return Err(refusal());
-                    }
-                    pins::check_pin_reference(&reference)?;
-                } else {
-                    return Err(refusal());
-                }
-            }
-        }
-        Ok(Compatibility::Writable)
-    }
-}
-
-impl Scope {
-    fn check_fact(&self, fact: &SignedFact) -> Result<()> {
-        if fact.body.workspace != self.workspace
-            || fact.body.governance != self.governance
-            || fact.body.genesis != self.genesis
-            || fact.signature.len() != 64
-        {
-            return Err(refusal());
-        }
-        // Formats 1 and 2 stay readable but can never carry invitation
-        // policy, the Admin role, a pin or a member profile: those exist only
-        // in format 3, the invitation-capable genesis.
-        if (fact.body.action.is_invitation_policy() || fact.body.action.needs_format_three())
-            && !self.invitations
-        {
-            return Err(refusal());
-        }
-        // Format 3: every Grant pins the member it admits.
-        if self.invitations && matches!(fact.body.action, Action::Grant { pin: None, .. }) {
-            return Err(PinError::PinRequired.into());
-        }
-        match &fact.body.action {
-            Action::SetAppearance(appearance) => appearance.validate()?,
-            Action::Issue(policy) => policy.validate()?,
-            Action::SetMemberProfile(profile) => profile.validate()?,
-            _ => {}
-        }
-        Ok(())
-    }
-}
+use crate::profile_units::binding::BindingReference;
+use crate::unit_doc::Staged;
+use koru_governance_codec::GovernanceUnit;
+use loro::VersionVector;
 
 pub struct Governance {
-    inner: UnitDoc<Scope>,
+    inner: GovernanceUnit,
 }
 
 impl Governance {
@@ -271,50 +63,9 @@ impl Governance {
     }
 
     fn fresh(genesis: &SignedGenesis, owner: Option<&BindingReference>, peer: u64) -> Result<Self> {
-        let scope = Scope {
-            workspace: genesis.body.basis.workspace,
-            governance: genesis.body.governance,
-            genesis: genesis.id()?,
-            invitations: genesis.body.issues_invitations(),
-        };
-        let inner = UnitDoc::fresh(scope, |doc| {
-            doc.set_peer_id(peer).map_err(|_| refusal())?;
-            let meta = doc.get_map("meta");
-            for (key, value) in [
-                (
-                    "schema_version",
-                    LoroValue::I64(genesis.body.governance_format()),
-                ),
-                (
-                    "workspace_id",
-                    LoroValue::String(scope.workspace.to_storage().into()),
-                ),
-                (
-                    "governance_id",
-                    LoroValue::String(scope.governance.to_storage().into()),
-                ),
-                (
-                    "genesis",
-                    LoroValue::String(
-                        serde_json::to_string(genesis)
-                            .map_err(|_| refusal())?
-                            .into(),
-                    ),
-                ),
-            ] {
-                meta.insert(key, value).map_err(|_| refusal())?;
-            }
-            if let Some(owner) = owner {
-                insert_reference(doc, owner)?;
-            }
-            Ok(())
-        })?;
-        let unit = Self { inner };
-        unit.inner.unit.validate(&unit.inner.doc)?;
-        if owner.is_some() {
-            unit.verify_pins()?;
-        }
-        Ok(unit)
+        Ok(Self {
+            inner: GovernanceUnit::fresh(genesis, owner, peer)?,
+        })
     }
 
     /// Load stored bytes for the workspace whose activation receipt this
@@ -329,6 +80,12 @@ impl Governance {
     /// sealed the workspace, it is placed in the acting Profile, and the
     /// actor is current); a later join writes it only for a genesis an
     /// invitation's claim named.
+    ///
+    /// Bytes this Store holds, or the snapshot gate's rebuild of bytes
+    /// another device sent (`bootstrap::rebuild_received_snapshot`); the
+    /// codec decodes them ([`GovernanceUnit::decode`]: format 3's byte bound,
+    /// the complete-history audit, the receipt's genesis) and this verifies
+    /// them.
     pub fn from_snapshot(
         bytes: &[u8],
         receipt: &ActivationReceipt,
@@ -337,63 +94,29 @@ impl Governance {
         if receipt.genesis.id()? != receipt.genesis_id {
             return Err(refusal());
         }
-        if receipt.genesis.body.issues_invitations() && bytes.len() > history::MAX_UNIT_BYTES {
-            return Err(history::too_large());
-        }
-        let scope = Scope {
-            workspace: receipt.genesis.body.basis.workspace,
-            governance: receipt.genesis.body.governance,
-            genesis: receipt.genesis_id,
-            invitations: receipt.genesis.body.issues_invitations(),
-        };
         let result = Self {
-            inner: UnitDoc::load(bytes, scope)?,
+            inner: GovernanceUnit::decode(bytes, &receipt.genesis)?,
         };
-        if result.genesis()? != receipt.genesis {
-            return Err(refusal());
-        }
         result.verify(authority)?;
         Ok(result)
     }
 
     pub fn genesis(&self) -> Result<SignedGenesis> {
-        serde_json::from_str(
-            &string(&self.inner.doc.get_map("meta"), "genesis").ok_or_else(refusal)?,
-        )
-        .map_err(|_| refusal())
+        Ok(self.inner.genesis()?)
     }
 
     /// Whether this is format 3: pins, references and member profiles.
     pub fn is_pinned(&self) -> bool {
-        self.inner.unit.invitations
+        self.inner.is_pinned()
     }
 
     pub fn facts(&self) -> Result<BTreeMap<FactId, SignedFact>> {
-        let mut facts = BTreeMap::new();
-        for (_, value) in crate::unit_doc::entries(&self.inner.doc.get_map("facts")) {
-            let loro::ValueOrContainer::Value(LoroValue::String(encoded)) = value else {
-                return Err(refusal());
-            };
-            let fact: SignedFact = serde_json::from_str(encoded.as_str()).map_err(|_| refusal())?;
-            facts.insert(fact.id()?, fact);
-        }
-        Ok(facts)
+        Ok(self.inner.facts()?)
     }
 
     /// The reference map: empty for formats 1 and 2.
     pub fn references(&self) -> Result<BTreeMap<BindingEvidenceId, BindingReference>> {
-        let mut references = BTreeMap::new();
-        if !self.is_pinned() {
-            return Ok(references);
-        }
-        for (_, value) in crate::unit_doc::entries(&self.inner.doc.get_map("references")) {
-            let loro::ValueOrContainer::Value(LoroValue::String(text)) = value else {
-                return Err(refusal());
-            };
-            let reference = BindingReference::from_storage(text.as_str()).map_err(|_| refusal())?;
-            references.insert(reference.id().map_err(|_| refusal())?, reference);
-        }
-        Ok(references)
+        Ok(self.inner.references()?)
     }
 
     /// The whole history, verified.
@@ -416,12 +139,12 @@ impl Governance {
         authority: &dyn Authority,
         unsigned: Option<FactId>,
     ) -> Result<()> {
-        // Validation requires every historical insertion for one key to be
+        // The audit requires every historical insertion for one key to be
         // byte-identical and forbids deletion. Authenticating the visible value
         // therefore authenticates every retained historical copy as well.
-        self.inner.unit.validate(&self.inner.doc)?;
+        self.inner.audit()?;
         if self.is_pinned() {
-            return self.verify_pins_except(unsigned);
+            return Ok(self.inner.verify_pins_except(unsigned)?);
         }
         let genesis = self.genesis()?;
         authority.verify_history(
@@ -482,39 +205,43 @@ impl Governance {
     /// basis, and so does it refuse every fact its target signs under it.
     /// Those facts verify and cost projection time; they never change who is
     /// a member, a role, a pin or a name.
+    ///
+    /// The rules are the neutral core's
+    /// (`koru_auth_core::governance::history::verify_pinned_history`), which
+    /// the codec runs over exactly what this unit holds.
     pub fn verify_pins(&self) -> Result<()> {
-        self.verify_pins_except(None)
-    }
-
-    /// The rules above are the neutral core's
-    /// (`koru_auth_core::governance::history::verify_pinned_history`), over
-    /// exactly what this unit holds.
-    fn verify_pins_except(&self, unsigned: Option<FactId>) -> Result<()> {
-        Ok(koru_auth_core::governance::history::verify_pinned_history(
-            &self.genesis()?,
-            &self.facts()?,
-            &self.references()?,
-            unsigned,
-        )?)
+        Ok(self.inner.verify_pins()?)
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>> {
-        self.inner.snapshot()
+        Ok(self.inner.snapshot()?)
     }
     pub fn updates_since(&self, version: &VersionVector) -> Result<Vec<u8>> {
-        self.inner
-            .doc
-            .export(loro::ExportMode::updates(version))
-            .map_err(|_| refusal())
+        Ok(self.inner.updates_since(version)?)
     }
     pub fn set_peer_id(&self, peer: u64) -> Result<()> {
-        self.inner.doc.set_peer_id(peer).map_err(|_| refusal())
+        Ok(self.inner.set_peer_id(peer)?)
     }
     pub fn version(&self) -> VersionVector {
         self.inner.version()
     }
     pub fn frontiers(&self) -> Vec<u8> {
-        self.inner.doc.oplog_frontiers().encode()
+        self.inner.frontiers()
+    }
+
+    /// Whether this unit is exactly the cut `position` names: a format 3
+    /// unit at that semantic position (the codec's
+    /// `check_governance_position`). Any other unit is a bare
+    /// `VersionUnavailable`: not this cut.
+    pub fn check_position(&self, position: crate::admission::Digest) -> Result<()> {
+        koru_governance_codec::check_governance_position(&self.inner, position).map_err(|error| {
+            match error {
+                koru_governance_codec::PositionError::Unavailable => {
+                    Error::bare(Code::VersionUnavailable)
+                }
+                koru_governance_codec::PositionError::Governance(error) => error.into(),
+            }
+        })
     }
 
     /// A candidate with one more locally signed fact. The actor must be
@@ -586,7 +313,7 @@ impl Governance {
         unsigned: bool,
     ) -> Result<Self> {
         authority.check_current(fact.body.workspace, &fact.body.actor)?;
-        self.inner.unit.check_fact(fact)?;
+        self.inner.scope().check_fact(fact)?;
         match (&fact.body.action, reference) {
             (
                 Action::Grant {
@@ -642,23 +369,15 @@ impl Governance {
         }
         let receipt = ActivationReceipt {
             genesis: self.genesis()?,
-            genesis_id: self.inner.unit.genesis,
+            genesis_id: self.inner.scope().genesis,
         };
         let candidate = Self::from_snapshot(&self.snapshot()?, &receipt, authority)?;
-        candidate.set_peer_id(self.inner.doc.peer_id())?;
-        candidate
-            .inner
-            .doc
-            .get_map("facts")
-            .insert(
-                &fact.id()?.key(),
-                serde_json::to_string(fact).map_err(|_| refusal())?,
-            )
-            .map_err(|_| refusal())?;
+        candidate.set_peer_id(self.inner.peer_id())?;
+        candidate.inner.insert_fact(fact)?;
         if let Some(reference) = reference {
-            insert_reference(&candidate.inner.doc, reference)?;
+            candidate.inner.insert_reference(reference)?;
         }
-        candidate.inner.doc.commit();
+        candidate.inner.commit();
         let trial = if unsigned { Some(fact.id()?) } else { None };
         candidate.verify_except(authority, trial)?;
         Ok(candidate)
@@ -700,19 +419,6 @@ impl Governance {
             }
         }
     }
-}
-
-/// One map entry, written only if absent: a regrant may pin a reference the
-/// map already holds, and rewriting the same bytes would add an operation
-/// for nothing.
-fn insert_reference(doc: &LoroDoc, reference: &BindingReference) -> Result<()> {
-    let key = evidence_key(reference.id().map_err(|_| refusal())?);
-    let map = doc.get_map("references");
-    if map.get(&key).is_none() {
-        map.insert(&key, reference.storage().map_err(|_| refusal())?)
-            .map_err(|_| refusal())?;
-    }
-    Ok(())
 }
 
 mod foreign;

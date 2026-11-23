@@ -19,6 +19,7 @@ use crate::version::{CATALOG_UNIT_FORMAT_VERSION, Compatibility};
 
 impl UnitAddress for CatalogUnitRef {
     type Refusal = Refusal;
+    type Compatibility = Compatibility;
 
     fn validate(&self, doc: &LoroDoc) -> Result<Compatibility, Refusal> {
         validation::validate(doc, *self)

@@ -283,7 +283,10 @@ impl Governance {
             {
                 return Err(ForeignRefusal::NoCurrentWitness);
             }
-            self.inner.unit.check_fact(fact).map_err(invalid)?;
+            self.inner
+                .scope()
+                .check_fact(fact)
+                .map_err(|_| ForeignRefusal::Invalid)?;
             if fact
                 .body
                 .dependencies
@@ -364,7 +367,7 @@ impl Governance {
         }
         let receipt = ActivationReceipt {
             genesis: genesis.clone(),
-            genesis_id: self.inner.unit.genesis,
+            genesis_id: self.inner.scope().genesis,
         };
         let candidate = Self::from_snapshot(
             &self.snapshot().map_err(not_permitted)?,
@@ -373,20 +376,21 @@ impl Governance {
         )
         .map_err(not_permitted)?;
         candidate
-            .set_peer_id(self.inner.doc.peer_id())
+            .set_peer_id(self.inner.peer_id())
             .map_err(not_permitted)?;
-        let map = candidate.inner.doc.get_map("facts");
-        for (id, fact) in &new {
-            map.insert(
-                &id.key(),
-                serde_json::to_string(fact).map_err(|_| ForeignRefusal::NotPermitted)?,
-            )
-            .map_err(|_| ForeignRefusal::NotPermitted)?;
+        for (_, fact) in &new {
+            candidate
+                .inner
+                .insert_fact(fact)
+                .map_err(|_| ForeignRefusal::NotPermitted)?;
         }
         for reference in adding {
-            insert_reference(&candidate.inner.doc, reference).map_err(not_permitted)?;
+            candidate
+                .inner
+                .insert_reference(reference)
+                .map_err(|_| ForeignRefusal::NotPermitted)?;
         }
-        candidate.inner.doc.commit();
+        candidate.inner.commit();
         if candidate.snapshot().map_err(not_permitted)?.len() > history::MAX_UNIT_BYTES {
             return Err(ForeignRefusal::HistoryFull);
         }

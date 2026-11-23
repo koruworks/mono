@@ -6507,6 +6507,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-governance-codec"
+version = "0.0.3"
+dependencies = [
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "koru-auth-core",
+ "koru-loro-unit",
+ "loro",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "koru-history"
 version = "0.0.3"
 dependencies = [
@@ -6678,6 +6691,15 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "koru-loro-unit"
+version = "0.0.3"
+dependencies = [
+ "blake3",
+ "loro",
+ "serde_json",
 ]
 
 [[package]]
@@ -7657,6 +7679,8 @@ dependencies = [
  "koru-auth-core",
  "koru-collab-governance",
  "koru-env",
+ "koru-governance-codec",
+ "koru-loro-unit",
  "loro",
  "schemars 1.2.2",
  "serde",

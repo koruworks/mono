@@ -188,11 +188,13 @@ impl Entry {
     }
 }
 
+/// The semantic position of `version`: the generic Loro unit crate's
+/// (`koru_loro_unit::position`), one implementation for every cut an index
+/// entry names, over entries the signed format's canonical rule accepts.
 pub fn semantic_position(version: &SemanticVersion) -> Result<Digest> {
-    let bytes =
-        crate::collaboration::canonical(b"koru:workspace-bootstrap-position:v1\0", version)?;
-    version.version()?;
-    Ok(Digest(*blake3::hash(&bytes).as_bytes()))
+    let position = koru_loro_unit::position::position_of_entries(version.entries());
+    koru_auth_core::governance::check_semantic_version(version.entries())?;
+    Ok(Digest(position))
 }
 
 fn current_entry(entry: &Entry, kind: ResourceKind) -> Result<()> {
@@ -299,6 +301,9 @@ pub fn verify_own_governance_snapshot(
     let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
     verify_governance_position(held, entry, receipt)
 }
+/// The entry names this workspace's governance resource, and the unit is
+/// exactly the cut it names: the index checks here, the semantic-position
+/// check the codec's (`koru_governance_codec::check_governance_position`).
 fn verify_governance_position(
     held: crate::collaboration::Governance,
     entry: &Entry,
@@ -312,11 +317,7 @@ fn verify_governance_position(
     {
         return Err(invalid());
     }
-    if !held.is_pinned()
-        || semantic_position(&SemanticVersion::of(&held.version()))? != entry.position
-    {
-        return Err(Error::bare(Code::VersionUnavailable));
-    }
+    held.check_position(entry.position)?;
     Ok(held)
 }
 

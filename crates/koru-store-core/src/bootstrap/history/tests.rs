@@ -833,7 +833,7 @@ fn raw_payload(value: &DocumentVersion) -> Vec<u8> {
 /// at receive, at the seal and in the sender's encoder; each now refuses it.
 #[test]
 fn a_saved_version_with_a_non_normal_snapshot_header_is_refused_without_panicking() {
-    use super::super::snapshot::crafted::{CRAFTED, CRAFTED_FR, CRAFTED_VV};
+    use koru_loro_unit::gate::crafted::{CRAFTED, CRAFTED_FR, CRAFTED_VV};
     check_history_clocks(&CRAFTED_VV, &CRAFTED_FR).unwrap();
     let mut value = version();
     assert_eq!(value.version_vector, CRAFTED_VV);
@@ -865,7 +865,7 @@ fn a_saved_version_with_a_non_normal_snapshot_header_is_refused_without_panickin
 /// can be installed.
 #[test]
 fn a_current_snapshot_with_a_non_normal_header_is_refused_before_install() {
-    use super::super::snapshot::crafted::CRAFTED;
+    use koru_loro_unit::gate::crafted::CRAFTED;
     let value = version();
     let index = indexed(&value, &marker(&value));
     let mut current = index

@@ -1121,6 +1121,7 @@ mod bounds;
 mod members;
 mod pinned;
 mod rejoin;
+mod snapshot_vectors;
 mod terminal;
 mod terminal_review;
 mod vectors;

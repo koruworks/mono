@@ -1,0 +1,23 @@
+[package]
+name = "koru-governance-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The permanent guarded Loro snapshot codec for a shared workspace's governance unit"
+
+# Sync and Store-free. The governance unit's encoding and audit only: the
+# generic gate, unit staging and semantic position are koru-loro-unit's. No
+# Store, SQLite, async runtime, device, gateway or Chat crate belongs here:
+# the dependency runs codec -> auth core and codec -> loro unit, never back.
+[dependencies]
+koru-auth-core = { path = "../koru-auth-core" }
+koru-loro-unit = { path = "../koru-loro-unit" }
+loro.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+ed25519-dalek.workspace = true
+uuid.workspace = true

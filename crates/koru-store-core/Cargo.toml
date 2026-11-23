@@ -32,6 +32,8 @@ schema = ["dep:schemars", "koru-auth-core/schema"]
 
 [dependencies]
 koru-auth-core = { path = "../koru-auth-core" }
+koru-governance-codec = { path = "../koru-governance-codec" }
+koru-loro-unit = { path = "../koru-loro-unit" }
 koru-collab-governance = { path = "../koru-collab-governance" }
 koru-env = { path = "../koru-env" }
 tracing = { workspace = true }
@@ -57,3 +59,7 @@ zeroize = { workspace = true }
 # Already used by the workspace's cryptographic comparisons; do not rely on
 # a handwritten equality loop retaining constant-time behavior after compilation.
 subtle = "2.6"
+
+[dev-dependencies]
+# The gate's hostile snapshot vectors, for the Store's own gate-mapping tests.
+koru-loro-unit = { path = "../koru-loro-unit", features = ["test-vectors"] }

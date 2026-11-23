@@ -44,20 +44,20 @@ pub(crate) use write::{FileCreation, PreparedAttachmentUpload};
 ///
 /// The canonical rule and its bytes are the neutral core's
 /// (`koru_auth_core::governance::{check,encode,decode}_semantic_version`),
-/// because a sealed genesis signs them; this type adds the Loro conversions.
+/// because a sealed genesis signs them; this type adds the Loro conversions,
+/// the generic Loro unit crate's (`koru_loro_unit::position`), whose semantic
+/// position is a digest of these same entries.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SemanticVersion(Vec<(u64, i32)>);
 
 impl SemanticVersion {
     pub fn of(version: &VersionVector) -> Self {
-        let mut entries: Vec<_> = version
-            .iter()
-            .filter(|(_, counter)| **counter != 0)
-            .map(|(peer, counter)| (*peer, *counter))
-            .collect();
-        entries.sort_unstable();
-        Self(entries)
+        Self(koru_loro_unit::position::semantic_entries(version))
+    }
+    /// The canonical `[peer, counter]` entries.
+    pub fn entries(&self) -> &[(u64, i32)] {
+        &self.0
     }
     pub fn version(&self) -> Result<VersionVector> {
         koru_auth_core::governance::check_semantic_version(&self.0)?;

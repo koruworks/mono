@@ -1,0 +1,25 @@
+[package]
+name = "koru-loro-unit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The hostile-input Loro snapshot gate, unit staging and semantic positions every Loro unit shares"
+
+# Generic Loro machinery with no opinion about what a document holds: Store's
+# content, manifests, backups, live edits, Profile and root-catalog units use
+# it, and so does the governance codec. It depends on no auth, governance or
+# Store crate, so reading a snapshot never needs the auth side.
+[features]
+default = []
+# The hostile snapshot vectors (`gate::crafted`) for other crates' tests.
+# Turned on only by dev-dependencies; nothing in a normal build reads them.
+test-vectors = []
+
+[dependencies]
+blake3.workspace = true
+loro.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

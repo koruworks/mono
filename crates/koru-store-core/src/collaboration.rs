@@ -55,6 +55,22 @@ impl From<GovernanceError> for Error {
     }
 }
 
+/// To a Store caller the governance snapshot codec's refusals keep the codes
+/// and details they had while the codec lived here: a unit breaking its
+/// format is a bare `Forbidden`, one past its size bounds `PayloadTooLarge`
+/// with the bound's words, and the signed-value and staging refusals map as
+/// those always have.
+impl From<koru_governance_codec::CodecError> for Error {
+    fn from(error: koru_governance_codec::CodecError) -> Self {
+        match error {
+            koru_governance_codec::CodecError::Refused => refusal(),
+            koru_governance_codec::CodecError::TooLarge => history::too_large(),
+            koru_governance_codec::CodecError::Governance(error) => error.into(),
+            koru_governance_codec::CodecError::Unit(failure) => failure.into(),
+        }
+    }
+}
+
 /// The manifest version a genesis signs, as a Loro version vector: the
 /// canonical semantic encoding for a sealed genesis (formats 2 and 3), Loro's
 /// own encoding for the legacy format 1 body.

@@ -27,7 +27,7 @@ fn member(name: &str, icon: Option<&str>) -> Action {
 }
 
 /// Every field of a projection, full ids only, in map order.
-fn render(p: &GovernanceProjection) -> String {
+pub(super) fn render(p: &GovernanceProjection) -> String {
     let generation = |value: Generation| match value {
         Generation::Initial => "Initial".to_string(),
         Generation::Granted(id) => format!("Granted({})", id.key()),
@@ -81,7 +81,7 @@ fn render(p: &GovernanceProjection) -> String {
 /// One format 3 history covering an applied Grant, a role change, a refused
 /// Grant by a Viewer, member profiles with and without an emoji, a removal
 /// that drops the removed member's name, an invitation and an appearance.
-fn history() -> (SignedGenesis, Vec<SignedFact>) {
+pub(super) fn history() -> (SignedGenesis, Vec<SignedFact>) {
     let x = Fx::pinned();
     let a = x.fact(1, Generation::Initial, &[], grant(2, Role::Editor));
     let b = x.fact(
@@ -212,7 +212,7 @@ const GENESIS: &str = "531df295346f577ba5f8a3280b69c0976c9eacf4331d8d5260ad61214
 const ADA: &str = "a358dca34f297deb9008ea0acebd309e51baab52dee5b3c73de7da80790b400f";
 const FOX: &str = "92cafb20d584e62222e39581c5ab47e1c110aa6703766437feb8ec64b40c7bf0";
 const ADA_SIGNATURE: &str = "37ec868a378373a8c7be20cbb35240faa68bc967700403b0263934b12e30dac4f7aedf1ef800f8561e6865798cf975eb5a41ae316a79cbd5c749daf4f6442002";
-const PROJECTION: &str = concat!(
+pub(super) const PROJECTION: &str = concat!(
     "appearance \"Renamed\" Some(\"🌿\") None\n",
     "member 00000000-0000-0000-0000-000000000001 Initial - Some(Owner)\n",
     "member 00000000-0000-0000-0000-000000000002 Granted(56a4c6e400ef60d51b8d00f58aea20f4d744b805ee25740b7ad389a4b0525a5d) d93db3b196128218ca4ac87c74f938f4c3efa29bd29ceda23937c7c9ee3e7286 Some(Admin)\n",

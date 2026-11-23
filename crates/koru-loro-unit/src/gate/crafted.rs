@@ -3,13 +3,17 @@
 //! Review W9b's crafted snapshot, embedded so the suite reads nothing outside
 //! the repository. Built by its scratch tool with loro and loro-kv-store
 //! 1.13.9: a document of peer 128 holding the text "original history" in root
-//! text `text` (the same document as history::tests::version()), exported as
-//! a snapshot, with the oplog key-value entry `fr` replaced by the frontier
-//! listing its one id twice (`[2, 128, 1, 30, 128, 1, 30]`) and the envelope
-//! checksum recomputed. CRAFTED_VV and CRAFTED_FR are that document's own
-//! clocks in Loro's spelling, so they pass check_history_clocks.
+//! text `text` (the same document as Store's `bootstrap::history` tests'
+//! `version()`), exported as a snapshot, with the oplog key-value entry `fr`
+//! replaced by the frontier listing its one id twice
+//! (`[2, 128, 1, 30, 128, 1, 30]`) and the envelope checksum recomputed.
+//! CRAFTED_VV and CRAFTED_FR are that document's own clocks in Loro's
+//! spelling, so they pass Store's `check_history_clocks`.
+//!
+//! Hostile-input vectors only: compiled for this crate's tests and, through
+//! the `test-vectors` feature, for other crates' tests.
 
-pub(crate) const CRAFTED: [u8; 274] = [
+pub const CRAFTED: [u8; 274] = [
     108, 111, 114, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61, 54, 100, 175, 0, 3, 149, 0, 0, 0,
     76, 79, 82, 79, 0, 0, 16, 0, 16, 1, 16, 1, 128, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 5, 1,
     0, 0, 1, 0, 6, 1, 4, 1, 2, 0, 0, 5, 4, 116, 101, 120, 116, 0, 14, 1, 4, 2, 1, 0, 2, 1, 0, 2, 1,
@@ -23,9 +27,9 @@ pub(crate) const CRAFTED: [u8; 274] = [
     120, 116, 101, 52, 62, 111, 58, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-pub(crate) const CRAFTED_VV: [u8; 4] = [1, 128, 1, 32];
+pub const CRAFTED_VV: [u8; 4] = [1, 128, 1, 32];
 
-pub(crate) const CRAFTED_FR: [u8; 4] = [1, 128, 1, 30];
+pub const CRAFTED_FR: [u8; 4] = [1, 128, 1, 30];
 
 // Review W9c's variants, built by its scratch tool the same way (key-value
 
@@ -45,7 +49,7 @@ pub(crate) const CRAFTED_FR: [u8; 4] = [1, 128, 1, 30];
 
 // - UNIT_META_TRUNCATED: that unit with its meta map's state cut in half.
 
-pub(crate) const STATE_TRUNCATED: [u8; 248] = [
+pub const STATE_TRUNCATED: [u8; 248] = [
     108, 111, 114, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 243, 251, 160, 134, 0, 3, 146, 0, 0, 0,
     76, 79, 82, 79, 0, 0, 16, 0, 16, 1, 16, 1, 128, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 5, 1,
     0, 0, 1, 0, 6, 1, 4, 1, 2, 0, 0, 5, 4, 116, 101, 120, 116, 0, 14, 1, 4, 2, 1, 0, 2, 1, 0, 2, 1,
@@ -58,7 +62,7 @@ pub(crate) const STATE_TRUNCATED: [u8; 248] = [
     130, 4, 116, 101, 120, 116, 101, 52, 62, 111, 35, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-pub(crate) const STATE_TYPE_MISMATCH: [u8; 247] = [
+pub const STATE_TYPE_MISMATCH: [u8; 247] = [
     108, 111, 114, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 85, 125, 196, 0, 3, 146, 0, 0, 0,
     76, 79, 82, 79, 0, 0, 16, 0, 16, 1, 16, 1, 128, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 5, 1,
     0, 0, 1, 0, 6, 1, 4, 1, 2, 0, 0, 5, 4, 116, 101, 120, 116, 0, 14, 1, 4, 2, 1, 0, 2, 1, 0, 2, 1,
@@ -71,7 +75,7 @@ pub(crate) const STATE_TYPE_MISMATCH: [u8; 247] = [
     52, 62, 111, 34, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-pub(crate) const UNIT_HONEST: [u8; 364] = [
+pub const UNIT_HONEST: [u8; 364] = [
     108, 111, 114, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 106, 59, 19, 167, 0, 3, 195, 0, 0, 0,
     76, 79, 82, 79, 0, 4, 34, 77, 24, 96, 64, 130, 136, 0, 0, 0, 146, 0, 3, 0, 3, 1, 16, 1, 128, 0,
     1, 0, 33, 1, 1, 8, 0, 255, 68, 5, 1, 0, 0, 1, 0, 11, 2, 4, 1, 0, 0, 6, 4, 1, 0, 0, 8, 36, 14,
@@ -89,7 +93,7 @@ pub(crate) const UNIT_HONEST: [u8; 364] = [
     109, 196, 101, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-pub(crate) const UNIT_META_TRUNCATED: [u8; 358] = [
+pub const UNIT_META_TRUNCATED: [u8; 358] = [
     108, 111, 114, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 209, 158, 214, 87, 0, 3, 195, 0, 0, 0,
     76, 79, 82, 79, 0, 4, 34, 77, 24, 96, 64, 130, 136, 0, 0, 0, 146, 0, 3, 0, 3, 1, 16, 1, 128, 0,
     1, 0, 33, 1, 1, 8, 0, 255, 68, 5, 1, 0, 0, 1, 0, 11, 2, 4, 1, 0, 0, 6, 4, 1, 0, 0, 8, 36, 14,

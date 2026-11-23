@@ -273,6 +273,7 @@ fn old_header_reader_preserves_sealed_bytes_and_refuses_actual_write_operations(
     struct OldWorkspace(WorkspaceId);
     impl UnitAddress for OldWorkspace {
         type Refusal = Refusal;
+        type Compatibility = Compatibility;
         fn validate(&self, doc: &LoroDoc) -> Result<Compatibility, Refusal> {
             let meta = doc.get_map(R_META);
             assert_eq!(string(&meta, K_WORKSPACE_ID), Some(self.0.to_storage()));

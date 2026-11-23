@@ -97,7 +97,7 @@ impl Governance {
         let copy_references = copy.references().map_err(mismatched)?;
         let receipt = ActivationReceipt {
             genesis: self.genesis().map_err(mismatched)?,
-            genesis_id: self.inner.unit.genesis,
+            genesis_id: self.inner.scope().genesis,
         };
         let mut kept: BTreeSet<FactId> = extra.keys().copied().collect();
         // The outcomes with every fact both records hold that can stand in
@@ -129,27 +129,28 @@ impl Governance {
                 Self::from_snapshot(&self.snapshot().map_err(mismatched)?, &receipt, authority)
                     .map_err(mismatched)?;
             candidate
-                .set_peer_id(self.inner.doc.peer_id())
+                .set_peer_id(self.inner.peer_id())
                 .map_err(mismatched)?;
             if kept.is_empty() {
                 self.refuse_undone(&extra, &kept, everything.as_ref(), rejoining)?;
                 return Ok(candidate);
             }
-            let map = candidate.inner.doc.get_map("facts");
             for id in &kept {
-                map.insert(
-                    &id.key(),
-                    serde_json::to_string(&extra[id]).map_err(|_| RejoinRefusal::Mismatched)?,
-                )
-                .map_err(|_| RejoinRefusal::Mismatched)?;
+                candidate
+                    .inner
+                    .insert_fact(&extra[id])
+                    .map_err(|_| RejoinRefusal::Mismatched)?;
                 if let Action::Grant { pin: Some(pin), .. } = &extra[id].body.action
                     && !held_references.contains_key(pin)
                     && let Some(reference) = copy_references.get(pin)
                 {
-                    insert_reference(&candidate.inner.doc, reference).map_err(mismatched)?;
+                    candidate
+                        .inner
+                        .insert_reference(reference)
+                        .map_err(|_| RejoinRefusal::Mismatched)?;
                 }
             }
-            candidate.inner.doc.commit();
+            candidate.inner.commit();
             candidate.verify(authority).map_err(mismatched)?;
             let projection = candidate.project(authority).map_err(mismatched)?;
             if everything.is_none() {

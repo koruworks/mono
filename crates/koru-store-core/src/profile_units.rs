@@ -108,6 +108,7 @@ impl ProfileUnitRef {
 
 impl UnitAddress for ProfileUnitRef {
     type Refusal = Error;
+    type Compatibility = Compatibility;
 
     fn validate(&self, doc: &LoroDoc) -> Result<Compatibility> {
         validation::validate(doc, *self)
@@ -192,6 +193,7 @@ impl PersonalScope {
 
 impl UnitAddress for PersonalScope {
     type Refusal = Error;
+    type Compatibility = Compatibility;
 
     fn validate(&self, doc: &LoroDoc) -> Result<Compatibility> {
         match *self {

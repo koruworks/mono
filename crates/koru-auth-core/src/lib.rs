@@ -7,14 +7,16 @@
 //! `koru_collab_governance` reducer, and member planning.
 //!
 //! These values describe claims. Device adapters still verify device chains
-//! and account statements against their trust views and keys, Store still
-//! audits complete Profile- and governance-unit Loro history behind its
-//! hostile-input gate, and the host's `Authority` still answers formats 1 and
-//! 2 and current authority. The permanent guarded Loro snapshot codec has not
-//! moved yet.
+//! and account statements against their trust views and keys, the
+//! governance unit's Loro history is audited by the permanent snapshot codec
+//! (`koru-governance-codec`, which calls this crate's history verification
+//! rather than copying it) behind the generic hostile-input gate
+//! (`koru-loro-unit`), Store still audits
+//! its Profile units, and the host's `Authority` still answers formats 1 and
+//! 2 and current authority.
 //!
 //! No Store, Loro, persistence, transport, async runtime or host dependency
-//! belongs here.
+//! belongs here: the codec depends on this crate, never the reverse.
 
 pub mod admission;
 pub mod binding;

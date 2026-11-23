@@ -41,12 +41,23 @@ Errors are this crate's own (`GovernanceError`, `PinError`, `NameError`,
 callers saw before (`InvalidRequest`, `PayloadTooLarge`, `Forbidden`,
 `VersionUnavailable`).
 
-## What stays in Store, and why
+## What is elsewhere, and why
 
-- The Loro governance unit (`Governance`), its complete-history audit and
-  hostile-input gates, snapshot import/export and the staged/foreign/rejoin
-  paths: they are Loro, and the permanent guarded snapshot codec is the next
-  extraction.
+- The governance unit's Loro encoding, its complete-history audit and the
+  governance cut check are in `koru-governance-codec`, the permanent guarded
+  snapshot codec: they are Loro, which this crate does not depend on. The
+  codec calls this crate's `history::verify_pinned_history` for every
+  signature and pin; the dependency runs codec → core, never back.
+- The generic Loro machinery under it — the hostile-input snapshot gate, the
+  unit staging mechanism and the semantic position — is in `koru-loro-unit`,
+  which depends on no auth or Store crate. The canonical rule for a semantic
+  version's entries stays here (`check_semantic_version`), because a sealed
+  genesis signs them.
+
+Store still holds, deliberately:
+
+- `Governance`, a wrapper over the codec's unit with the write paths, the
+  staged/foreign/rejoin acceptance rules and the Store errors.
 - The host `Authority` port and formats 1 and 2's host-verified history: the
   port answers with Store's activation evidence (`creation::Seal`) and errors.
 - Activation and resources: `ActivationEvidence`, `ActivationReceipt`,
