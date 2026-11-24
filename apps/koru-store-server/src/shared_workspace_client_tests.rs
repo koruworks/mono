@@ -3792,12 +3792,21 @@ fn private_creations_are_listed_at_once_and_gone_after_empty_trash() {
     for id in &made {
         window.trash_document(*id).unwrap();
     }
-    assert_eq!(window.empty_trashed_documents().unwrap(), made.len());
-    settle(&mut window);
-    for _ in 0..10 {
+    // Main's durable purge: the manifest waits for durable final-purge
+    // evidence, so nothing is removed by the call itself and `tick` finishes
+    // each purge once its event is written.
+    assert_eq!(
+        window.empty_trashed_documents().unwrap(),
+        0,
+        "the manifest must wait for durable final-purge evidence"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !made.iter().all(|id| window.is_document_purged(*id)) {
+        assert!(Instant::now() < deadline, "the purges never finished");
         window.tick();
         std::thread::sleep(Duration::from_millis(10));
     }
+    settle(&mut window);
     let ghosts: Vec<_> = window
         .entries()
         .into_iter()

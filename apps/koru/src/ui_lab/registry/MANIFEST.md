@@ -240,20 +240,20 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 61 |
+| koru-ui public modules | 63 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 20 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 372 |
-| domain crate lib.rs modules | 260 |
-| domain crate lib.rs public modules | 125 |
-| domain crate modules excluded | 78 |
+| domain crate source files | 384 |
+| domain crate lib.rs modules | 269 |
+| domain crate lib.rs public modules | 131 |
+| domain crate modules excluded | 86 |
 | app crates baselined | 5 |
-| app source files | 370 |
+| app source files | 388 |
 | app files baselined | 24 |
-| app modules classified | 281 |
-| app modules excluded | 145 |
+| app modules classified | 293 |
+| app modules excluded | 150 |
 | records: app crates | 65 |
 | native files: Android | 24 |
 | native files: iOS | 10 |
@@ -262,38 +262,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 30 |
 | records: native platforms | 35 |
-| records | 335 |
+| records | 337 |
 | records: foundations | 61 |
-| records: controls | 89 |
-| records: application compositions | 185 |
+| records: controls | 90 |
+| records: application compositions | 186 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
-| kind: widget | 61 |
+| kind: widget | 63 |
 | kind: support | 73 |
 | kind: domain composition | 57 |
 | kind: app-local | 60 |
 | kind: native adapter | 35 |
 | token values listed | 177 |
-| symbols | 2400 |
+| symbols | 2407 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 193 |
+| disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 33 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 433 |
-| symbol story: nonvisual | 1684 |
+| symbol story: no story yet | 435 |
+| symbol story: nonvisual | 1689 |
 | symbol story: platform-only | 98 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2348 |
+| A2UI: not supported | 2355 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 36 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 34 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 36 | 3 | 1 |
-| Android | 0 | 18 | 0 | 73 | 13 | 198 | 28 | 3 | 2 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 33 | 6 | 1 |
+| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 36 | 10 | 0 |
+| macOS | 0 | 1 | 290 | 0 | 1 | 3 | 34 | 8 | 0 |
+| Linux | 0 | 0 | 290 | 0 | 0 | 7 | 36 | 3 | 1 |
+| Android | 0 | 18 | 0 | 73 | 13 | 199 | 28 | 4 | 2 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 215 | 33 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
