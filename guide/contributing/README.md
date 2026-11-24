@@ -29,6 +29,10 @@ fails at linking. Keep `ORT_LIB_PATH` pointed at the library placed by
 `scripts/setup/fetch-voice-runtime.ps1`; switching ONNX versions is not the fix
 for an older C++ runtime.
 
+`koru.bat font-test` launches the standalone font comparison editor, using the
+monorepo's fonts and rendering dependencies. Its [controls and implementation](../../apps/koru-font-test/README.md)
+include exact pixel magnification and live rendering experiments.
+
 Setup's `--agent-skills` option installs coding agent skills.
 Windows `--defender-exclusions` enables the documented
 antivirus exclusions for a trusted development checkout. Neither is needed to

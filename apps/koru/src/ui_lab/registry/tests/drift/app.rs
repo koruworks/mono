@@ -566,6 +566,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/manage/profile_page.rs"),
     ),
     (
+        "apps/koru/src/manage/profile_tabs.rs",
+        include_str!("../../../../../../../apps/koru/src/manage/profile_tabs.rs"),
+    ),
+    (
         "apps/koru/src/manage/profile_page/paint.rs",
         include_str!("../../../../../../../apps/koru/src/manage/profile_page/paint.rs"),
     ),
@@ -730,6 +734,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/panes/explore/help.rs",
         include_str!("../../../../../../../apps/koru/src/panes/explore/help.rs"),
+    ),
+    (
+        "apps/koru/src/panes/explore/help/flyout.rs",
+        include_str!("../../../../../../../apps/koru/src/panes/explore/help/flyout.rs"),
     ),
     (
         "apps/koru/src/panes/explore/home_nav.rs",
@@ -2071,6 +2079,17 @@ pub(super) const ROOTS: &[Root] = &[
     },
     Root {
         owner: "koru",
+        file: "apps/koru/src/panes/explore/help.rs",
+        own: &["C-EXPLORE-POPOVERS"],
+        modules: &[(
+            "flyout",
+            Module::Excluded(
+                "support: retained Profile-menu state and Help submenu geometry; paints through existing pages",
+            ),
+        )],
+    },
+    Root {
+        owner: "koru",
         file: "apps/koru/src/panes/sidebar/mod.rs",
         own: &[],
         modules: &[
@@ -2414,6 +2433,7 @@ pub(super) const ROOTS: &[Root] = &[
             ("new_profile", Module::Records(&["C-MANAGE"])),
             ("page", Module::Records(&["C-MANAGE"])),
             ("profile_page", Module::Records(&["C-MANAGE"])),
+            ("profile_tabs", Module::Records(&["C-MANAGE"])),
             (
                 "profiles",
                 Module::Excluded(
@@ -2525,6 +2545,7 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             ("reminders", Module::Records(&["C-REMINDER-SETTINGS"])),
+            ("sync_pages", Module::Records(&["H-APP-TAB-HOSTS"])),
         ],
     },
     Root {

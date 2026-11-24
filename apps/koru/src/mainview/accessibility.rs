@@ -193,12 +193,12 @@ impl MainView {
         let whole = scope == Scope::Whole || !self.bodies.borrow().holds_chrome(chrome);
         let blockers = self.blockers();
         if !whole {
-            // A blocker removed the body and its parent from the client's
+            // A blocker or Profile wait removed the body from the client's
             // tree. A later publish with unchanged chrome must keep it absent:
             // publishing a loose body here would graft it onto no parent and
-            // panic in AccessKit. Closing the blocker changes chrome and
+            // panic in AccessKit. Ending the blocker or wait changes chrome and
             // restores the complete body through ordinary_semantics below.
-            if blockers.is_blocking() {
+            if blockers.is_blocking() || self.profile_wait_visible() {
                 return Vec::new();
             }
             // The chrome is exactly what the client already holds, so this
@@ -256,11 +256,7 @@ impl MainView {
 
     fn ordinary_semantics(&self, cx: &Shell, scope: Scope) -> Vec<SemanticNode> {
         let mut out = Vec::new();
-        if self.sidebar.is_open() {
-            out.push(self.explore.semantics(&self.explore_context(cx)));
-        } else {
-            out.extend(self.explore.popover_semantics(&self.explore_context(cx)));
-        }
+        out.push(self.explore.semantics(&self.explore_context(cx)));
         out.push(self.tabs_semantics(cx));
         out.extend(self.caption_semantics(cx));
         // **Before the content, because it belongs to the caption.** The chip
@@ -371,7 +367,7 @@ impl MainView {
         if self.ai_visible() && self.ai_focused {
             return Some(cx.surface(SHELL, parts::AI));
         }
-        if (self.sidebar.is_open() || self.explore.popover_open())
+        if (self.sidebar.is_open() || self.explore_preview || self.explore.popover_open())
             && let Some(occurrence) = self.explore.accessible_focus(&self.explore_context(&cx))
         {
             return Some(occurrence);
@@ -485,12 +481,9 @@ impl MainView {
         rev.u64(self.profile_wait.revision);
         self.revise_notices(rev);
         rev.bool(self.sidebar.is_open());
+        rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
-        if self.sidebar.is_open() {
-            self.explore.revise(rev);
-        } else {
-            self.explore.revise_popover(rev);
-        }
+        self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
         rev.u64(self.tabs().active() as u64);
         for tab in self.tabs().iter() {
@@ -824,14 +817,26 @@ impl MainView {
 
     /// The Manage tab under the content region, when that is the active tab.
     fn manage_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
-        let TabView::Manage(page) = &self.tabs().active_tab().view else {
+        if !matches!(&self.tabs().active_tab().view, TabView::Settings(view) if view.manage_visible())
+        {
+            return None;
+        }
+        let TabView::Settings(crate::settings_view::SettingsView { manage: page, .. }) =
+            &self.tabs().active_tab().view
+        else {
             return None;
         };
         Some(page.semantics(&self.manage_context(cx)))
     }
 
     fn manage_focus(&self, cx: &Shell) -> Option<Occurrence> {
-        let TabView::Manage(page) = &self.tabs().active_tab().view else {
+        if !matches!(&self.tabs().active_tab().view, TabView::Settings(view) if view.manage_visible())
+        {
+            return None;
+        }
+        let TabView::Settings(crate::settings_view::SettingsView { manage: page, .. }) =
+            &self.tabs().active_tab().view
+        else {
             return None;
         };
         Some(page.accessible_focus(&self.manage_context(cx)))
@@ -841,7 +846,7 @@ impl MainView {
     /// front.
     fn revise_manage(&self, rev: &mut Revision) {
         match &self.tabs().active_tab().view {
-            TabView::Manage(page) => {
+            TabView::Settings(crate::settings_view::SettingsView { manage: page, .. }) => {
                 rev.byte(1);
                 page.revise(rev);
             }
@@ -866,12 +871,17 @@ impl MainView {
         action: Action,
         data: Option<&ActionData>,
     ) -> bool {
+        if !matches!(&self.tabs().active_tab().view, TabView::Settings(view) if view.manage_visible())
+        {
+            return false;
+        }
         // The request names the view it was published in; the tab's frame of
         // reference is the same one its tree was built against.
         let shell = self.shell(target.view);
         let cx = self.manage_context(&shell);
         let index = self.tabs().active();
-        let Some(TabView::Manage(page)) = self.tabs_mut().get_mut(index).map(|tab| &mut tab.view)
+        let Some(TabView::Settings(crate::settings_view::SettingsView { manage: page, .. })) =
+            self.tabs_mut().get_mut(index).map(|tab| &mut tab.view)
         else {
             return false;
         };
@@ -889,7 +899,7 @@ impl MainView {
         target: Occurrence,
         action: Action,
     ) -> bool {
-        if !self.sidebar.is_open() && !self.explore.popover_open() {
+        if self.rail_area().w <= 0.0 && !self.explore.popover_open() {
             return false;
         }
         let area = self.explore_area();

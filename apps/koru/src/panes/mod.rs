@@ -273,6 +273,8 @@ pub enum Outcome {
     /// The pinned Trash row was pressed. Never raised while the bin is empty:
     /// a row that opens an empty list is a promise the list cannot keep.
     OpenTrash,
+    /// Reopen this workspace's unanswered local Keep/Delete dialogs.
+    ReviewDocumentDeletions,
     /// A press on the explore column's **tasks rail**: a bucket, a list, or the
     /// making of one.
     ///
@@ -327,6 +329,7 @@ pub enum Outcome {
     /// A Profile row on the who/where popover's Profiles page: switch this
     /// window to that Profile, landing on the workspace it last had open.
     SwitchProfile(ProfileId),
+    OpenProfileInNewWindow(ProfileId),
     /// The "New workspace" row. What it is called is asked afterwards, by the
     /// container — the same contract [`Outcome::NewTab`] has.
     NewWorkspace,

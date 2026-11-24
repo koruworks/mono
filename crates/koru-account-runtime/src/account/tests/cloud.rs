@@ -13,6 +13,7 @@ impl Transport for Billing {
                 .any(|(name, value)| name == "authorization" && value == "Bearer memory-only")
         );
         Ok(HttpResponse {
+            document_removal: false,
             status: if self.0 { 200 } else { 503 },
             body: if self.0 {
                 br#"{"subscriptions":[{"status":"past_due"}],"next_cursor":null}"#.to_vec()
@@ -55,6 +56,8 @@ fn billing_outage_is_targeted_and_preserves_account_and_credentials() {
                 request_id: 42,
                 current: available.then_some(true),
                 access: available.then_some(true),
+                subscription_kind: available
+                    .then_some(koru_agent_wire::CloudSubscriptionKind::PastDue),
             }
         );
         assert_eq!(service.access.as_ref().unwrap().0, "memory-only");
@@ -77,6 +80,7 @@ fn worker_failures_retain_cloud_request_identity_before_admission() {
                 request_id: 91,
                 current: None,
                 access: None,
+                subscription_kind: None,
             }
         );
         assert!(matches!(
@@ -102,6 +106,7 @@ impl Transport for StoragePlan {
         )))
         .unwrap();
         Ok(HttpResponse {
+            document_removal: false,
             status: if self.0 { 200 } else { 503 },
             body: if self.0 {
                 serde_json::to_vec(&fixtures["fixtures"][0]["response"]).unwrap()
@@ -186,6 +191,7 @@ impl Transport for InventoryRead {
                 .any(|(name, value)| name == "authorization" && value == "Bearer memory-only")
         );
         Ok(HttpResponse {
+            document_removal: false,
             status: self.status,
             body: self.response.clone(),
         })

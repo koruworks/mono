@@ -18,9 +18,7 @@ use super::panes;
 use super::tab::{Tab, TabView};
 use super::tab_rules::KoruTabs;
 
-/// The air between two things parked at the right-hand end of the tab strip —
-/// the branch pill and the offline chip — and between the leftmost of them and
-/// the tabs, so nothing ends up touching.
+/// The air between the offline chip and the title-bar tabs.
 const CHIP_GAP: f32 = 6.0;
 
 /// How wide the pane may be dragged.
@@ -100,6 +98,7 @@ impl MainView {
     /// animation frame. The sliding is entirely in where a column is *drawn*.
     pub(super) fn resolve_regions(&mut self) {
         let sidebar_w = self.sidebar.layout_width();
+        self.explore.set_floating(!self.sidebar.is_open());
         let ai_w = self.ai_panel.layout_width();
         self.regions = regions::solve(
             self.viewport.0,
@@ -107,10 +106,7 @@ impl MainView {
             sidebar_w,
             ai_w.max(self.context.layout_width()),
         )
-        // The ground's lanes at the right edge and the foot, in the rail's
-        // colour (the review's artboard and note): the cards stop short of
-        // the window.
-        .with_ground(koru_draw::theme::EDGE_LANE_W);
+        .with_ground(theme::EDGE_LANE_W);
     }
 
     pub(super) fn content(&self) -> Rect {
@@ -137,10 +133,7 @@ impl MainView {
     /// identity, so a nested or right-hand pane answers for itself.
     pub(super) fn caption_lane(&self) -> Rect {
         let full = self.caption_chip_band();
-        let taken = self
-            .branch_pill()
-            .map(|pill| pill.x)
-            .or_else(|| self.offline_chip().map(|chip| chip.x));
+        let taken = self.offline_chip().map(|chip| chip.x);
         match taken {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
@@ -179,11 +172,6 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let branch = if crate::build_stamp::caption_branch().is_some() && self.branch_pill_w > 0.0 {
-            self.branch_pill_w + CHIP_GAP
-        } else {
-            0.0
-        };
         let status = if self.store_trouble.is_some() {
             koru_shell_chrome::status_chip::chip(full).w + CHIP_GAP
         } else {
@@ -200,11 +188,11 @@ impl MainView {
         };
         self.workspace_avatars.caption_slot(
             full,
-            theme::TAB_MIN_W + theme::TAB_NEW_W + branch + status + delivery + CHIP_GAP,
+            theme::TAB_MIN_W + theme::TAB_NEW_W + status + delivery + CHIP_GAP,
         )
     }
 
-    /// Branch and storage status sit before the workspace avatars.
+    /// Storage status sits before the workspace avatars.
     fn caption_chip_band(&self) -> Rect {
         let full = koru_shell_chrome::caption::tab_strip_with_leading(
             self.regions.caption,
@@ -406,13 +394,13 @@ impl MainView {
         // pane sat to one side of where it answered the pointer — the heading
         // button lit with the pointer some way off it (owner, 2026-11-16).
         // Only a drag or a slide draws anywhere else, and both end here.
-        if self.sidebar_drag.is_none() && !self.sidebar.animating() && r.w > 0.0 {
+        if self.sidebar_drag.is_none() && !self.sidebar.animating() {
             return r;
         }
         Rect::new(
-            -self.sidebar.slide_offset(),
+            0.0,
             r.y,
-            self.sidebar.drawn_width(),
+            (self.sidebar.drawn_width() - self.sidebar.slide_offset()).max(0.0),
             r.h,
         )
     }
@@ -433,17 +421,21 @@ impl MainView {
 
     /// The area the Explore popover uses as its anchor.
     ///
-    /// With the pane open this is its ordinary settled region. With it shut,
-    /// the region is deliberately zero-width so the document reclaims all of
-    /// the room; the workspace shortcut must not change that layout merely to
-    /// give its floating panel an anchor. In that state, use the pane's
-    /// remembered width as virtual geometry. Nothing draws or hit-tests the
-    /// pane itself there — only the popover uses this rectangle.
+    /// Rail menus use the real rail, independently of the floating explorer.
+    /// A collapsed pane gets positive virtual width so Explore can recover
+    /// the rail to its left. Heading menus follow the visible pane instead.
     pub(super) fn explore_popover_area(&self) -> Rect {
-        if self.regions.sidebar.w > 0.0 {
+        if self.explore.popover_anchors_to_heading() {
             self.explore_area()
+        } else if self.regions.sidebar.w > theme::RAIL_W {
+            Self::pane_of(self.regions.sidebar)
         } else {
-            Self::pane_of(Rect::new(0.0, 0.0, self.sidebar.full(), self.viewport.1))
+            Self::pane_of(Rect::new(
+                0.0,
+                self.regions.sidebar.y,
+                self.sidebar.full(),
+                self.regions.sidebar.h,
+            ))
         }
     }
 
@@ -469,7 +461,160 @@ impl MainView {
 
     /// The settled pane — what the explore view is hit-tested against.
     pub(super) fn explore_area(&self) -> Rect {
+        if self.explore_preview && !self.sidebar.is_open() {
+            return self.explore_preview_rect();
+        }
         Self::pane_of(self.regions.sidebar)
+    }
+
+    pub(super) fn explore_preview_rect(&self) -> Rect {
+        let gap = theme::EDGE_LANE_W;
+        let x = gap;
+        let y = theme::CAPTION_H;
+        Rect::new(
+            x,
+            y,
+            (self.sidebar.full() - theme::RAIL_W).min((self.viewport.0 - x - gap).max(0.0)),
+            (self.viewport.1 - y - gap).max(0.0),
+        )
+    }
+
+    pub(super) fn open_explore_preview(&mut self) {
+        if !self.explore_preview || self.explore_preview_fade.is_some() {
+            self.explore_preview = true;
+            self.explore_preview_fade = None;
+            self.explore_preview_open = (!self.reduced_motion).then(Instant::now);
+        }
+    }
+
+    pub(super) fn dismiss_explore_preview(&mut self, animate: bool) {
+        self.explore_preview_open = None;
+        self.explore_preview_deadline = None;
+        self.explore.clear_focus();
+        if animate && !self.reduced_motion {
+            if self.explore_preview && self.explore_preview_fade.is_none() {
+                self.explore_preview_fade = Some(Instant::now());
+            }
+        } else {
+            self.explore_preview = false;
+            self.explore_preview_fade = None;
+        }
+    }
+
+    pub(super) fn preview_pointer(&mut self, x: f32, y: f32) -> bool {
+        if self.sidebar.is_open() || self.carrying() {
+            return false;
+        }
+        if let Some(crate::panes::sidebar::apps_rail::Hit::App(mode)) =
+            self.explore.rail_hit(self.rail_area(), x, y)
+        {
+            let changed = !self.explore_preview
+                || self.explore.navigator_mode() != mode
+                || self.explore_preview_fade.is_some();
+            if changed {
+                use crate::panes::explore::NavigatorMode as Mode;
+                match mode {
+                    Mode::Home => self.explore.show_home(),
+                    Mode::Documents => self.explore.show_documents(),
+                    Mode::Files => self.explore.show_files(),
+                    Mode::Tasks => self.explore.show_tasks(),
+                    Mode::Chats => self.explore.show_chats(),
+                    Mode::Agents => self.explore.show_agents(),
+                    Mode::Artifacts => self.explore.show_artifacts(),
+                    Mode::Canvases => self.explore.show_canvases(),
+                    Mode::Socials => self.explore.show_socials(),
+                }
+                self.explore_stale = true;
+            }
+            self.open_explore_preview();
+            return changed;
+        }
+        // Include the narrow bridge from the left window edge so the pointer can enter the floating pane.
+        let panel = self.explore_preview_rect();
+        let bridge = Rect::new(0.0, panel.y, panel.x + panel.w, panel.h);
+        if self.explore_preview && (bridge.contains(x, y) || self.explore.popover_open()) {
+            let entered = panel.contains(x, y) || self.explore.popover_open();
+            let released = entered && self.explore_preview_deadline.take().is_some();
+            return self.explore_preview_fade.take().is_some() || released;
+        }
+        if self.explore_preview_deadline.is_some() {
+            return false;
+        }
+        if self.explore_preview && self.explore_preview_fade.is_none() {
+            self.dismiss_explore_preview(true);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn preview_motion(&mut self) -> (f32, f32) {
+        const DURATION: f32 = 0.14;
+        let panel = self.explore_preview_rect();
+        let travel = panel.x + panel.w;
+        if let Some(started) = self.explore_preview_fade {
+            let t = (started.elapsed().as_secs_f32() / DURATION).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let alpha = (1.0 - t).max(0.0);
+            if t >= 1.0 {
+                self.explore_preview = false;
+                self.explore_preview_fade = None;
+                self.explore_preview_open = None;
+                self.explore_preview_deadline = None;
+                self.explore.clear_focus();
+            }
+            return (alpha, -travel * eased);
+        }
+        if let Some(started) = self.explore_preview_open {
+            let t = (started.elapsed().as_secs_f32() / DURATION).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            if t >= 1.0 {
+                self.explore_preview_open = None;
+            }
+            return (1.0, -travel * (1.0 - eased));
+        }
+        (1.0, 0.0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_alpha(&mut self) -> f32 {
+        self.preview_motion().0
+    }
+
+    /// Keyboard entry gets an idle deadline instead of following an unrelated
+    /// pointer outside the pane. Navigation refreshes it without reflowing.
+    pub(super) fn preview_keyboard_activity(&mut self, now: Instant) {
+        if !self.explore_preview || self.sidebar.is_open() {
+            return;
+        }
+        self.explore_preview_fade = None;
+        self.explore_preview_deadline = (!self
+            .explore_preview_rect()
+            .contains(self.pointer.0, self.pointer.1))
+        .then_some(now + std::time::Duration::from_secs(2));
+    }
+
+    pub(super) fn maintain_explore_preview(&mut self, now: Instant) -> bool {
+        if !self.explore_preview_deadline.is_some_and(|due| now >= due) {
+            return false;
+        }
+        self.explore_preview_deadline = None;
+        if !self.explore_preview || self.sidebar.is_open() {
+            return false;
+        }
+        if self.explore.popover_open()
+            || self
+                .explore_preview_rect()
+                .contains(self.pointer.0, self.pointer.1)
+        {
+            return false;
+        }
+        if self.reduced_motion {
+            self.explore_preview = false;
+            self.explore.clear_focus();
+        } else {
+            self.explore_preview_fade = Some(now);
+        }
+        true
     }
 
     /// The settled rail.
@@ -795,6 +940,10 @@ impl MainView {
 
     /// Open or shut the pane. What the logo and the toggle button do.
     pub(super) fn toggle_sidebar(&mut self) -> bool {
+        self.explore_preview = false;
+        self.explore_preview_open = None;
+        self.explore_preview_fade = None;
+        self.explore_preview_deadline = None;
         let now = Instant::now();
         // **The fold** (`theme::motion::pane_fold`): the panel's own slide,
         // reversed from where it is on interrupt, with the contents' fade
@@ -865,11 +1014,12 @@ impl MainView {
         }
     }
 
-    /// Whether the caption's leading chain is drawn this frame: while the
-    /// pane is shut, and through the fold either way — it rides the drawn
-    /// pane's edge out to the corner and back (frame 9's blue note).
+    /// Whether the caption's leading chain is drawn this frame: whenever the
+    /// explorer pane is shut, its toggle, search, and dividers fold into the
+    /// caption immediately after the persistent rail's logo (or traffic lights
+    /// on macOS).
     pub(super) fn chain_drawn(&self) -> bool {
-        !self.sidebar.is_open() || (self.fold.is_some() && self.sidebar.animating())
+        !self.sidebar.is_open()
     }
 
     /// Show the workspaces switcher without changing the Explore pane.
@@ -1008,9 +1158,6 @@ impl MainView {
                 .map(|id| koru_store_core::WorkspaceId::from_uuid(id.as_uuid())),
         );
         self.explore.show_socials();
-        if !self.sidebar.is_open() {
-            self.toggle_sidebar();
-        }
         if self.sidebar.full() < 280. {
             self.set_sidebar_width(280.);
             self.commit_sidebar_width();
@@ -1200,43 +1347,6 @@ impl MainView {
         self.caption_lane()
     }
 
-    /// Where the branch pill sits, when this build came off a branch worth
-    /// naming at all.
-    ///
-    /// **Left of the offline chip when both are up.** The chip is the one that
-    /// says something is wrong, so it keeps the end of the band; a pill that
-    /// jumped position depending on whether the store was reachable would be
-    /// worse than either order.
-    ///
-    /// `None` on `dev` and `main`, and in every released build — see
-    /// [`koru_shell_chrome::branch::worth_showing`].
-    pub(super) fn branch_pill(&self) -> Option<Rect> {
-        self.branch_pill_for(crate::build_stamp::caption_branch(), self.branch_pill_w)
-    }
-
-    /// Split from [`branch_pill`](Self::branch_pill) so both arms are reachable
-    /// in a test. This suite runs on whatever branch somebody is on — usually
-    /// `dev`, where there is no pill at all — and the arrangement worth pinning
-    /// is the one with a pill *and* an offline chip up, which no test could
-    /// otherwise reach without a rebuild on another branch.
-    pub(super) fn branch_pill_for(&self, name: Option<&str>, w: f32) -> Option<Rect> {
-        name?;
-        if w <= 0.0 {
-            return None;
-        }
-        let full = self.caption_chip_band();
-        let band = match self.offline_chip() {
-            Some(chip) => Rect::new(
-                full.x,
-                full.y,
-                (chip.x - CHIP_GAP - full.x).max(0.0),
-                full.h,
-            ),
-            None => full,
-        };
-        (band.w > 0.0).then(|| koru_shell_chrome::branch::pill(band, w))
-    }
-
     /// Where the offline chip sits, if there is anything to say.
     ///
     /// At the right-hand end of the tab strip, immediately before the buttons —
@@ -1344,10 +1454,6 @@ impl MainView {
             })
             .collect();
         *self.tab_widths_mut() = widths;
-        self.branch_pill_w = match crate::build_stamp::caption_branch() {
-            Some(name) => koru_shell_chrome::branch::width(&mut self.engine, name),
-            None => 0.0,
-        };
         self.set_tab_widths_stale(false);
         self.clamp_tab_scroll();
     }
@@ -1362,6 +1468,12 @@ impl MainView {
     /// furniture (it is called with empty tab widths) and the lanes answer for
     /// themselves below.
     pub(super) fn hit_at(&mut self, x: f32, y: f32) -> koru_shell_chrome::regions::Hit {
+        if self.explore_preview
+            && self.explore_preview_fade.is_none()
+            && self.explore_preview_rect().contains(x, y)
+        {
+            return koru_shell_chrome::regions::Hit::Sidebar;
+        }
         // Ask the shared chrome resolver with empty tab widths so the old caption
         // strip never answers with tab hits. Any tab-like answer there is just the
         // drag window area.

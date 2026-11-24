@@ -459,6 +459,10 @@ enum Module {
 /// baseline. A module added or removed upstream fails
 /// [`every_koru_ui_module_is_classified`] until it is classified here.
 const KORU_UI_MODULES: &[(&str, Module)] = &[
+    (
+        "avatar",
+        Module::Excluded("welcome branch widget; UI Lab record pending"),
+    ),
     ("badge", Module::Records(&["C-BADGE"])),
     ("button", Module::Records(&["C-BUTTON"])),
     ("button_group", Module::Records(&["C-BUTTON-GROUP"])),
@@ -478,6 +482,10 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
     ("dictation", Module::Records(&["H-DICTATION"])),
     ("divider", Module::Records(&["C-DIVIDER"])),
     ("dropdown", Module::Records(&["C-DROPDOWN"])),
+    (
+        "emoji_row",
+        Module::Excluded("welcome branch widget; UI Lab record pending"),
+    ),
     ("exit_list", Module::Records(&["C-EXIT-LIST"])),
     ("file_icon", Module::Records(&["C-FILE-ICON"])),
     ("font_preview", Module::Records(&["C-FONT-PREVIEW"])),
@@ -582,6 +590,12 @@ const KORU_DRAW_MODULES: &[(&str, Module)] = &[
     ),
     ("scrollbar", Module::Records(&["C-SCROLLBAR"])),
     ("text", Module::Records(&["H-TEXT-ENGINE"])),
+    (
+        "text_rendering",
+        Module::Excluded(
+            "validated process preferences for native rendering; no painter or widget",
+        ),
+    ),
     (
         "theme",
         Module::Records(&[

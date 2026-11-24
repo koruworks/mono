@@ -200,12 +200,13 @@ fn account_schema_has_no_canonical_document_content_shape() {
 #[test]
 fn route_catalog_is_unique_and_schema_complete() {
     // Six of these are email sign-in's: start, verify, complete, sign in,
-    // resend, and the native start. Five are app connections': consent's
-    // read and decision, and the connections list, edit and revoke. Seven
-    // are the v2 Cloud catalog's: binding, catalog read, unit pull and
-    // push, the v2 sync token, the v2 descriptor and discovery. Four are the
-    // device vouch's: issue, list, withdraw and revoke a device.
-    assert_eq!(ROUTES.len(), 74);
+    // resend, and the native start, plus the browser email start. Five are
+    // app connections': consent's read and decision, and the connections
+    // list, edit and revoke. Seven are the v2 Cloud catalog's: binding,
+    // catalog read, unit pull and push, the v2 sync token, the v2
+    // descriptor and discovery. Three are Cloud plan and usage reads. Four
+    // are the device vouch's: issue, list, withdraw and revoke a device.
+    assert_eq!(ROUTES.len(), 75);
     let mut ids = BTreeSet::new();
     let mut method_paths = BTreeSet::new();
     for route in ROUTES {
@@ -456,6 +457,9 @@ fn public_dto_debug_redacts_identifiers_pii_and_secrets() {
                 enrollment_protocol_version: Some(1),
                 peer_protocol_version: Some(1),
                 app_link_return: false,
+                code: None,
+                header: None,
+                billing: None,
             }
         ),
         format!("{account:?}"),

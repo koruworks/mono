@@ -430,31 +430,20 @@ fn choosing_a_segment_restyles_the_button() {
     english(|| {
         let (mut lab, mut engine) = drawn(SIZE);
         assert_eq!(story(&lab).style(), ButtonRole::Secondary);
-        let segments = lab
-            .laid
-            .as_ref()
-            .unwrap()
-            .segments_of(Control::Style)
-            .cloned()
-            .unwrap();
-        assert_eq!(segments.segments.len(), registry::DIALOG_STYLES.len());
-        // The segments are drawn inside the control that is pressed for them.
-        let choice = lab.rect(style()).unwrap();
-        assert!(segments.bounds.x >= choice.x && segments.bounds.y >= choice.y);
+        assert!(lab.is_dropdown(style()));
 
         for (slot, expected) in registry::DIALOG_STYLES.into_iter().enumerate().rev() {
-            let (x, y) = segments.segments[slot].centre();
-            assert!(lab.pointer_moved(x, y) || lab.style_hover == Some((Control::Style, slot)));
-            assert_eq!(lab.style_hover, Some((Control::Style, slot)));
-            lab.click(&mut engine, x, y, false);
+            assert!(press(&mut lab, &mut engine, style()));
+            assert_eq!(
+                lab.menu.as_ref().unwrap().choices.len(),
+                registry::DIALOG_STYLES.len()
+            );
+            assert!(lab.choose_from_menu(&mut engine, slot));
             draw(&mut lab, &mut engine, SIZE);
             assert_eq!(story(&lab).style(), expected);
             assert_eq!(lab.focus, Some(style()));
         }
         assert_eq!(story(&lab).presses(), 0, "choosing a style is not a press");
-        // Leaving the control clears the segment hover.
-        assert!(lab.pointer_moved(5.0, SIZE.1 - 5.0));
-        assert_eq!(lab.style_hover, None);
     });
 }
 
@@ -468,15 +457,8 @@ fn reset_restores_the_label_the_style_and_the_click_result() {
         press(&mut lab, &mut engine, SUBJECT);
         press(&mut lab, &mut engine, field());
         type_text(&mut lab, &mut engine, "!!");
-        let (x, y) = lab
-            .laid
-            .as_ref()
-            .unwrap()
-            .segments_of(Control::Style)
-            .unwrap()
-            .segments[2]
-            .centre();
-        lab.click(&mut engine, x, y, false);
+        assert!(press(&mut lab, &mut engine, style()));
+        assert!(lab.choose_from_menu(&mut engine, 3));
         draw(&mut lab, &mut engine, SIZE);
         assert_ne!(story(&lab).label(), "Save changes");
         assert_eq!(story(&lab).style(), ButtonRole::Destructive);
@@ -571,15 +553,15 @@ fn the_trial_can_be_done_from_the_keyboard() {
 
         assert!(tab(&mut lab, &mut engine));
         assert_eq!(lab.focus, Some(style()));
-        assert!(named(&mut lab, &mut engine, NamedKey::ArrowRight, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::Enter, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::ArrowDown, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::Enter, none));
         assert_eq!(story(&lab).style(), ButtonRole::Primary);
-        assert!(named(&mut lab, &mut engine, NamedKey::ArrowRight, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::Enter, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::ArrowDown, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::ArrowDown, none));
+        assert!(named(&mut lab, &mut engine, NamedKey::Enter, none));
         assert_eq!(story(&lab).style(), ButtonRole::Destructive);
-        assert!(!named(&mut lab, &mut engine, NamedKey::ArrowRight, none));
-        assert!(named(&mut lab, &mut engine, NamedKey::ArrowLeft, none));
-        assert_eq!(story(&lab).style(), ButtonRole::Primary);
-        // Enter and Space do nothing on a choice.
-        assert!(!named(&mut lab, &mut engine, NamedKey::Enter, none));
 
         while lab.focus != Some(RESET) {
             assert!(back_tab(&mut lab, &mut engine));
@@ -1184,7 +1166,9 @@ fn the_smallest_window_is_usable_from_the_keyboard_in_every_language() {
             assert_eq!(story(&lab).label(), "Go", "{context}");
             assert!(step(&mut lab, &mut engine, NamedKey::Tab));
             assert_eq!(lab.focus, Some(style()));
-            assert!(step(&mut lab, &mut engine, NamedKey::ArrowRight));
+            assert!(step(&mut lab, &mut engine, NamedKey::Enter));
+            assert!(step(&mut lab, &mut engine, NamedKey::ArrowDown));
+            assert!(step(&mut lab, &mut engine, NamedKey::Enter));
             assert_eq!(story(&lab).style(), ButtonRole::Primary);
             // Back to the list: its toggle, then Tab into it.
             while lab.focus != Some(NAVIGATOR_TOGGLE) {
@@ -1743,7 +1727,19 @@ fn a_dropdown_and_a_choice_are_the_shared_controls_with_nothing_round_them() {
             );
         }
         let choice = lab.rect(style()).unwrap();
-        let segmented = component_at(&records, "KoruSegmented", choice);
+        let style_field = component_at(&records, "KoruDropdown", choice);
+        assert_eq!(
+            property(style_field, "value"),
+            lab.chosen(style()).unwrap().label
+        );
+        // A three-option choice uses the shared segmented control.
+        let text_input = registry::catalog()
+            .find(|entry| entry.catalog_id == "C-TEXT-INPUT")
+            .unwrap();
+        lab.show(&mut engine, text_input);
+        let text_records = inspected(&mut lab, &mut engine, SIZE);
+        let segmented_choice = lab.rect(style()).unwrap();
+        let segmented = component_at(&text_records, "KoruSegmented", segmented_choice);
         assert_eq!(property(segmented, "segments"), "3");
         // The slot is the Tab stop, and is told when the keyboard is on it.
         for key in [Setting::Theme.key(), style()] {

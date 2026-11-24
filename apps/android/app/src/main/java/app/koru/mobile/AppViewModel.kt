@@ -133,6 +133,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private var runJob: Job? = null
     private var session: DocumentSession? = null
     private var compatibilityGeneration = 0L
+    private var documentOpenGeneration = 0L
     val documentEdits = app.koru.mobile.services.DocumentEdits(viewModelScope) { id, command ->
         // Keep an already admitted write bound to its document even if navigation changes.
         val generation = compatibilityGeneration
@@ -150,7 +151,18 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private var eventJob: Job? = null
     private val commands = Channel<Pair<DocumentId, DocumentCommand>>(Channel.UNLIMITED)
 
+    val documentRemovals = container.documentRemovals
+    val purgedDocumentIds = container.purgedDocumentIds
+    private val mutablePreparingRemovals = MutableStateFlow<Set<DocumentId>>(emptySet())
+    val preparingRemovals = mutablePreparingRemovals.asStateFlow()
+    private val mutableFailedRemovalPreparations = MutableStateFlow<Set<DocumentId>>(emptySet())
+    val failedRemovalPreparations = mutableFailedRemovalPreparations.asStateFlow()
+
     init {
+        container.registerRemovalEditor(this, { id ->
+            closeRemovedDocument(id)
+            documentEdits.quiesce(id)
+        }, documentEdits::transferred, documentEdits::flushAndWait, documentEdits::resume)
         mutableState.update { it.copy(loading = false) }
         viewModelScope.launch {
             combine(activeWorkspace, workspaces) { id, _ -> id }
@@ -170,6 +182,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                         stopped?.close()
                     }
                 }
+        }
+        viewModelScope.launch {
+            container.documentRemovals.collect { prompts ->
+                prompts.filter { it.needsQuiescence }.forEach(::prepareDocumentRemoval)
+            }
         }
         viewModelScope.launch {
             container.pendingLink.filterNotNull().collect { link ->
@@ -204,21 +221,27 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun openDocument(id: DocumentId) {
+        if (id in container.purgedDocumentIds.value) return
+        val generation = ++documentOpenGeneration
         activeDocument.value = id
         updateActive()
         viewModelScope.launch {
             runCatching {
-                if (activeDocument.value != id) return@runCatching
+                if (generation != documentOpenGeneration || activeDocument.value != id) return@runCatching
                 snapshotJob?.cancel()
                 eventJob?.cancel()
                 val previous = session
                 session = null
                 previous?.close()
-                if (activeDocument.value != id) return@runCatching
+                if (generation != documentOpenGeneration || activeDocument.value != id) return@runCatching
                 mutableDocument.value = null
-                val generation = compatibilityGeneration
+                val compatibility = compatibilityGeneration
                 val opened = container.documents.open(id)
-                if (generation != compatibilityGeneration || activeDocument.value != id) {
+                // Inventory can freeze/retire this document while the native
+                // open suspends, and its workspace can stop being openable. A
+                // late completion must not reinstall its editor.
+                if (generation != documentOpenGeneration || compatibility != compatibilityGeneration ||
+                    activeDocument.value != id || id in container.purgedDocumentIds.value) {
                     opened.close()
                     return@runCatching
                 }
@@ -226,9 +249,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 snapshotJob = launch {
                     try {
                         opened.snapshots.collect { snapshot ->
-                            if (activeDocument.value != id || generation != compatibilityGeneration) return@collect
+                            if (activeDocument.value != id || compatibility != compatibilityGeneration) return@collect
                             container.workspaces.get(snapshot.workspaceId).requireOpen()
-                            if (generation != compatibilityGeneration || activeDocument.value != id) return@collect
+                            if (compatibility != compatibilityGeneration || activeDocument.value != id) return@collect
                             acceptDocumentSnapshot(snapshot)
                             landIn(snapshot.workspaceId)
                         }
@@ -426,6 +449,56 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             .onFailure(::showError)
     }
 
+    fun prepareDocumentRemoval(prompt: app.koru.mobile.services.DocumentRemovalPrompt) {
+        if (!prompt.needsQuiescence || prompt.documentId in mutablePreparingRemovals.value) return
+        mutablePreparingRemovals.value += prompt.documentId
+        mutableFailedRemovalPreparations.value -= prompt.documentId
+        viewModelScope.launch {
+            try {
+                container.prepareDocumentRemoval(prompt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableFailedRemovalPreparations.value += prompt.documentId
+                showError(error)
+            } finally {
+                mutablePreparingRemovals.value -= prompt.documentId
+            }
+        }
+    }
+
+    suspend fun closeRemovedDocument(id: DocumentId) {
+        val wasActive = activeDocument.value == id
+        val previous = session?.takeIf { it.documentId == id }
+        if (!wasActive && previous == null) return
+        if (wasActive) {
+            ++documentOpenGeneration
+            activeDocument.value = null
+            mutableDocument.value = null
+        }
+        if (previous != null) {
+            snapshotJob?.cancel()
+            eventJob?.cancel()
+            session = null
+        }
+        updateActive()
+        // Detach before suspending so a concurrent new open cannot be cleared
+        // by the old editor's close completion.
+        previous?.close()
+    }
+
+    fun deleteDocumentPermanently(id: DocumentId) = viewModelScope.launch {
+        runCatching {
+            container.deleteDocumentPermanently(id)
+        }.onFailure(::showError)
+    }
+
+    fun answerDocumentRemoval(prompt: app.koru.mobile.services.DocumentRemovalPrompt, keep: Boolean) = viewModelScope.launch {
+        if (prompt.needsQuiescence || prompt.documentId in mutablePreparingRemovals.value) return@launch
+        closeRemovedDocument(prompt.documentId)
+        runCatching { container.documents.answerRemoval(prompt, keep) }.onFailure(::showError)
+    }
+
     fun moveDocumentToTrash(id: DocumentId) = viewModelScope.launch {
         runCatching { container.documents.moveToTrash(id) }.onFailure(::showError)
     }
@@ -596,6 +669,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     override fun onCleared() {
+        container.unregisterRemovalEditor(this)
         snapshotJob?.cancel()
         eventJob?.cancel()
         runJob?.cancel()

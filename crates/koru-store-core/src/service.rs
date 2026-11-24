@@ -69,6 +69,8 @@ use crate::text::Locale;
 
 mod account_live;
 mod availability;
+mod document_release;
+mod document_removals;
 mod inspection;
 pub use availability::{
     EnsuredWorkspace, VerifiedWorkspaceManifest, WorkspaceAuthority, WorkspaceAuthorityRead,
@@ -1797,7 +1799,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if self.catalog.profile(owner)?.is_none() {
             return Err(Error::bare(Code::ProfileNotFound));
         }
-        self.ensure_profile_manifest(owner)?;
+        // Creating a Workspace writes its own manifest and root Workspace unit
+        // — never the Profile's IdentityManifest — so a provisioned Profile
+        // whose identity bytes have not arrived yet (for example, one with no
+        // other device online and no Cloud Workspaces yet) can still receive a
+        // new Workspace without synthesizing a competing Profile identity
+        // lineage. Once that Workspace syncs to Cloud, Cloud's ProfileUnits
+        // admission can pull any existing Profile identity/private bytes too.
         let prepared = self.prepare_workspace(owner, name, None, None, at)?;
         // The root Workspace unit is published with the row (Plan 1.3); a
         // replica a peer provisions publishes or receives its unit too
@@ -2122,6 +2130,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         at: Timestamp,
     ) -> Result<()> {
+        if self.document_purge_frozen(workspace, document)? {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
         if self.catalog.workspace(workspace)?.is_none() {
             return Err(Error::bare(Code::WorkspaceNotFound));
         }
@@ -3335,6 +3346,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "an imported document snapshot is empty",
             ));
         }
+        if self.document_purge_frozen(workspace, id)? {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
         self.ensure_open(workspace)
             .map_err(|error| self.refused_if_shared(workspace, Refused::Import, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
@@ -3749,6 +3763,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ));
         }
         if let Some(candidate) = candidate {
+            if self.document_purge_frozen(workspace, candidate)? {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
             let mut owner = None;
             for known in self.catalog.workspaces_including_deleted()? {
                 let exists = match self.open.get(&known.id) {

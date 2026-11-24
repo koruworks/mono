@@ -248,15 +248,12 @@ pub struct PageRegistry {
     #[cfg(test)]
     registration_for_tests:
         Option<std::sync::Arc<dyn Fn() -> Result<Registration, String> + Send + Sync>>,
-    last_deletion_scan: Option<(
-        Option<WorkspaceId>,
-        Option<loro::VersionVector>,
-        Option<loro::VersionVector>,
-    )>,
     entries: HashMap<DocumentId, PageEntry>,
-    /// Requested roots and the exact events they must not outlive. An empty
-    /// list means classification is waiting for the system document to open.
-    pending_purges: HashMap<DocumentId, Vec<(PageKey, u64, koru_core::pages::deletion::EventId)>>,
+    /// Explicit local requests only: received events never enter this map.
+    pending_purges: HashMap<DocumentId, purge::PendingPurge>,
+    purge_discovery:
+        Option<mpsc::Receiver<Result<Vec<Vec<koru_core::pages::purge::Event>>, String>>>,
+    purges_discovered: bool,
 }
 
 impl PageRegistry {
@@ -349,6 +346,7 @@ fn register(
     Ok(Registration { session, snapshot })
 }
 
+mod purge;
 pub(crate) mod recovery;
 mod workspace;
 pub(crate) use recovery::classify_shared_revision;

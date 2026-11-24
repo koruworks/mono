@@ -112,9 +112,7 @@ impl TabView {
             Self::Leaf(_) | Self::Canvas(_) => PresenceArm::Adapter,
             Self::Tasks(_) | Self::Trash(_) | Self::Diff(_) => PresenceArm::Away(Unavailable),
             Self::Socials(_) | Self::Run(_) | Self::Result(_) => PresenceArm::Away(Excluded),
-            Self::Welcome(_) | Self::Manage(_) | Self::Settings(_) | Self::Feedback(_) => {
-                PresenceArm::Away(Excluded)
-            }
+            Self::Welcome(_) | Self::Settings(_) | Self::Feedback(_) => PresenceArm::Away(Excluded),
             Self::AiChat(_) | Self::Session(_) | Self::Home(_) | Self::Reminders(_) => {
                 PresenceArm::Away(Private)
             }

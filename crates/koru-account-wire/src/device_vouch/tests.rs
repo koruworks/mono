@@ -476,10 +476,12 @@ fn the_four_routes_are_appended_with_their_paths_and_access() {
         assert_eq!(route.request_location, expected_location, "{path}");
         assert!(route_for(Method::Put, &path).is_none());
     }
-    // Appended after the last route that existed before them.
+    // Appended after the last route that existed before them: main's browser
+    // email start took the next position first, and the published position
+    // stays its own (2026-11-24 merge).
     assert_eq!(
         RouteId::IssueDeviceVouch as usize,
-        RouteId::ReadCloudUsageDocuments as usize + 1
+        RouteId::EmailBrowserStart as usize + 1
     );
     assert_eq!(RouteId::RevokeDevice as usize, crate::ROUTES.len() - 1);
     for invalid in [

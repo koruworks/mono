@@ -30,6 +30,7 @@ koru-env = { path = "../koru-env" }
 koru-tagname = { path = "../koru-tagname" }
 loro.workspace = true
 loro-common.workspace = true
+serde.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 # NFC, for the tag fold key (`tags::fold_key`). Text used as a key is

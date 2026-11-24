@@ -53,8 +53,13 @@ use super::{
     SCHEDULE_KIND, profile_avatar_color,
 };
 
+/// `root` is the device root final document removals are reconciled under;
+/// `pending_document_removals` is the host's count of removals still being
+/// written (both from main's durable document deletion).
 pub(crate) fn inventory(
     store: &mut koru_store_server::WorkerStore,
+    root: &std::path::Path,
+    pending_document_removals: u32,
 ) -> Result<InventoryResult, String> {
     let profiles = store
         .profiles()
@@ -120,6 +125,8 @@ pub(crate) fn inventory(
         });
     }
     let mut documents = Vec::new();
+    let mut document_removals = Vec::new();
+    let mut purged_document_ids = Vec::new();
     let mut deleted_workspaces = 0usize;
     let mut trashed_documents = 0usize;
     let mut failed_workspaces = 0usize;
@@ -134,6 +141,20 @@ pub(crate) fn inventory(
         if workspaces[index].openability != WorkspaceOpenability::PrivateCompatible {
             failed_workspaces += 1;
             continue;
+        }
+        match super::document_removal::reconcile(
+            root,
+            store,
+            workspace.id,
+            super::Timestamp::from_millis(super::now_millis()),
+        ) {
+            Ok((prompts, tombstones)) => {
+                document_removals.extend(prompts);
+                purged_document_ids.extend(tombstones);
+            }
+            Err(_) => {
+                failed_workspaces += 1;
+            }
         }
         // One read per Workspace, not one per document: recency is a
         // repository record and joining it here keeps the listing a
@@ -200,6 +221,9 @@ pub(crate) fn inventory(
         }
     }
     Ok(InventoryResult {
+        document_removals,
+        purged_document_ids,
+        pending_document_removals,
         profiles,
         workspaces,
         documents,

@@ -859,6 +859,26 @@ pub trait View {
         false
     }
 
+    /// Close every view of a final-purged source before its kept copy is made.
+    /// Source content/revisions stay with the workspace until durable release.
+    fn quiesce_purged_document(
+        &mut self,
+        _document: koru_core::DocumentId,
+        _root: Option<NodeId>,
+    ) -> bool {
+        false
+    }
+
+    /// Unanswered local Keep/Delete choices in the current workspace.
+    fn set_pending_document_deletions(&mut self, _count: usize) -> bool {
+        false
+    }
+
+    /// Revisit deferred choices without restarting. Does not decide or release content.
+    fn take_review_document_deletions(&mut self) -> bool {
+        false
+    }
+
     fn pinned_search_rows(
         &self,
     ) -> Vec<(String, koru_core::DocumentId, koru_core::WorkspaceId, bool)> {
@@ -2817,10 +2837,12 @@ pub struct ConnectedProfileDraft {
     /// A retry token must resolve retained origin state; it cannot allocate afresh.
     pub retry: bool,
     pub id: ProfileId,
-    pub owner_display_name: String,
+    /// The account owner's name to set before the hosted Profile is created.
+    /// `None` from Manage → New profile, which names only the new Profile and
+    /// never renames the account (welcome Q-G).
+    pub owner_display_name: Option<String>,
     pub profile_name: String,
     pub workspace_name: String,
-    pub template: String,
     pub workspace_icon: Option<String>,
     pub workspace_color: Option<String>,
     pub profile_icon: Option<String>,
@@ -3158,6 +3180,8 @@ pub enum PaneRequest {
     PurgeDocuments(Vec<koru_core::DocumentId>),
     /// Switch the requesting window to this Store profile in place.
     SwitchProfile(ProfileId),
+    /// Open this Profile separately, preserving the source window's context.
+    OpenProfileInNewWindow(ProfileId),
     /// A Store availability receipt may land only in its still-waiting window.
     LandIn {
         profile: ProfileId,
@@ -3511,6 +3535,7 @@ impl PaneRequest {
             Self::EmptyDocumentTrash => "request.empty_trash",
             Self::PurgeDocuments(..) => "request.purge_documents",
             Self::SwitchProfile(..) => "request.switch_profile",
+            Self::OpenProfileInNewWindow(..) => "request.open_profile_new_window",
             Self::LandIn { .. } => "request.land_in",
             Self::CancelProfileWait(..) => "request.cancel_profile_wait",
             Self::RetryProfileWait(..) => "request.retry_profile_wait",
@@ -3932,6 +3957,18 @@ impl ErrorReport {
 pub trait Host {
     type V: View;
 
+    /// Paint the workspace shell behind required Profile setup, without an
+    /// editing runtime or any Profile/Workspace document. Input and semantics
+    /// belong exclusively to the modal; this hook only paints its background.
+    fn draw_profile_setup_background(
+        &mut self,
+        _scene: &mut Scene,
+        _root: Affine,
+        _viewport: (f32, f32),
+        _maximized: bool,
+    ) {
+    }
+
     /// Override the ordinary Koru application icon for this host's windows.
     /// Auxiliary applications use this to keep the Koru mark while adding a
     /// small distinguishing overlay in the taskbar and app switcher.
@@ -3960,6 +3997,13 @@ pub trait Host {
     /// Latest content-light account state reported by Agent.
     fn account_state(&self) -> koru_agent_wire::AccountState {
         koru_agent_wire::AccountState::default()
+    }
+
+    /// Most recent verified browser sign-in URL pushed by Agent for
+    /// `owner_scope` while a browser sign-in is in flight, so the waiting
+    /// modal can reopen or copy it without starting a second flow.
+    fn account_browser_url(&self, _owner_scope: u64) -> Option<String> {
+        None
     }
 
     /// Taken wake flag for account state/completion changes.

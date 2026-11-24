@@ -3,6 +3,31 @@
 use super::*;
 use koru_draw::inspect;
 
+#[test]
+fn setup_background_draws_the_workspace_without_content_or_commands() {
+    let mut view = MainView::new_for_setup();
+    assert!(!view.entity_search.has_reader());
+    assert!(view.help_headlines_rx.is_none());
+    let mut scene = Scene::new();
+    let capture = inspect::Frame::begin(1, Affine::IDENTITY, scene::rect(0.0, 0.0, 1000.0, 680.0));
+    view.draw_profile_setup_background(&mut scene, Affine::IDENTITY, (1000.0, 680.0), false);
+    let records = capture.finish().records;
+    for name in ["HeaderRow", "Explore sidebar", "Content pane"] {
+        assert!(
+            records.iter().any(|record| record.name == name),
+            "missing {name}"
+        );
+    }
+    assert!(view.current_workspace().is_none());
+    assert!(view.active_document.is_none());
+    let layouts = view.relayouts;
+    view.draw_profile_setup_background(&mut scene, Affine::IDENTITY, (1000.0, 680.0), false);
+    assert_eq!(
+        view.relayouts, layouts,
+        "caret redraws must not relayout the workspace"
+    );
+}
+
 /// Both embedded chat hosts receive the window's resolved document recents.
 /// The composer uses this list for its plus menu; a document missing from the
 /// Store listing is never offered even if an old recent id still names it.
@@ -198,10 +223,12 @@ fn the_header_row_parents_the_strip_and_the_caption_furniture() {
                 .collect();
             // The explore column's `…` buttons are icon buttons too (E76).
             let sidebar = records.iter().position(|r| r.name == "Explore sidebar");
+            let lane = records.iter().position(|r| r.name == "KoruLane");
             assert!(
                 inside(&records, header, i)
                     || panes.iter().any(|&p| inside(&records, p, i))
-                    || sidebar.is_some_and(|s| inside(&records, s, i)),
+                    || sidebar.is_some_and(|s| inside(&records, s, i))
+                    || lane.is_some_and(|s| inside(&records, s, i)),
                 "a KoruIconButton answers to neither the HeaderRow, a Content pane nor the sidebar"
             );
         }
@@ -233,6 +260,7 @@ fn the_rail_ground_runs_under_the_lane_so_no_seam_shows_under_the_mark() {
     let (mut view, workspace) = crate::mainview::harness::on_document();
     view.viewport = (1200.0, 700.0);
     view.show_navigator(crate::panes::explore::NavigatorMode::Documents);
+    view.toggle_sidebar();
     view.sidebar
         .advance(std::time::Instant::now() + std::time::Duration::from_secs(5));
     view.relayout();
@@ -280,18 +308,16 @@ fn the_rail_ground_runs_under_the_lane_so_no_seam_shows_under_the_mark() {
     );
 }
 
-/// **No notch between the pane and the document** (2026-11-03, the user's
-/// screenshot). The document's top-left corner, where it meets the pane,
-/// was masked in the ground like an outer corner: a wedge of the header's
-/// colour opened into the pane's top-right, with no border on the pane's
-/// side and the header's hairline broken over it. Outside that arc is the
-/// pane, so the mask is the pane's fill and the hairline runs on across the
-/// corner; the outer corners still mask in the ground.
+/// Both the docked explorer pane and the document pane wear a top-left rounded
+/// corner beneath the header's continuous top hairline: the explorer is a white
+/// pane masked against the rail/header ground, and the document's corner beside
+/// it is masked in the explorer pane with the header hairline running across it.
 #[test]
-fn the_document_corner_beside_the_pane_is_masked_in_the_pane_and_keeps_the_hairline() {
+fn the_docked_explorer_and_document_keep_curved_top_left_corners_and_top_line() {
     let (mut view, workspace) = crate::mainview::harness::on_document();
     view.viewport = (1200.0, 700.0);
     view.show_navigator(crate::panes::explore::NavigatorMode::Documents);
+    view.toggle_sidebar();
     view.sidebar
         .advance(std::time::Instant::now() + std::time::Duration::from_secs(5));
     view.relayout();
@@ -314,54 +340,121 @@ fn the_document_corner_beside_the_pane_is_masked_in_the_pane_and_keeps_the_hairl
             .map(|p| p.value.clone())
             .expect("a fill records its colour")
     };
-    let fills_of = |corner: usize| {
+    let fills_of = |parent: usize| {
         records
             .iter()
             .enumerate()
-            .filter(move |(_, r)| r.name == "fill" && r.parent == Some(corner))
+            .filter(move |(_, r)| r.name == "fill" && r.parent == Some(parent))
             .map(|(i, _)| i)
             .collect::<Vec<_>>()
     };
-    let corner_at = |x: f32| {
-        records
-            .iter()
-            .position(|r| r.name == "CardCorner" && r.rect().x0 == x as f64)
-            .unwrap_or_else(|| panic!("a card corner at x = {x}"))
-    };
     let sb = view.sidebar_rect();
-    let top = view.content().y - 1.0;
-    let r = theme::PAGE_RADIUS;
+    let pane = MainView::pane_of(sb);
+    let top = view.content().y - 0.5;
     let pane_fill = inspect::color(crate::panes::explore::pane_fill());
     let ground = inspect::color(theme::base_fill());
+    let border = inspect::color(theme::p().panel_border);
     assert_ne!(
         pane_fill, ground,
-        "the notch only shows when the two differ"
+        "the docked explorer uses pane_bg rather than the rail ground"
+    );
+    let corners: Vec<_> = records.iter().filter(|r| r.name == "CardCorner").collect();
+    assert_eq!(
+        corners.len(),
+        4,
+        "only the four outer corners of the unified explorer+document frame are rounded"
+    );
+    assert!(
+        corners
+            .iter()
+            .all(|r| (r.rect().x0 - (view.drawn_caption().x - 0.5) as f64).abs() > 1.0),
+        "the explorer/document interior seam stays straight at top and bottom"
     );
 
-    // The document's top-left, on the pane's inside hairline.
-    let inner = corner_at(sb.x + sb.w - 1.0);
-    assert_eq!(records[inner].rect().y0, top as f64);
-    let fills = fills_of(inner);
-    assert_eq!(
-        colour(fills[0]),
-        pane_fill,
-        "masked in the pane, not the ground"
-    );
-    let run = fills
+    // The lane draws the explorer's top hairline across the pane, one
+    // short vertical divider aligned to the explorer/document pane seam, and
+    // no full-height vertical divider cutting through the header.
+    let lane = records
         .iter()
-        .copied()
-        .find(|&i| records[i].rect() == scene::rect(sb.x + sb.w - 1.0, top, r, 1.0))
-        .expect("the header's hairline runs across the corner");
-    assert_eq!(colour(run), inspect::color(theme::p().panel_border));
-
-    // The pane's own top-left is an outer corner: still the ground, and no
-    // hairline drawn across it.
-    let outer = corner_at(MainView::pane_of(sb).x - 1.0);
-    let fills = fills_of(outer);
-    assert_eq!(colour(fills[0]), ground);
-    assert_eq!(
-        fills.len(),
-        1,
-        "only the mask is a fill; the arc is a stroke"
+        .rposition(|r| r.name == "KoruLane")
+        .expect("the window lane is drawn");
+    let lane_fills = fills_of(lane);
+    let expected_top = scene::rect(pane.x, top, pane.w.max(0.0), 0.5);
+    assert!(
+        lane_fills
+            .iter()
+            .any(|&i| records[i].rect() == expected_top && colour(i) == border),
+        "the lane draws the explorer's top hairline"
     );
+    let short_dividers: Vec<_> = lane_fills
+        .iter()
+        .filter_map(|&i| {
+            let rect = records[i].rect();
+            (rect.width() <= 1.0 && (rect.height() - (theme::CAPTION_H as f64 - 24.0)).abs() < 0.5)
+                .then_some(rect)
+        })
+        .collect();
+    assert_eq!(
+        short_dividers.len(),
+        1,
+        "only the trailing vertical divider before the tabs is drawn"
+    );
+    assert_eq!(
+        short_dividers[0].x0,
+        (sb.x + sb.w - 0.5) as f64,
+        "the divider aligns with the explorer/document pane border"
+    );
+    assert!(
+        !lane_fills.iter().any(|&i| {
+            let rect = records[i].rect();
+            rect.width() <= 1.0 && rect.height() >= theme::CAPTION_H as f64 * 0.75
+        }),
+        "no full-height vertical divider cuts through the header ground"
+    );
+}
+
+#[test]
+fn collapsed_sidebar_hides_the_rail_and_rounds_all_four_document_corners() {
+    let (mut view, workspace) = crate::mainview::harness::on_document();
+    view.viewport = (1200.0, 700.0);
+    view.sidebar.set_immediately(false);
+    view.relayout();
+    let root = Affine::IDENTITY;
+    let frame = inspect::Frame::begin(1, root, scene::rect(0.0, 0.0, 1200.0, 700.0));
+    view.draw_frame(
+        &mut Scene::new(),
+        &workspace,
+        &ImageCache::new(),
+        root,
+        false,
+        (-1.0, -1.0),
+    );
+    let records = frame.finish().records;
+    assert!(
+        !records.iter().any(|r| r.name == "KoruRail"),
+        "collapsed sidebar hides the app rail"
+    );
+    assert!(
+        !records.iter().any(|r| r.name == "KoruLane"),
+        "collapsed sidebar folds controls into the caption"
+    );
+    let corners: Vec<_> = records.iter().filter(|r| r.name == "CardCorner").collect();
+    assert_eq!(
+        corners.len(),
+        4,
+        "all four corners of the collapsed document card are rounded"
+    );
+}
+
+#[test]
+fn floating_outline_stays_on_one_device_pixel_at_fractional_scales() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let root = Affine::translate((0.3, 0.7)) * Affine::scale(scale);
+        let outline = preview_outline(root, Rect::new(46.0, 46.0, 270.0, 600.0));
+        let bounds = outline.rect();
+        for edge in [bounds.x0, bounds.y0, bounds.x1, bounds.y1] {
+            assert_eq!((edge - 0.5).fract(), 0.0);
+            assert_eq!((edge + 0.5).fract(), 0.0);
+        }
+    }
 }

@@ -57,6 +57,7 @@ pub mod link;
 pub mod outbox;
 mod pending;
 pub(crate) mod presence;
+pub(crate) mod purge_intent;
 pub(crate) mod recovery;
 pub mod revisions;
 pub(crate) mod seed;

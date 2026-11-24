@@ -19,6 +19,8 @@ mod document_init;
 pub mod document_load;
 use document_init::InitialContents;
 pub use document_init::initialize_document_from_cutting;
+mod document_purge;
+pub use document_purge::{DocumentPurgeDecision, DocumentPurgeProgress, DocumentPurgePrompt};
 mod document_retirement;
 pub mod durability;
 pub use document_retirement::DocumentReplacementError;
@@ -277,6 +279,7 @@ pub struct Workspace {
     standings: std::collections::HashMap<koru_store_core::ids::WorkspaceId, shared::Standing>,
     /// Documents being put back to the Store's copy off the event loop.
     restores: Vec<shared::Restore>,
+    document_purges: document_purge::Reconciliation,
     /// The `SystemStore` a test wants the lazy open to use, in place of the
     /// Store client production builds. `system.rs`'s `new_system_session` is
     /// the only reader, so a test exercises the real open path rather than
@@ -415,6 +418,7 @@ impl Workspace {
             entries_changed: false,
             pending_documents: Vec::new(),
             pages: pages::PageRegistry::default(),
+            document_purges: document_purge::Reconciliation::default(),
             system: None,
             tags_changed: false,
             lists_changed: false,
@@ -471,6 +475,7 @@ impl Workspace {
             entries_changed: false,
             pending_documents: Vec::new(),
             pages: pages::PageRegistry::default(),
+            document_purges: document_purge::Reconciliation::default(),
             system: None,
             tags_changed: false,
             lists_changed: false,
@@ -1641,6 +1646,13 @@ impl Workspace {
         id: koru_core::DocumentId,
         contents: InitialContents<'_>,
     ) -> Result<(), koru_store_core::errors::Error> {
+        // A source frozen by a remote permanent delete never reopens, by
+        // either path, until its Keep/Delete choice has released it.
+        if self.current == Some(workspace) && self.document_purge_frozen(id) {
+            return Err(koru_store_core::errors::Error::bare(
+                koru_store_core::errors::Code::InvalidRequest,
+            ));
+        }
         if matches!(contents, InitialContents::Cutting { .. })
             && (self.active == Some(id) || self.others.contains_key(&id))
         {
@@ -2442,6 +2454,11 @@ impl Workspace {
         &mut self,
         id: koru_core::DocumentId,
     ) -> Result<(), koru_store_core::errors::Error> {
+        if self.is_document_purged(id) {
+            return Err(koru_store_core::errors::Error::bare(
+                koru_store_core::errors::Code::InvalidRequest,
+            ));
+        }
         self.edit_manifest(|manifest| manifest.restore_document(explore::store_document(id)))?;
         // Restoring a page document is a *Recover* of every deletion event
         // this device has observed (page-document plan §6.4, owner Q2): a
@@ -2456,7 +2473,8 @@ impl Workspace {
     ///
     /// Unregisters the entries; their bytes are the store's to reclaim, and
     /// keeping the two apart is what makes an accidental unregister survivable.
-    /// Returns how many went.
+    /// Returns how many completed now. Remaining requests are kept pending
+    /// and resumed by `tick` after their deletion evidence is durable.
     ///
     /// **Not `empty_trash`, which is a different bin.** That one empties the
     /// `Kind::Trash` node inside the *open document* — rows somebody deleted
@@ -2487,7 +2505,9 @@ impl Workspace {
     ///
     /// Unregisters the entry; its bytes are the store's to reclaim, the
     /// same split the sweep makes. Absent is not an error: a document
-    /// another window purged first is a document that is already gone.
+    /// another window purged first is a document that is already gone. A false
+    /// result also covers a pending request: `tick` resumes it once its event
+    /// is durable, without requiring the caller to submit it again.
     pub fn purge_document(
         &mut self,
         id: koru_core::DocumentId,
@@ -2823,6 +2843,7 @@ impl Workspace {
         // Before anything publishes: a refused member is held this turn, and a
         // read-only replica changed anyway is put back to the Store's copy.
         let mut changed = self.tick_shared();
+        changed |= self.tick_document_purges();
         // Accumulated rather than bracketed, because the two halves interleave:
         // the active document publishes and drains, then the background ones
         // drain, then the manifest does both. A single span around the whole
@@ -3074,6 +3095,7 @@ impl Workspace {
             system.buffer_now();
         }
         self.buffer_pages_now();
+        self.buffer_document_purges_now();
     }
 
     fn poll_closing(&mut self) {
@@ -3167,6 +3189,11 @@ impl Workspace {
         }
         if why_not_buffered.is_none() {
             why_not_buffered = pages_not_buffered;
+        }
+        let (purges, purge_not_buffered) = self.document_purges_unconfirmed();
+        out.documents += purges;
+        if why_not_buffered.is_none() {
+            why_not_buffered = purge_not_buffered;
         }
 
         for closing in &self.closing {

@@ -263,7 +263,7 @@ fn the_tree_names_every_control_by_role_name_and_what_it_can_be_asked() {
                     Some(purpose)
                 ),
                 (FIELD_AT.to_owned(), NativeRole::TextInput, Some("Label")),
-                (STYLE_AT.to_owned(), NativeRole::Group, Some("Style")),
+                (STYLE_AT.to_owned(), NativeRole::ComboBox, Some("Style")),
                 (
                     "s:ui-lab.fact#kind".to_owned(),
                     NativeRole::Label,
@@ -300,51 +300,9 @@ fn the_tree_names_every_control_by_role_name_and_what_it_can_be_asked() {
             Some("Save changes")
         );
         let style = find(&semantics, STYLE_AT);
-        assert_eq!(style.actions, [Action::Focus]);
-        let options: Vec<(String, NativeRole, Option<&str>, Vec<Action>)> = style
-            .children
-            .iter()
-            .map(|node| {
-                (
-                    tail(&node.occurrence),
-                    node.role,
-                    node.label.as_deref(),
-                    node.actions.clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            options,
-            [
-                (
-                    "s:ui-lab.style#secondary".to_owned(),
-                    NativeRole::RadioButton,
-                    Some("Secondary"),
-                    vec![Action::Click]
-                ),
-                (
-                    "s:ui-lab.style#primary".to_owned(),
-                    NativeRole::RadioButton,
-                    Some("Primary"),
-                    vec![Action::Click]
-                ),
-                (
-                    "s:ui-lab.style#destructive".to_owned(),
-                    NativeRole::RadioButton,
-                    Some("Destructive"),
-                    vec![Action::Click]
-                ),
-            ]
-        );
-        assert_eq!(
-            find(&semantics, "s:ui-lab.style#secondary").toggled,
-            Some(Toggled::True),
-            "the style the button opens in is the checked one"
-        );
-        assert_eq!(
-            find(&semantics, "s:ui-lab.style#primary").toggled,
-            Some(Toggled::False)
-        );
+        assert_eq!(style.actions, [Action::Click, Action::Focus]);
+        assert_eq!(style.value.as_deref(), Some("Secondary"));
+        assert!(style.children.is_empty());
     });
 }
 
@@ -557,16 +515,11 @@ fn every_node_stands_where_its_control_was_drawn() {
         ] {
             assert_eq!(find(&semantics, locator).bounds, lab.rect(key), "{locator}");
         }
-        let segments = lab
-            .laid
-            .as_ref()
-            .unwrap()
-            .segments_of(Control::Style)
-            .cloned()
-            .unwrap();
-        for (style, rect) in story(&lab).styles().iter().zip(&segments.segments) {
-            let locator = format!("s:{STYLE_OPTIONS}#{}", dialog_part(*style));
-            assert_eq!(find(&semantics, &locator).bounds, Some(*rect));
+        if let Some(segments) = lab.laid.as_ref().unwrap().segments_of(Control::Style) {
+            for (style, rect) in story(&lab).styles().iter().zip(&segments.segments) {
+                let locator = format!("s:{STYLE_OPTIONS}#{}", dialog_part(*style));
+                assert_eq!(find(&semantics, &locator).bounds, Some(*rect));
+            }
         }
         let caption = lab.caption_rect().unwrap();
         for control in caption::direct_controls(caption) {
@@ -603,24 +556,18 @@ fn a_click_request_is_the_press_the_pointer_makes() {
             "the keyboard follows the request, as it follows a press"
         );
 
+        assert!(ask(&mut lab, &mut engine, STYLE_AT, Action::Click));
         assert!(ask(
             &mut lab,
             &mut engine,
-            "s:ui-lab.style#destructive",
+            "s:ui-lab.option#destructive",
             Action::Click
         ));
         assert_eq!(story(&lab).style(), ButtonRole::Destructive);
         assert_eq!(
-            find(&tree(&lab), "s:ui-lab.style#destructive").toggled,
-            Some(Toggled::True)
+            find(&tree(&lab), STYLE_AT).value.as_deref(),
+            Some("Destructive")
         );
-        // Asking for the style it already wears changes nothing.
-        assert!(!ask(
-            &mut lab,
-            &mut engine,
-            "s:ui-lab.style#destructive",
-            Action::Click
-        ));
 
         assert!(ask(&mut lab, &mut engine, RESET_AT, Action::Click));
         assert!(story(&lab).is_pristine());

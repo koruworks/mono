@@ -500,9 +500,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // public rows and paths: 154 rows over 128 paths. Ten scoped attachment
     // adapters and the task watch add eleven internal rows and paths. The
     // archive and delete checks the gateway asks before closing a
-    // workspace's terminals add two internal rows and paths.
-    assert_eq!(ROUTES.len(), 167, "a row was added or removed");
-    assert_eq!(paths.len(), 141, "a path was added or removed");
+    // workspace's terminals add two internal rows and paths. Final document
+    // removal adds two internal adapter paths for freezing and releasing the
+    // local source: 169 rows over 143 paths.
+    assert_eq!(ROUTES.len(), 169, "a row was added or removed");
+    assert_eq!(paths.len(), 143, "a path was added or removed");
 }
 
 #[test]
@@ -688,6 +690,9 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             "/v1/workspaces/{id}/delete-check",
             "/v1/internal/workspaces/{id}/documents/seeded",
             "/v2/internal/workspaces/{id}/documents/seeded",
+            // Ours: durable device reconciliation, not a public deletion API.
+            "/v1/internal/workspaces/{id}/documents/{document}/purge-freeze",
+            "/v1/internal/workspaces/{id}/documents/purge-release",
             // Ours: a Cloud diagnostic whose fields change whenever something
             // new is worth seeing, and which promises a third party nothing.
             "/v1/workspaces/{id}/documents/{document}/cloud-sync",

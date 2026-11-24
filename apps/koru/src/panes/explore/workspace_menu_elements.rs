@@ -4,8 +4,8 @@
 
 use super::popover_elements::{self, TileLeaf, WORKSPACE_ROW_STATES};
 use super::{ExploreView, Outcome};
-use koru_draw::el::{Action, El, Key, Role, col, divider, icon, leaf, row, text};
-use koru_draw::theme::{IconSize, Ink, Line, Radius, Space, alias, metrics, roles};
+use koru_draw::el::{Action, El, Key, Role, col, icon, leaf, row, text};
+use koru_draw::theme::{IconSize, Ink, Radius, Space, alias, metrics, roles};
 use koru_i18n::{Key as Words, t};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub enum MenuAction {
     Join,
     Trash,
     Retry,
+    ReviewDeletions,
 }
 
 impl MenuAction {
@@ -31,6 +32,7 @@ impl MenuAction {
                 Self::Join => "workspace-join",
                 Self::Trash => "workspace-trash",
                 Self::Retry => "workspace-retry",
+                Self::ReviewDeletions => "review-document-deletions",
             },
         )
     }
@@ -44,6 +46,7 @@ impl MenuAction {
             Self::Join => Words::JoinWorkspace,
             Self::Trash => Words::WorkspacesTrash,
             Self::Retry => Words::TryAgain,
+            Self::ReviewDeletions => Words::DocumentDeleteReview,
         }
     }
 
@@ -56,6 +59,7 @@ impl MenuAction {
             Self::Join => Outcome::JoinWorkspace,
             Self::Trash => Outcome::OpenTrash,
             Self::Retry => Outcome::RetryWorkspaceOperation,
+            Self::ReviewDeletions => Outcome::ReviewDocumentDeletions,
         }
     }
 
@@ -68,6 +72,7 @@ impl MenuAction {
             Self::Join,
             Self::Trash,
             Self::Retry,
+            Self::ReviewDeletions,
         ]
         .into_iter()
         .find(|action| action.key() == key)
@@ -138,12 +143,18 @@ impl SyncChannels {
 }
 
 pub(crate) fn rule() -> El {
-    col("Menu divider")
-        .pad_y(Space::S1)
-        .child(divider(Line::Divider))
+    koru_ui::menu::MenuDivider::element()
 }
 
 impl ExploreView {
+    pub(crate) fn set_pending_document_deletions(&mut self, count: usize) -> bool {
+        if self.pending_document_deletions == count {
+            return false;
+        }
+        self.pending_document_deletions = count;
+        true
+    }
+
     pub(crate) fn sync_channels(&self) -> SyncChannels {
         SyncChannels {
             devices: self.linked_count > 0,
@@ -178,13 +189,6 @@ impl ExploreView {
         )
     }
 
-    pub(crate) fn sync_channel_icons(&self) -> El {
-        row("Sync channels").child(
-            icon(koru_draw::icons::CLOUD, IconSize::L)
-                .decorative()
-                .ink(Ink::Secondary),
-        )
-    }
     pub(crate) fn workspace_import_anchor(
         &self,
         area: koru_draw::geometry::Rect,
@@ -489,6 +493,7 @@ impl ExploreView {
             MenuAction::Sync => koru_draw::icons::ARROWS_CLOCKWISE,
             MenuAction::Cloud => koru_draw::icons::CLOUD,
             MenuAction::Retry => koru_draw::icons::ARROWS_CLOCKWISE,
+            MenuAction::ReviewDeletions => koru_draw::icons::TRASH,
         };
         let item = row("Workspace menu action")
             .id(action.key())
@@ -509,6 +514,13 @@ impl ExploreView {
             .gap(Space::S2)
             .child(icon(glyph, IconSize::L).decorative().ink(Ink::Secondary))
             .child(text(t(lang, action.words())).role(roles::ROW).fill());
+        if action == MenuAction::ReviewDeletions {
+            contents = contents.child(
+                text(self.pending_document_deletions.to_string())
+                    .role(roles::HINT)
+                    .ink(Ink::Hint),
+            );
+        }
         if action == MenuAction::Trash {
             contents = contents.child(
                 text(self.trash_count.to_string())
@@ -534,6 +546,9 @@ impl ExploreView {
             .child(self.workspace_menu_action(MenuAction::New))
             .child(self.workspace_menu_action(MenuAction::Join))
             .child(self.workspace_menu_action(MenuAction::Import));
+        if self.pending_document_deletions > 0 {
+            foot = foot.child(self.workspace_menu_action(MenuAction::ReviewDeletions));
+        }
         if let Some(notice) = self
             .workspace_waiting
             .as_ref()

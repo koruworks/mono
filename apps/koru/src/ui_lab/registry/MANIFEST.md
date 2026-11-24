@@ -90,7 +90,7 @@ left `NotAudited` with its reason: `C-TASKS-VIEW` on Android and iOS,
 
 **What is machine-checked**, by the tests beside the records, all in memory:
 the module lists of `koru-ui`, `koru-draw` and its theme, 21 crate roots
-and 23 app files, each module a record or a reason; the token tables, read
+and 24 app files, each module a record or a reason; the token tables, read
 as values; every option set against its Rust, Kotlin or Swift declaration;
 every symbol against a declaration where its path says; every component
 identity a compiled-in painter registers, claimed exactly once; the A2UI
@@ -242,18 +242,18 @@ batch's counts.
 | --- | --- |
 | koru-ui public modules | 61 |
 | koru-ui private modules | 1 |
-| koru-draw public modules | 19 |
+| koru-draw public modules | 20 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 384 |
-| domain crate lib.rs modules | 267 |
-| domain crate lib.rs public modules | 131 |
-| domain crate modules excluded | 86 |
+| domain crate source files | 372 |
+| domain crate lib.rs modules | 260 |
+| domain crate lib.rs public modules | 125 |
+| domain crate modules excluded | 78 |
 | app crates baselined | 5 |
-| app source files | 386 |
-| app files baselined | 23 |
-| app modules classified | 290 |
-| app modules excluded | 149 |
+| app source files | 370 |
+| app files baselined | 24 |
+| app modules classified | 281 |
+| app modules excluded | 145 |
 | records: app crates | 65 |
 | native files: Android | 24 |
 | native files: iOS | 10 |
@@ -262,38 +262,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 30 |
 | records: native platforms | 35 |
-| records | 337 |
+| records | 335 |
 | records: foundations | 61 |
-| records: controls | 90 |
-| records: application compositions | 186 |
+| records: controls | 89 |
+| records: application compositions | 185 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
-| kind: widget | 63 |
+| kind: widget | 61 |
 | kind: support | 73 |
 | kind: domain composition | 57 |
 | kind: app-local | 60 |
 | kind: native adapter | 35 |
-| token values listed | 175 |
-| symbols | 2407 |
+| token values listed | 177 |
+| symbols | 2400 |
 | symbols with typed recipes | 22 |
-| inspector identities | 63 |
-| inspector identity registration sites | 66 |
+| inspector identities | 57 |
+| inspector identity registration sites | 61 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 195 |
+| disposition: no story yet | 193 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 33 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 435 |
-| symbol story: nonvisual | 1689 |
+| symbol story: no story yet | 433 |
+| symbol story: nonvisual | 1684 |
 | symbol story: platform-only | 98 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2355 |
+| A2UI: not supported | 2348 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 36 | 10 | 0 |
-| macOS | 0 | 1 | 290 | 0 | 1 | 3 | 34 | 8 | 0 |
-| Linux | 0 | 0 | 290 | 0 | 0 | 7 | 36 | 3 | 1 |
-| Android | 0 | 18 | 0 | 73 | 13 | 199 | 28 | 4 | 2 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 215 | 33 | 6 | 1 |
+| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 36 | 10 | 0 |
+| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 34 | 8 | 0 |
+| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 36 | 3 | 1 |
+| Android | 0 | 18 | 0 | 73 | 13 | 198 | 28 | 3 | 2 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 33 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -2691,21 +2691,3 @@ next, and for the stories that will read these records.
 - A phone cell names its counterpart in *Reconciliation* when it says
   native partial, and its page when it says not applicable; a desktop
   record's phone cell is never `Existing`.
-
-## Collaboration reconciliation (21 November 2026)
-
-The inventory includes the collaboration branch's document, canvas and task
-presence projections in their existing view records, and the main window's
-presence header, delivery mark, pointer projection and sharing surface in
-`H-MAIN-VIEW`. Follow routing, media-follow ownership, prepared-layout checks,
-view adapters, invitation/join/sharing state machines, legacy private import,
-collaboration preferences and scoped image/download workers are classified as
-nonvisual orchestration, data or I/O, with a reason at each module baseline.
-Their source files are included in the same symbol and identity drift checks.
-
-`C-SHARED-PICTURE-STATUS` records the existing shared-picture availability
-composition and its scoped transfer control. It has no Lab story or A2UI
-mapping. Its Windows implementation exists; macOS/Linux share source without
-native acceptance, and phone availability is not claimed. The onboarding
-record also accounts for the existing `WorkspaceNotice` inspector identity.
-The Settings request inventory includes the existing `SetSharePointer` intent.

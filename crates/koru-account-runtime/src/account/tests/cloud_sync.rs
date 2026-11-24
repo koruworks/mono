@@ -209,12 +209,14 @@ impl HostedAccount {
     }
     fn json<T: Serialize>(value: &T) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
+            document_removal: false,
             status: 200,
             body: serde_json::to_vec(value).unwrap(),
         })
     }
     fn refuse(status: u16, code: &str) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
+            document_removal: false,
             status,
             body: serde_json::to_vec(&serde_json::json!({"code": code, "message": "refused"}))
                 .unwrap(),
@@ -1040,6 +1042,7 @@ fn complimentary_access_starts_a_created_profile_without_a_subscription() {
             request_id: 21,
             current: Some(false),
             access: Some(true),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::Complimentary),
         }
     );
     let rows = fixture.inspect().unwrap();
@@ -1123,6 +1126,7 @@ fn a_full_koru_free_keeps_the_intention_without_asking_on_every_pass() {
             request_id: 21,
             current: Some(true),
             access: Some(true),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::Active),
         }
     );
     let rows = fixture.inspect().unwrap();

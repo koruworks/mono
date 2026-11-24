@@ -140,12 +140,9 @@ fn workspace_avatars_sit_after_the_branch_and_before_caption_controls() {
         v.leading(),
     );
     assert_eq!(slot.x + slot.w, full.x + full.w);
-    let branch = v.branch_pill_for(Some("collab"), 100.).unwrap();
-    assert!(branch.x + branch.w <= slot.x, "branch precedes avatars");
     assert!(v.caption_lane().x + v.caption_lane().w <= slot.x);
     assert_eq!(v.content(), content, "no document inset");
 
-    assert_eq!(v.branch_pill_for(None, 0.), None);
     v.set_viewport(360., 500.);
     if let Some(slot) = v.workspace_presence_rect() {
         assert!(slot.x - v.caption_lane().x >= theme::TAB_MIN_W + theme::TAB_NEW_W);

@@ -375,6 +375,7 @@ pub enum PopoverKind {
 /// `popover.is_some()` — a menu on its way out must not answer for a click meant
 /// for what is behind it, which is precisely the bug an "is it there" test would
 /// miss.
+#[derive(Clone)]
 struct Popover {
     kind: PopoverKind,
     /// Which row the pointer or the keyboard is on.
@@ -669,9 +670,9 @@ pub struct WorkspaceRowParts {
 /// **A list, not a special case.** The column's standing places, as against
 /// the library's contents. They are reserved out of the rows' band, so the
 /// library scrolls *above* them, and adding one grows the stack upward without
-/// a second draw path. Trash was the first and is pinned no more (E63): it is
-/// the floor menu's row, and the Trash tab still names itself through
-/// [`ExploreView::set_footer_active`].
+/// a second draw path. Trash is the one row (back since 2026-11-18, after E63
+/// had moved it to a floor menu that no longer carries it); the Trash tab
+/// names itself through [`ExploreView::set_footer_active`].
 ///
 /// They are ordinary nav rows: no separator, no panel, the same hover fill and
 /// the same icon lane as a document row. A band with a rule over it would read
@@ -724,6 +725,7 @@ pub struct RowParts {
 
 #[derive(Default)]
 pub struct ExploreView {
+    floating: bool,
     mode: NavigatorMode,
     /// Which rail control the pointer is on, if any.
     rail_hover: Option<apps_rail::Hit>,
@@ -890,6 +892,7 @@ pub struct ExploreView {
     /// How many items are in the Trash, as of the last [`rebuild`](Self::rebuild).
     /// **Never asked per frame** — see where it is set.
     trash_count: usize,
+    pending_document_deletions: usize,
     workspace_notice: Option<String>,
     /// **The quick switcher's query** (2026-11-10): `Some` while Ctrl+Alt+W
     /// shows the workspace page as a filtered list under a search field,
@@ -963,9 +966,13 @@ pub struct ExploreView {
     /// Every Profile's workspaces from the Store catalog, so the switcher can
     /// list a Profile that is not open. The open one reads `workspaces`.
     catalog: HashMap<ProfileId, Vec<WorkspaceEntry>>,
+    profile_workspace_counts: HashMap<ProfileId, usize>,
     current: Option<WorkspaceId>,
     /// Which popover is open, and which of its rows is highlighted.
     popover: Option<Popover>,
+    /// The profile menu retained behind its Help flyout. The active popover
+    /// continues to own Help's existing input, scroll and accessibility.
+    help_parent: Option<Popover>,
     /// The Workspaces page's own text engine and shaping cache, for the
     /// frame that answers input and the accessibility tree.
     page_layout: RefCell<popover_elements::PageLayout>,
@@ -1275,8 +1282,9 @@ impl ExploreView {
     /// it when the list that does arrives.
     pub fn reveal_chat(&mut self, chat: koru_chats_ui::ChatId, area: Rect) -> bool {
         self.show_chats();
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.chats.reveal(chat, area, top)
+        self.chats.reveal(chat, inner, top)
     }
 
     /// Where the container's rename field goes over a chat's row in the
@@ -1288,8 +1296,9 @@ impl ExploreView {
         if self.mode != NavigatorMode::Chats {
             return None;
         }
+        let inner = self.content_area(area);
         self.chats
-            .rename_rect(area, self.rows_top(area), chat, koru_ui::text_field::PAD)
+            .rename_rect(inner, self.rows_top(area), chat, koru_ui::text_field::PAD)
     }
 
     /// The chat under a point in the Chats view — what `F2` renames.
@@ -1297,8 +1306,9 @@ impl ExploreView {
         if self.mode != NavigatorMode::Chats {
             return None;
         }
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.chats.chat_at(area, top, x, y)
+        self.chats.chat_at(inner, top, x, y)
     }
 
     /// What the Chats surface asked for on the press or key just handled,
@@ -1367,8 +1377,9 @@ impl ExploreView {
         area: Rect,
     ) -> bool {
         self.show_artifacts();
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.artifacts.reveal_version(version, area, top)
+        self.artifacts.reveal_version(version, inner, top)
     }
 
     /// The tasks rail, for the container to push counts and lists into and to
@@ -1748,15 +1759,16 @@ impl ExploreView {
                 true
             });
         }
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            return self.artifacts.focus_first(area, top);
+            return self.artifacts.focus_first(inner, top);
         }
         // **Focus enters on open**: on the chat in front of you when the
         // list holds it, else the newest.
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            if self.chats.focus_first(area, top) || self.chats.has_keyboard() {
+            if self.chats.focus_first(inner, top) || self.chats.has_keyboard() {
                 return true;
             }
             return self.hold_keyboard_for_filter();
@@ -1764,7 +1776,7 @@ impl ExploreView {
         if self.showing_tasks() {
             let top = self.rows_top(area);
             self.focus = None;
-            if self.rail.focus_queues(area, top) {
+            if self.rail.focus_queues(inner, top) {
                 return true;
             }
             return self.hold_keyboard_for_filter();
@@ -1872,12 +1884,13 @@ impl ExploreView {
         }
         // The artifacts column claims the same keys and no others, and
         // answers them itself.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Artifacts {
             let press = koru_artifacts_ui::Press::of(key)?;
             let top = self.rows_top(area);
             return self
                 .artifacts
-                .key(area, top, press)
+                .key(inner, top, press)
                 .then_some(Outcome::Consumed);
         }
         // The Chats view claims its contract's keys — the arrows, Home/End,
@@ -1885,14 +1898,14 @@ impl ExploreView {
         if self.mode == NavigatorMode::Chats {
             let press = koru_chats_ui::Press::of_with(key, mods)?;
             let top = self.rows_top(area);
-            if !self.chats.key(area, top, press) {
+            if !self.chats.key(inner, top, press) {
                 return None;
             }
             return Some(self.chats_outcome());
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
-            return self.rail.queue_key(area, top, key);
+            return self.rail.queue_key(inner, top, key);
         }
         let i = self.focus_index()?;
         match key {
@@ -3430,12 +3443,15 @@ impl ExploreView {
                 .map(|(index, _)| *index);
             if let Some(popover) = self.popover.as_mut() {
                 popover.hover = next.or_else(|| {
-                    rows.iter()
-                        .position(|row| *row == PopoverRow::ProfilesHeading)
+                    rows.iter().position(|row| {
+                        *row == PopoverRow::ProfileAction(
+                            popover_elements::profiles::MenuAction::New,
+                        )
+                    })
                 });
             }
-            if next.is_none() {
-                self.popover_part = Some(PopoverPart::Gear);
+            if next.is_none() || next.is_some_and(|index| matches!(rows[index], PopoverRow::Profile(i) if Some(self.profiles[i].id) == self.current_profile)) {
+                self.popover_part = None;
             }
         }
         changed
@@ -3526,6 +3542,14 @@ impl ExploreView {
         true
     }
 
+    pub fn set_profile_workspace_counts(&mut self, counts: HashMap<ProfileId, usize>) -> bool {
+        if self.profile_workspace_counts == counts {
+            return false;
+        }
+        self.profile_workspace_counts = counts;
+        true
+    }
+
     /// A workspace of any Profile from that catalog, with the Profile that
     /// owns it — so a verb can name a workspace whose Profile is not open.
     pub fn catalog_workspace(&self, id: WorkspaceId) -> Option<(ProfileId, &WorkspaceEntry)> {
@@ -3568,6 +3592,13 @@ impl ExploreView {
 
     pub(crate) fn popover_is(&self, kind: PopoverKind) -> bool {
         self.live().is_some_and(|p| p.kind == kind)
+    }
+
+    /// Retain the heading anchor through dismissal so its fade does not jump.
+    pub(crate) fn popover_anchors_to_heading(&self) -> bool {
+        self.popover
+            .as_ref()
+            .is_some_and(|p| p.anchor == PopoverAnchor::Heading)
     }
 
     /// Which row of the open popover is highlighted, if any.
@@ -3708,6 +3739,11 @@ impl ExploreView {
     /// It stays in `Some` until the fade finishes, but stops taking input on
     /// this call — so the press that dismissed it cannot also choose a row.
     pub fn close_popover(&mut self) -> bool {
+        // A cascade opens and closes as one unit. Removing its anchor while
+        // fading the child would relocate Help to the standalone position.
+        if self.help_parent.take().is_some() {
+            return self.popover.take().is_some();
+        }
         let Some(p) = self.popover.as_mut() else {
             return false;
         };
@@ -3775,6 +3811,7 @@ impl ExploreView {
     /// closing — one panel, two pages — and moves the panel to the other
     /// anchor.
     fn toggle_popover_from(&mut self, kind: PopoverKind, anchor: PopoverAnchor) {
+        self.help_parent = None;
         let now = Instant::now();
         let switcher = |k: PopoverKind| k != PopoverKind::LibraryActions;
         match self.popover.as_mut() {
@@ -3881,6 +3918,11 @@ impl ExploreView {
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Join),
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
                 ]);
+                if self.pending_document_deletions > 0 {
+                    out.push(PopoverRow::WorkspaceAction(
+                        workspace_menu_elements::MenuAction::ReviewDeletions,
+                    ));
+                }
                 if self.workspace_waiting.is_some() || self.workspace_notice.is_some() {
                     out.push(PopoverRow::WorkspaceNotice);
                 }
@@ -3897,10 +3939,19 @@ impl ExploreView {
             // its tick, as the chip's page lists workspaces — and the foot
             // (the review's note, E78).
             PopoverKind::Profiles => {
-                use popover_elements::profiles::MenuAction;
-                let mut out = vec![PopoverRow::ProfilesHeading];
+                let mut out = Vec::new();
                 out.extend((0..self.profiles.len()).map(PopoverRow::Profile));
-                out.push(PopoverRow::ProfileAction(MenuAction::Sync));
+                use popover_elements::profiles::MenuAction;
+                out.extend(
+                    [
+                        MenuAction::New,
+                        MenuAction::Sync,
+                        MenuAction::Settings,
+                        MenuAction::Help,
+                    ]
+                    .into_iter()
+                    .map(PopoverRow::ProfileAction),
+                );
                 out
             }
             PopoverKind::LibraryActions => actions::available(self.mode)
@@ -3953,6 +4004,13 @@ impl ExploreView {
 
     fn panel_at(&self, area: Rect, viewport: (f32, f32), page: f32) -> Option<Rect> {
         let p = self.popover.as_ref()?;
+        self.panel_for(area, viewport, page, p)
+    }
+
+    fn panel_for(&self, area: Rect, viewport: (f32, f32), page: f32, p: &Popover) -> Option<Rect> {
+        if p.kind == PopoverKind::Help && self.help_parent.is_some() {
+            return self.help_flyout_panel(area, viewport);
+        }
         if area.w <= 0.0 && p.anchor == PopoverAnchor::Heading {
             return None;
         }
@@ -3977,6 +4035,8 @@ impl ExploreView {
             p.kind != PopoverKind::LibraryActions && p.anchor != PopoverAnchor::Heading;
         let w = if p.kind == PopoverKind::LibraryActions {
             ACTIONS_POPOVER_W
+        } else if p.kind == PopoverKind::Profiles {
+            theme::metrics::PROFILE_MENU_W.value
         } else if beside_rail {
             POPOVER_W
         } else {
@@ -4030,11 +4090,7 @@ impl ExploreView {
             }
             PopoverKind::Profiles | PopoverKind::Help => {
                 let rects = self.apps_rail_rects(rail);
-                let square = if p.kind == PopoverKind::Help {
-                    rects.help
-                } else {
-                    rects.profile
-                };
+                let square = rects.profile;
                 let foot = (square.y + square.h).min(viewport.1 - POPOVER_EDGE);
                 h = h.min((foot - POPOVER_EDGE).max(POPOVER_ROW_H));
                 (foot - h).max(POPOVER_EDGE)
@@ -4309,6 +4365,7 @@ impl ExploreView {
             PopoverRow::ProfilesHeading => part != PopoverPart::Gear,
             // The foot's words do nothing; each button is a destination —
             // Settings, the Manage tab, the website, a creator.
+            PopoverRow::ProfileAction(popover_elements::profiles::MenuAction::Help) => true,
             PopoverRow::ProfileAction(_) | PopoverRow::Help(_) => false,
             PopoverRow::Profile(_) | PopoverRow::Workspace(_) | PopoverRow::LibraryAction(_) => {
                 false
@@ -4396,13 +4453,13 @@ impl ExploreView {
                 }
             }
             // The host resolves the Profile's usable remembered workspace.
-            // Its gear opens Manage on that Profile instead.
+            // The trailing action opens it separately without switching here.
             PopoverRow::Profile(i) => {
                 let Some(id) = self.profiles.get(i).map(|p| p.id) else {
                     return Outcome::Consumed;
                 };
                 if part == PopoverPart::Gear {
-                    return Outcome::ManageProfile(id);
+                    return Outcome::OpenProfileInNewWindow(id);
                 }
                 if self.current_profile == Some(id) {
                     Outcome::Consumed
@@ -4588,6 +4645,22 @@ impl ExploreView {
     }
 
     pub fn popover_key(&mut self, key: &winit::keyboard::Key) -> Option<Outcome> {
+        if matches!(
+            key,
+            winit::keyboard::Key::Named(
+                winit::keyboard::NamedKey::Escape | winit::keyboard::NamedKey::ArrowLeft
+            )
+        ) && self.restore_help_parent()
+        {
+            return Some(Outcome::Consumed);
+        }
+        if matches!(
+            key,
+            winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowRight)
+        ) && self.hovering_profile_help()
+        {
+            return Some(Outcome::OpenHelp);
+        }
         use winit::keyboard::{Key, NamedKey};
         self.live()?;
         let rows = self.popover_rows();
@@ -4632,7 +4705,8 @@ impl ExploreView {
                 if matches!(
                     hovered,
                     Some(PopoverRow::Workspace(_) | PopoverRow::Profile(_))
-                ) && self.popover_part.is_none() =>
+                ) && self.popover_part.is_none()
+                    && !matches!(hovered, Some(PopoverRow::Profile(i)) if self.profiles.get(i).is_some_and(|p| Some(p.id) == self.current_profile)) =>
             {
                 self.popover_part = Some(PopoverPart::Gear);
                 Some(Outcome::Consumed)
@@ -4747,14 +4821,39 @@ impl ExploreView {
     ///
     /// Zero-width in a collapsed column, so heading actions decline it — the same
     /// guard `row_rects` and `header_at` use, and for the same reason.
+    pub(crate) fn set_floating(&mut self, floating: bool) {
+        self.floating = floating;
+    }
+
+    fn lane_height(&self) -> f32 {
+        if self.floating { 0.0 } else { WORKSPACE_ROW_H }
+    }
+
+    /// The pane's horizontal content band: `area` inset by [`PANE_PAD_X`] on
+    /// both sides so the heading, quick filter, rows and mode subviews breathe
+    /// off the rail hairline and the document border.
+    ///
+    /// The pane's background fill, right border hairline, scrollbar and popover
+    /// anchoring keep the outer `area`.
+    pub fn content_area(&self, area: Rect) -> Rect {
+        let inset = PANE_PAD_X.min(area.w * 0.5).max(0.0);
+        Rect::new(
+            area.x + inset,
+            area.y,
+            (area.w - inset * 2.0).max(0.0),
+            area.h,
+        )
+    }
+
     fn heading_band(&self, area: Rect) -> Rect {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Rect::new(area.x, area.y, 0.0, 0.0);
         }
         Rect::new(
-            area.x,
-            area.y + WORKSPACE_ROW_H + HEADER_PAD,
-            area.w,
+            inner.x,
+            inner.y + self.lane_height() + HEADER_PAD,
+            inner.w,
             HEADER_H,
         )
     }
@@ -4947,17 +5046,24 @@ impl ExploreView {
         scene::fill(
             scene,
             root,
-            // The theme's ground, or the base colour chosen for this theme.
             theme::base_fill(),
             &scene::rect(r.band.x, r.band.y - lane_h, r.band.w, r.band.h + lane_h),
         );
-        // Hairline between the rail and the pane.
-        scene::fill(
-            scene,
-            root,
-            p.panel_border,
-            &scene::rect(r.band.x + r.band.w - 1.0, r.band.y, 1.0, r.band.h),
-        );
+        // Hairline between the rail and the docked pane, meeting the explorer's
+        // top hairline cleanly at 90 degrees.
+        if !self.floating {
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(
+                    r.band.x + r.band.w - 0.5,
+                    r.band.y - 0.5,
+                    0.5,
+                    (r.band.h + 0.5).max(0.0),
+                ),
+            );
+        }
         self.paint_rail_elements(scene, root, engine, rail);
     }
 
@@ -4969,8 +5075,9 @@ impl ExploreView {
     /// be able to find and reveal. Two callers, one sum, so a row can never be
     /// published somewhere other than where it is drawn.
     pub fn row_band(&self, area: Rect, i: usize) -> Rect {
+        let inner = self.content_area(area);
         let y = self.rows_top(area) + i as f32 * theme::NAV_ROW_H - self.scroll;
-        Rect::new(area.x, y, area.w, theme::NAV_ROW_H)
+        Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)
     }
 
     /// The one function that owns the row geometry. Drawing and hit-testing
@@ -4983,7 +5090,7 @@ impl ExploreView {
         // A collapsed column has no rows to offer. `Rect::contains` is
         // inclusive on every edge, so a zero-width row at x=0 would otherwise
         // answer for clicks meant for the view beside it.
-        if area.w <= 0.0 {
+        if self.content_area(area).w <= 0.0 {
             return Vec::new();
         }
         let top = self.rows_top(area);
@@ -5130,13 +5237,16 @@ impl ExploreView {
     /// row at `x = 0` would answer for a click meant for the view beside it.
     /// Which rows are pinned to the floor, top to bottom.
     ///
-    /// **None, since the Trash row left** (the review's note, E63): the Trash is
-    /// the floor menu's row now, with its count, and a second door at the
-    /// nav's foot was one more thing on every glance. The stack stays —
-    /// the band the library gets, the hit test, the hover, the drawing all
-    /// follow from this one list — for the next standing place.
+    /// **The Trash, again** (CTO, 2026-11-18). E63 moved it to the floor
+    /// menu's row; that menu no longer carries it, which left the Trash
+    /// reachable from nowhere. It is back at the nav's foot until the floor
+    /// menu offers it. A Socials column shows no library, so no footer.
     fn footer_rows(&self) -> &'static [FooterRow] {
-        &[]
+        if self.showing_socials() {
+            &[]
+        } else {
+            &[FooterRow::Trash]
+        }
     }
 
     /// Where each pinned row sits.
@@ -5147,17 +5257,18 @@ impl ExploreView {
     /// inclusive on every edge and a zero-width row at `x = 0` would answer for
     /// a click meant for the view beside it.
     pub fn footer_rects(&self, area: Rect) -> Vec<(FooterRow, Rect)> {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Vec::new();
         }
         let rows = self.footer_rows();
         let mut out = Vec::with_capacity(rows.len());
         // Above the floor band (QUESTIONS.md Q-P): the pinned rows keep
         // their place at the nav's foot, and the floor is the window's.
-        let mut y = area.y + area.h - FOOTER_PAD;
+        let mut y = inner.y + inner.h - FOOTER_PAD;
         for row in rows.iter().rev() {
             y -= theme::NAV_ROW_H;
-            out.push((*row, Rect::new(area.x, y, area.w, theme::NAV_ROW_H)));
+            out.push((*row, Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)));
         }
         out.reverse();
         out
@@ -5329,6 +5440,10 @@ impl ExploreView {
         mods: PressMods,
     ) -> Outcome {
         let PressMods { ctrl, shift, .. } = mods;
+        self.help_pointer_to_parent(area, viewport, x, y);
+        if self.help_parent_or_bridge_contains(area, viewport, x, y) {
+            return Outcome::Consumed;
+        }
         // The popover first: it floats *over* the pane, so a row underneath it
         // would otherwise answer for a press meant for a menu item — the same
         // ordering a tab's close box needs against the tab it sits in.
@@ -5371,6 +5486,7 @@ impl ExploreView {
         // The rail owns everything below the heading in tasks mode — including
         // the background, which is still ours: a press on it must not fall
         // through to the view beside the column.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
             // Alt alone on a queue, a list or Reminders asks where its page
@@ -5378,14 +5494,16 @@ impl ExploreView {
             // sees the press, so nothing is selected and no list drag is
             // armed.
             if mods.asks_where()
-                && let Some(target) = self.rail.target_at(area, top, x, y)
+                && let Some(target) = self.rail.target_at(inner, top, x, y)
             {
                 return Outcome::Tasks(rail::TasksRailRequest::ChoosePlace { target, at: (x, y) });
             }
             // A queue or a list opens a page with nothing to type in: the
             // next letters are the filter's.
             self.quick_armed = true;
-            let request = self.rail.mouse_down(area, top, x, y, mods.ctrl, mods.shift);
+            let request = self
+                .rail
+                .mouse_down(inner, top, x, y, mods.ctrl, mods.shift);
             // Nothing matched: the press is on empty ground, and that is
             // still activating the pane.
             if request.is_none() {
@@ -5400,14 +5518,14 @@ impl ExploreView {
         // rail's terms.
         if self.mode == NavigatorMode::Home {
             let top = self.rows_top(area);
-            return self.home_nav.mouse_down(area, top, x, y);
+            return self.home_nav.mouse_down(inner, top, x, y);
         }
         // The artifacts surface owns everything below the heading in its
         // mode, on the rail's terms and for the rail's reason — and reports
         // no request, because it performs what it offers itself.
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            self.artifacts.mouse_down(area, top, x, y);
+            self.artifacts.mouse_down(inner, top, x, y);
             return Outcome::Consumed;
         }
         // The Chats view owns everything below the heading in its mode, and
@@ -5418,7 +5536,7 @@ impl ExploreView {
             // document row — off the row's pin and ⋯, which keep their own
             // meaning. Nothing is picked: the chooser is the answer.
             if mods.asks_where()
-                && let Some(chat) = self.chats.chat_pressed_at(area, top, x, y)
+                && let Some(chat) = self.chats.chat_pressed_at(inner, top, x, y)
             {
                 return Outcome::ChoosePlace {
                     reference: koru_editor::Reference::Chat(koru_editor::ChatTarget {
@@ -5433,8 +5551,8 @@ impl ExploreView {
             // A press off every row is the pane's empty ground. A press on a
             // row keeps the meaning it already had and does not also pull the
             // keyboard off the chat it just opened.
-            let on_row = self.chats.chat_at(area, top, x, y).is_some();
-            self.chats.mouse_down_with(area, top, x, y, ctrl, shift);
+            let on_row = self.chats.chat_at(inner, top, x, y).is_some();
+            self.chats.mouse_down_with(inner, top, x, y, ctrl, shift);
             if !on_row {
                 self.take_quick_filter_keyboard(area);
             }
@@ -5854,9 +5972,10 @@ impl ExploreView {
         // gesture for the reason it owns `mouse_down`: `self.rows` is the
         // library's, and asking it where a right-click landed in tasks mode
         // would answer with a document nothing on screen is showing.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
-            return match self.rail.context_menu(area, top, x, y) {
+            return match self.rail.context_menu(inner, top, x, y) {
                 Some(request) => Outcome::Tasks(request),
                 None => Outcome::Consumed,
             };
@@ -5872,7 +5991,7 @@ impl ExploreView {
         // built — the boundary every other row menu here keeps.
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            return match self.chats.context_menu(area, top, x, y) {
+            return match self.chats.context_menu(inner, top, x, y) {
                 Some(chats) => Outcome::AiChatMenu { chats, at: (x, y) },
                 None => Outcome::Consumed,
             };
@@ -6042,8 +6161,9 @@ impl ExploreView {
             return false;
         }
         if self.showing_tasks() {
+            let inner = self.content_area(area);
             let top = self.rows_top(area);
-            return self.rail.toggle_fold_at(area, top, x, y);
+            return self.rail.toggle_fold_at(inner, top, x, y);
         }
         if self.mode != NavigatorMode::Documents {
             return false;
@@ -6107,6 +6227,10 @@ impl ExploreView {
     }
 
     pub fn mouse_move(&mut self, area: Rect, viewport: (f32, f32), x: f32, y: f32) -> bool {
+        let returned_to_parent = self.help_pointer_to_parent(area, viewport, x, y);
+        if returned_to_parent {
+            self.popover_part = None;
+        }
         // A grabbed thumb follows the pointer outside its narrow lane, exactly
         // like the document scrollbar and the row drag below.
         if let Some(grab) = self.scroll_drag {
@@ -6165,12 +6289,13 @@ impl ExploreView {
         // The rail's own rows, tracked on the same pass and under the same
         // exclusions — the heading, the mode buttons and an open popover all
         // outrank it.
+        let inner = self.content_area(area);
         let artifacts_moved = if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
             if popover.is_some() || actions {
                 self.artifacts.clear_hover()
             } else {
-                self.artifacts.mouse_move(area, top, x, y)
+                self.artifacts.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -6180,7 +6305,7 @@ impl ExploreView {
             if popover.is_some() || actions {
                 self.chats.clear_hover()
             } else {
-                self.chats.mouse_move(area, top, x, y)
+                self.chats.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -6190,7 +6315,7 @@ impl ExploreView {
             if popover.is_some() || actions {
                 self.home_nav.clear_hover()
             } else {
-                self.home_nav.mouse_move(area, top, x, y)
+                self.home_nav.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -6203,7 +6328,7 @@ impl ExploreView {
                 if !self.rail.dragging() && (popover.is_some() || actions) {
                     self.rail.clear_hover()
                 } else {
-                    self.rail.mouse_move(area, top, x, y)
+                    self.rail.mouse_move(inner, top, x, y)
                 }
             } else {
                 false
@@ -6216,7 +6341,8 @@ impl ExploreView {
                     if blocked { -1. } else { y },
                 )
             });
-        let mut moved = socials_moved
+        let mut moved = returned_to_parent
+            || socials_moved
             || rail_moved
             || artifacts_moved
             || chats_moved
@@ -7071,7 +7197,9 @@ impl ExploreView {
     }
 
     pub fn clear_hover(&mut self) -> bool {
+        let restored_parent = self.restore_help_parent();
         let had = self.rail.clear_hover()
+            || restored_parent
             || self.hover.is_some()
             || self.rail_hover.is_some()
             || self.actions_hover
@@ -7106,19 +7234,20 @@ impl ExploreView {
         // The rail keeps its own offset: a workspace with forty lists scrolls,
         // and the library's scroll is a different position over a different
         // list — sharing one number would make switching modes jump.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
-            self.rail.scroll_by(area, top, dy);
+            self.rail.scroll_by(inner, top, dy);
             return;
         }
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            self.artifacts.scroll_by(area, top, dy);
+            self.artifacts.scroll_by(inner, top, dy);
             return;
         }
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            self.chats.scroll_by(area, top, dy);
+            self.chats.scroll_by(inner, top, dy);
             return;
         }
         self.scroll -= dy;
@@ -7304,24 +7433,30 @@ impl ExploreView {
         scene::fill(
             scene,
             root,
-            pane_fill(),
+            if self.floating {
+                p.panel_bg
+            } else {
+                pane_fill()
+            },
             &scene::rect(area.x, area.y, area.w, area.h),
         );
         // Hairline down the inside edge, separating the column from the view
         // — from under the lane, which is the header's ground and has no
         // seam in it (the review's artboard); the card's corner meets it there.
-        let lane_h = theme::CAPTION_H.min(area.h);
-        scene::fill(
-            scene,
-            root,
-            p.panel_border,
-            &scene::rect(
-                area.x + area.w - 1.0,
-                area.y + lane_h,
-                1.0,
-                (area.h - lane_h).max(0.0),
-            ),
-        );
+        let lane_h = self.lane_height().min(area.h);
+        if !self.floating {
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(
+                    area.x + area.w - 0.5,
+                    area.y + lane_h - 0.5,
+                    0.5,
+                    (area.h - lane_h + 0.5).max(0.0),
+                ),
+            );
+        }
 
         // The explore shell is one section structure for every tab: the
         // lane, the heading band, and the nodes band. Only the nodes band's
@@ -7337,7 +7472,7 @@ impl ExploreView {
                 "KoruLane",
                 "container",
                 root,
-                scene::rect(area.x, area.y, area.w.max(0.0), WORKSPACE_ROW_H.max(0.0)),
+                scene::rect(area.x, area.y, area.w.max(0.0), self.lane_height()),
                 |r| {
                     r.property("drawn by", "MainView::draw_lane", "window chrome");
                 },
@@ -7352,7 +7487,7 @@ impl ExploreView {
                 "Gap",
                 "part",
                 root,
-                scene::rect(area.x, area.y + WORKSPACE_ROW_H, area.w, HEADER_PAD),
+                scene::rect(area.x, area.y + self.lane_height(), area.w, HEADER_PAD),
                 |r| {
                     r.property("height", HEADER_PAD, "the rail's pad");
                     r.property("separates", "KoruLane / ExploreTabs", "shell stack");
@@ -7427,17 +7562,18 @@ impl ExploreView {
         // The tasks mode's whole content. It comes before the empty-state
         // branch below on purpose: the rail has no rows in `self.rows` and
         // never will, so falling through would draw "Nothing here yet" over it.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             self.empty_cta = None;
             self.empty_subscribe = None;
-            self.rail.draw(scene, root, engine, area, top);
+            self.rail.draw(scene, root, engine, inner, top);
             return false;
         }
         // Home's nav, for the rail's reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Home {
             self.empty_cta = None;
             self.empty_subscribe = None;
-            self.home_nav.draw(scene, root, engine, area, top);
+            self.home_nav.draw(scene, root, engine, inner, top);
             return false;
         }
         // The artifacts mode's whole content, before the empty-state branch
@@ -7448,7 +7584,7 @@ impl ExploreView {
             self.empty_cta = None;
             self.empty_subscribe = None;
             self.artifacts.set_lang(crate::format::lang());
-            self.artifacts.draw(scene, root, engine, area, top);
+            self.artifacts.draw(scene, root, engine, inner, top);
             return false;
         }
         // The Chats view's whole content, before the empty-state branch for
@@ -7457,38 +7593,32 @@ impl ExploreView {
             self.empty_cta = None;
             self.empty_subscribe = None;
             self.chats.set_lang(crate::format::lang());
-            self.chats.draw(scene, root, engine, area, top);
+            self.chats.draw(scene, root, engine, inner, top);
             return false;
         }
 
         if self.showing_socials() {
             self.empty_cta = None;
             if let Some(surface) = &self.socials {
-                let band = Rect::new(area.x, top, area.w, (area.y + area.h - top).max(0.));
+                let band = Rect::new(inner.x, top, inner.w, (inner.y + inner.h - top).max(0.));
                 surface.borrow_mut().navigation_draw(scene, root, band);
             }
             return false;
         }
 
         if self.rows.is_empty() {
-            let x = area.x + theme::NAV_PAD * 2.0;
+            let lead = leading_x(0.0);
+            let x = inner.x + lead;
+            let max_w = (inner.w - lead * 2.0).max(1.0);
             if let Some(waiting) = &self.workspace_waiting {
                 self.empty_cta = None;
                 self.empty_subscribe = None;
-                let hint = engine.simple_layout_wrapped(
-                    waiting,
-                    theme::role::meta(),
-                    (area.w - theme::NAV_PAD * 4.0).max(1.0),
-                );
+                let hint = engine.simple_layout_wrapped(waiting, theme::role::meta(), max_w);
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return true;
             }
             let (hint_text, cta_label, _) = self.empty_state();
-            let hint = engine.simple_layout_wrapped(
-                hint_text,
-                theme::role::meta(),
-                (area.w - theme::NAV_PAD * 4.0).max(1.0),
-            );
+            let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
             scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
 
             // The way out of the empty state, under the sentence that describes
@@ -7511,7 +7641,7 @@ impl ExploreView {
             let cta = Rect::new(
                 x,
                 top + hint.height() + CTA_GAP,
-                (label.width() + CTA_PAD_X * 2.0).min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                (label.width() + CTA_PAD_X * 2.0).min(max_w),
                 CTA_H,
             );
             self.empty_cta = Some(cta);
@@ -7524,8 +7654,7 @@ impl ExploreView {
                 let rect = Rect::new(
                     x,
                     cta.y + cta.h + SUBSCRIBE_GAP,
-                    koru_ui::button::button_width(engine, label)
-                        .min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                    koru_ui::button::button_width(engine, label).min(max_w),
                     CTA_H,
                 );
                 koru_ui::button::draw_button(
@@ -7740,7 +7869,7 @@ impl ExploreView {
             // The mode's own lane: a pinned row reserves no caret lane, as no
             // row above it does any more, so the footer cannot drift a lane
             // right of the list it is pinned under.
-            let icon_x = icon_lane(area.x, 0, false);
+            let icon_x = icon_lane(r.x, 0, false);
             draw_icon(
                 scene,
                 root,
@@ -8089,13 +8218,14 @@ impl ExploreView {
         // Keep the block for the rows band even if the pointer has left it, so
         // a drag past the top or bottom does not paint over the header.
         let _ = top;
+        let inner = self.content_area(area);
         for j in first_start..end {
             let mut row = self.rows[j].clone();
             if d.item_count > 1 {
                 row.label = multi_drag_label(&row.label, d.item_count);
             }
             let ry = block_top + (j - first_start) as f32 * theme::NAV_ROW_H;
-            let r = Rect::new(area.x, ry, area.w, theme::NAV_ROW_H);
+            let r = Rect::new(inner.x, ry, inner.w, theme::NAV_ROW_H);
             // Lifted, so it wears a card: the sheet colour, outlined. That is
             // what "off the column" looks like here, and a carried row is off
             // the column by definition.
@@ -8118,7 +8248,26 @@ impl ExploreView {
         viewport: (f32, f32),
         avatar: Option<&peniko::ImageBrush>,
     ) {
-        let Some(panel) = self.popover_panel(area, viewport) else {
+        if let Some(parent) = self.help_parent.as_ref() {
+            self.draw_popover_state(scene, root, engine, area, viewport, avatar, parent);
+        }
+        if let Some(state) = self.popover.as_ref() {
+            self.draw_popover_state(scene, root, engine, area, viewport, avatar, state);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_popover_state(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        area: Rect,
+        viewport: (f32, f32),
+        avatar: Option<&peniko::ImageBrush>,
+        state: &Popover,
+    ) {
+        let Some(panel) = self.panel_for(area, viewport, state.page, state) else {
             return;
         };
         // **It appears and goes rather than blinking.** Two things at once, both
@@ -8129,7 +8278,7 @@ impl ExploreView {
         // Shadowing `root` is deliberate: everything below draws under the same
         // transform the group is clipped by, so nothing can be left behind by
         // the motion.
-        let t = self.popover.as_ref().map_or(0.0, |x| x.progress);
+        let t = state.progress;
         if t <= 0.0 {
             return;
         }
@@ -8171,9 +8320,6 @@ impl ExploreView {
             &scene::Panel::popover(POPOVER_RADIUS),
         );
 
-        let Some(state) = self.popover.as_ref() else {
-            return;
-        };
         if state.slide.is_some() {
             // **Both pages, side by side, sliding together.** The main page
             // leaves to the left as the Profiles page arrives from the right,
@@ -8486,6 +8632,10 @@ fn next_selectable(rows: &[PopoverRow], from: Option<usize>, forward: bool) -> O
 const HEADER_H: f32 = apps_rail::SQUARE;
 /// Above the heading band: the rail's own pad, for the same reason.
 const HEADER_PAD: f32 = apps_rail::PAD_TOP;
+/// Horizontal breathing room inside the explorer pane, separating its heading,
+/// quick filter, rows and mode subviews from the rail hairline on the left and
+/// the document border on the right.
+pub(super) const PANE_PAD_X: f32 = 8.0;
 
 /// The lane's band at the top of the pane: `CAPTION_H` tall, one row with the
 /// caption across the divide, drawn by the window (`MainView::draw_lane`).

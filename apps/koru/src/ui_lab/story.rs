@@ -820,6 +820,7 @@ pub(crate) const fn dialog_part(style: ButtonRole) -> &'static str {
         ButtonRole::Secondary => "secondary",
         ButtonRole::Primary => "primary",
         ButtonRole::Destructive => "destructive",
+        ButtonRole::Inverted => "inverted",
     }
 }
 

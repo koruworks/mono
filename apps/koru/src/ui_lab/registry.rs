@@ -590,9 +590,10 @@ pub(crate) struct Entry {
 
 /// The dialog button's styles, in the order `ButtonRole` declares them. The
 /// first is its default.
-pub(crate) const DIALOG_STYLES: [ButtonRole; 3] = [
+pub(crate) const DIALOG_STYLES: [ButtonRole; 4] = [
     ButtonRole::Secondary,
     ButtonRole::Primary,
+    ButtonRole::Inverted,
     ButtonRole::Destructive,
 ];
 
@@ -610,7 +611,8 @@ pub(crate) const fn dialog_slot(role: ButtonRole) -> usize {
     match role {
         ButtonRole::Secondary => 0,
         ButtonRole::Primary => 1,
-        ButtonRole::Destructive => 2,
+        ButtonRole::Inverted => 2,
+        ButtonRole::Destructive => 3,
     }
 }
 
@@ -620,6 +622,7 @@ pub(crate) const fn dialog_style_label(role: ButtonRole) -> koru_i18n::Key {
     match role {
         ButtonRole::Secondary => koru_i18n::Key::UiLabStyleSecondary,
         ButtonRole::Primary => koru_i18n::Key::UiLabStylePrimary,
+        ButtonRole::Inverted => koru_i18n::Key::UiLabStyleInverted,
         ButtonRole::Destructive => koru_i18n::Key::UiLabStyleDestructive,
     }
 }
@@ -839,6 +842,7 @@ const DIALOG_OPTIONS: OptionSet = OptionSet {
     members: &[
         labelled("Secondary", koru_i18n::Key::UiLabStyleSecondary),
         labelled("Primary", koru_i18n::Key::UiLabStylePrimary),
+        labelled("Inverted", koru_i18n::Key::UiLabStyleInverted),
         labelled("Destructive", koru_i18n::Key::UiLabStyleDestructive),
     ],
 };

@@ -62,6 +62,85 @@ pub(crate) fn store_detail(
 }
 
 impl MainView {
+    /// The ordinary workspace chrome and Welcome page before a Profile exists.
+    /// This path has no Workspace argument, never refreshes content, and never
+    /// drains commands. The host routes all input to the setup modal above it.
+    pub(crate) fn draw_profile_setup_background(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        viewport: (f32, f32),
+        maximized: bool,
+    ) {
+        let opening_sidebar = !self.sidebar.is_open();
+        if opening_sidebar {
+            self.sidebar.set_immediately(true);
+        }
+        if opening_sidebar || self.viewport != viewport {
+            View::set_viewport(self, viewport.0, viewport.1);
+        }
+        self.maximized = maximized;
+        scene::fill(
+            scene,
+            root,
+            theme::p().bg,
+            &scene::rect(0.0, 0.0, viewport.0, viewport.1),
+        );
+        let content = self.content();
+        for (path, rect) in self.panes.leaf_rects(content) {
+            let area = panes::PaneTree::view_rect_in(content, rect);
+            let _pane = koru_draw::inspect::scope(
+                "Content pane",
+                "container",
+                root,
+                scene::rect(area.x, area.y, area.w, area.h),
+                |_| {},
+            );
+            if let Some(group) = self.panes.group_mut(&path)
+                && let TabView::Welcome(welcome) = &mut group.active_mut().view
+            {
+                welcome.draw_page(
+                    scene,
+                    root * Affine::translate((area.x as f64, area.y as f64)),
+                );
+            }
+        }
+        let cap = self.drawn_caption();
+        {
+            let _header = koru_draw::inspect::scope(
+                "HeaderRow",
+                "container",
+                root,
+                scene::rect(cap.x, cap.y, cap.w, cap.h),
+                |_| {},
+            );
+            self.draw_caption_band(scene, root);
+            for (path, _) in self.panes.leaf_rects(content) {
+                if let Some(lane) = self.lane_rect_for(&path) {
+                    self.draw_group_strip(scene, root, &path, lane, (-1.0, -1.0), None);
+                }
+            }
+            self.draw_caption(scene, root);
+        }
+        let sidebar = self.sidebar_rect();
+        let rail = Self::rail_of(sidebar);
+        let pane = Self::pane_of(sidebar);
+        self.explore
+            .draw_apps_rail(scene, root, &mut self.engine, rail);
+        {
+            let _sidebar = koru_draw::inspect::scope(
+                "Explore sidebar",
+                "container",
+                root,
+                scene::rect(pane.x, pane.y, pane.w, pane.h),
+                |_| {},
+            );
+            self.explore.draw(scene, root, &mut self.engine, pane);
+        }
+        self.draw_lane(scene, root, sidebar);
+        self.draw_cards(scene, root);
+    }
+
     /// One frame. The body of `View::draw`, which is otherwise only a signature.
     pub(super) fn draw_frame(
         &mut self,
@@ -136,7 +215,11 @@ impl MainView {
         // since a picture inside one still earns a row — and doing that for a
         // column of zero width is the whole cost for none of the benefit. The
         // staleness flag survives, so opening the sidebar builds it then.
-        self.refresh_explore(&workspace.ws, self.sidebar_rect().w > 0.0);
+        let (preview_alpha, preview_dx) = self.preview_motion();
+        self.refresh_explore(
+            &workspace.ws,
+            self.sidebar.is_open() || self.explore_preview,
+        );
 
         // The zoom indicator. Zoom is a shell-level transform this view never
         // sees, so it notices the `theme::zoom()` global move and flashes the
@@ -163,7 +246,7 @@ impl MainView {
                 c.h as i32,
             );
             self.draw_caption_band(scene, root);
-            self.draw_caption(scene, root, &workspace.ws);
+            self.draw_caption(scene, root);
             self.draw_offline_popover(scene, root);
             self.draw_reminder_surfaces(scene, root);
             self.draw_menu(scene, root);
@@ -243,10 +326,15 @@ impl MainView {
                 // A top-row lane is in the title bar — outside the content clip —
                 // and draws in the second pass, over the caption band.
                 if lane.y >= c.y {
-                    self.draw_group_strip(scene, root, &path, lane, pointer, &workspace.ws);
+                    self.draw_group_strip(scene, root, &path, lane, pointer, Some(&workspace.ws));
                 }
 
                 let group = self.panes.group_mut(&path).unwrap();
+                let images = if group.active_tab().is_sample_document() {
+                    super::tab::Tab::sample_images()
+                } else {
+                    images
+                };
                 // A draft draws from its own workspace, which is the whole reason it is
                 // a real editor rather than a picture of one.
                 let tab = group.active_mut();
@@ -261,14 +349,6 @@ impl MainView {
                 let _image_scope = images.in_view_scope(scope);
                 match view {
                     TabView::Welcome(w) => w.draw(scene, ws, images, leaf_root, caret_on, local),
-                    TabView::Manage(w) => {
-                        // The already-discovered client, cloned rather than
-                        // opened: the Profile prompt's answer is a local Store
-                        // write, and this is the seam every other panel uses. No
-                        // request happens on the frame thread.
-                        w.set_client(workspace.store_client());
-                        View::draw(w, scene, workspace, images, leaf_root, caret_on, local)
-                    }
                     TabView::Trash(t) => {
                         View::draw(t, scene, workspace, images, leaf_root, caret_on, local)
                     }
@@ -410,10 +490,10 @@ impl MainView {
                     continue;
                 };
                 if lane.y < c.y && lane.w > 0.0 {
-                    self.draw_group_strip(scene, root, &path, lane, pointer, &workspace.ws);
+                    self.draw_group_strip(scene, root, &path, lane, pointer, Some(&workspace.ws));
                 }
             }
-            self.draw_caption(scene, root, &workspace.ws);
+            self.draw_caption(scene, root);
         }
 
         // Pane dividers: over every pane's content (a pane never reaches into
@@ -467,11 +547,12 @@ impl MainView {
             self.explore.set_chrome_focus(self.explore_chrome_focus());
             // Mid-fold the contents fade as one group — lane, apps row, nav
             // and floor together — rather than each at its own rate.
-            let alpha = self.fold_content_alpha();
+            let alpha = if self.sidebar.is_open() {
+                self.fold_content_alpha()
+            } else {
+                1.0
+            };
             let fading = alpha < 1.0;
-            if fading {
-                scene::fade_layer(scene, root, alpha, &scene::rect(sb.x, sb.y, sb.w, sb.h));
-            }
             // The rail and the pane, cut from the drawn column the way the
             // settled one is (`layout::pane_of`, `rail_of`). In the
             // inspector the rail is the pane's sibling, not its child (the
@@ -481,7 +562,20 @@ impl MainView {
             let rail = Self::rail_of(sb);
             self.explore
                 .draw_apps_rail(scene, root, &mut self.engine, rail);
-            {
+            let renaming = match self.workspace_rename.as_ref().map(|field| field.target) {
+                Some(super::workspace_rename::Target::Chat(chat)) => Some(chat),
+                _ => None,
+            };
+            self.explore.chats_mut().set_renaming(renaming);
+            if fading {
+                scene::fade_layer(
+                    scene,
+                    root,
+                    alpha,
+                    &scene::rect(pane.x, pane.y, pane.w, pane.h),
+                );
+            }
+            if pane.w > 0.0 {
                 let _inspect_sidebar = koru_draw::inspect::scope(
                     "Explore sidebar",
                     "container",
@@ -492,19 +586,14 @@ impl MainView {
                 // A chat row being renamed stands aside for the field drawn
                 // over it (koru-ai D89), said from the one field the window
                 // holds.
-                let renaming = match self.workspace_rename.as_ref().map(|field| field.target) {
-                    Some(super::workspace_rename::Target::Chat(chat)) => Some(chat),
-                    _ => None,
-                };
-                self.explore.chats_mut().set_renaming(renaming);
                 self.explore.draw(scene, root, &mut self.engine, pane);
             }
             // The lane, over the column's top band: window chrome, so it is
             // the window that draws it.
-            self.draw_lane(scene, root, sb);
             if fading {
                 scene.pop_layer();
             }
+            self.draw_lane(scene, root, sb);
         }
         let ai = self.ai_rect();
         if ai.w > 0.0 {
@@ -592,11 +681,60 @@ impl MainView {
             self.context_view
                 .draw(scene, root, &mut self.engine, cx, subject, &workspace.ws);
         }
-        // **After every column**, because it paints over their edges: the
-        // ground's lanes, the cards' outer borders and their rounded corners.
-        // Before it, the sidebar's own fill and the lane's were painting the
-        // pane's corner back square (the review's note).
+        // Paint the right/bottom ground lanes, card borders and rounded corners
+        // after every column so nothing overwrites the corner arcs.
         self.draw_cards(scene, root);
+        if self.explore_preview && !self.sidebar.is_open() {
+            let panel = self.explore_preview_rect();
+            let drawn = Rect::new(panel.x + preview_dx, panel.y, panel.w, panel.h);
+            let shape = scene::rrect(drawn.x, drawn.y, drawn.w, drawn.h, theme::PAGE_RADIUS);
+            let _scope = koru_draw::inspect::scope(
+                "Explore preview",
+                "container",
+                root,
+                scene::rect(drawn.x, drawn.y, drawn.w, drawn.h),
+                |r| r.property("layout", "floating explorer", "rail hover"),
+            );
+            scene.push_clip_layer(
+                Fill::NonZero,
+                root,
+                &scene::rect(
+                    0.0,
+                    theme::CAPTION_H,
+                    self.viewport.0,
+                    (self.viewport.1 - theme::CAPTION_H).max(0.0),
+                ),
+            );
+            scene::fade_layer(
+                scene,
+                root,
+                preview_alpha,
+                &scene::rect(0.0, 0.0, self.viewport.0, self.viewport.1),
+            );
+            let _panel = scene::floating_panel_scope(
+                scene,
+                root,
+                drawn.x,
+                drawn.y,
+                drawn.w,
+                drawn.h,
+                &scene::Panel::popover(theme::PAGE_RADIUS)
+                    .shadow_alpha(0.2)
+                    .borderless(),
+            );
+            scene.push_clip_layer(Fill::NonZero, root, &shape);
+            self.explore.draw(scene, root, &mut self.engine, drawn);
+            scene.pop_layer();
+            scene::stroke(
+                scene,
+                Affine::IDENTITY,
+                theme::p().panel_border.multiply_alpha(0.5),
+                1.0,
+                &preview_outline(root, drawn),
+            );
+            scene.pop_layer();
+            scene.pop_layer();
+        }
         // **After both columns**, and deliberately not from inside the pane's
         // own `draw`: a popover hangs over the active view, so where it lands in
         // the frame is a z-order decision worth making out loud. It lives
@@ -854,7 +992,7 @@ impl MainView {
         path: &panes::PanePath,
         lane: Rect,
         pointer: (f32, f32),
-        ws: &WorkspaceDoc,
+        ws: Option<&WorkspaceDoc>,
     ) {
         let is_focused = path == self.panes.focused_path();
         let over_header = lane.contains(pointer.0, pointer.1);
@@ -920,155 +1058,125 @@ impl MainView {
             scene,
             root,
             p.panel_border,
-            &scene::rect(cap.x, cap.y + cap.h - 1.0, cap.w, 1.0),
+            &scene::rect(cap.x, cap.y + cap.h - 0.5, cap.w.max(0.0), 0.5),
         );
     }
 
-    /// The ground the cards sit on, and their outer edges: the lanes at the
-    /// right edge and the foot in the rail's colour — and at the left edge
-    /// while the pane is shut (E71) — the outer cards' borders down the
-    /// side lanes and every card's along the foot, then a rounded corner at
-    /// each outer corner — the explore pane's left pair, or the document's
-    /// with the pane shut; the document's top-left where it meets the pane;
-    /// and the right-most card's right pair (the review's artboard and
-    /// notes). Drawn after every column and the header, which laid the
-    /// straight hairlines: each corner masks the square outside its arc in
-    /// the colour of what lies outside it — the ground, or the pane beside
-    /// the document's top-left — and strokes the arc in the hairline's.
-    ///
-    /// **Drawn edges**, not settled ones: the pane slides, and the
-    /// document's left corner rides its edge the way the caption does. The
-    /// left lane is the pane's for the slide: it shows only right of the
-    /// pane's drawn edge, and wears the document's border and corners once
-    /// the pane is gone.
+    /// The ground lanes at the window's right and bottom edges, the cards'
+    /// outer hairlines, and the rounded corners on both the docked explorer
+    /// pane and the document/content card.
     fn draw_cards(&mut self, scene: &mut Scene, root: Affine) {
         let p = theme::p();
+        let ground = theme::base_fill();
+        let left_edge = self.regions.left_edge;
         let edge = self.regions.edge;
         let foot = self.regions.foot;
-        let verge = self.regions.left_edge;
-        let top = self.content().y - 1.0;
+        let top = self.content().y - 0.5;
         let r = theme::PAGE_RADIUS;
         let sb = self.sidebar_rect();
         let pane = (sb.w > 0.0)
             .then(|| Self::pane_of(sb))
             .filter(|pane| pane.w > 0.0);
-        // The cards' left edge: the pane's outer border while it is drawn,
-        // or the left lane's inner column once it is gone — the document is
-        // then the left-most card, and wears the same border and corners as
-        // the right-most does at the right.
-        let lane_left = (verge.w > 0.0).then(|| verge.x + verge.w - 1.0);
-        let left = pane.map(|pane| pane.x - 1.0).or(lane_left);
-        if verge.w > 0.0 {
-            // Only right of the pane while it slides over the lane.
-            let x0 = pane.map_or(verge.x, |pane| (pane.x + pane.w).max(verge.x));
-            let lane = Rect::new(x0, verge.y, (verge.x + verge.w - x0).max(0.0), verge.h);
-            draw_gap(
-                scene,
-                root,
-                theme::base_fill(),
-                lane,
-                "window edge / document",
-                "left lane",
-            );
-            if let (None, Some(x)) = (pane, lane_left) {
-                scene::fill(
-                    scene,
-                    root,
-                    p.panel_border,
-                    &scene::rect(x, verge.y, 1.0, verge.h),
-                );
-                // The caption's hairline strays over this lane as over the
-                // right one; the ground covers it up to the border.
-                scene::fill(
-                    scene,
-                    root,
-                    theme::base_fill(),
-                    &scene::rect(verge.x, top, (x - verge.x).max(0.0), 1.0),
-                );
-            }
-        }
-        if edge.w > 0.0 {
-            draw_gap(
-                scene,
-                root,
-                theme::base_fill(),
-                edge,
-                "document / window edge",
-                "right lane",
-            );
-            scene::fill(
-                scene,
-                root,
-                p.panel_border,
-                &scene::rect(edge.x, edge.y, 1.0, edge.h),
-            );
-            // The caption's hairline runs to the window's edge; over the
-            // lane it is a stray (the review's note), so the ground covers it.
-            scene::fill(
-                scene,
-                root,
-                theme::base_fill(),
-                &scene::rect(edge.x + 1.0, top, (edge.w - 1.0).max(0.0), 1.0),
-            );
-        }
-        if foot.h > 0.0 {
-            draw_gap(
-                scene,
-                root,
-                theme::base_fill(),
-                foot,
-                "cards / window foot",
-                "foot lane",
-            );
-            let x0 = left.unwrap_or(foot.x);
-            scene::fill(
-                scene,
-                root,
-                p.panel_border,
-                &scene::rect(x0, foot.y, (edge.x + 1.0 - x0).max(0.0), 1.0),
-            );
-        }
-        let bottom = foot.y + 1.0;
-        if let Some(x) = left {
-            draw_card_corner(scene, root, x, top, r, (false, false), None, p);
-            if foot.h > 0.0 {
-                draw_card_corner(scene, root, x, bottom, r, (false, true), None, p);
-            }
-        }
-        // The document's top-left and bottom-left where they meet the pane;
-        // with the pane gone those corners are the lane's, drawn above. The
-        // pane, not the ground, is what lies outside them (see
-        // `draw_card_corner`), and the bottom one rounds into the foot's
-        // hairline the way the top one rounds into the header's.
         let cap = self.drawn_caption();
-        if pane.is_some() && cap.x > 0.0 {
-            let beside = Some(crate::panes::explore::pane_fill());
-            draw_card_corner(scene, root, cap.x - 1.0, top, r, (false, false), beside, p);
+        let left = pane.map(|pane| pane.x - 0.5);
+
+        if left_edge.w > 0.0 {
+            scene::fill(
+                scene,
+                root,
+                ground,
+                &scene::rect(left_edge.x, left_edge.y, left_edge.w, left_edge.h),
+            );
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(
+                    left_edge.x + left_edge.w - 0.5,
+                    left_edge.y,
+                    0.5,
+                    left_edge.h,
+                ),
+            );
+            // Cover the stray caption hairline left of the document card.
+            scene::fill(
+                scene,
+                root,
+                ground,
+                &scene::rect(left_edge.x, top, (left_edge.w - 0.5).max(0.0), 0.5),
+            );
+        }
+        if edge.w > 0.0 {
+            scene::fill(
+                scene,
+                root,
+                ground,
+                &scene::rect(edge.x, edge.y, edge.w, edge.h),
+            );
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(edge.x, edge.y, 0.5, edge.h),
+            );
+            // Cover the stray caption hairline past the right-most card.
+            scene::fill(
+                scene,
+                root,
+                ground,
+                &scene::rect(edge.x + 0.5, top, (edge.w - 0.5).max(0.0), 0.5),
+            );
+        }
+        let outer_left = left
+            .or_else(|| (left_edge.w > 0.0).then_some(left_edge.x + left_edge.w - 0.5))
+            .or_else(|| (cap.x > 0.0).then_some(cap.x - 0.5));
+        if foot.h > 0.0 {
+            scene::fill(
+                scene,
+                root,
+                ground,
+                &scene::rect(foot.x, foot.y, foot.w, foot.h),
+            );
+            let x0 = outer_left.unwrap_or(0.0);
+            let x1 = if edge.w > 0.0 {
+                edge.x + 0.5
+            } else {
+                foot.x + foot.w
+            };
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(x0, foot.y, (x1 - x0).max(0.0), 0.5),
+            );
+        }
+        if pane.is_none() && left_edge.w == 0.0 && cap.x > 0.0 {
+            // Mid-close slide: keep the document card's left border beside the shrinking column.
+            let content = self.content();
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(cap.x - 0.5, content.y, 0.5, content.h),
+            );
+        }
+
+        let bottom = foot.y + 0.5;
+        if let Some(x) = outer_left {
+            draw_card_corner(scene, root, x, top, r, (false, false));
             if foot.h > 0.0 {
-                draw_card_corner(
-                    scene,
-                    root,
-                    cap.x - 1.0,
-                    bottom,
-                    r,
-                    (false, true),
-                    beside,
-                    p,
-                );
+                draw_card_corner(scene, root, x, bottom, r, (false, true));
             }
         }
         if edge.w > 0.0 {
-            draw_card_corner(scene, root, edge.x + 1.0, top, r, (true, false), None, p);
+            draw_card_corner(scene, root, edge.x + 0.5, top, r, (true, false));
             if foot.h > 0.0 {
-                draw_card_corner(scene, root, edge.x + 1.0, bottom, r, (true, true), None, p);
+                draw_card_corner(scene, root, edge.x + 0.5, bottom, r, (true, true));
             }
         }
     }
 
-    /// Takes the document because a tab's *icon* can depend on it: a document
-    /// that is in the bin wears the trash glyph, so a background tab says so
-    /// without having to be selected.
-    fn draw_caption(&mut self, scene: &mut Scene, root: Affine, _ws: &WorkspaceDoc) {
+    fn draw_caption(&mut self, scene: &mut Scene, root: Affine) {
         let cap = self.drawn_caption();
         // Copied, not borrowed: `ensure_tab_widths` below needs `&mut self`,
         // and a closure holding `self.hover` would keep the whole view frozen
@@ -1090,24 +1198,16 @@ impl MainView {
                 root,
                 koru_shell_chrome::lane::LaneRects {
                     leading: chain.leading,
+                    toggle: chain.toggle,
                     search: chain.search,
                     new: chain.new,
-                    toggle: chain.toggle,
+                    divider: chain.divider,
                 },
                 hovered(Hit::ToggleSidebar),
                 hovered(Hit::Search),
                 hovered(Hit::New),
+                false,
             );
-            if chain.divider.w > 0.0 {
-                let p = theme::p();
-                let x = (chain.divider.x + chain.divider.w * 0.5).floor();
-                scene::fill(
-                    scene,
-                    root,
-                    p.panel_border,
-                    &scene::rect(x, cap.y + 10.0, 1.0, (cap.h - 20.0).max(0.0)),
-                );
-            }
         }
         // Caption controls share the same rest and hover states. Context is a
         // document action and normally lives on the title block; this remains
@@ -1149,7 +1249,6 @@ impl MainView {
                 crate::format::lang(),
             );
         }
-        self.draw_branch_pill(scene, root);
         self.draw_offline_chip(scene, root);
         let avatars = self
             .workspace_presence_rect()
@@ -1168,7 +1267,7 @@ impl MainView {
     /// caption's hairline runs under it so the two read as one band.
     fn draw_lane(&mut self, scene: &mut Scene, root: Affine, pane: Rect) {
         let leading = self.leading();
-        if leading.folded || pane.w <= 0.0 {
+        if pane.w <= 0.0 {
             return;
         }
         let lane = Rect::new(pane.x, pane.y, pane.w, theme::CAPTION_H.min(pane.h));
@@ -1182,32 +1281,27 @@ impl MainView {
             },
         );
         let p = theme::p();
-        // The lane is the header's: the rail's colour, like the caption
-        // beside it (the review's artboard). Its hairline is the explore
-        // card's top border, so it runs from the rail's edge, not over the
-        // rail — the rail and the header are one ground. The mark's slot
-        // no longer needs a fill or a hairline of its own (E37): the ground
-        // is already its colour, and a hairline up through the header would
-        // cut the ground in two.
+        // Keep the header continuous over the persistent rail. When the
+        // explorer is docked, the top hairline runs straight across the pane
+        // from the rail border to the document seam; no vertical line cuts
+        // through the header ground.
         scene::fill(
             scene,
             root,
             theme::base_fill(),
             &scene::rect(lane.x, lane.y, lane.w, lane.h),
         );
+        let pane_x = lane.x + theme::RAIL_W.min(lane.w);
+        let w = (lane.x + lane.w - pane_x).max(0.0);
+        if w > 0.0 {
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(pane_x, lane.y + lane.h - 0.5, w, 0.5),
+            );
+        }
         let rects = koru_shell_chrome::lane::solve(lane, leading);
-        let from = rects.leading.x + rects.leading.w;
-        scene::fill(
-            scene,
-            root,
-            p.panel_border,
-            &scene::rect(
-                from,
-                lane.y + lane.h - 1.0,
-                (lane.x + lane.w - from).max(0.0),
-                1.0,
-            ),
-        );
         let hovered = |h: Hit| self.hover == Some(h);
         self.draw_lane_controls(
             scene,
@@ -1216,13 +1310,47 @@ impl MainView {
             hovered(Hit::ToggleSidebar),
             hovered(Hit::Search),
             hovered(Hit::New),
+            true,
+        );
+    }
+
+    /// A short vertical separator (`|`) in a header divider slot. When
+    /// `align_right_edge` is true (docked explorer lane), it aligns with the
+    /// explorer/document pane seam at `slot.x + slot.w - 0.5`; when folded into
+    /// the caption, it sits centered in the slot.
+    fn draw_header_divider(
+        scene: &mut Scene,
+        root: Affine,
+        slot: Rect,
+        color: vello::peniko::Color,
+        align_right_edge: bool,
+    ) {
+        if slot.w <= 0.0 {
+            return;
+        }
+        let h = (slot.h - 24.0).max(0.0);
+        if h <= 0.0 {
+            return;
+        }
+        let (x, w) = if align_right_edge {
+            (slot.x + slot.w - 0.5, 0.5)
+        } else {
+            (slot.x + koru_shell_chrome::lane::DIVIDER_W - 0.5, 0.5)
+        };
+        scene::fill(
+            scene,
+            root,
+            color,
+            &scene::rect(x, slot.y + (slot.h - h) * 0.5, w, h),
         );
     }
 
     /// The lane's controls at the rects given — the same drawing whether
-    /// they sit in the lane or in the caption's chain. The mark is
-    /// `KoruLogo` at 16 px in the text colour: a logo is not a verb, so it
-    /// gets no chip and no hover.
+    /// they sit in the lane or in the caption's chain. The mark is the Koru
+    /// brand spiral at 18 px on Windows/Linux (macOS keeps native traffic
+    /// lights in the same slot): a logo is not a verb, so it gets no chip and
+    /// no hover.
+    #[allow(clippy::too_many_arguments)]
     fn draw_lane_controls(
         &mut self,
         scene: &mut Scene,
@@ -1231,18 +1359,33 @@ impl MainView {
         toggle_hot: bool,
         search_hot: bool,
         new_hot: bool,
+        align_divider_to_pane: bool,
     ) {
         let p = theme::p();
         // Only the mark is ours to draw: a Mac's lights in the same slot are
         // AppKit's (`koru_window::traffic_lights`).
         let mark = matches!(self.leading().mark, koru_shell_chrome::lane::Mark::Mark);
         if mark && rects.leading.w > 0.0 {
-            const MARK: f32 = 16.0;
-            koru_ui::logo::KoruLogo::new(MARK).tint(p.text).draw(
+            const MARK: f32 = 18.0;
+            koru_ui::logo::KoruLogo::new(MARK).draw(
                 scene,
                 root,
                 rects.leading.x + (rects.leading.w - MARK) * 0.5,
                 rects.leading.y + (rects.leading.h - MARK) * 0.5,
+            );
+        }
+        if rects.toggle.w > 0.0 {
+            koru_ui::icon_button::draw(
+                scene,
+                root,
+                &mut self.engine,
+                rects.toggle,
+                icons::PANEL_LEFT,
+                koru_ui::icon_button::State {
+                    hovered: toggle_hot,
+                    active: false,
+                    disabled: false,
+                },
             );
         }
         if rects.search.w > 0.0 {
@@ -1274,20 +1417,13 @@ impl MainView {
                 },
             );
         }
-        if rects.toggle.w > 0.0 {
-            koru_ui::icon_button::draw(
-                scene,
-                root,
-                &mut self.engine,
-                rects.toggle,
-                icons::PANEL_LEFT,
-                koru_ui::icon_button::State {
-                    hovered: toggle_hot,
-                    active: false,
-                    disabled: false,
-                },
-            );
-        }
+        Self::draw_header_divider(
+            scene,
+            root,
+            rects.divider,
+            p.panel_border,
+            align_divider_to_pane,
+        );
         // `F6`'s ring on the focused lane control, around the hover chip.
         let focused = match self.lane_chrome_focus() {
             Some(super::chrome_focus::LaneControl::Toggle) if rects.toggle.w > 0.0 => {
@@ -1416,24 +1552,6 @@ impl MainView {
     /// document draws its own caption and needs the same one. For a while only
     /// this window had it, so the window somebody had put a document into was
     /// the one window that never mentioned the store being away.
-    /// The branch pill, when this window came out of a working tree that is
-    /// not on `dev` or `main`.
-    ///
-    /// Several worktrees of this repo are open at once and their windows are
-    /// otherwise identical; Welcome has said which branch for a while, but
-    /// Welcome is a tab somebody closes and the caption is not.
-    ///
-    /// **No hit-testing and no popover.** The name is the whole of what it
-    /// says, so there is nothing to click — which is also what keeps it out of
-    /// `koru_shell_chrome::regions::hit` and its `Hit` enum.
-    fn draw_branch_pill(&mut self, scene: &mut Scene, root: Affine) {
-        let (Some(pill), Some(name)) = (self.branch_pill(), crate::build_stamp::caption_branch())
-        else {
-            return;
-        };
-        koru_shell_chrome::branch::draw(scene, root, &mut self.engine, pill, name);
-    }
-
     fn draw_offline_chip(&mut self, scene: &mut Scene, root: Affine) {
         let Some(chip) = self.offline_chip() else {
             return;
@@ -1675,40 +1793,6 @@ impl MainView {
     }
 }
 
-/// A band of the ground that keeps two things apart — the lanes at the
-/// window's edges and foot — filled in `colour` and recorded as a **Gap**
-/// part, so the space between two components is a thing the inspector
-/// names rather than an anonymous fill (the review's note, E75). `separates`
-/// says what is on either side; `role` which gap it is.
-fn draw_gap(
-    scene: &mut Scene,
-    root: Affine,
-    colour: Color,
-    band: Rect,
-    separates: &'static str,
-    role: &'static str,
-) {
-    if band.w <= 0.0 || band.h <= 0.0 {
-        return;
-    }
-    let _gap = koru_draw::inspect::scope(
-        "Gap",
-        "part",
-        root,
-        scene::rect(band.x, band.y, band.w, band.h),
-        |rec| {
-            rec.property("separates", separates, "window ground");
-            rec.property("role", role, "theme::EDGE_LANE_W");
-        },
-    );
-    scene::fill(
-        scene,
-        root,
-        colour,
-        &scene::rect(band.x, band.y, band.w, band.h),
-    );
-}
-
 /// Scale a colour's alpha by `a`, to fade the zoom indicator uniformly.
 fn fade(mut c: Color, a: f32) -> Color {
     c.components[3] *= a;
@@ -1749,26 +1833,12 @@ fn missing_images(ws: &WorkspaceDoc, images: &ImageCache) -> (usize, Vec<String>
     (missing, waiting)
 }
 
-/// One rounded corner of a card whose straight hairlines are already drawn.
-/// `(x, y)` is the card's **outer** corner — the hairline's outside edge —
-/// and `(right, bottom)` says which corner it is: the square extends
-/// leftwards from `x` for a right corner and upwards from `y` for a bottom
-/// one. The square outside the arc is masked in `ground`, which
-/// also covers the straight hairlines' ends inside it; the arc is then
-/// stroked one pixel wide along the hairline's centre, so it meets the
-/// straight runs where they leave the square. The ground is the palette's
-/// `ground` and the border the hairline's.
-///
-/// `beside` is the fill of the card the corner sits against, for a corner
-/// that is not on the ground: the document's top-left and bottom-left, where
-/// they meet the pane. Outside those arcs is the pane, so the square is masked
-/// in the pane's fill, and the hairline along the corner's straight edge — the
-/// header's or the foot's, the pane's border as well as the document's —
-/// runs on across it. Masked in the ground like an outer corner, it cut a
-/// notch of the header's colour into the pane's top-right corner, open on
-/// the pane's side with nothing bordering it, and broke the header's
-/// hairline over it (the user's screenshot, 2026-11-03).
-#[allow(clippy::too_many_arguments)]
+/// One outer rounded corner of the card frame whose straight hairlines are
+/// already drawn. `(x, y)` is the card's outer hairline corner, and
+/// `(right, bottom)` picks which corner it is. The wedge outside the arc is
+/// masked in `base_fill` (bled 0.5 px into the ground so fractional-DPI
+/// antialiasing never leaks the straight hairlines past the curve), and the arc
+/// is stroked at 0.5 px so it meets the straight hairlines seamlessly.
 fn draw_card_corner(
     scene: &mut Scene,
     root: Affine,
@@ -1776,78 +1846,67 @@ fn draw_card_corner(
     y: f32,
     r: f32,
     (right, bottom): (bool, bool),
-    beside: Option<Color>,
-    p: &theme::Palette,
 ) {
     use vello::kurbo::{BezPath, Point};
-    let (outside, border) = (beside.unwrap_or_else(theme::base_fill), p.panel_border);
-    if r <= 1.0 {
+    if r <= 0.0 {
         return;
     }
-    // The straight edge's hairline across the square, for a corner beside a
-    // card: one pixel on the square's outer row.
-    let run = scene::rect(
+    let p = theme::p();
+    let outside = theme::base_fill();
+    let corner_rect = scene::rect(
         if right { x - r } else { x },
-        if bottom { y - 1.0 } else { y },
+        if bottom { y - r } else { y },
         r,
-        1.0,
+        r,
     );
-    // One part per corner in the inspector — the mask and the arc together,
-    // named for the corner they are (the review's note, E75) — rather than two
-    // anonymous fills at the window's level.
-    let _corner = koru_draw::inspect::scope(
-        "CardCorner",
-        "part",
-        root,
-        scene::rect(
-            if right { x - r } else { x },
-            if bottom { y - r } else { y },
-            r,
-            r,
-        ),
-        |rec| {
-            rec.property(
-                "corner",
-                format!(
-                    "{}-{}",
-                    if bottom { "bottom" } else { "top" },
-                    if right { "right" } else { "left" }
-                ),
-                "draw_card_corner",
-            );
-            rec.property("radius", r, "theme::PAGE_RADIUS");
-            rec.property(
-                "outside",
-                if beside.is_some() {
-                    "the pane"
-                } else {
-                    "the ground"
-                },
-                "draw_card_corner",
-            );
-        },
-    );
-    // Quarter-circle as one cubic, the usual constant.
+    let _corner = koru_draw::inspect::scope("CardCorner", "part", root, corner_rect, |rec| {
+        rec.property(
+            "corner",
+            match (right, bottom) {
+                (false, false) => "top-left",
+                (true, false) => "top-right",
+                (false, true) => "bottom-left",
+                (true, true) => "bottom-right",
+            },
+            "draw_card_corner",
+        );
+        rec.property("radius", r, "theme::PAGE_RADIUS");
+    });
     const K: f64 = 0.552_284_75;
     let dir_x = if right { -1.0 } else { 1.0 };
     let dir_y = if bottom { -1.0 } else { 1.0 };
-    let (x, y, r) = (x as f64, y as f64, r as f64);
-    let pt = |dx: f64, dy: f64| Point::new(x + dir_x * dx, y + dir_y * dy);
-    // The mask: the top edge out to the arc's start, the arc back to the
-    // side edge, and the side edge up to the corner.
+    let (x64, y64, r64) = (x as f64, y as f64, r as f64);
+    let pt = |dx: f64, dy: f64| Point::new(x64 + dir_x * dx, y64 + dir_y * dy);
     let mut mask = BezPath::new();
-    mask.move_to(pt(0.0, 0.0));
-    mask.line_to(pt(r, 0.0));
-    mask.curve_to(pt(r - K * r, 0.0), pt(0.0, r - K * r), pt(0.0, r));
+    mask.move_to(pt(-0.5, -0.5));
+    mask.line_to(pt(r64, -0.5));
+    mask.line_to(pt(r64, 0.0));
+    mask.curve_to(pt(r64 - K * r64, 0.0), pt(0.0, r64 - K * r64), pt(0.0, r64));
+    mask.line_to(pt(-0.5, r64));
     mask.close_path();
     scene::fill(scene, root, outside, &mask);
-    if beside.is_some() {
-        scene::fill(scene, root, border, &run);
-    }
-    // The border's centre runs half a pixel inside the outer edge.
-    let rr = r - 0.5;
+    let rr = r64 - 0.25;
     let mut arc = BezPath::new();
-    arc.move_to(pt(r, 0.5));
-    arc.curve_to(pt(r - K * rr, 0.5), pt(0.5, r - K * rr), pt(0.5, r));
-    scene::stroke(scene, root, border, 1.0, &arc);
+    arc.move_to(pt(r64, 0.25));
+    arc.curve_to(
+        pt(r64 - K * rr, 0.25),
+        pt(0.25, r64 - K * rr),
+        pt(0.25, r64),
+    );
+    scene::stroke(scene, root, p.panel_border, 0.5, &arc);
+}
+
+/// One faint device-pixel outline. A centered fractional-width stroke on a
+/// pixel boundary covers both neighboring pixels, making the edge look wider.
+/// Snap the outer bounds, then inset the stroke center by half a device pixel.
+fn preview_outline(root: Affine, panel: Rect) -> vello::kurbo::RoundedRect {
+    let bounds = root.transform_rect_bbox(scene::rect(panel.x, panel.y, panel.w, panel.h));
+    let scale = root.as_coeffs()[0].abs();
+    vello::kurbo::RoundedRect::new(
+        bounds.x0.round() + 0.5,
+        bounds.y0.round() + 0.5,
+        bounds.x1.round() - 0.5,
+        bounds.y1.round() - 0.5,
+        (theme::PAGE_RADIUS as f64 * scale - 0.5).max(0.0),
+    )
 }

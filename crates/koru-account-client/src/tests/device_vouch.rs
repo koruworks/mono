@@ -85,6 +85,7 @@ fn answering<T: Serialize>(values: &[T]) -> Arc<FakeTransport> {
             values
                 .iter()
                 .map(|value| HttpResponse {
+                    document_removal: false,
                     status: 200,
                     body: serde_json::to_vec(value).unwrap(),
                 })
@@ -553,6 +554,7 @@ fn refusals_and_malformed_records_surface_as_client_errors() {
     let refused = Arc::new(FakeTransport {
         requests: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from([HttpResponse {
+            document_removal: false,
             status: 403,
             body: serde_json::to_vec(&DeveloperErrorV1 {
                 retry_after_millis: None,

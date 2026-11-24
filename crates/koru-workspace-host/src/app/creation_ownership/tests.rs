@@ -460,10 +460,9 @@ fn the_welcome_form_holds_through_issuance_and_retries_the_identical_request() {
         create_onboarding_profile(
             None,
             id,
-            "Ana",
+            Some("Ana"),
             "Personal",
             "Notes",
-            "empty",
             None,
             None,
             None,

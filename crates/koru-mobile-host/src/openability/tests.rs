@@ -71,7 +71,7 @@ fn receipt_changes_inventory_and_refusal_without_erasing_private_siblings() {
         .unwrap()
         .0;
     assert!(require_private(&store, workspace).is_ok());
-    let before = inventory(&mut store).unwrap();
+    let before = inventory(&mut store, std::path::Path::new("openability-test-root"), 0).unwrap();
     assert!(
         before
             .workspaces
@@ -131,7 +131,7 @@ fn receipt_changes_inventory_and_refusal_without_erasing_private_siblings() {
         Err("workspace_update_needed".to_owned())
     );
     assert!(require_private(&store, private).is_ok());
-    let after = inventory(&mut store).unwrap();
+    let after = inventory(&mut store, std::path::Path::new("openability-test-root"), 0).unwrap();
     assert_eq!(
         after
             .workspaces
@@ -186,5 +186,10 @@ fn unknown_workspace_is_unavailable_and_never_becomes_an_empty_private_workspace
         require_private(&store, missing),
         Err("workspace_unavailable".to_owned())
     );
-    assert!(inventory(&mut store).unwrap().workspaces.is_empty());
+    assert!(
+        inventory(&mut store, std::path::Path::new("openability-test-root"), 0)
+            .unwrap()
+            .workspaces
+            .is_empty()
+    );
 }

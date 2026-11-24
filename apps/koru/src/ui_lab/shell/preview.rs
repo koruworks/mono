@@ -49,8 +49,9 @@ use crate::ui_lab::story::{OptionLabel, Story, StoryOption, TokenRow, TokenTable
 pub(super) const TOKEN: &str = "ui-lab.token";
 
 /// The most options a choice shows side by side. Past this it is a dropdown:
-/// fifteen spacing steps do not fit a properties column.
-const SEGMENTS_MAX: usize = 4;
+/// four-option style enums overflow a 344 px properties column in European
+/// languages, and fifteen spacing steps do not fit either.
+const SEGMENTS_MAX: usize = 3;
 
 /// What a choice's control is called in the tree when it is drawn as
 /// segments. The frame's node of that name is how the window knows, after
