@@ -8,6 +8,7 @@
 
 mod child_document;
 mod delegate_folder;
+mod document_purge;
 mod file_paste;
 mod image_file;
 mod inspector_window;
@@ -173,23 +174,33 @@ fn profiled_window_title(subject: &str, profile: Option<&str>, slot: &str) -> St
     parts.join(" — ")
 }
 
-/// A workspace window's title: the workspace's name, then the active tab's
-/// (the review's note — a second window is told apart by what it is showing,
-/// not by the app's name twice). A tab called the same as the workspace is
-/// not repeated; a named development replica stays visible as the last
-/// component, as in [`profiled_window_title`].
-fn workspace_window_title(workspace: &str, tab: Option<&str>, slot: &str) -> String {
-    let mut parts = vec![workspace.to_owned()];
-    if let Some(tab) = tab
-        .map(str::trim)
-        .filter(|tab| !tab.is_empty() && *tab != workspace)
-    {
-        parts.push(tab.to_owned());
+/// A workspace window's OS-visible title: `profile | workspace`, so windows
+/// across profiles and workspaces read apart in the taskbar and Alt+Tab.
+/// When either name is absent, the other stands alone (falling back to the
+/// app's name when neither is known yet); a named development replica stays
+/// visible as the last component, as in [`profiled_window_title`].
+fn workspace_window_title(
+    profile: Option<&str>,
+    workspace: Option<&str>,
+    fallback: &str,
+    slot: &str,
+) -> String {
+    let profile = profile.map(str::trim).filter(|name| !name.is_empty());
+    let workspace = workspace.map(str::trim).filter(|name| !name.is_empty());
+    let mut parts = Vec::new();
+    if let Some(profile) = profile {
+        parts.push(profile.to_owned());
+    }
+    if let Some(workspace) = workspace {
+        parts.push(workspace.to_owned());
+    }
+    if parts.is_empty() {
+        parts.push(fallback.to_owned());
     }
     if slot != session::DEFAULT_PEER {
         parts.push(slot.to_owned());
     }
-    parts.join(" — ")
+    parts.join(" | ")
 }
 
 fn trace_node(id: Option<NodeId>) -> String {
@@ -2807,6 +2818,8 @@ struct App<H: Host> {
     /// Workspaces with a durable soft-delete request running off the UI thread.
     /// Prevents a double click from issuing competing Store mutations.
     deleting_workspaces: HashSet<WorkspaceId>,
+    document_purge_asked: HashSet<koru_core::DocumentId>,
+    document_purge_replacements: Vec<koru_core::DocumentId>,
     /// `/attach` waits for the generic file importer to publish its file entry.
     pending_attachment: Option<(WindowId, NodeId)>,
     pending_ai_import: Option<(WindowId, uuid::Uuid)>,
@@ -5653,8 +5666,24 @@ impl<H: Host> App<H> {
         profiled_window_title(subject, profile.as_deref(), &self.instance.slot)
     }
 
+    fn current_workspace_name(&self) -> Option<String> {
+        self.runtime
+            .workspace
+            .current()
+            .and_then(|id| self.runtime.profile.workspace(id))
+            .map(|entry| entry.name)
+            .filter(|name| !name.trim().is_empty())
+    }
+
     fn app_window_title(&self) -> String {
-        self.window_title(&self.name)
+        let profile = self.runtime.profile.name();
+        let workspace = self.current_workspace_name();
+        workspace_window_title(
+            profile.as_deref(),
+            workspace.as_deref(),
+            &self.name,
+            &self.instance.slot,
+        )
     }
 
     fn search_window_title(&self) -> String {
@@ -6491,6 +6520,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             reader_watch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pending_import: None,
             deleting_workspaces: HashSet::new(),
+            document_purge_asked: HashSet::new(),
+            document_purge_replacements: Vec::new(),
             pending_attachment: None,
             pending_ai_import: None,
             pending_page_attachment: None,
@@ -8649,25 +8680,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile.as_deref(),
             &self.instance.slot,
         );
-        // A workspace window is titled by its workspace and its active tab;
-        // the app's name only stands in while no workspace is open.
-        let workspace = self
-            .runtime
-            .workspace
-            .current()
-            .and_then(|id| self.runtime.profile.workspace(id))
-            .map(|entry| entry.name)
-            .filter(|name| !name.trim().is_empty());
-        let subject = workspace.as_deref().unwrap_or(&self.name);
+        // A workspace window is titled `profile | workspace`; the app's name
+        // only stands in when neither is known yet.
+        let workspace_title = self.app_window_title();
         for pane in self.panes.values_mut() {
             let want = if pane.view.is_global_search() {
                 search_title.clone()
             } else {
-                workspace_window_title(
-                    subject,
-                    pane.view.active_tab_title().as_deref(),
-                    &self.instance.slot,
-                )
+                workspace_title.clone()
             };
             if pane.title != want {
                 pane.window.set_title(&want);
@@ -13449,6 +13469,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// caret. It is not dropped on the floor: it is remembered and retried after
     /// the next open, which is the only moment it stops being active.
     fn release_document(&mut self, id: koru_core::DocumentId) {
+        // The reconciliation worker owns the release boundary; closing its
+        // tab must not drop an as-yet-unbuffered source on an early shutdown.
+        if self.runtime.workspace.document_purge_frozen(id) {
+            return;
+        }
         if !self.runtime.workspace.close_document(id)
             && self.runtime.workspace.document(id).is_some()
             && !self.releasing.contains(&id)
@@ -20650,6 +20675,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.runtime.workspace.tick()
             };
             let entries_changed = self.runtime.workspace.take_entries_changed();
+            self.reconcile_document_purge_ui(event_loop);
             if changed {
                 self.images_dirty = true;
                 self.adopt_everywhere();
@@ -20752,6 +20778,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         };
         let entries_changed = self.runtime.workspace.take_entries_changed();
         self.report_write_failure();
+        self.reconcile_document_purge_ui(event_loop);
         self.report_replay_trouble();
         // Every tick, not only on a change: the chip's own comparison decides
         // whether anything is redrawn, and part of what it reports — how long
@@ -21365,29 +21392,35 @@ mod tests {
         assert_eq!(REVEAL_BUDGET, Duration::from_millis(400));
     }
 
-    /// **A window is titled by its workspace and its tab** (the review's note):
-    /// two windows on two workspaces read apart in Alt+Tab. A tab named as
-    /// the workspace is not said twice; a replica's slot stays last.
+    /// A workspace window is titled `profile | workspace`, falling back to
+    /// whichever name is known (or the app name when neither is), with any
+    /// explicit replica slot last.
     #[test]
-    fn a_workspace_window_is_titled_by_its_workspace_and_its_tab() {
+    fn a_workspace_window_is_titled_by_its_profile_and_workspace() {
         let slot = session::DEFAULT_PEER;
         assert_eq!(
-            workspace_window_title("Execution", Some("Notes"), slot),
-            "Execution — Notes"
+            workspace_window_title(Some("Personal"), Some("Execution"), "Koru", slot),
+            "Personal | Execution"
         );
-        assert_eq!(workspace_window_title("Execution", None, slot), "Execution");
         assert_eq!(
-            workspace_window_title("Execution", Some("  "), slot),
+            workspace_window_title(Some("Personal"), None, "Koru", slot),
+            "Personal"
+        );
+        assert_eq!(
+            workspace_window_title(Some("Personal"), Some("  "), "Koru", slot),
+            "Personal"
+        );
+        assert_eq!(
+            workspace_window_title(None, Some("Execution"), "Koru", slot),
             "Execution"
         );
         assert_eq!(
-            workspace_window_title("Koru", Some("Koru"), slot),
-            "Koru",
-            "not the same word twice"
+            workspace_window_title(Some("  "), None, "Koru", slot),
+            "Koru"
         );
         assert_eq!(
-            workspace_window_title("Execution", Some("Home"), "b"),
-            "Execution — Home — b"
+            workspace_window_title(Some("Personal"), Some("Execution"), "Koru", "b"),
+            "Personal | Execution | b"
         );
     }
 
@@ -21837,11 +21870,7 @@ mod tests {
             ) -> Result<koru_import::StoredBlob, koru_import::ImportError> {
                 let mut blobs = self.blobs.lock().unwrap();
                 let index = blobs.len() + 1;
-                blobs.push((
-                    mime.to_owned(),
-                    filename.map(str::to_owned),
-                    bytes.len(),
-                ));
+                blobs.push((mime.to_owned(), filename.map(str::to_owned), bytes.len()));
                 Ok(koru_import::StoredBlob {
                     hash: format!("b3:{index:064x}"),
                     mime: mime.to_owned(),

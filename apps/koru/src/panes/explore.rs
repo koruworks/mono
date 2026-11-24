@@ -174,7 +174,7 @@ pub struct Row {
 /// container sends the typed backend verb — the tree reflects the
 /// `ProjectsChanged`/catalog that comes back on the wake path (Q-E4/Q-E6,
 /// ADR-264).
-#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Debug)]
 pub enum NavigatorMode {
     /// **Home**: Today, with Inbox and Upcoming to come (workspace
     /// foundation, rung 5). First in the row; `Alt+H` (the review's note, E69
@@ -682,9 +682,9 @@ pub struct WorkspaceRowParts {
 /// **A list, not a special case.** The column's standing places, as against
 /// the library's contents. They are reserved out of the rows' band, so the
 /// library scrolls *above* them, and adding one grows the stack upward without
-/// a second draw path. Trash was the first and is pinned no more (E63): it is
-/// the floor menu's row, and the Trash tab still names itself through
-/// [`ExploreView::set_footer_active`].
+/// a second draw path. Trash is the one row (back since 2026-11-18, after E63
+/// had moved it to a floor menu that no longer carries it); the Trash tab
+/// names itself through [`ExploreView::set_footer_active`].
 ///
 /// They are ordinary nav rows: no separator, no panel, the same hover fill and
 /// the same icon lane as a document row. A band with a rule over it would read
@@ -906,6 +906,7 @@ pub struct ExploreView {
     /// How many items are in the Trash, as of the last [`rebuild`](Self::rebuild).
     /// **Never asked per frame** — see where it is set.
     trash_count: usize,
+    pending_document_deletions: usize,
     workspace_notice: Option<String>,
     /// **The quick switcher's query** (2026-11-10): `Some` while Ctrl+Alt+W
     /// shows the workspace page as a filtered list under a search field,
@@ -1015,6 +1016,9 @@ pub struct ExploreView {
     quick: Option<String>,
     /// The field it is typed in: the shared one-line input.
     quick_input: Option<koru_ui::text_input::TextInput>,
+    /// Quick filters parked for other navigator modes so switching views
+    /// preserves each view's filter until its text is deleted or Escape clears it.
+    quick_parked: HashMap<NavigatorMode, (String, Option<koru_ui::text_input::TextInput>)>,
     /// Whether typing in the sidebar goes to the quick filter.
     quick_armed: bool,
     /// The filter holds the keyboard when no row can: nothing matched, so
@@ -1339,8 +1343,9 @@ impl ExploreView {
         if self.mode != NavigatorMode::Chats {
             return None;
         }
+        let inner = self.content_area(area);
         self.chats
-            .rename_rect(area, self.rows_top(area), chat, koru_ui::text_field::PAD)
+            .rename_rect(inner, self.rows_top(area), chat, koru_ui::text_field::PAD)
     }
 
     /// The chat under a point in the Chats view — what `F2` renames.
@@ -1524,10 +1529,9 @@ impl ExploreView {
         if self.mode == mode {
             return;
         }
-        // The quick filter is about the view it was typed over.
-        if self.mode != mode {
-            self.clear_quick_filter();
-        }
+        // Each view keeps its own quick filter across view switches; only
+        // deleting its text, clicking ×, Escape, or a workspace switch clears it.
+        self.switch_quick_filter_mode(mode);
         self.mode = mode;
         self.scroll = 0.0;
         self.focus = None;
@@ -1941,7 +1945,7 @@ impl ExploreView {
             let top = self.rows_top(area);
             return self
                 .artifacts
-                .key(area, top, press)
+                .key(self.above_footer(area), top, press)
                 .then_some(Outcome::Consumed);
         }
         // The Chats view claims its contract's keys — the arrows, Home/End,
@@ -3951,6 +3955,11 @@ impl ExploreView {
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::New),
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
                 ]);
+                if self.pending_document_deletions > 0 {
+                    out.push(PopoverRow::WorkspaceAction(
+                        workspace_menu_elements::MenuAction::ReviewDeletions,
+                    ));
+                }
                 if self.workspace_waiting.is_some() || self.workspace_notice.is_some() {
                     out.push(PopoverRow::WorkspaceNotice);
                 }
@@ -4858,14 +4867,31 @@ impl ExploreView {
         if self.floating { 0.0 } else { WORKSPACE_ROW_H }
     }
 
+    /// The pane's horizontal content band: `area` inset by [`PANE_PAD_X`] on
+    /// both sides so the heading, quick filter, rows and mode subviews breathe
+    /// off the rail hairline and the document border.
+    ///
+    /// The pane's background fill, right border hairline, scrollbar and popover
+    /// anchoring keep the outer `area`.
+    pub fn content_area(&self, area: Rect) -> Rect {
+        let inset = PANE_PAD_X.min(area.w * 0.5).max(0.0);
+        Rect::new(
+            area.x + inset,
+            area.y,
+            (area.w - inset * 2.0).max(0.0),
+            area.h,
+        )
+    }
+
     fn heading_band(&self, area: Rect) -> Rect {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Rect::new(area.x, area.y, 0.0, 0.0);
         }
         Rect::new(
-            area.x,
-            area.y + self.lane_height() + HEADER_PAD,
-            area.w,
+            inner.x,
+            inner.y + self.lane_height() + HEADER_PAD,
+            inner.w,
             HEADER_H,
         )
     }
@@ -5061,28 +5087,21 @@ impl ExploreView {
         scene::fill(
             scene,
             root,
-            // Collapsed rails use the floating surface's neutral background.
-            if self.floating {
-                p.panel_bg
-            } else {
-                theme::base_fill()
-            },
+            theme::base_fill(),
             &scene::rect(r.band.x, r.band.y - lane_h, r.band.w, r.band.h + lane_h),
         );
-        // Hairline between the rail and the docked pane, starting below the
-        // pane's top-left rounded corner so no straight edge sits under the
-        // antialiased arc.
+        // Hairline between the rail and the docked pane, meeting the explorer's
+        // top hairline cleanly at 90 degrees.
         if !self.floating {
-            let top = theme::PAGE_RADIUS - 0.5;
             scene::fill(
                 scene,
                 root,
                 p.panel_border,
                 &scene::rect(
                     r.band.x + r.band.w - 0.5,
-                    r.band.y + top,
+                    r.band.y - 0.5,
                     0.5,
-                    (r.band.h - top).max(0.0),
+                    (r.band.h + 0.5).max(0.0),
                 ),
             );
         }
@@ -5097,8 +5116,9 @@ impl ExploreView {
     /// be able to find and reveal. Two callers, one sum, so a row can never be
     /// published somewhere other than where it is drawn.
     pub fn row_band(&self, area: Rect, i: usize) -> Rect {
+        let inner = self.content_area(area);
         let y = self.rows_top(area) + i as f32 * theme::NAV_ROW_H - self.scroll;
-        Rect::new(area.x, y, area.w, theme::NAV_ROW_H)
+        Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)
     }
 
     /// The one function that owns the row geometry. Drawing and hit-testing
@@ -5111,7 +5131,7 @@ impl ExploreView {
         // A collapsed column has no rows to offer. `Rect::contains` is
         // inclusive on every edge, so a zero-width row at x=0 would otherwise
         // answer for clicks meant for the view beside it.
-        if area.w <= 0.0 {
+        if self.content_area(area).w <= 0.0 {
             return Vec::new();
         }
         let top = self.rows_top(area);
@@ -5281,17 +5301,18 @@ impl ExploreView {
     /// inclusive on every edge and a zero-width row at `x = 0` would answer for
     /// a click meant for the view beside it.
     pub fn footer_rects(&self, area: Rect) -> Vec<(FooterRow, Rect)> {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Vec::new();
         }
         let rows = self.footer_rows();
         let mut out = Vec::with_capacity(rows.len());
         // Above the floor band (QUESTIONS.md Q-P): the pinned rows keep
         // their place at the nav's foot, and the floor is the window's.
-        let mut y = area.y + area.h - FOOTER_PAD;
+        let mut y = inner.y + inner.h - FOOTER_PAD;
         for row in rows.iter().rev() {
             y -= theme::NAV_ROW_H;
-            out.push((*row, Rect::new(area.x, y, area.w, theme::NAV_ROW_H)));
+            out.push((*row, Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)));
         }
         out.reverse();
         out
@@ -5343,13 +5364,17 @@ impl ExploreView {
     /// stood (the third window run of Bots: invisible in Chats and Bots).
     /// Every one of them is now handed this, the same band the library
     /// rows get, and the pinned rows are drawn and hit in every mode that
-    /// lists them.
+    /// lists them. Inside the column's side padding ([`content_area`]),
+    /// as the library rows are.
+    ///
+    /// [`content_area`]: Self::content_area
     pub(crate) fn above_footer(&self, area: Rect) -> Rect {
+        let inner = self.content_area(area);
         Rect::new(
-            area.x,
-            area.y,
-            area.w,
-            (self.rows_bottom(area) - area.y).max(0.0),
+            inner.x,
+            inner.y,
+            inner.w,
+            (self.rows_bottom(area) - inner.y).max(0.0),
         )
     }
 
@@ -6239,7 +6264,7 @@ impl ExploreView {
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
-            return self.rail.toggle_fold_at(area, top, x, y);
+            return self.rail.toggle_fold_at(self.above_footer(area), top, x, y);
         }
         if self.mode != NavigatorMode::Documents {
             return false;
@@ -7556,17 +7581,15 @@ impl ExploreView {
         // seam in it (the review's artboard); the card's corner meets it there.
         let lane_h = self.lane_height().min(area.h);
         if !self.floating {
-            // The document's rounded corner owns the join below the header.
-            let border_top = lane_h + theme::PAGE_RADIUS - 0.5;
             scene::fill(
                 scene,
                 root,
                 p.panel_border,
                 &scene::rect(
                     area.x + area.w - 0.5,
-                    area.y + border_top,
+                    area.y + lane_h - 0.5,
                     0.5,
-                    (area.h - border_top).max(0.0),
+                    (area.h - lane_h + 0.5).max(0.0),
                 ),
             );
         }
@@ -7679,6 +7702,7 @@ impl ExploreView {
         // The tasks mode's whole content. It comes before the empty-state
         // branch below on purpose: the rail has no rows in `self.rows` and
         // never will, so falling through would draw "Nothing here yet" over it.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             self.empty_cta = None;
             self.empty_subscribe = None;
@@ -7727,31 +7751,25 @@ impl ExploreView {
         if self.showing_socials() {
             self.empty_cta = None;
             if let Some(surface) = &self.socials {
-                let band = Rect::new(area.x, top, area.w, (area.y + area.h - top).max(0.));
+                let band = Rect::new(inner.x, top, inner.w, (inner.y + inner.h - top).max(0.));
                 surface.borrow_mut().navigation_draw(scene, root, band);
             }
             return;
         }
 
         if self.rows.is_empty() {
-            let x = area.x + theme::NAV_PAD * 2.0;
+            let lead = leading_x(0.0);
+            let x = inner.x + lead;
+            let max_w = (inner.w - lead * 2.0).max(1.0);
             if let Some(waiting) = &self.workspace_waiting {
                 self.empty_cta = None;
                 self.empty_subscribe = None;
-                let hint = engine.simple_layout_wrapped(
-                    waiting,
-                    theme::role::meta(),
-                    (area.w - theme::NAV_PAD * 4.0).max(1.0),
-                );
+                let hint = engine.simple_layout_wrapped(waiting, theme::role::meta(), max_w);
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return;
             }
             let (hint_text, cta_label, _) = self.empty_state();
-            let hint = engine.simple_layout_wrapped(
-                hint_text,
-                theme::role::meta(),
-                (area.w - theme::NAV_PAD * 4.0).max(1.0),
-            );
+            let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
             scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
 
             // The way out of the empty state, under the sentence that describes
@@ -7774,7 +7792,7 @@ impl ExploreView {
             let cta = Rect::new(
                 x,
                 top + hint.height() + CTA_GAP,
-                (label.width() + CTA_PAD_X * 2.0).min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                (label.width() + CTA_PAD_X * 2.0).min(max_w),
                 CTA_H,
             );
             self.empty_cta = Some(cta);
@@ -7787,8 +7805,7 @@ impl ExploreView {
                 let rect = Rect::new(
                     x,
                     cta.y + cta.h + SUBSCRIBE_GAP,
-                    koru_ui::button::button_width(engine, label)
-                        .min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                    koru_ui::button::button_width(engine, label).min(max_w),
                     CTA_H,
                 );
                 koru_ui::button::draw_button(
@@ -8002,7 +8019,7 @@ impl ExploreView {
             // The mode's own lane: a pinned row reserves no caret lane, as no
             // row above it does any more, so the footer cannot drift a lane
             // right of the list it is pinned under.
-            let icon_x = icon_lane(area.x, 0, false);
+            let icon_x = icon_lane(r.x, 0, false);
             draw_icon(
                 scene,
                 root,
@@ -8351,13 +8368,14 @@ impl ExploreView {
         // Keep the block for the rows band even if the pointer has left it, so
         // a drag past the top or bottom does not paint over the header.
         let _ = top;
+        let inner = self.content_area(area);
         for j in first_start..end {
             let mut row = self.rows[j].clone();
             if d.item_count > 1 {
                 row.label = multi_drag_label(&row.label, d.item_count);
             }
             let ry = block_top + (j - first_start) as f32 * theme::NAV_ROW_H;
-            let r = Rect::new(area.x, ry, area.w, theme::NAV_ROW_H);
+            let r = Rect::new(inner.x, ry, inner.w, theme::NAV_ROW_H);
             // Lifted, so it wears a card: the sheet colour, outlined. That is
             // what "off the column" looks like here, and a carried row is off
             // the column by definition.
@@ -8764,6 +8782,10 @@ fn next_selectable(rows: &[PopoverRow], from: Option<usize>, forward: bool) -> O
 const HEADER_H: f32 = apps_rail::SQUARE;
 /// Above the heading band: the rail's own pad, for the same reason.
 const HEADER_PAD: f32 = apps_rail::PAD_TOP;
+/// Horizontal breathing room inside the explorer pane, separating its heading,
+/// quick filter, rows and mode subviews from the rail hairline on the left and
+/// the document border on the right.
+pub(super) const PANE_PAD_X: f32 = 8.0;
 
 /// The lane's band at the top of the pane: `CAPTION_H` tall, one row with the
 /// caption across the divide, drawn by the window (`MainView::draw_lane`).

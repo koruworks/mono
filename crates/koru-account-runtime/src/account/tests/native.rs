@@ -68,6 +68,7 @@ impl Transport for CreationTransport {
             let mut start = native_start(false);
             start.expires_at_millis = CREATION_NOW + 300_000;
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(&start).unwrap(),
             });
@@ -81,6 +82,7 @@ impl Transport for CreationTransport {
                 cancel.store(true, Ordering::Release);
             }
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(
                     &GoogleNativeTokenCompleteResponseV1::ConfirmationRequired {
@@ -132,6 +134,7 @@ impl Transport for CreationTransport {
             }
             if self.expired.load(Ordering::Acquire) {
                 return Ok(HttpResponse {
+                    document_removal: false,
                     status: 410,
                     body: serde_json::to_vec(&koru_account_wire::DeveloperErrorV1 {
                         retry_after_millis: None,
@@ -154,6 +157,7 @@ impl Transport for CreationTransport {
                 AccountCreationResponseV1::Cancelled { version: Version1 }
             };
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(&result).unwrap(),
             });
@@ -192,6 +196,7 @@ impl Transport for CreationTransport {
 }
 fn expired_creation_response() -> HttpResponse {
     HttpResponse {
+        document_removal: false,
         status: 410,
         body: serde_json::to_vec(&koru_account_wire::DeveloperErrorV1 {
             retry_after_millis: None,
@@ -205,10 +210,12 @@ impl CreationTransport {
     fn take_uncertain_response(&self) -> Option<HttpResponse> {
         match self.uncertain_response.swap(0, Ordering::AcqRel) {
             1 => Some(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: b"{\"version\":".to_vec(),
             }),
             2 => Some(HttpResponse {
+                document_removal: false,
                 status: 408,
                 body: serde_json::to_vec(&koru_account_wire::DeveloperErrorV1 {
                     retry_after_millis: None,
@@ -287,8 +294,9 @@ fn creation_cancel_after_provider_proof_never_confirms_exchanges_or_repeats_goog
             .execute(
                 8,
                 AccountCommand::StartGoogle {
-                    locale: "en".into()
-                , ab: None},
+                    locale: "en".into(),
+                    ab: None
+                },
                 None,
                 &Cancel(cancel),
                 &mut |_| {}
@@ -328,8 +336,9 @@ fn lost_creation_reply_retains_chosen_request_even_when_opposite_intent_arrives(
                 .execute(
                     8,
                     AccountCommand::StartGoogle {
-                        locale: "en".into()
-                    , ab: None},
+                        locale: "en".into(),
+                        ab: None
+                    },
                     None,
                     &Cancel(cancel),
                     &mut |_| {}
@@ -490,6 +499,7 @@ impl Transport for TokenTransport {
         if request.path_and_query.ends_with("/native/token/start") {
             self.starts.fetch_add(1, Ordering::AcqRel);
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(&native_start(false)).unwrap(),
             });
@@ -541,6 +551,7 @@ impl Transport for TokenTransport {
                 }
             };
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(&response).unwrap(),
             });
@@ -557,6 +568,7 @@ impl Transport for TokenTransport {
         }
         if request.path_and_query.ends_with("/logout") {
             return Ok(HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(&koru_account_wire::EmptyResponseV1 { version: Version1 })
                     .unwrap(),
@@ -581,7 +593,8 @@ fn execute_native(service: &mut ProductionAccountService) -> Result<ServiceOutco
     service.execute(
         7,
         AccountCommand::StartGoogle {
-            locale: "en".into(), ab: None
+            locale: "en".into(),
+            ab: None,
         },
         None,
         &Cancel(Arc::new(AtomicBool::new(false))),
@@ -728,7 +741,8 @@ fn worker_cancel_cannot_report_signed_out_while_exact_recovery_is_unavailable() 
         .enqueue(
             8,
             AccountCommand::StartGoogle {
-                locale: "en".into(), ab: None
+                locale: "en".into(),
+                ab: None,
             },
         )
         .unwrap();
@@ -879,7 +893,8 @@ fn background_retains_inflight_failure_and_queued_retry_until_resume() {
         .enqueue(
             5,
             AccountCommand::StartGoogle {
-                locale: "en".into(), ab: None
+                locale: "en".into(),
+                ab: None,
             },
         )
         .unwrap();

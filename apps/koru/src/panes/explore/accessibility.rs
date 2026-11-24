@@ -1035,7 +1035,10 @@ impl ExploreView {
                 .iter()
                 .find(|p| node.occurrence.object == object_of(p.id.as_uuid()))
             {
-                node.description = Some(self.profile_description(profile));
+                let description = self.profile_description(profile);
+                if !description.is_empty() {
+                    node.description = Some(description);
+                }
             }
         } else if [
             super::popover_elements::profiles::MenuAction::Sync.key(),

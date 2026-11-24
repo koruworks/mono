@@ -13,26 +13,28 @@
 use super::*;
 
 #[test]
-fn collapsed_rail_previews_without_resizing_content_and_fades_on_exit() {
+fn collapsed_chord_slides_preview_without_resizing_content_and_hides_after_pick() {
     let _guard = crate::tests::lock_theme();
-    let (mut view, _) = super::harness::container();
+    let (mut view, mut workspace) = super::harness::on_document();
+    let second = super::harness::a_document(&mut workspace.ws, "Picked");
+    view.adopt(&mut workspace.ws);
     view.sidebar.set_immediately(false);
     view.relayout();
     let content = view.content();
-    assert_eq!(view.rail_area().w, theme::RAIL_W);
-    let app = view.explore.apps_rail_rects(view.rail_area()).apps[0].1;
-    let (x, y) = app.centre();
-    assert!(view.preview_pointer(x, y));
+    assert_eq!(view.rail_area().w, 0.0, "rail hides when collapsed");
+    assert!(view.show_rail_slot(0));
     assert!(view.explore_preview);
+    assert!(
+        view.explore_preview_open.is_some(),
+        "preview slides in from the left"
+    );
     assert!(!view.sidebar.is_open());
     assert_eq!(view.content(), content);
     let panel = view.explore_preview_rect();
+    assert_eq!(panel.x, theme::EDGE_LANE_W);
     assert_eq!(view.hit_at(panel.x + 10.0, panel.y + 10.0), Hit::Sidebar);
-    view.preview_pointer(panel.x - 2.0, panel.y + 10.0);
-    assert!(
-        view.explore_preview_fade.is_none(),
-        "the gap is traversable"
-    );
+    view.preview_pointer(panel.x + 10.0, panel.y + 10.0);
+    assert!(view.explore_preview_deadline.is_none());
     view.preview_pointer(panel.x + panel.w + 30.0, panel.y + 10.0);
     assert!(view.explore_preview_fade.is_some());
     view.preview_pointer(panel.x + 10.0, panel.y + 10.0);
@@ -40,10 +42,21 @@ fn collapsed_rail_previews_without_resizing_content_and_fades_on_exit() {
         view.explore_preview_fade.is_none(),
         "returning cancels dismissal"
     );
-    view.mouse_move(-1.0, -1.0);
+    // Picking a document in the preview hides it back.
+    view.refresh_explore(&workspace.ws, true);
+    let _ = second;
+    let (row_x, row_y) = view
+        .explore
+        .row_rects(panel)
+        .first()
+        .expect("document row is listed")
+        .1
+        .centre();
+    assert!(view.mouse_down(&mut workspace.ws, row_x, row_y, false));
+    assert!(view.mouse_up(&mut workspace.ws));
     assert!(
         view.explore_preview_fade.is_some(),
-        "leaving the window dismisses the preview"
+        "picking a row slides the preview back out"
     );
     view.explore_preview_fade = Some(Instant::now() - std::time::Duration::from_millis(200));
     assert_eq!(view.preview_alpha(), 0.0);
@@ -2640,6 +2653,10 @@ fn the_swap_follows_the_tab_rather_than_the_pointer() {
             strip.centre().1,
             false,
         );
+        assert!(
+            v.group_drag().is_some(),
+            "grip {grip} must land on the tab body, not its close box"
+        );
         let mut x = rects[3].body.x + grip;
         while v.tabs().active() == 3 && x > strip.x - 400.0 {
             x -= 1.0;
@@ -2650,8 +2667,11 @@ fn the_swap_follows_the_tab_rather_than_the_pointer() {
         x - grip
     }
 
+    let (mut probe, _) = four_tabs();
+    let probe_rects = tab_rects(&mut probe);
+    let middle = ((probe_rects[3].close.x - probe_rects[3].body.x) * 0.5).max(16.0);
     let by_the_edge = swaps_at(4.0);
-    let by_the_middle = swaps_at(70.0);
+    let by_the_middle = swaps_at(middle);
     assert!(
         (by_the_edge - by_the_middle).abs() <= 1.0,
         "the tab swapped at {by_the_edge} gripped by its edge and {by_the_middle} \
@@ -9872,7 +9892,10 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
     assert!(v.key(&mut w.ws, &Key::Character("1".into()), Some("1"), alt));
     assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
 
-    // The tooltips wait for the column's slide to end, as the caption's do.
+    // Open the sidebar to check the rail icons' tooltips (the collapsed rail
+    // is hidden). The tooltips wait for the column's slide to end, as the
+    // caption's do.
+    v.toggle_sidebar();
     v.sidebar.advance(Instant::now() + Duration::from_secs(5));
     v.relayout();
     for mode in NavigatorMode::visible() {
@@ -9917,18 +9940,24 @@ fn app_clicks_and_slot_shortcuts_preserve_the_explorer_docking_state() {
         view.sidebar.set_immediately(expanded);
         view.relayout();
         let content = view.content();
-        for mode in [
-            NavigatorMode::Files,
-            NavigatorMode::Tasks,
-            NavigatorMode::Chats,
-        ] {
-            let (x, y) = mode_icon(&view, mode).centre();
-            assert!(view.mouse_down(&mut workspace.ws, x, y, false));
-            view.mouse_up(&mut workspace.ws);
-            assert_eq!(view.explore.navigator_mode(), mode);
-            assert_eq!(view.sidebar.is_open(), expanded);
-            assert_eq!(view.content(), content);
-            assert_eq!(view.explore_preview, !expanded);
+        if expanded {
+            for mode in [
+                NavigatorMode::Files,
+                NavigatorMode::Tasks,
+                NavigatorMode::Chats,
+            ] {
+                let (x, y) = mode_icon(&view, mode).centre();
+                assert!(view.mouse_down(&mut workspace.ws, x, y, false));
+                view.mouse_up(&mut workspace.ws);
+                assert_eq!(view.explore.navigator_mode(), mode);
+                assert_eq!(view.sidebar.is_open(), expanded);
+                assert_eq!(view.content(), content);
+                assert_eq!(view.explore_preview, !expanded);
+            }
+        } else {
+            // While collapsed, the rail is hidden; slot shortcuts open the
+            // floating preview without docking the sidebar.
+            assert_eq!(view.rail_area().w, 0.0);
         }
         for slot in 0..3 {
             assert!(view.show_rail_slot(slot));
@@ -10133,6 +10162,18 @@ fn close_all_still_leaves_a_welcome_tab_rather_than_closing_the_window() {
     assert_eq!(v.tabs().len(), 1);
     assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
     assert_eq!(v.take_window_request(), None, "the window stays");
+}
+
+#[test]
+fn reviewing_deferred_deletions_is_a_host_request_and_does_not_cross_a_workspace_switch() {
+    let (mut view, workspace) = on_document();
+    assert!(!view.take_review_document_deletions());
+    assert!(view.apply(&workspace.ws, Outcome::ReviewDocumentDeletions));
+    assert!(view.take_review_document_deletions());
+    assert!(!view.take_review_document_deletions());
+    assert!(view.apply(&workspace.ws, Outcome::ReviewDocumentDeletions));
+    view.reseat(&workspace.ws);
+    assert!(!view.take_review_document_deletions());
 }
 
 // ------------------------------------------------------------ the update banner
@@ -16704,4 +16745,127 @@ fn typing_in_one_split_pane_updates_the_other_pane_showing_the_same_document_imm
         vec!["Notes", "first line!", "TTT", "second line?"],
         "typing in the left pane must appear immediately in the right pane"
     );
+}
+
+/// **Delete permanently on a Trash row destroys that document.** A row is a
+/// manifest document, not a node in the open one, so the confirmed delete
+/// goes to the shell by document — as Restore and Empty Trash do. It used to
+/// look for the node in the open document, find nothing, and leave the row.
+#[test]
+fn delete_permanently_on_a_trashed_document_asks_the_shell_to_purge_it() {
+    use koru_core::explore::ExploreEntry;
+    let (mut v, mut workspace) = container();
+    let doc = koru_core::DocumentId::new();
+    View::set_entries(&mut v, Vec::new(), None);
+    View::set_trashed(
+        &mut v,
+        vec![ExploreEntry {
+            id: doc,
+            parent: None,
+            ordinal: 0,
+            title: "setup.exe".to_owned(),
+            kind: koru_core::explore::KIND_FILE.to_owned(),
+            mime: None,
+            note: None,
+            trashed_at: Some(1),
+            trashed_by: None,
+        }],
+    );
+    let node = NodeId::from_uuid(doc.as_uuid());
+
+    v.pending_delete_forever = Some((vec![node], false));
+    assert!(v.drain_delete_forever(&mut workspace.ws), "asks first");
+    assert!(
+        View::take_pane_request(&mut v).is_none(),
+        "nothing before the yes"
+    );
+
+    v.pending_delete_forever = Some((vec![node], true));
+    assert!(v.drain_delete_forever(&mut workspace.ws));
+    assert_eq!(
+        View::take_pane_request(&mut v),
+        Some(koru_workspace_host::PaneRequest::PurgeDocuments(vec![doc])),
+    );
+}
+
+/// **A Trash tab in the other half of a split still hears the bin change.**
+/// The push used to visit the focused group only, so with focus beside it the
+/// Trash tab kept the list it opened with while a file went into the bin.
+#[test]
+fn a_trash_tab_in_an_unfocused_group_takes_the_new_bin() {
+    use crate::mainview::panes::{PanePath, SplitDir};
+    use koru_core::explore::ExploreEntry;
+
+    let (mut v, _workspace) = container();
+    v.open_trash_tab();
+    v.panes
+        .split(&PanePath::root(), SplitDir::Right, Tab::welcome());
+    let left = PanePath::root().child(0);
+    v.panes.set_focus(PanePath::root().child(1));
+    assert!(
+        !matches!(v.tabs().active_tab().view, TabView::Trash(_)),
+        "focus is beside the Trash, not on it"
+    );
+
+    let binned = vec![ExploreEntry {
+        id: koru_core::DocumentId::new(),
+        parent: None,
+        ordinal: 0,
+        title: "setup.exe".to_owned(),
+        kind: koru_core::explore::KIND_FILE.to_owned(),
+        mime: None,
+        note: None,
+        trashed_at: Some(1),
+        trashed_by: None,
+    }];
+    View::set_trashed(&mut v, binned.clone());
+
+    let group = v.panes.group_mut(&left).expect("the left group");
+    let trash = group
+        .tabs_mut()
+        .iter_mut()
+        .find_map(|tab| match &mut tab.view {
+            TabView::Trash(t) => Some(t),
+            _ => None,
+        })
+        .expect("the Trash tab stayed on the left");
+    assert!(
+        !trash.set_documents(binned),
+        "the Trash tab already holds the new bin"
+    );
+}
+
+#[test]
+fn purge_quiescence_closes_pinned_and_unfocused_split_editors_in_every_window() {
+    use crate::mainview::panes::{PanePath, SplitDir};
+    use koru_workspace_host::View;
+    let document = koru_core::DocumentId::new();
+    let other = koru_core::DocumentId::new();
+    let (mut first, _) = on_document();
+    let (mut split, _) = on_document();
+    let (mut second, _) = on_document();
+    for view in [&mut first, &mut split, &mut second] {
+        view.tabs_mut().active_mut().document = Some(document);
+    }
+    let pinned = first.tabs().active();
+    assert!(first.pin_tab(pinned));
+    let split_index = split.tabs().active();
+    let tab = split.tabs_mut().take_no_floor(split_index).unwrap();
+    first.panes.split(&PanePath::root(), SplitDir::Right, tab);
+    // Another document in the other window must survive.
+    let (mut survivor, _) = on_document();
+    survivor.tabs_mut().active_mut().document = Some(other);
+    let survivor_index = survivor.tabs().active();
+    let tab = survivor.tabs_mut().take_no_floor(survivor_index).unwrap();
+    second.tabs_mut().insert_inactive(tab);
+    for view in [&mut first, &mut second] {
+        assert!(view.quiesce_purged_document(document, None));
+        assert!(
+            view.panes
+                .iter_groups()
+                .all(|(_, group)| { group.iter_tabs().all(|tab| tab.edits() != Some(document)) })
+        );
+        assert!(!view.quiesce_purged_document(document, None));
+    }
+    assert!(second.shown_documents().contains(&other));
 }

@@ -25,6 +25,7 @@ impl Transport for Script {
             .pop_front()
             .ok_or(TransportError::Unavailable)?;
         Ok(HttpResponse {
+            document_removal: false,
             status: 200,
             body: serde_json::to_vec(&page).unwrap(),
         })
@@ -137,10 +138,12 @@ fn checkout_handoff_sends_ab_codes_and_falls_back_on_legacy_400() {
         responses: Mutex::new(
             vec![
                 HttpResponse {
+                    document_removal: false,
                     status: 400,
                     body: serde_json::to_vec(&json!({"error":{"code":"invalid_request"}})).unwrap(),
                 },
                 HttpResponse {
+                    document_removal: false,
                     status: 200,
                     body: serde_json::to_vec(&json!({
                         "checkout_url": "https://www.koru.do/en/subscribe?handoff=tok"
@@ -192,7 +195,12 @@ fn checkout_handoff_route_is_admitted_by_transport_path_guard() {
 #[test]
 fn cloud_access_is_independent_of_a_purchase_to_manage_and_reports_kind() {
     for (subscriptions, access, current, kind) in [
-        (json!([]), true, false, Some(SubscriptionKind::Complimentary)),
+        (
+            json!([]),
+            true,
+            false,
+            Some(SubscriptionKind::Complimentary),
+        ),
         (json!([]), false, false, None),
         (
             json!([{"status":"past_due"}]),
@@ -212,12 +220,7 @@ fn cloud_access_is_independent_of_a_purchase_to_manage_and_reports_kind() {
             true,
             Some(SubscriptionKind::Active),
         ),
-        (
-            json!([{"status":"canceled"}]),
-            false,
-            false,
-            None,
-        ),
+        (json!([{"status":"canceled"}]), false, false, None),
     ] {
         let client = AccountClient::with_transport(script(vec![json!({
             "subscriptions": subscriptions, "next_cursor": null, "cloud_access": access

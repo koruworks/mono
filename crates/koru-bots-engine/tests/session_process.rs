@@ -198,6 +198,7 @@ fn main() {
         pool.admit(sessions::Start {
             thread,
             worker,
+            fresh: false,
             factory: factory.clone(),
             port: boundary.clone(),
             request: ManagedProviderRequest {

@@ -63,6 +63,7 @@ fn main() {
                 name: "Synthetic integration Bot".into(),
                 avatar: None,
                 configuration: koru_bots_engine::configuration::Configuration {
+                    fresh_session: false,
                     provider: if real.is_some() { "claude" } else { "codex" }
                         .parse()
                         .unwrap(),

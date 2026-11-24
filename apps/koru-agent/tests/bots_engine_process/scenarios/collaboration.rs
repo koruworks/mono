@@ -13,6 +13,7 @@ pub fn run(stack: &Stack, asker: Uuid) {
                     name: "Synthetic collaborator".into(),
                     avatar: None,
                     configuration: koru_bots_engine::configuration::Configuration {
+                        fresh_session: false,
                         provider: "codex".parse().unwrap(),
                         selection: Default::default(),
                         working_folder: None,

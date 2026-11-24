@@ -397,6 +397,36 @@ const WINDOW_BUTTONS: bool = true;
 fn reminder_bell() -> bool {
     koru_features::reminders()
 }
+
+/// Whether an Explore outcome picks an item or opens a destination — used to
+/// hide the floating preview pane back after a selection.
+fn outcome_picks_from_preview(out: &Outcome) -> bool {
+    use crate::panes::explore::rail::TasksRailRequest;
+    matches!(
+        out,
+        Outcome::OpenNode(_)
+            | Outcome::OpenNote(_)
+            | Outcome::OpenFile(_)
+            | Outcome::DownloadFile(_)
+            | Outcome::OpenSession(_)
+            | Outcome::OpenRun(_)
+            | Outcome::OpenAiChat(_)
+            | Outcome::NewAiChat
+            | Outcome::OpenSocials
+            | Outcome::OpenHome
+            | Outcome::OpenRecentDocument(_)
+            | Outcome::OpenTrash
+            | Outcome::OpenSettings
+            | Outcome::NewDocument
+            | Outcome::NewCanvas
+            | Outcome::ImportFiles
+            | Outcome::Tasks(
+                TasksRailRequest::OpenBucket { .. }
+                    | TasksRailRequest::OpenList { .. }
+                    | TasksRailRequest::OpenReminders { .. }
+            )
+    )
+}
 /// The first [`TooltipContent`] key a menu **control** claims; the control's
 /// index is added to it.
 ///
@@ -715,6 +745,7 @@ pub struct MainView {
     /// The explore column, and whether it is in or out.
     sidebar: Panel,
     explore_preview: bool,
+    explore_preview_open: Option<Instant>,
     explore_preview_fade: Option<Instant>,
     explore_preview_deadline: Option<Instant>,
     explore: ExploreView,
@@ -1067,6 +1098,7 @@ pub struct MainView {
     /// A window-level action the caption row asked for. Drained by the shell
     /// inside the same press, because dragging a window has to be.
     window_request: Option<WindowRequest>,
+    review_document_deletions: bool,
     /// What the pane's switcher asked for. At most one can be in flight: each
     /// ends in a document being swapped, a folder picker, or a new process.
     /// What this view has asked the shell for, in the order it asked.
@@ -1078,6 +1110,10 @@ pub struct MainView {
     workspaces_poll_due: Option<Instant>,
     /// One workspace controller for this window, also borrowed by Manage.
     workspace_controller: crate::manage::SharedWorkspaces,
+    /// Last known Koru Cloud facts for the signed-in account, seeded into a
+    /// newly opened Settings tab so Cloud paints cached data immediately and
+    /// refreshes in the background.
+    cloud_cache: Option<crate::manage::profiles::CloudCache>,
     profile_wait: profile_wait::WaitPane,
     /// **The preferences as this container last heard them.** Most of what a
     /// Settings page draws reads a process global, but the pieces it keeps a
@@ -1996,6 +2032,7 @@ impl MainView {
             // than no tree, and the toggle is one keystroke away.
             sidebar: Panel::new(theme::SIDEBAR_W + theme::RAIL_W, false),
             explore_preview: false,
+            explore_preview_open: None,
             explore_preview_fade: None,
             explore_preview_deadline: None,
             explore: ExploreView::new(),
@@ -2141,12 +2178,14 @@ impl MainView {
             image_request: None,
             attachment_request: None,
             window_request: None,
+            review_document_deletions: false,
             pane_requests: std::collections::VecDeque::new(),
             workspaces_poll_due: None,
             profile_wait: profile_wait::WaitPane::default(),
             workspace_controller: std::rc::Rc::new(std::cell::RefCell::new(
                 koru_workspaces_ui::WorkspacesController::with_links(workspace_links),
             )),
+            cloud_cache: None,
             preferences: Settings::default(),
             entries: None,
             reading_offers: std::collections::HashMap::new(),
@@ -8271,6 +8310,11 @@ impl MainView {
         }
         self.tabs_mut().push(tab);
         self.push_manage_profiles_context();
+        if let Some(cache) = self.cloud_cache.clone()
+            && let TabView::Settings(view) = &mut self.tabs_mut().active_mut().view
+        {
+            view.seed_cloud_cache(&cache);
+        }
         self.arm_workspaces_poll();
         self.slides_mut().clear();
         self.mark_tab_widths_stale();
@@ -8281,6 +8325,22 @@ impl MainView {
         // readiness; ask for both now, off the loop thread.
         self.prepare_agent_providers();
         true
+    }
+
+    fn sync_cloud_cache(&mut self) {
+        let latest = self
+            .panes
+            .iter_groups()
+            .flat_map(|(_, group)| group.tabs().iter())
+            .find_map(|tab| match &tab.view {
+                TabView::Settings(crate::settings_view::SettingsView { manage: view, .. }) => {
+                    view.cloud_cache()
+                }
+                _ => None,
+            });
+        if latest.is_some() {
+            self.cloud_cache = latest;
+        }
     }
 
     /// `Ctrl+,`: the Settings tab, with the keyboard in its search box. A
@@ -9042,6 +9102,10 @@ impl MainView {
                 crate::manage::workspaces::catalog_profile(profile),
             ),
             Outcome::OpenSyncSettings => self.open_sync_settings_tab(),
+            Outcome::ReviewDocumentDeletions => {
+                self.review_document_deletions = true;
+                true
+            }
             Outcome::ManageProfile(profile) => {
                 self.open_manage(crate::manage::Page::Profile(profile))
             }
@@ -10079,9 +10143,10 @@ impl MainView {
                 // (nested-lists §6), if the keyboard was in the rail at all.
                 if self.explore.rail().focus().is_some() {
                     let area = self.explore_area();
+                    let content = self.explore.content_area(area);
                     let top = self.explore.rail_top(area);
                     let above = self.explore.rail().focus_above(id);
-                    self.explore.rail_mut().set_focus(area, top, above);
+                    self.explore.rail_mut().set_focus(content, top, above);
                 }
                 self.list_edits
                     .push(koru_workspace_host::tasks::ListEdit::DeleteTree { id, inside });
@@ -10177,8 +10242,9 @@ impl MainView {
         // column, or under a shut parent: bring it into view, as a new list's
         // row is.
         let area = self.explore_area();
+        let content = self.explore.content_area(area);
         let top = self.explore.rail_top(area);
-        self.explore.rail_mut().reveal_list(area, top, id);
+        self.explore.rail_mut().reveal_list(content, top, id);
         true
     }
 
@@ -10248,8 +10314,9 @@ impl MainView {
         // The keyboard goes back to the row the field was opened from.
         if let Some(origin) = self.list_field_origin.take() {
             let area = self.explore_area();
+            let content = self.explore.content_area(area);
             let top = self.explore.rail_top(area);
-            self.explore.rail_mut().set_focus(area, top, origin);
+            self.explore.rail_mut().set_focus(content, top, origin);
         }
         had
     }
@@ -10265,8 +10332,9 @@ impl MainView {
         self.explore.rail_mut().begin_new_list(parent);
         self.new_list = Some(new_list::NewList::new(&mut self.engine, &color, parent));
         let area = self.explore_area();
+        let content = self.explore.content_area(area);
         let top = self.explore.rail_top(area);
-        self.explore.rail_mut().reveal_new_list(area, top);
+        self.explore.rail_mut().reveal_new_list(content, top);
         true
     }
 
@@ -10315,10 +10383,11 @@ impl MainView {
     /// different rows.
     fn new_list_field_rect(&self) -> Option<Rect> {
         let area = self.explore_area();
+        let content = self.explore.content_area(area);
         let top = self.explore.rail_top(area);
         match self.new_list.as_ref()?.target() {
-            new_list::Target::New(_) => self.explore.rail().new_list_field_rect(area, top),
-            new_list::Target::Existing(id) => self.explore.rail().list_field_rect(area, top, id),
+            new_list::Target::New(_) => self.explore.rail().new_list_field_rect(content, top),
+            new_list::Target::Existing(id) => self.explore.rail().list_field_rect(content, top, id),
         }
     }
 
@@ -11704,13 +11773,17 @@ impl MainView {
         // document, so it must not cost you the press that dismissed it.
         // `handled` picks it up at the tail, so the frame still happens.
         let dismissed = hit != Hit::Sidebar && self.explore.close_popover();
+        let preview_dismissed = hit != Hit::Sidebar && self.explore_preview;
+        if preview_dismissed {
+            self.dismiss_explore_preview(true);
+        }
         // **A press anywhere else gives the tree's keyboard back.** Without
         // this, clicking a row and then clicking into the document would leave
         // the arrows moving through the tree while the caret sat still — a
         // window that has quietly stopped answering the keys you are pressing,
         // with nothing on screen to say why.
         let unfocused = hit != Hit::Sidebar && self.explore.clear_focus();
-        let dismissed = dismissed || unfocused;
+        let dismissed = dismissed || unfocused || preview_dismissed;
         // A rail view still held at a fresh press lost its release (the
         // button came up outside the window): it drops where it is, rather
         // than following the next gesture.
@@ -11763,7 +11836,12 @@ impl MainView {
             self.refresh_drag_item_count(ws);
             // Expanding a row changes the tree, and the tree is a cache.
             self.explore_stale = true;
-            return self.apply(ws, out);
+            let dismiss = self.explore_preview && outcome_picks_from_preview(&out);
+            let applied = self.apply(ws, out);
+            if dismiss {
+                self.dismiss_explore_preview(true);
+            }
+            return applied || dismiss;
         }
         if hit == Hit::Context {
             if !self.snapshot_target_agrees() {
@@ -12037,12 +12115,13 @@ impl MainView {
         // document) or `OpenNode` for a click that never armed.
         if self.explore.pointer_active() {
             let row_drag = self.explore.drag_active();
+            let drag_armed = self.explore.drag_armed();
             // A document carried out of the column and released over a pane
             // opens there — the slot, the split, or the group — rather than
             // moving in the tree. The tree's move is an answer only inside
             // the column, and a multi-select drop keeps it.
             let roots = self.explore.dragged_roots();
-            if row_drag && roots.len() == 1 {
+            if drag_armed && roots.len() == 1 {
                 let (x, y) = self.pointer;
                 if self.pane_at(x, y).is_some()
                     && (self.content().contains(x, y) || self.drop_slot.is_some())
@@ -12053,6 +12132,9 @@ impl MainView {
                     // The cache still shows the drag's folded view; rebuild it.
                     self.explore_stale = true;
                     self.drop_document_into_pane(ws, roots[0], x, y, slot, intent);
+                    if self.explore_preview {
+                        self.dismiss_explore_preview(true);
+                    }
                     return true;
                 }
             }
@@ -12070,7 +12152,14 @@ impl MainView {
                 }
                 // `apply` handles `OpenNode` (and the no-op arms) the same way a
                 // press would.
-                other => self.apply(ws, other),
+                other => {
+                    let dismiss = self.explore_preview && outcome_picks_from_preview(&other);
+                    let applied = self.apply(ws, other);
+                    if dismiss {
+                        self.dismiss_explore_preview(true);
+                    }
+                    applied || dismiss
+                }
             };
         }
         // Tasks carried off a Tasks page onto a list in the sidebar join it.
@@ -12415,6 +12504,8 @@ impl View for MainView {
     /// would leave every tab subscribed to a document nobody holds, rendering
     /// once and then going quiet with nothing to show for it.
     fn reseat(&mut self, _ws: &WorkspaceDoc) {
+        self.review_document_deletions = false;
+        self.explore.set_pending_document_deletions(0);
         // **The strip is left alone** (the user, 2026-11-10: "don't close
         // chats when I switch workspaces, leave them open"). This used to
         // reset the main strip to one Welcome tab, so a live workspace switch
@@ -13064,7 +13155,12 @@ impl View for MainView {
             let out = self
                 .explore
                 .mouse_double_click(self.explore_area(), self.viewport, x, y);
-            return self.apply(ws, out);
+            let dismiss = self.explore_preview && outcome_picks_from_preview(&out);
+            let applied = self.apply(ws, out);
+            if dismiss {
+                self.dismiss_explore_preview(true);
+            }
+            return applied || dismiss;
         }
         if hit != Hit::Content {
             return false;
@@ -13893,6 +13989,7 @@ impl View for MainView {
         self.tooltip.animating(Instant::now())
             || self.reminder_shell.animating()
             || self.sidebar.animating()
+            || self.explore_preview_open.is_some()
             || self.explore_preview_fade.is_some()
             || self.ai_panel.animating()
             || (self.ai_visible() && self.ai_chat.animating())
@@ -14228,6 +14325,32 @@ impl View for MainView {
         self.unpin_live_document(document)
     }
 
+    fn quiesce_purged_document(
+        &mut self,
+        document: koru_core::DocumentId,
+        _root: Option<NodeId>,
+    ) -> bool {
+        let before = self.shown_documents();
+        let mut changed = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            let doomed: Vec<_> = group
+                .iter_tabs()
+                .enumerate()
+                .filter(|(_, tab)| tab.edits() == Some(document))
+                .map(|(index, _)| index)
+                .collect();
+            for index in doomed.into_iter().rev() {
+                changed |= group.close_tab(index);
+            }
+        }
+        if changed {
+            self.released(before);
+            self.flush_closed_tab_bursts();
+            self.size_visible_groups();
+        }
+        changed
+    }
+
     fn pinned_search_rows(
         &self,
     ) -> Vec<(String, koru_core::DocumentId, koru_core::WorkspaceId, bool)> {
@@ -14323,6 +14446,14 @@ impl View for MainView {
 
     fn take_window_request(&mut self) -> Option<WindowRequest> {
         self.window_request.take()
+    }
+
+    fn set_pending_document_deletions(&mut self, count: usize) -> bool {
+        self.explore.set_pending_document_deletions(count)
+    }
+
+    fn take_review_document_deletions(&mut self) -> bool {
+        std::mem::take(&mut self.review_document_deletions)
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
@@ -15089,8 +15220,11 @@ impl View for MainView {
         let live = self.entity_live();
         let entity_titles = self.entity_titles.clone();
         let entity_trashed = self.entity_trashed.clone();
-        let mut acted = false;
-        for tab in self.tabs_mut().iter_mut() {
+        // **Every group, not the focused one.** A Trash tab in the other half
+        // of a split kept the list it opened with: moving a file to the Trash
+        // from the Files column, with focus beside it, never reached it.
+        let mut acted = self.each_tab_mut(|tab| {
+            let mut acted = false;
             if let TabView::Trash(t) = &mut tab.view {
                 acted |= t.set_documents(trashed.clone());
             }
@@ -15104,7 +15238,8 @@ impl View for MainView {
             if let Some(leaf) = leaf {
                 acted |= leaf.set_entity_titles(&entity_titles, &entity_trashed, &live);
             }
-        }
+            acted
+        });
         if changed {
             self.sync_trash_count();
             acted = true;
@@ -15181,7 +15316,9 @@ impl View for MainView {
         let live = self.entity_live();
         let entity_titles = self.entity_titles.clone();
         let entity_trashed = self.entity_trashed.clone();
-        for tab in self.tabs_mut().iter_mut() {
+        // Every group, as `set_trashed` does: a link in the other half of a
+        // split names the document as it is now too.
+        self.each_tab_mut(|tab| {
             let leaf = match &mut tab.view {
                 TabView::Leaf(leaf) => Some(leaf),
                 // The note above a Tasks page is a document leaf too.
@@ -15192,7 +15329,8 @@ impl View for MainView {
             if let Some(leaf) = leaf {
                 leaf.set_entity_titles(&entity_titles, &entity_trashed, &live);
             }
-        }
+            false
+        });
         self.relabel_background_tabs();
         // **The parent chains now, the rows at the next draw.** A reveal — a
         // search result unfolding the branch it lives in — runs *before* that
@@ -15468,6 +15606,7 @@ impl View for MainView {
         // Targeted results intentionally chain (Status -> Inspect -> Profiles
         // -> local CAS). Each link leaves through the ordinary PaneRequest
         // queue in this same event-loop turn, never through an idle poll.
+        self.sync_cloud_cache();
         opened | changed | self.drain_manage_profiles_request()
     }
 
@@ -15523,7 +15662,20 @@ impl View for MainView {
         if self.account_state == state {
             return false;
         }
+        let account_changed = self.account_state.active_scope != state.active_scope
+            || self.account_state.active_account_id != state.active_account_id;
         self.account_state = state.clone();
+        if account_changed
+            || matches!(
+                state.stage,
+                koru_agent_wire::AccountStage::SignedOut
+                    | koru_agent_wire::AccountStage::Cancelled
+                    | koru_agent_wire::AccountStage::Failed
+                    | koru_agent_wire::AccountStage::Unavailable
+            )
+        {
+            self.cloud_cache = None;
+        }
         let explore_changed = self.explore.set_account_state(&state);
         let scope_changed = self.account_scope != state.active_scope;
         self.account_scope = state.active_scope;
@@ -17041,7 +17193,7 @@ impl View for MainView {
         // What is collapsed is per workspace. **The pane's width is not**: it
         // is left exactly as it is across a switch.
         // Nor is the quick filter: it was typed over the other workspace.
-        self.explore.clear_quick_filter();
+        self.explore.clear_all_quick_filters();
         let collapsed = settings
             .workspace
             .map(|id| settings.collapsed_in(id).to_vec())
@@ -18033,10 +18185,7 @@ impl MainView {
             && self.menu.is_none()
             && !self.explore.popover_open()
         {
-            self.explore_preview = false;
-            self.explore_preview_fade = None;
-            self.explore_preview_deadline = None;
-            self.explore.clear_focus();
+            self.dismiss_explore_preview(false);
             return true;
         }
         // **A recovery pill that `F6` has landed on**, asked beside the bell
@@ -18162,14 +18311,12 @@ impl MainView {
             // An expand or a collapse changed which rows there are.
             self.explore_stale = true;
             self.preview_keyboard_activity(Instant::now());
-            let dismiss =
-                self.explore_preview && matches!(key, Key::Named(winit::keyboard::NamedKey::Enter));
+            let dismiss = self.explore_preview
+                && (matches!(key, Key::Named(winit::keyboard::NamedKey::Enter))
+                    || outcome_picks_from_preview(&out));
             let applied = self.apply(ws, out);
             if dismiss {
-                self.explore_preview = false;
-                self.explore_preview_fade = None;
-                self.explore_preview_deadline = None;
-                self.explore.clear_focus();
+                self.dismiss_explore_preview(false);
             }
             return applied || dismiss;
         }
@@ -20010,7 +20157,7 @@ impl MainView {
             // No New in the lane (the review's note, E44): the tab strip's `+`
             // is the Add… menu's one door. E21's lane `+` is superseded.
             new: false,
-            folded: cfg!(target_os = "macos") && !self.sidebar.is_open(),
+            folded: !self.sidebar.is_open(),
         }
     }
 
@@ -20097,25 +20244,30 @@ impl MainView {
     }
 
     /// The same controls on the **settled** rects — where the hit test reads
-    /// them, where a menu opened from one of them hangs, and what a test
-    /// asks mid-slide.
-    #[cfg(test)]
+    /// them, where accessibility publishes them, where a menu opened from one
+    /// of them hangs, and what a test asks mid-slide.
     pub(crate) fn settled_lane_controls(&self) -> koru_shell_chrome::lane::LaneRects {
         self.lane_controls_in(self.regions.caption, self.regions.sidebar)
     }
 
     fn lane_controls_in(&self, caption: Rect, pane: Rect) -> koru_shell_chrome::lane::LaneRects {
         let leading = self.leading();
+        let lane = Rect::new(pane.x, pane.y, pane.w, theme::CAPTION_H.min(pane.h));
         if leading.folded {
             let chain = koru_shell_chrome::caption::leading_chain(caption, leading);
+            let leading_rect = if chain.leading.w > 0.0 || pane.w <= 0.0 {
+                chain.leading
+            } else {
+                koru_shell_chrome::lane::solve(lane, leading).leading
+            };
             koru_shell_chrome::lane::LaneRects {
-                leading: chain.leading,
+                leading: leading_rect,
+                toggle: chain.toggle,
                 search: chain.search,
                 new: chain.new,
-                toggle: chain.toggle,
+                divider: chain.divider,
             }
         } else {
-            let lane = Rect::new(pane.x, pane.y, pane.w, theme::CAPTION_H.min(pane.h));
             koru_shell_chrome::lane::solve(lane, leading)
         }
     }
@@ -20274,8 +20426,7 @@ impl MainView {
         let rail_focus = self.focused_rail_identity();
         chrome_debug::chrome_debug!("app switch by chord to {}", mode.token());
         if !self.sidebar.is_open() {
-            self.explore_preview = true;
-            self.explore_preview_fade = None;
+            self.open_explore_preview();
         }
         match mode {
             crate::panes::explore::NavigatorMode::Documents => self.explore.show_documents(),
