@@ -381,6 +381,7 @@ fn a_capture_finishing_after_owner_drop_reaches_the_existing_hub() {
         factory,
         worker_waker,
         Some((recovery.sink(), owner.recovery_template())),
+        None,
     )
     .unwrap();
     started.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -595,4 +596,84 @@ fn a_held_branch_reason_is_a_sentence_not_an_enum_name() {
         held_reason(LocalPendingHoldReason::ObservedDenied),
         "a member without a current basis lost edit access, the same as a denied one"
     );
+}
+
+/// **A candidate's first saved revision pins the seed request its window
+/// gave** (identity-access acceptance, 2026-11-24): kind, title and that
+/// revision, before recovery hears of it, so work saved while edits were
+/// refused can still be created by the recovery worker after a restart. A
+/// later save, even under another title, leaves the pin alone.
+#[test]
+fn a_candidates_first_save_pins_its_seed_request_and_later_saves_keep_it() {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    let root = crate::pages::tests::memory::Root::new();
+    let doc = loro::LoroDoc::new();
+    doc.get_map("text")
+        .insert("value", "typed while refused")
+        .unwrap();
+    doc.commit();
+    let mut first = record(doc.oplog_vv());
+    let basis = koru_store_core::local_pending::LocalPublicationBasisV1 {
+        workspace: first.workspace,
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [3; 16],
+            binding: BindingEvidenceId([4; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    };
+    first.registration.basis = Some(basis.clone());
+    let save = |record: shared::Record, rev: u64, title: &str| {
+        let capture = shared::Capture::start(
+            Some(root.path().to_path_buf()),
+            revisions::RevisionName {
+                replica: doc.peer_id(),
+                rev,
+            },
+            record.clone(),
+            (doc.clone(), doc.state_frontiers()),
+            Vec::new(),
+            root.factory(),
+            Arc::new(std::sync::OnceLock::new()),
+            None,
+            Some(shared::SeedRequest {
+                publication: koru_store_core::local_pending::LocalPublicationV1 {
+                    branch_id: record.registration.branch_id,
+                    basis: basis.clone(),
+                },
+                kind: koru_core::explore::KIND_DOCUMENT.into(),
+                title: title.into(),
+            }),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = capture.poll() {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < deadline, "the save never finished");
+            std::thread::yield_now();
+        }
+    };
+    let preserved = save(first.clone(), 1, "Roadmap");
+    let anchor = preserved.directory.join(crate::store::seed::intent::NAME);
+    let pinned = root
+        .fs()
+        .read_file(&anchor)
+        .expect("the first save pinned nothing");
+    let intent = crate::store::seed::intent::Intent::decode(&pinned).unwrap();
+    assert_eq!(intent.kind(), koru_core::explore::KIND_DOCUMENT);
+    assert_eq!(intent.title(), "Roadmap");
+    crate::store::seed::intent::validate_anchor(&root.fs(), &anchor).unwrap();
+
+    doc.get_map("text").insert("value", "typed later").unwrap();
+    doc.commit();
+    let mut second = first;
+    second.version = doc.oplog_vv().encode();
+    save(second, 2, "Renamed");
+    assert_eq!(root.fs().read_file(&anchor).unwrap(), pinned);
 }

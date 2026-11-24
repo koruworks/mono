@@ -325,6 +325,11 @@ pub struct StoreSession {
     /// sessions never show the same stamp.
     presence_epoch: u64,
     recovery_sink: Option<recovery::Sink>,
+    /// The kind and title an unlisted candidate is created with, set by the
+    /// window that owns it. Its first saved revision pins the seed request
+    /// (`seed.json`) with these, so a branch that could not be sent before
+    /// a restart is still one the recovery worker can create.
+    seed_request: Option<(String, String)>,
 }
 
 /// Where a session buffers, if it buffers at all.
@@ -487,6 +492,7 @@ impl StoreSession {
             position: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             presence_epoch: next_presence_epoch(),
             recovery_sink: None,
+            seed_request: None,
         }
     }
 
@@ -717,6 +723,7 @@ impl StoreSession {
         .flatten();
         let management_io = self.link.management_io();
         let waker = self.waker.clone();
+        let seed_request = self.seed_request.clone();
         let root = match &self.outbox {
             Buffering::Off => None,
             Buffering::Under(root) => Some(root.clone()),
@@ -743,6 +750,7 @@ impl StoreSession {
                 self.revision_fs.clone(),
                 waker,
                 notice,
+                seed_request,
             ) {
                 self.buffered_at = Some(std::time::Instant::now());
             }
@@ -814,6 +822,13 @@ impl StoreSession {
     /// after registering the original branch and retaining its seed payload.
     pub(crate) fn candidate(&self, document: StoreDocumentId) -> Self {
         self.candidate_for(document, true)
+    }
+
+    /// The kind and title this candidate is created with. Set by the window
+    /// that will seed it, before its first edit is saved; see `seed_request`.
+    pub(crate) fn with_seed_request(mut self, kind: &str, title: &str) -> Self {
+        self.seed_request = Some((kind.to_owned(), title.to_owned()));
+        self
     }
 
     pub(crate) fn unprovenanced_candidate(&self, document: StoreDocumentId) -> Self {
@@ -955,7 +970,6 @@ impl StoreSession {
             kind.to_owned(),
             title.to_owned(),
             self.link.management_io(),
-            pending.recovered,
         ))
     }
 

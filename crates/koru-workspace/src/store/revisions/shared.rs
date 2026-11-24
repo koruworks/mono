@@ -139,6 +139,14 @@ pub fn document_dir(
     )
 }
 
+/// What an unlisted candidate's first send will ask for, given by the window
+/// that owns it. Its first saved revision pins it (`seed.json`).
+pub(crate) struct SeedRequest {
+    pub publication: koru_store_core::local_pending::LocalPublicationV1,
+    pub kind: String,
+    pub title: String,
+}
+
 /// One exact frontier being preserved by a worker. Dropping the receiver does
 /// not cancel the immutable write; callers nevertheless keep this owner until
 /// completion so they can truthfully account for an unsaved frontier.
@@ -164,6 +172,7 @@ impl Capture {
         fs_factory: super::RevisionFsFactory,
         waker: crate::store::link::WorkerWaker,
         notice: Option<(crate::store::recovery::Sink, crate::store::StoreSession)>,
+        seed: Option<SeedRequest>,
     ) -> Result<Self, String> {
         if record.blobs.iter().any(|key| !valid_blob_copy_key(key))
             || record
@@ -242,6 +251,7 @@ impl Capture {
                                 .map_err(|error| error.to_string())
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    let payload_hash = koru_store_core::checksum(&updates);
                     record
                         .writer(
                             &directory,
@@ -252,6 +262,22 @@ impl Capture {
                         )
                         .run(fs.as_mut())
                         .map_err(|e| e.to_string())?;
+                    // Pinned before recovery hears of this revision, so a
+                    // branch that never reached its first send can still be
+                    // created after a restart. The first pin wins.
+                    if let Some(seed) = seed {
+                        let intent = crate::store::seed::intent::Intent::first(
+                            record.workspace,
+                            record.registration.document,
+                            seed.publication,
+                            name,
+                            record.version.clone(),
+                            seed.kind,
+                            seed.title,
+                            payload_hash,
+                        );
+                        crate::store::seed::intent::pin(fs.as_mut(), &directory, &intent)?;
+                    }
                     let preserved = Preserved {
                         name,
                         record,

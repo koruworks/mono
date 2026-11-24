@@ -1905,9 +1905,11 @@ impl Workspace {
         let (segment, root) = self.store.clone()?;
         let workspace = self.current?;
         let local_session = self.shared().and_then(|_| {
-            self.manifest_session
-                .as_ref()
-                .map(|manifest| manifest.candidate(koru_store_core::ids::DocumentId::new()))
+            self.manifest_session.as_ref().map(|manifest| {
+                manifest
+                    .candidate(koru_store_core::ids::DocumentId::new())
+                    .with_seed_request(koru_core::explore::KIND_SYSTEM, "")
+            })
         });
         Some(SystemSession::connected(
             &segment,

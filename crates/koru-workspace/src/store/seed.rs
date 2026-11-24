@@ -21,7 +21,6 @@ pub(crate) struct CandidateSeed {
     kind: String,
     title: String,
     management_io: bool,
-    anchor_required: bool,
 }
 
 pub(crate) struct SeededCandidate {
@@ -56,7 +55,6 @@ impl CandidateSeed {
         kind: String,
         title: String,
         management_io: bool,
-        anchor_required: bool,
     ) -> Self {
         Self {
             client,
@@ -69,7 +67,6 @@ impl CandidateSeed {
             kind,
             title,
             management_io,
-            anchor_required,
         }
     }
 

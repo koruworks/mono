@@ -344,6 +344,7 @@ impl Pending {
         self.blob_sources = blobs;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn preserve<T: Synced + ?Sized>(
         &mut self,
         root: Option<PathBuf>,
@@ -352,6 +353,7 @@ impl Pending {
         fs_factory: super::revisions::RevisionFsFactory,
         waker: WorkerWaker,
         notice: Option<(super::recovery::Sink, super::StoreSession)>,
+        seed_request: Option<(String, String)>,
     ) -> bool {
         if self.capture.is_some()
             || self.covers(doc)
@@ -376,6 +378,20 @@ impl Pending {
             replica: doc.peer_id(),
             rev: self.next_revision,
         };
+        // A candidate's first saved revision pins its seed request, under
+        // the basis it was captured with: a renewed authority later sends
+        // that same request (see `seed::intent`).
+        let seed = seed_request
+            .filter(|_| self.registration.kind == LocalPendingResourceKind::Content)
+            .zip(self.registration.basis.clone())
+            .map(|((kind, title), basis)| shared::SeedRequest {
+                publication: LocalPublicationV1 {
+                    branch_id: self.registration.branch_id,
+                    basis,
+                },
+                kind,
+                title,
+            });
         match shared::Capture::start(
             root,
             name,
@@ -385,6 +401,7 @@ impl Pending {
             fs_factory,
             waker,
             notice,
+            seed,
         ) {
             Ok(capture) => {
                 self.next_revision += 1;

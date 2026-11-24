@@ -315,7 +315,11 @@ impl Workspace {
                     .manifest_session
                     .as_ref()
                     .filter(|session| session.workspace() == explore::store_workspace(workspace))?;
-                entry.session = Some(carrier.candidate(explore::store_document(document)));
+                entry.session = Some(
+                    carrier
+                        .candidate(explore::store_document(document))
+                        .with_seed_request(koru_core::explore::KIND_DOCUMENT, &entry.title),
+                );
                 entry.shared = true;
             }
             // The shared identity exists before this document can be edited.
@@ -421,6 +425,7 @@ impl Workspace {
                 } else {
                     carrier.unprovenanced_candidate_in(workspace, explore::store_document(id))
                 }
+                .with_seed_request(koru_core::explore::KIND_DOCUMENT, &entry.title)
             })
         } else {
             None

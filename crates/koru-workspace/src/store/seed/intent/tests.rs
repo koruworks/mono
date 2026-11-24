@@ -50,7 +50,6 @@ fn fixture() -> (CandidateSeed, MemFs, loro::LoroDoc) {
         title: "original title".into(),
         fs: std::sync::Arc::new(|| Box::new(MemFs::default())),
         management_io: false,
-        anchor_required: false,
     };
     let mut fs = MemFs::default();
     write_revision(&seed, &doc, name, &mut fs);
@@ -107,7 +106,6 @@ fn an_uncertain_s1_seed_reopens_with_exact_s1_request_after_s2_and_title_change(
         version: doc.oplog_vv().encode(),
         kind: "changed kind".into(),
         title: "changed title".into(),
-        anchor_required: true,
         ..seed.clone()
     };
     let retry = prepare(&reopened, &mut fs).unwrap();
@@ -129,27 +127,42 @@ fn an_uncertain_s1_seed_reopens_with_exact_s1_request_after_s2_and_title_change(
     );
 }
 
+/// The recovery worker's descriptor: it knows the branch, never the request.
+fn recovery_descriptor(seed: &CandidateSeed) -> CandidateSeed {
+    CandidateSeed {
+        kind: String::new(),
+        title: String::new(),
+        ..seed.clone()
+    }
+}
+
 #[test]
-fn missing_corrupt_or_conflicting_seed_intent_never_selects_a_newer_request() {
+fn a_missing_intent_is_never_guessed_and_a_pinned_or_corrupt_one_is_never_replaced() {
     let (seed, mut fs, _doc) = fixture();
-    let mut reopened = seed.clone();
-    reopened.anchor_required = true;
     let before = fs.clone();
-    assert!(prepare(&reopened, &mut fs).unwrap_err().contains("missing"));
+    assert!(
+        prepare(&recovery_descriptor(&seed), &mut fs)
+            .unwrap_err()
+            .contains("missing")
+    );
     assert_eq!(fs, before);
-    prepare(&seed, &mut fs).unwrap();
+    let first = prepare(&seed, &mut fs).unwrap();
     let anchor = branch(&seed).unwrap().join(NAME);
     let original_anchor = fs.read_file(&anchor).unwrap();
+    // A later caller's different request retries the pinned one exactly.
     let mut changed = seed.clone();
     changed.title = "different uncertain request".into();
-    assert!(
-        prepare(&changed, &mut fs)
-            .unwrap_err()
-            .contains("conflicting")
+    assert_eq!(prepare(&changed, &mut fs).unwrap().intent, first.intent);
+    assert_eq!(
+        prepare(&recovery_descriptor(&seed), &mut fs)
+            .unwrap()
+            .intent,
+        first.intent
     );
     assert_eq!(fs.read_file(&anchor).unwrap(), original_anchor);
     fs.write_file(&anchor, b"broken seed metadata").unwrap();
-    assert!(prepare(&reopened, &mut fs).is_err());
+    assert!(prepare(&seed, &mut fs).is_err());
+    assert_eq!(fs.read_file(&anchor).unwrap(), b"broken seed metadata");
     let found =
         revisions::discover_records::<shared::Record>(&fs, &branch(&seed).unwrap()).unwrap();
     assert_eq!(found.complete.len(), 1, "the original payload was lost");
@@ -157,6 +170,58 @@ fn missing_corrupt_or_conflicting_seed_intent_never_selects_a_newer_request() {
         found.damaged.len(),
         1,
         "corrupt seed metadata was silently ignored"
+    );
+}
+
+/// **A candidate saved before its first send can still be created after a
+/// restart** (identity-access acceptance, 2026-11-24). The window pins the
+/// request with its first saved revision, while edits are refused; nothing
+/// is sent. After a restart only the recovery worker remains, which knows no
+/// kind or title: it sends the pinned request, for that first revision.
+#[test]
+fn a_request_pinned_at_the_first_save_is_what_recovery_sends_after_a_restart() {
+    let (seed, mut fs, doc) = fixture();
+    let directory = branch(&seed).unwrap();
+    let first = RevisionName { replica: 7, rev: 0 };
+    let bytes = fs
+        .read_file(&directory.join(first.dir_name()).join(revisions::UPDATES))
+        .unwrap();
+    let pinned = Intent::first(
+        seed.workspace,
+        seed.document,
+        seed.publication.clone(),
+        first,
+        seed.version.clone(),
+        seed.kind.clone(),
+        seed.title.clone(),
+        koru_store_core::checksum(&bytes),
+    );
+    pin(&mut fs, &directory, &pinned).unwrap();
+    // A second save does not move the pin.
+    doc.get_map("data")
+        .insert("text", "S2 typed later")
+        .unwrap();
+    doc.commit();
+    let second = RevisionName { replica: 7, rev: 1 };
+    write_revision(&seed, &doc, second, &mut fs);
+    let mut later = pinned.clone();
+    later.source_revision = second.dir_name();
+    pin(&mut fs, &directory, &later).unwrap();
+    let recovered = CandidateSeed {
+        payload: directory.join(second.dir_name()).join(revisions::UPDATES),
+        version: doc.oplog_vv().encode(),
+        ..recovery_descriptor(&seed)
+    };
+    let prepared = prepare(&recovered, &mut fs).unwrap();
+    assert_eq!(prepared.intent, pinned);
+    assert_eq!(prepared.intent.kind(), "koru-system");
+    assert_eq!(prepared.bytes, bytes);
+    assert!(
+        fs.list(&directory)
+            .unwrap()
+            .iter()
+            .all(|entry| !entry.name.ends_with(".part")),
+        "a pin left unfinished metadata"
     );
 }
 
@@ -197,7 +262,6 @@ fn a_failed_final_anchor_flush_cannot_choose_s2_on_retry() {
             .join(revisions::UPDATES),
         version: doc.oplog_vv().encode(),
         title: "later title".into(),
-        anchor_required: true,
         ..seed.clone()
     };
     let retry = prepare(&reopened, &mut fs).unwrap();
@@ -221,10 +285,7 @@ fn an_anchor_cannot_name_an_arbitrary_path_or_changed_payload() {
     malicious.source_revision = "../../other-source".into();
     fs.write_file(&anchor, &serde_json::to_vec(&malicious).unwrap())
         .unwrap();
-    let recovered = CandidateSeed {
-        anchor_required: true,
-        ..seed.clone()
-    };
+    let recovered = recovery_descriptor(&seed);
     assert!(
         prepare(&recovered, &mut fs)
             .unwrap_err()
@@ -316,8 +377,17 @@ fn a_competing_anchor_after_the_initial_absent_read_never_sends_the_losing_reque
         absent_seen: std::cell::Cell::new(false),
         injected: std::cell::Cell::new(false),
     };
-    assert!(prepare(&seed, &mut race).unwrap_err().contains("competing"));
+    // The pin that won is the request; the loser's is never sent, and its
+    // unused part is gone.
+    let sent = prepare(&seed, &mut race).unwrap();
+    assert_eq!(sent.intent, Intent::decode(&winner).unwrap());
     assert!(race.injected.get());
+    assert!(
+        race.list(&directory)
+            .unwrap()
+            .iter()
+            .all(|entry| !entry.name.ends_with(".part"))
+    );
     assert_eq!(race.read_file(&anchor).unwrap(), winner);
     assert!(race.read_file(&seed.payload).is_ok());
     assert!(race.read_file(&competitor.payload).is_ok());
@@ -347,10 +417,7 @@ fn malformed_blob_copy_names_never_escape_the_retained_revision() {
             "unsafe copy key {key}"
         );
         fs.write_file(&record_path, &bad).unwrap();
-        let recovered = CandidateSeed {
-            anchor_required: true,
-            ..seed.clone()
-        };
+        let recovered = recovery_descriptor(&seed);
         assert!(
             prepare(&recovered, &mut fs)
                 .unwrap_err()

@@ -36,6 +36,35 @@ pub(super) struct Prepared {
 }
 
 impl Intent {
+    /// The request a candidate's first send makes, read from the revision it
+    /// pins. `payload_hash` is the checksum of that revision's updates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn first(
+        workspace: koru_store_core::ids::WorkspaceId,
+        document: koru_store_core::ids::DocumentId,
+        publication: koru_store_core::local_pending::LocalPublicationV1,
+        revision: RevisionName,
+        version: Vec<u8>,
+        kind: String,
+        title: String,
+        payload_hash: String,
+    ) -> Self {
+        let mut intent = Self {
+            format: shared::FORMAT,
+            workspace,
+            document,
+            publication,
+            source_revision: revision.dir_name(),
+            version,
+            kind,
+            title,
+            payload_hash,
+            request_hash: String::new(),
+        };
+        intent.request_hash = intent.hash_request();
+        intent
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let intent: Self =
             serde_json::from_slice(bytes).map_err(|e| format!("invalid seed intent: {e}"))?;
@@ -158,10 +187,10 @@ impl Intent {
         Ok((bytes, version, record))
     }
 
-    pub(super) fn title(&self) -> &str {
+    pub(crate) fn title(&self) -> &str {
         &self.title
     }
-    pub(super) fn kind(&self) -> &str {
+    pub(crate) fn kind(&self) -> &str {
         &self.kind
     }
     pub(super) fn request_hash(&self) -> &str {
@@ -181,12 +210,83 @@ fn branch(owner: &CandidateSeed) -> Result<PathBuf, String> {
         .ok_or_else(|| "the seed has no branch directory".into())
 }
 
+/// Pin `intent` as its branch's seed request unless one is pinned already:
+/// the first request wins, and a later one never replaces it. The source
+/// revision is made durable first, then the anchor is published without
+/// replacement. Called by the window's first saved revision of a candidate
+/// and, for a branch saved before it had one, by the first send.
+pub(crate) fn pin(fs: &mut dyn RevisionFs, branch: &Path, intent: &Intent) -> Result<(), String> {
+    let anchor = branch.join(NAME);
+    match fs.read_file(&anchor) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let (_, _, record) = intent.source(fs, branch, None, true)?;
+    sync_source(fs, branch, &intent.name()?, &record)?;
+    let part = branch.join(format!(
+        "seed.{}.part",
+        koru_store_core::ids::DocumentId::new().to_storage()
+    ));
+    fs.write_file(
+        &part,
+        &serde_json::to_vec_pretty(intent).expect("seed intent is plain data"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs.sync_file(&part).map_err(|e| e.to_string())?;
+    match fs.publish(&part, &anchor) {
+        Ok(()) => {}
+        // Another writer pinned first: its request is the one. The unused
+        // part must not stay, or the branch reads as unfinished metadata.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            fs.remove_file(&part).map_err(|e| e.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    fs.sync_file(&anchor).map_err(|e| e.to_string())?;
+    fs.sync_directory(branch).map_err(|e| e.to_string())
+}
+
+fn sync_source(
+    fs: &mut dyn RevisionFs,
+    branch: &Path,
+    name: &RevisionName,
+    record: &shared::Record,
+) -> Result<(), String> {
+    let source_directory = branch.join(name.dir_name());
+    fs.sync_file(&source_directory.join(revisions::UPDATES))
+        .map_err(|e| e.to_string())?;
+    for hash in &record.blobs {
+        fs.sync_file(&source_directory.join(format!("{hash}.{}", revisions::BLOB_EXT)))
+            .map_err(|e| e.to_string())?;
+    }
+    fs.sync_directory(&source_directory)
+        .map_err(|e| e.to_string())?;
+    fs.sync_file(&branch.join(name.record_name()))
+        .map_err(|e| e.to_string())?;
+    fs.sync_directory(branch).map_err(|e| e.to_string())
+}
+
+/// The request to send for `owner`'s branch: the pinned one when it exists,
+/// whatever the caller now holds (renewed access, a later capture, a changed
+/// title), so an uncertain first send is only ever retried exactly. A branch
+/// with nothing pinned pins the caller's request first; a caller that knows
+/// no request (the recovery worker's, which has no kind or title) cannot.
 pub(super) fn prepare(owner: &CandidateSeed, fs: &mut dyn RevisionFs) -> Result<Prepared, String> {
     let branch = branch(owner)?;
     let anchor = branch.join(NAME);
-    let expected = if owner.anchor_required {
-        None
-    } else {
+    let pinned = match fs.read_file(&anchor) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+    if !pinned {
+        if owner.kind.is_empty() {
+            return Err(
+                "the original seed intent is missing; retained work requires explicit recovery"
+                    .into(),
+            );
+        }
         let revision = owner
             .payload
             .parent()
@@ -195,99 +295,27 @@ pub(super) fn prepare(owner: &CandidateSeed, fs: &mut dyn RevisionFs) -> Result<
             .and_then(RevisionName::parse)
             .ok_or("the seed source has no revision name")?;
         let bytes = fs.read_file(&owner.payload).map_err(|e| e.to_string())?;
-        let mut intent = Intent {
-            format: shared::FORMAT,
-            workspace: owner.workspace,
-            document: owner.document,
-            publication: owner.publication.clone(),
-            source_revision: revision.dir_name(),
-            version: owner.version.clone(),
-            kind: owner.kind.clone(),
-            title: owner.title.clone(),
-            payload_hash: koru_store_core::checksum(&bytes),
-            request_hash: String::new(),
-        };
-        intent.request_hash = intent.hash_request();
-        Some(intent)
-    };
-    let existing = match fs.read_file(&anchor) {
-        Ok(bytes) => Some(Intent::decode(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    let had_anchor = existing.is_some();
-    let intent = match (existing, expected) {
-        (Some(existing), Some(mut expected)) => {
-            // Renewed access changes the sender's authority, not the original
-            // idempotent creation request. Keep the first request and bytes.
-            if existing.publication.branch_id != expected.publication.branch_id
-                || existing.publication.basis.workspace != expected.publication.basis.workspace
-                || existing.publication.basis.genesis != expected.publication.basis.genesis
-            {
-                return Err("a conflicting immutable seed intent is retained".into());
-            }
-            expected.publication = existing.publication.clone();
-            expected.request_hash = expected.hash_request();
-            if existing != expected {
-                return Err("a conflicting immutable seed intent is retained".into());
-            }
-            existing
-        }
-        (Some(existing), None) => existing,
-        (None, Some(expected)) => expected,
-        (None, None) => {
-            return Err(
-                "the original seed intent is missing; retained work requires explicit recovery"
-                    .into(),
-            );
-        }
-    };
+        let intent = Intent::first(
+            owner.workspace,
+            owner.document,
+            owner.publication.clone(),
+            revision,
+            owner.version.clone(),
+            owner.kind.clone(),
+            owner.title.clone(),
+            koru_store_core::checksum(&bytes),
+        );
+        pin(fs, &branch, &intent)?;
+    }
+    let intent = Intent::decode(&fs.read_file(&anchor).map_err(|e| e.to_string())?)?;
     let (bytes, version, source_record) = intent.source(fs, &branch, Some(owner), true)?;
     let name = intent.name()?;
-    let source_directory = branch.join(name.dir_name());
     // A prior attempt may have failed a late flush. Re-establish durability
     // before any HTTP attempt, including when its intent already exists.
-    fs.sync_file(&source_directory.join(revisions::UPDATES))
-        .map_err(|e| e.to_string())?;
-    for hash in &source_record.blobs {
-        fs.sync_file(&source_directory.join(format!("{hash}.{}", revisions::BLOB_EXT)))
-            .map_err(|e| e.to_string())?;
-    }
-    fs.sync_directory(&source_directory)
-        .map_err(|e| e.to_string())?;
-    fs.sync_file(&branch.join(name.record_name()))
-        .map_err(|e| e.to_string())?;
-    fs.sync_directory(&branch).map_err(|e| e.to_string())?;
-    if !had_anchor {
-        let part = branch.join(format!(
-            "seed.{}.part",
-            koru_store_core::ids::DocumentId::new().to_storage()
-        ));
-        fs.write_file(
-            &part,
-            &serde_json::to_vec_pretty(&intent).expect("seed intent is plain data"),
-        )
-        .map_err(|e| e.to_string())?;
-        fs.sync_file(&part).map_err(|e| e.to_string())?;
-        match fs.publish(&part, &anchor) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let winner = Intent::decode(&fs.read_file(&anchor).map_err(|e| e.to_string())?)?;
-                if winner != intent {
-                    return Err(
-                        "a competing immutable seed intent differs; both sources remain retained"
-                            .into(),
-                    );
-                }
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    }
+    sync_source(fs, &branch, &name, &source_record)?;
     fs.sync_file(&anchor).map_err(|e| e.to_string())?;
     fs.sync_directory(&branch).map_err(|e| e.to_string())?;
-    if Intent::decode(&fs.read_file(&anchor).map_err(|e| e.to_string())?)? != intent {
-        return Err("the final immutable seed intent differs; no request was sent".into());
-    }
+    let source_directory = branch.join(name.dir_name());
     Ok(Prepared {
         intent,
         bytes,
