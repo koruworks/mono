@@ -2033,6 +2033,24 @@
         ],
         "type": "string"
       },
+      "ArtifactCursor": {
+        "description": "Where a page of artifacts continues: after this one, newest first.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "saved_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "saved_at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
       "ArtifactDisposition": {
         "description": "**What a person said should happen to a deleted run's results.**\n\nA run that produced nothing is never asked. A run that did is, once,\nwhen it goes into the trash — and the answer waits there with it, because\ntrashing changes nothing in the artifact store and emptying the trash is\nwhat acts.\n\n**Keep is the default and the safe one.** A run with no answer recorded\nkeeps what it produced: a build that predates the question, a recording\nthat was lost, a run that arrived by sync. Nothing infers *delete*.",
         "oneOf": [
@@ -3728,6 +3746,116 @@
           }
         ]
       },
+      "BotArtifact": {
+        "description": "**One thing a Bot made** (2026-11-24): what it is, its title, when it\nwas saved, and the Routine that made it — absent for one made in a\nconversation.",
+        "properties": {
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BotArtifactKind"
+          },
+          "routine": {
+            "nullable": true,
+            "type": "string"
+          },
+          "saved_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "saved_at_ms"
+        ],
+        "type": "object"
+      },
+      "BotArtifactCursor": {
+        "description": "Where the next page of a Bot's artifacts starts: after this one.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "saved_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "saved_at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "BotArtifactKind": {
+        "enum": [
+          "page",
+          "table",
+          "task"
+        ],
+        "type": "string"
+      },
+      "BotArtifactPage": {
+        "description": "One page of a Bot's artifacts; `next_cursor` is absent on the last page.",
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/BotArtifact"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotArtifactCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "artifacts"
+        ],
+        "type": "object"
+      },
       "BotChatCursor": {
         "additionalProperties": false,
         "description": "The position after the last conversation of a page, in the page's own\norder (main first, then newest first, then by ID). It names only what\nthat page already returned and grants nothing.",
@@ -4054,7 +4182,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Replace one Routine's name and timing in one revision-checked commit,\nwhile it is on or paused. Its task, context and access are not\nchanged. Answered `routine_control`.",
+            "description": "Replace one Routine's name and timing in one revision-checked commit,\nwhile it is on or paused — and its task, when `objective` is given\n(the Routine page's Edit, 2026-11-24). Its context and access are not\nchanged. Answered `routine_control`.",
             "properties": {
               "bot_id": {
                 "$ref": "#/components/schemas/BotId"
@@ -4075,6 +4203,11 @@
               },
               "name": {
                 "$ref": "#/components/schemas/ScheduleName"
+              },
+              "objective": {
+                "description": "**A new objective** (2026-11-24): the Routine's Edit dialog\nchanges what it does too. Absent, the objective stays.",
+                "nullable": true,
+                "type": "string"
               },
               "recurrence": {
                 "$ref": "#/components/schemas/RecurrenceRule"
@@ -4797,6 +4930,46 @@
                 "anyOf": [
                   {
                     "$ref": "#/components/schemas/BotChatCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "bot_id",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**One page of what a Bot has made** (2026-11-24): every page, table\nand task it saved, in any of its conversations outside Trash, newest\nfirst. `cursor` is the previous page's `next_cursor`; `limit` is 1 to\n100.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "command": {
+                "enum": [
+                  "list_bot_artifacts"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotArtifactCursor"
                   },
                   {
                     "enum": [
@@ -6619,6 +6792,24 @@
           {
             "properties": {
               "page": {
+                "$ref": "#/components/schemas/BotArtifactPage"
+              },
+              "result": {
+                "enum": [
+                  "artifacts"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "page": {
                 "$ref": "#/components/schemas/BotTrashedChatPage"
               },
               "result": {
@@ -6856,11 +7047,52 @@
                   "reviews"
                 ],
                 "type": "string"
+              },
+              "routine": {
+                "description": "Only what this Routine left in the queue (2026-11-24).",
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
               }
             },
             "required": [
               "kind",
               "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Clear what waits** (2026-11-24): the waiting results of the Bot,\nor of one of its Routines, that reached the queue by `through_ms`\nare recorded skipped. Questions a run waits on stay.",
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "clear_reviews"
+                ],
+                "type": "string"
+              },
+              "routine": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "through_ms": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "through_ms"
             ],
             "type": "object"
           },
@@ -7359,6 +7591,11 @@
           "local_history": {
             "$ref": "#/components/schemas/RoutineLocalHistoryObservation"
           },
+          "objective": {
+            "description": "**What the Routine does**, in the person's or the Bot's words\n(2026-11-24), for the Routine's page. Absent from an owner that does\nnot say.",
+            "nullable": true,
+            "type": "string"
+          },
           "observed_at_ms": {
             "format": "int64",
             "type": "integer"
@@ -7531,6 +7768,20 @@
                   "current"
                 ],
                 "type": "string"
+              },
+              "recurrence": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RecurrenceRule"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "**When it runs**, so the row can say it in words (\"Every day at\n8:00 AM\"; 2026-11-24). Absent from an owner that does not say."
               },
               "state": {
                 "$ref": "#/components/schemas/StrictState"
@@ -7798,6 +8049,54 @@
         ],
         "type": "object"
       },
+      "BotRoutineQueueShare": {
+        "description": "One Routine's waiting results and questions.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "newest_ms": {
+            "default": 0,
+            "description": "When its newest waiting result reached the queue: a clear goes\nthrough it, and leaves what came after.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "questions": {
+            "description": "Questions a run waits on: they stay until answered.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "results": {
+            "description": "Results that can be cleared.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revision": {
+            "description": "Its revision now, to pause it from the queue.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "routine": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "routine",
+          "name",
+          "revision",
+          "enabled",
+          "results",
+          "questions"
+        ],
+        "type": "object"
+      },
       "BotRoutineResponse": {
         "oneOf": [
           {
@@ -7890,6 +8189,35 @@
               "kind",
               "request",
               "item",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "cleared": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "cleared_reviews"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "cleared",
               "replayed"
             ],
             "type": "object"
@@ -8052,6 +8380,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "replied": {
+            "description": "What the person replied to this result, when they did (2026-11-24).",
+            "nullable": true,
+            "type": "string"
+          },
           "text": {
             "type": "string"
           }
@@ -8176,6 +8509,13 @@
                 "nullable": true
               }
             ]
+          },
+          "routines": {
+            "description": "Each Routine's share of the whole queue, on a first page\n(2026-11-24).",
+            "items": {
+              "$ref": "#/components/schemas/BotRoutineQueueShare"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -12060,6 +12400,42 @@
               "id",
               "bot",
               "occurrence"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Clear the waiting results of a Bot, or of one of its Routines,\nthat reached the queue by `through_ms` (2026-11-24).",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "clear_routine_reviews"
+                ],
+                "type": "string"
+              },
+              "routine": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "through_ms": {
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "through_ms"
             ],
             "type": "object"
           },
@@ -20221,6 +20597,47 @@
         "oneOf": [
           {
             "additionalProperties": false,
+            "description": "What the Bot has made, newest first (2026-11-24).",
+            "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "artifacts"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "before": {
                 "anyOf": [
@@ -20243,6 +20660,12 @@
                 "enum": [
                   "routine_reviews"
                 ],
+                "type": "string"
+              },
+              "routine": {
+                "description": "Only what this Routine left (2026-11-24).",
+                "format": "uuid",
+                "nullable": true,
                 "type": "string"
               }
             },

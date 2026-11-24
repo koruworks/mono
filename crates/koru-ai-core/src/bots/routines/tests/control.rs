@@ -23,6 +23,7 @@ fn routine_control_commands_are_closed_and_carry_no_owner_or_authority_field() {
             action: BotRoutineLifecycleAction::Enable,
         },
         BotCommand::EditRoutine {
+            objective: None,
             bot_id,
             schedule_id,
             expected_definition_revision: 2,
@@ -40,6 +41,7 @@ fn routine_control_commands_are_closed_and_carry_no_owner_or_authority_field() {
         },
     ];
     for command in commands {
+        let edit = matches!(command, BotCommand::EditRoutine { .. });
         assert_eq!(command.routine_control(), Some((bot_id, schedule_id)));
         let json = serde_json::to_value(&command).unwrap();
         assert_eq!(
@@ -59,6 +61,10 @@ fn routine_control_commands_are_closed_and_carry_no_owner_or_authority_field() {
             "occurrence_ms",
             "route",
         ] {
+            // Edit may carry the task (2026-11-24); no other control may.
+            if edit && forbidden == "objective" {
+                continue;
+            }
             let mut changed = json.clone();
             changed
                 .as_object_mut()

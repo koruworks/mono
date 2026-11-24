@@ -25,6 +25,7 @@ fn attach(view: &mut ChatSurface) -> wire::ReviewItem {
     view.review.pending = None;
     view.restore_review_context(Some(Attachment {
         detail: wire::ReviewDetail {
+            replied: None,
             bot: bot.as_uuid(),
             item: result.clone(),
             text: result.preview.clone(),
@@ -214,6 +215,7 @@ fn loading_context_blocks_send_and_late_chunk_cannot_replace_another_attachment(
         request,
         Ok(wire::Response::Review {
             detail: wire::ReviewDetail {
+                replied: None,
                 bot: bot.as_uuid(),
                 item: old,
                 text: "old".into(),
@@ -257,6 +259,7 @@ fn review_panel_clips_long_results_and_keeps_primitives_nested() {
     view.review.pending = None;
     view.review.open = true;
     view.review.selected = Some(wire::ReviewDetail {
+        replied: None,
         bot: bot.as_uuid(),
         item: item(),
         text: "Retained result.\n".repeat(100),
@@ -324,6 +327,7 @@ fn refresh_and_stale_responses_never_replace_the_selected_context() {
         panic!()
     };
     let detail = wire::ReviewDetail {
+        replied: None,
         bot: bot.as_uuid(),
         item: first.clone(),
         text: first.preview.clone(),
@@ -360,6 +364,7 @@ fn refresh_and_stale_responses_never_replace_the_selected_context() {
                 count: 2,
                 items: vec![item(), first.clone()],
                 next: None,
+                routines: vec![],
             }
         })
     ));
@@ -387,6 +392,7 @@ fn failed_skip_retries_the_same_identity_and_keeps_the_draft() {
     view.review.pending = None;
     view.review.open = true;
     view.review.selected = Some(wire::ReviewDetail {
+        replied: None,
         bot: bot.as_uuid(),
         item: item(),
         text: "result".into(),
@@ -425,6 +431,7 @@ fn failed_skip_retries_the_same_identity_and_keeps_the_draft() {
 
 fn detail(bot: BotId, item: &wire::ReviewItem) -> wire::ReviewDetail {
     wire::ReviewDetail {
+        replied: None,
         bot: bot.as_uuid(),
         item: item.clone(),
         text: item.preview.clone(),
@@ -495,6 +502,7 @@ fn header_counts_the_queue_and_skip_moves_on_to_the_next_result() {
                 count: 1,
                 items: vec![second.clone()],
                 next: None,
+                routines: vec![],
             }
         })
     ));
@@ -696,6 +704,7 @@ fn skip_keeps_the_card_showing_its_result_until_the_next_one_arrives() {
                 count: 1,
                 items: vec![second.clone()],
                 next: None,
+                routines: vec![],
             }
         })
     ));
@@ -1297,4 +1306,273 @@ fn a_question_the_card_cannot_answer_opens_its_conversation() {
         view.take_open_bot_conversation().map(|(_, _, chat)| chat),
         Some(asked.question.unwrap().thread)
     );
+}
+
+fn share(
+    routine: Uuid,
+    name: &str,
+    results: u64,
+    questions: u64,
+    newest_ms: i64,
+) -> wire::RoutineShare {
+    wire::RoutineShare {
+        routine,
+        name: name.into(),
+        revision: 3,
+        enabled: true,
+        results,
+        questions,
+        newest_ms,
+    }
+}
+
+/// A card open on `first`, with `shares` waiting behind it.
+fn queued(
+    view: &mut ChatSurface,
+    first: &wire::ReviewItem,
+    count: u64,
+    shares: Vec<wire::RoutineShare>,
+) {
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.items = vec![first.clone()];
+    view.review.count = count;
+    view.review.routines = shares;
+    view.review.selected = Some(wire::ReviewDetail {
+        replied: None,
+        bot: bot.as_uuid(),
+        item: first.clone(),
+        text: first.preview.clone(),
+        offset: 0,
+        next: None,
+    });
+}
+
+/// **Clearing many at once** (Steven, 2026-11-24): the count opens a menu
+/// of where the cards come from; one Routine's are shown on their own, and
+/// cleared after one confirmation that can also pause the Routine.
+#[test]
+fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
+    let (mut view, commands, _) = surface();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let first = item();
+    let routine = first.routine;
+    let shares = vec![
+        share(routine, "Test card: Review", 298, 0, 50),
+        share(Uuid::new_v4(), "Mentions of Koru", 2, 1, 60),
+    ];
+    queued(&mut view, &first, 301, shares.clone());
+    let _ = commands.try_iter().count();
+
+    // The count is a menu: every Routine, each one, then Clear all.
+    assert!(view.review_count_menu());
+    assert!(view.review_parts().contains(&Part::Count));
+    assert!(view.review_action(Part::Count));
+    assert!(view.review.menu);
+    assert_eq!(
+        view.review_parts(),
+        vec![Part::Show(0), Part::Show(1), Part::Show(2), Part::ClearAll]
+    );
+
+    // One Routine's cards, read on their own.
+    assert!(view.review_action(Part::Show(1)));
+    assert!(!view.review.menu);
+    let Command::RoutineReview {
+        request,
+        command:
+            wire::Command::Reviews {
+                before: None,
+                routine: Some(only),
+                ..
+            },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("one Routine's cards are read")
+    };
+    assert_eq!(only, routine);
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 298,
+                items: vec![first.clone()],
+                next: None,
+                routines: shares.clone(),
+            }
+        })
+    ));
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!("the first of them opens")
+    };
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Review {
+            detail: wire::ReviewDetail {
+                replied: None,
+                bot: bot.as_uuid(),
+                item: first.clone(),
+                text: first.preview.clone(),
+                offset: 0,
+                next: None,
+            }
+        })
+    ));
+    assert_eq!(view.review_position_text().as_deref(), Some("1 of 298"));
+    assert_eq!(
+        view.review_label().as_deref(),
+        Some("301"),
+        "the pill still counts everything waiting"
+    );
+    assert!(view.review_parts().contains(&Part::ClearThese));
+
+    // Clear these: a confirmation first, which Cancel leaves untouched.
+    assert!(view.review_action(Part::ClearThese));
+    let (_, words) = view.review_words();
+    assert!(
+        words.contains("Clear 298 cards from Test card: Review?"),
+        "{words}"
+    );
+    assert!(words.contains("skipped, not answered"), "{words}");
+    let actions: Vec<_> = view
+        .review_actions()
+        .into_iter()
+        .map(|(part, _, _)| part)
+        .collect();
+    assert_eq!(
+        actions,
+        vec![Part::ConfirmClear, Part::CancelClear, Part::ConfirmPause]
+    );
+    assert!(view.review_action(Part::CancelClear));
+    assert!(view.review.confirm.is_none());
+    assert!(commands.try_recv().is_err(), "Cancel clears nothing");
+
+    // Clear and pause: the clear goes through the newest result counted,
+    // then the Routine is paused at its revision.
+    assert!(view.review_action(Part::ClearThese));
+    assert!(view.review_action(Part::ConfirmPause));
+    let Command::RoutineReview {
+        request,
+        command:
+            wire::Command::ClearReviews {
+                id,
+                routine: Some(cleared),
+                through_ms: 50,
+                ..
+            },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("the clear is sent")
+    };
+    assert_eq!(cleared, routine);
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::ClearedReviews {
+            request: id,
+            cleared: 298,
+            replayed: false,
+        })
+    ));
+    assert!(view.review.filter.is_none(), "every Routine's cards again");
+    assert!(view.review.confirm.is_none());
+    let Command::RoutineReview {
+        command:
+            wire::Command::Enable {
+                routine: paused,
+                revision: 3,
+                enabled: false,
+                ..
+            },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("the Routine is paused")
+    };
+    assert_eq!(paused, routine);
+}
+
+/// Clear all counts every Routine's results, through the newest of them,
+/// and leaves the questions a run waits on, saying so.
+#[test]
+fn clear_all_leaves_the_questions_and_says_so() {
+    let (mut view, commands, _) = surface();
+    let first = item();
+    let mut paused = share(Uuid::new_v4(), "Mentions", 1, 0, 70);
+    paused.enabled = false;
+    queued(
+        &mut view,
+        &first,
+        5,
+        vec![share(first.routine, "Pricing", 3, 1, 40), paused],
+    );
+    let _ = commands.try_iter().count();
+    assert!(view.review_action(Part::Count));
+    assert!(view.review_action(Part::ClearAll));
+    assert!(!view.review.menu);
+    let (_, words) = view.review_words();
+    assert!(words.contains("Clear all 4 cards?"), "{words}");
+    assert!(words.contains("1 question stays"), "{words}");
+    let actions: Vec<_> = view
+        .review_actions()
+        .into_iter()
+        .map(|(part, _, _)| part)
+        .collect();
+    assert_eq!(
+        actions,
+        vec![Part::ConfirmClear, Part::CancelClear],
+        "pausing is for one Routine"
+    );
+    assert!(view.review_action(Part::ConfirmClear));
+    let Command::RoutineReview {
+        command:
+            wire::Command::ClearReviews {
+                routine: None,
+                through_ms: 70,
+                ..
+            },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("every Routine's results are cleared through the newest")
+    };
+}
+
+/// Escape lets the menu go first, then the confirmation, then the card.
+#[test]
+fn escape_closes_the_menu_then_the_confirmation_then_the_card() {
+    let (mut view, commands, _) = surface();
+    let first = item();
+    queued(
+        &mut view,
+        &first,
+        3,
+        vec![share(first.routine, "Pricing", 3, 0, 40)],
+    );
+    let _ = commands.try_iter().count();
+    let escape = Key::Named(NamedKey::Escape);
+    assert!(view.review_action(Part::Count));
+    assert_eq!(
+        view.review_key(&escape, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.menu && view.review.open);
+    assert!(view.review_action(Part::Count));
+    assert!(view.review_action(Part::ClearAll));
+    assert_eq!(
+        view.review_key(&escape, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(view.review.confirm.is_none() && view.review.open);
+    assert_eq!(
+        view.review_key(&escape, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.open);
+    assert!(commands.try_recv().is_err(), "nothing was cleared");
 }

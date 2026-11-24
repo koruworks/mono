@@ -80,6 +80,9 @@ pub(crate) enum Hit {
     /// at. The window opens the tab (`MainView::open_run_tab`); a modal
     /// opens nothing.
     ViewRun,
+    /// **One of the New routine form's suggestions** (Steven's design,
+    /// 2026-11-24): it fills the name, the task and the timing.
+    Suggestion(u8),
 }
 
 /// Where the modal is.
@@ -149,6 +152,9 @@ pub(crate) enum Outcome {
         schedule: ScheduleId,
         name: koru_delegate_schedule::ScheduleName,
         recurrence: koru_recurrence::RecurrenceRule,
+        /// The task as the Edit dialog left it; absent from the timing-only
+        /// dialog.
+        objective: Option<String>,
     },
     /// Pin the context and create the run, off the window thread.
     ///
@@ -668,9 +674,27 @@ impl Delegation {
         match self.phase {
             Phase::Editing { .. } if self.routine_creation.is_some() => {
                 let mut controls = Vec::new();
-                if !self.routine_creation.as_ref().unwrap().uncertain {
+                let host = self.routine_creation.as_ref().unwrap();
+                if !host.uncertain {
+                    if !host.editing {
+                        controls.extend(
+                            (0..crate::bots::view::routine_modal::form::SUGGESTIONS)
+                                .map(Hit::Suggestion),
+                        );
+                    }
                     controls.extend([Hit::ScheduleName, Hit::Objective]);
                     self.schedule_controls(&mut controls);
+                    // The design's form keeps to the device's own time:
+                    // no advanced cron, no time basis (2026-11-24).
+                    controls.retain(|hit| {
+                        !matches!(
+                            hit,
+                            Hit::ScheduleAdvanced
+                                | Hit::ScheduleFloating
+                                | Hit::ScheduleZoned
+                                | Hit::ScheduleZone
+                        )
+                    });
                 }
                 if self.ready() {
                     controls.push(Hit::Submit);
@@ -1105,6 +1129,22 @@ impl Delegation {
                 _ => Outcome::Ignored,
             },
             Hit::Cancel | Hit::Close => Outcome::Close,
+            Hit::Suggestion(index) => {
+                let lang = crate::format::lang();
+                if let Some((name, objective, cron)) =
+                    crate::bots::view::routine_modal::form::suggestion(lang, index)
+                {
+                    self.schedule_name.set_text(engine, &name);
+                    self.schedule_name_seeded = true;
+                    self.objective.set_text(engine, &objective);
+                    if let Ok(cron) = koru_recurrence::CronExpression::parse(cron) {
+                        self.repeat
+                            .set_rule(engine, &koru_recurrence::RecurrenceRule::floating(cron));
+                    }
+                    self.focus_on(Hit::Objective);
+                }
+                Outcome::Keep
+            }
         }
     }
 
@@ -1128,7 +1168,11 @@ impl Delegation {
         if !matches!(self.phase, Phase::Editing { .. }) {
             return Outcome::Ignored;
         }
-        if self.routine_creation.is_some() {
+        if self
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| !host.editing)
+        {
             if !self.ready() {
                 return Outcome::Keep;
             }
@@ -1155,12 +1199,22 @@ impl Delegation {
                 return Outcome::Keep;
             };
             let schedule = routine.schedule;
+            // The Edit dialog (the Routine form, editing) saves its task too.
+            let objective = self
+                .routine_creation
+                .as_ref()
+                .map(|_| self.objective.value().trim().to_owned());
+            if objective.as_deref().is_some_and(str::is_empty) {
+                self.focus_on(Hit::Objective);
+                return Outcome::Keep;
+            }
             self.phase = Phase::Scheduling;
             self.focus = 0;
             return Outcome::SaveRoutineTiming {
                 schedule,
                 name,
                 recurrence,
+                objective,
             };
         }
         let objective = self.objective.value();

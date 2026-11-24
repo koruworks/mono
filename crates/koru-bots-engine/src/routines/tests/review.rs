@@ -315,3 +315,82 @@ fn ok_settles_a_result_as_handled() {
     );
     assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 0);
 }
+
+/// **Clearing many at once** (2026-11-24): the queue counts what each
+/// Routine left, shows one Routine's alone, and clears a Routine's — or
+/// every Routine's — results through the newest the person counted.
+#[test]
+fn the_queue_counts_each_routine_and_clears_through_a_time() {
+    let mut f = Fixture::new();
+    let first = f.create();
+    let second = f.create();
+    let (older, delivery) = start(&mut f, &first);
+    f.publish(&delivery, 14);
+    let (newer, delivery) = start(&mut f, &first);
+    f.publish(&delivery, 20);
+    let (other, delivery) = start(&mut f, &second);
+    f.publish(&delivery, 30);
+
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(page.count, 3);
+    let shares: Vec<_> = page
+        .routines
+        .iter()
+        .map(|s| (s.routine, s.results, s.questions, s.newest_ms, s.enabled))
+        .collect();
+    assert_eq!(
+        shares,
+        vec![(first.id, 2, 0, 20, true), (second.id, 1, 0, 30, true)],
+        "most waiting first"
+    );
+
+    // One Routine's alone; the menu still lists every Routine.
+    let only =
+        f.db.routine_reviews_of(&f.who, f.bot, None, Some(first.id))
+            .unwrap();
+    assert_eq!(only.count, 2);
+    assert_eq!(only.items.len(), 2);
+    assert!(only.items.iter().all(|item| item.routine == first.id));
+    assert_eq!(only.routines.len(), 2);
+
+    // Through 14: the result that came after stays, as does the other
+    // Routine's. The same command again is a replay.
+    let command = Uuid::new_v4();
+    let cleared =
+        f.db.clear_routine_reviews(&f.who, command, f.bot, Some(first.id), 14, 40)
+            .unwrap();
+    assert_eq!((cleared.answer, cleared.replayed), (1, false));
+    let again =
+        f.db.clear_routine_reviews(&f.who, command, f.bot, Some(first.id), 14, 41)
+            .unwrap();
+    assert_eq!((again.answer, again.replayed), (1, true));
+    let review = |f: &Fixture, key| {
+        f.db.routine_review(&f.who, f.bot, key, 0)
+            .unwrap()
+            .item
+            .review
+    };
+    assert_eq!(review(&f, older).as_deref(), Some("skipped"));
+    assert_eq!(review(&f, newer).as_deref(), Some("pending"));
+    assert_eq!(review(&f, other).as_deref(), Some("pending"));
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 2);
+
+    // Not the owner's: refused.
+    let stranger = Person {
+        owner: "other".into(),
+        sender: "other".into(),
+    };
+    assert!(
+        f.db.clear_routine_reviews(&stranger, Uuid::new_v4(), f.bot, None, 99, 42)
+            .is_err()
+    );
+
+    // Every Routine's.
+    let cleared =
+        f.db.clear_routine_reviews(&f.who, Uuid::new_v4(), f.bot, None, 30, 43)
+            .unwrap();
+    assert_eq!(cleared.answer, 2);
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(page.count, 0);
+    assert!(page.routines.is_empty());
+}

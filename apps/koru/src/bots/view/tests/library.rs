@@ -49,40 +49,37 @@ fn focus(f: &mut Fixture, wanted: Key) {
 }
 
 #[test]
-fn context_library_saved_projection_preserves_pending_draft() {
-    use crate::bots::view::context_library::Action;
-    let bot = unpaused();
-    let saved = page(&bot);
-    let draft = page(&bot);
-    let mut f = ready(bot, vec![saved.clone()]);
-    assert!(f.view.library.add(&f.bot, draft.clone()));
-    let before = f.view.context_library_data(41).unwrap();
-    assert!(before.pages.iter().any(|p| p.page == saved));
-    assert!(!before.pages.iter().any(|p| p.page == draft));
-    assert!(!before.notices.is_empty());
-    assert!(f.press(ui::SAVE));
-    let (request, body) = f.wrote();
-    f.view.library.unsent(request);
-    assert!(f.view.perform_context_library(Action::Manage));
-    assert!(f.view.library.retrying());
-    assert_eq!(f.view.library.pages(), [saved, draft]);
-    assert!(f.press(ui::SAVE));
-    assert_eq!(f.wrote(), (request, body));
-}
-
-#[test]
 fn context_library_all_locales_have_bounded_rows_and_readonly_lifecycle() {
     use crate::bots::view::context_library::{Action, BODY, Surface};
     for lang in Lang::ALL {
         let bot = unpaused();
         let pages: Vec<_> = (0..16).map(|_| page(&bot)).collect();
-        let mut f = ready(bot, pages.clone());
+        let mut f = ready(bot, vec![]);
         f.view.lang = lang;
-        for p in &pages {
-            f.view
-                .page_titles
-                .insert(p.document, "日本語 العربية résumé ".repeat(12));
-        }
+        // What the Bot made, under long titles in every script.
+        f.view.artifacts.set_bot(f.bot.id);
+        let Some(Command::Artifacts { seq, .. }) = f.view.artifacts.read() else {
+            panic!("the artifacts are read")
+        };
+        f.view.artifacts.answer(
+            seq,
+            f.bot.id,
+            Ok(koru_ai_core::bots::BotArtifactPage {
+                artifacts: pages
+                    .iter()
+                    .map(|p| koru_ai_core::bots::BotArtifact {
+                        id: uuid::Uuid::new_v4(),
+                        kind: koru_ai_core::bots::BotArtifactKind::Page,
+                        document: Some(p.document),
+                        workspace: Some(p.workspace),
+                        title: "日本語 العربية résumé ".repeat(12),
+                        saved_at_ms: 1,
+                        routine: Some("日本語 العربية".into()),
+                    })
+                    .collect(),
+                next_cursor: None,
+            }),
+        );
         let mut surface = Surface::default();
         surface.update(
             f.view.context_library_data(7),

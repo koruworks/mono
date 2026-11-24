@@ -99,6 +99,9 @@ pub(crate) struct TimingSeed {
     pub schedule: ScheduleId,
     pub name: ScheduleName,
     pub recurrence: RecurrenceRule,
+    /// What it does, for the Edit dialog (2026-11-24); absent from an owner
+    /// that does not say, and then left as it is.
+    pub objective: Option<String>,
     pub on: bool,
     pub zone: RoutineOwnerZoneObservation,
 }
@@ -404,6 +407,7 @@ impl Routines {
                     schedule: held.schedule_id,
                     name: name.clone(),
                     recurrence: recurrence.clone(),
+                    objective: held.objective.clone(),
                     on: matches!(state, ScheduleState::Active { .. }),
                     zone: owner_zone.clone(),
                 })
@@ -419,6 +423,7 @@ impl Routines {
         schedule: ScheduleId,
         name: ScheduleName,
         recurrence: RecurrenceRule,
+        objective: Option<String>,
     ) -> Result<Command, Words> {
         if self.controls.pending.is_some() || !self.visible {
             return Err(Words::BotsRoutineErrPending);
@@ -438,6 +443,7 @@ impl Routines {
             return Err(Words::BotsRoutineErrDeleted);
         };
         let command = BotCommand::EditRoutine {
+            objective,
             bot_id: self.bot.ok_or(Words::BotsRoutineErrGone)?,
             schedule_id: schedule,
             expected_definition_revision: *definition_revision,
@@ -760,12 +766,18 @@ impl Routines {
                     BotRoutineLiveObservation::Current { name, .. } => Some(name.clone()),
                     _ => None,
                 });
+                // A control does not change when it runs: keep the row's.
+                let recurrence = match &item.live {
+                    BotRoutineLiveObservation::Current { recurrence, .. } => recurrence.clone(),
+                    _ => None,
+                };
                 if let Some(name) = name {
                     item.live = BotRoutineLiveObservation::Current {
                         name,
                         definition_revision: control.definition_revision,
                         state: control.state.clone(),
                         next: control.next.clone(),
+                        recurrence,
                     };
                 }
             }

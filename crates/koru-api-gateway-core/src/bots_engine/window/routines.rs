@@ -86,6 +86,7 @@ fn list_item(row: native::Routine, owner: BotOwner) -> Result<BotRoutineListItem
             definition_revision: row.revision,
             state: state(&row, owner),
             next: next(&row),
+            recurrence: Some(row.recurrence.clone()),
         },
         local_conversations: BotRoutineLocalConversations::Available {
             items: vec![],
@@ -152,7 +153,11 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
-            wire::Command::Reviews { bot, before } => {
+            wire::Command::Reviews {
+                bot,
+                before,
+                routine,
+            } => {
                 let page: native::review::Page = self.routine_read(
                     owner,
                     Query::RoutineReviews {
@@ -161,6 +166,7 @@ impl Gateway {
                             at_ms: v.at_ms,
                             id: v.id,
                         }),
+                        routine,
                     },
                 )?;
                 Ok(wire::Response::Reviews {
@@ -204,6 +210,28 @@ impl Gateway {
                 Ok(wire::Response::SkippedReview {
                     request: id,
                     item: convert(result.answer)?,
+                    replayed: result.replayed,
+                })
+            }
+            wire::Command::ClearReviews {
+                id,
+                bot,
+                routine,
+                through_ms,
+            } => {
+                let result: Receipt<u64> = serde_json::from_value(self.execute_owner(
+                    owner,
+                    Command::ClearRoutineReviews {
+                        id,
+                        bot: bot.as_uuid(),
+                        routine,
+                        through_ms,
+                    },
+                )?)
+                .map_err(|_| Error::EngineUnavailable)?;
+                Ok(wire::Response::ClearedReviews {
+                    request: id,
+                    cleared: result.answer,
                     replayed: result.replayed,
                 })
             }
@@ -522,6 +550,7 @@ impl Gateway {
                     access: access(&row, false),
                     access_at_setup: access(&row, true),
                     configured_model: model(&bot)?,
+                    objective: Some(row.objective.clone()),
                     destination,
                     live: RoutineDetailLive::Current {
                         name: RoutineScheduleName::new(row.name.clone())
@@ -646,6 +675,7 @@ impl Gateway {
                 expected_name,
                 name,
                 recurrence,
+                objective,
             } => {
                 let detail: native::Detail = self.routine_read(
                     owner,
@@ -661,17 +691,24 @@ impl Gateway {
                 {
                     return Err(Error::RevisionConflict);
                 }
-                let result = self.routine_change(
-                    owner,
-                    control_id,
-                    native::Change::Timing {
+                let change = match objective {
+                    Some(objective) => native::Change::Edit {
+                        bot: bot_id.as_uuid(),
+                        routine: schedule_id.as_uuid(),
+                        revision: expected_definition_revision,
+                        name: name.as_str().into(),
+                        objective,
+                        recurrence,
+                    },
+                    None => native::Change::Timing {
                         bot: bot_id.as_uuid(),
                         routine: schedule_id.as_uuid(),
                         revision: expected_definition_revision,
                         name: name.as_str().into(),
                         recurrence,
                     },
-                )?;
+                };
+                let result = self.routine_change(owner, control_id, change)?;
                 let row = result.answer.routine;
                 Ok(BotResponse::RoutineControl {
                     control: BotRoutineControl {

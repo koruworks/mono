@@ -145,3 +145,102 @@ pub(super) fn activity_page(
     };
     value(serde_json::json!({"items":rows,"truncated":truncated,"next":next}))
 }
+
+/// Where a page of artifacts continues: after this one, newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ArtifactCursor {
+    pub saved_at_ms: i64,
+    pub id: Uuid,
+}
+
+/// One thing a Bot made, as its output recorded it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: Uuid,
+    pub kind: String,
+    pub document: Option<Uuid>,
+    pub workspace: Option<Uuid>,
+    pub title: String,
+    pub saved_at_ms: i64,
+    /// The Routine whose run made it; absent for a conversation.
+    pub routine: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArtifactPage {
+    pub items: Vec<Artifact>,
+    pub next: Option<ArtifactCursor>,
+}
+
+/// **What a Bot has made** (2026-11-24): its outputs in every conversation
+/// outside Trash, newest first, each with the Routine that made it.
+pub(super) fn artifacts(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    before: Option<ArtifactCursor>,
+    limit: u16,
+) -> Result<ArtifactPage, Error> {
+    if !(1..=100).contains(&limit) {
+        return Err(Error::InvalidRequest);
+    }
+    crate::messages::authorize_bot(c, who, bot)?;
+    let rows = c
+        .prepare(
+            "SELECT o.id,o.kind,CAST(o.reference AS TEXT),
+             COALESCE(json_extract(CAST(o.reference AS TEXT),'$.confirmed_at_ms'),m.accepted_at_ms,0) AS at,
+             (SELECT r.name FROM routines r WHERE r.thread=o.thread)
+             FROM outputs o JOIN threads t ON t.id=o.thread LEFT JOIN messages m ON m.id=o.message
+             WHERE o.bot=?1 AND t.lifecycle<>'trashed'
+             AND (?2 IS NULL OR at<?2 OR (at=?2 AND o.id>?3))
+             ORDER BY at DESC,o.id LIMIT ?4",
+        )?
+        .query_map(
+            params![
+                bot.to_string(),
+                before.map(|b| b.saved_at_ms),
+                before.map(|b| b.id.to_string()),
+                i64::from(limit) + 1
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let more = rows.len() > usize::from(limit);
+    let mut items = Vec::new();
+    for (key, kind, reference, at, routine) in rows.into_iter().take(usize::from(limit)) {
+        let reference: serde_json::Value =
+            serde_json::from_str(&reference).map_err(|_| Error::StorageUnavailable)?;
+        let uuid = |field: &str| {
+            reference[field]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+        };
+        items.push(Artifact {
+            id: Uuid::parse_str(&key).map_err(|_| Error::StorageUnavailable)?,
+            kind,
+            document: uuid("document"),
+            workspace: uuid("workspace"),
+            title: reference["title"].as_str().unwrap_or_default().to_owned(),
+            saved_at_ms: at,
+            routine,
+        });
+    }
+    let next = more
+        .then(|| {
+            items.last().map(|a| ArtifactCursor {
+                saved_at_ms: a.saved_at_ms,
+                id: a.id,
+            })
+        })
+        .flatten();
+    Ok(ArtifactPage { items, next })
+}

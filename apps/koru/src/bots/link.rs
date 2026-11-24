@@ -120,6 +120,13 @@ pub(crate) enum Command {
         cursor: Option<BotChatCursor>,
         limit: u16,
     },
+    /// **What a Bot has made** (2026-11-24): `ListBotArtifacts`, newest
+    /// first, for the Bot panel's Artifacts.
+    Artifacts {
+        seq: u64,
+        bot: BotId,
+        limit: u16,
+    },
     /// **The workspace's running and Needs-you Bot conversations** (S10):
     /// `ListActivity`, at most 200, for the roster's sub-rows.
     Activity {
@@ -241,6 +248,12 @@ pub(crate) enum Answer {
         seq: u64,
         bot: BotId,
         result: Result<BotChatPage, Failure>,
+    },
+    /// What a [`Command::Artifacts`] answered.
+    Artifacts {
+        seq: u64,
+        bot: BotId,
+        result: Result<koru_ai_core::bots::BotArtifactPage, Failure>,
     },
     /// What a [`Command::Activity`] answered.
     Activity {
@@ -1053,6 +1066,32 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = None;
                 }
                 if answers.send(Answer::Chats { seq, bot, result }).is_err() {
+                    return;
+                }
+            }
+            Command::Artifacts { seq, bot, limit } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let result = match &client {
+                    Some(connected) => match connected.ai().bots(&BotCommand::ListBotArtifacts {
+                        bot_id: bot,
+                        cursor: None,
+                        limit,
+                    }) {
+                        Ok(BotResponse::Artifacts { page }) => Ok(page),
+                        Ok(_) => Err(Failure::Unanswered),
+                        Err(failure) => Err(Failure::of(said(failure.code, failure.retryable))),
+                    },
+                    None => Err(Failure::Unanswered),
+                };
+                if result.is_err() {
+                    client = None;
+                }
+                if answers
+                    .send(Answer::Artifacts { seq, bot, result })
+                    .is_err()
+                {
                     return;
                 }
             }

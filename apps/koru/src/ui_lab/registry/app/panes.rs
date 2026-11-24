@@ -250,7 +250,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Tasks"),
                         literal("History"),
                         literal("CloudSync"),
-                        literal("Library"),
+                        literal("Artifacts"),
                         literal("Routines"),
                     ],
                 )],

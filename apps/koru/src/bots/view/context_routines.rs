@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Routine content in the existing context frame. No second surface or reader.
 //!
-//! **Each row is one Routine and its controls** (P4.3 piece 4): its name, its
-//! switch, its state in words, its next time, and Run now.
+//! **The list, then one Routine's page** (Steven's design, 2026-11-24): a
+//! count with *+ Add*, then each Routine as its name, when it runs in words
+//! and its switch; a name opens its page — *All routines*, its name, timing
+//! and task, *Edit* and *Run now*, and its runs, each opening its card.
 //! The switch shows the state the owner last confirmed and nothing else: a
 //! control on its way is said in words beside it and cannot be pressed.
 use super::{BotView, context_library::Surface, controls::ToggleLeaf};
@@ -14,7 +16,7 @@ use koru_ai_core::{
 use koru_delegate_core::ScheduleId;
 use koru_delegate_schedule::ScheduleState;
 use koru_draw::{
-    el::{El, Key, Role, col, leaf, row, text},
+    el::{El, Key, Role, col, leaf, row, spacer, text},
     text::TextEngine,
     theme::{Ink, Space, roles},
 };
@@ -99,16 +101,12 @@ pub(crate) enum Action {
 struct Live<'a> {
     name: &'a str,
     state: &'a ScheduleState,
-    next: &'a RoutineNextObservation,
 }
 fn live(item: &BotRoutineListItem) -> Option<Live<'_>> {
     match &item.live {
-        BotRoutineLiveObservation::Current {
-            name, state, next, ..
-        } => Some(Live {
+        BotRoutineLiveObservation::Current { name, state, .. } => Some(Live {
             name: name.as_str(),
             state,
-            next,
         }),
         _ => None,
     }
@@ -163,7 +161,10 @@ impl Data {
         if self.expanded.is_some_and(|selected| selected != id) {
             return keys;
         }
-        if switchable(item).is_some() && (!enabled_only || self.controllable()) {
+        if self.expanded.is_none()
+            && switchable(item).is_some()
+            && (!enabled_only || self.controllable())
+        {
             keys.push(toggle_key(id));
         }
         if self.expanded == Some(id)
@@ -250,7 +251,9 @@ impl Data {
         }
         keys.extend(detail::keys(self, true));
         if !self.loading {
-            keys.push(REFRESH);
+            if self.refresh_offered() {
+                keys.push(REFRESH);
+            }
             if self
                 .page
                 .as_ref()
@@ -319,23 +322,41 @@ impl Data {
                 ", "
             })
     }
+    /// *Refresh* is offered when the list may be old or said something.
+    fn refresh_offered(&self) -> bool {
+        self.stale || self.notice.is_some()
+    }
     pub fn content(&self, surface: &Surface, engine: &mut TextEngine, lang: Lang) -> El {
         let mut content = col("Routine overview").gap(Space::S2).pad(Space::S3);
         content = content.child(if self.expanded.is_some() {
-            row("All routines").child(surface.button(
-                engine,
-                BACK,
-                t(lang, Words::BotsRoutineAll).into(),
-                false,
-            ))
+            row("All routines").child(link(BACK, t(lang, Words::BotsRoutineAllBack), false))
         } else {
+            let count = self.page.as_ref().map_or(0, |page| page.items.len());
             row("Routine list heading")
                 .items_center()
-                .child(text(t(lang, Words::BotsRoutines)).role(roles::UI).fill())
-                .child(surface.button(
-                    engine,
+                .child(
+                    text(
+                        if count == 1 {
+                            t(lang, Words::BotsRoutinesCountOne).to_owned()
+                        } else {
+                            fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
+                        }
+                        .to_uppercase(),
+                    )
+                    .name_text(if count == 1 {
+                        t(lang, Words::BotsRoutinesCountOne).to_owned()
+                    } else {
+                        fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
+                    })
+                    .named("Routines count")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .emphasis(true)
+                    .fill(),
+                )
+                .child(link(
                     ADD,
-                    t(lang, Words::BotsRoutineAdd).into(),
+                    t(lang, Words::BotsRoutineAddShort),
                     !self.creatable,
                 ))
         });
@@ -377,26 +398,29 @@ impl Data {
             }
             if page.items.is_empty() {
                 content = content.child(line(t(lang, Words::BotsRoutinesEmpty)));
-                {
-                    content = content.child(line(t(lang, Words::BotsRoutineCreateHint)));
-                }
+                content = content.child(line(t(lang, Words::BotsRoutineCreateHint)));
             }
             for item in &page.items {
-                if self.expanded.is_none_or(|id| id == item.schedule_id) {
+                if self.expanded == Some(item.schedule_id) {
+                    content = content.child(self.page_of(item, surface, engine, lang));
+                } else if self.expanded.is_none() {
                     content = content.child(self.group(item, surface, engine, lang));
                 }
             }
         }
-        content = content.child(row("Refresh routines").child(surface.button(
-            engine,
-            REFRESH,
-            t(lang, Words::BotsRoutinesRefresh).into(),
-            self.loading,
-        )));
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|p| p.next_schedule.is_some())
+        if self.refresh_offered() {
+            content = content.child(row("Refresh routines").child(surface.button(
+                engine,
+                REFRESH,
+                t(lang, Words::BotsRoutinesRefresh).into(),
+                self.loading,
+            )));
+        }
+        if self.expanded.is_none()
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|p| p.next_schedule.is_some())
         {
             content = content.child(row("Next routines").child(surface.button(
                 engine,
@@ -432,15 +456,9 @@ impl Data {
         }
     }
 
-    fn group(
-        &self,
-        item: &BotRoutineListItem,
-        surface: &Surface,
-        engine: &mut TextEngine,
-        lang: Lang,
-    ) -> El {
+    /// The Routine's name, as the row and its page say it.
+    fn name_of(&self, item: &BotRoutineListItem, lang: Lang) -> String {
         let id = item.schedule_id;
-        let open = self.expanded == Some(id);
         let mut name = match &item.live {
             BotRoutineLiveObservation::Current { name, .. } => name.as_str().to_owned(),
             BotRoutineLiveObservation::NotLive {} => t(lang, Words::BotsRoutine).into(),
@@ -448,92 +466,33 @@ impl Data {
         };
         // The selected detail names it, unless that detail is being read
         // again: the row then holds the newer word (a saved name).
-        if open
+        if self.expanded == Some(id)
             && !self.detail.loading
             && !self.detail.stale
             && let Some(current) = detail::heading(&self.detail, id, lang)
         {
             name = current;
         }
-        let mut head = row("Routine heading").gap(Space::S2).items_center().child(
-            text(name.clone())
-                .named("Routine name")
-                .role(roles::ROW)
-                .fill()
-                .wrap()
-                .min_h(koru_draw::theme::metrics::BUTTON_MIN)
-                .id(details_key(id))
-                .hit()
-                .focusable()
-                .disabled(open)
-                .semantics(Role::Button)
-                .name_text(name.clone()),
-        );
-        if let Some(on) = switchable(item) {
-            let pending = self.controls.doing(id).is_some() || self.controls.checking == Some(id);
-            let disabled = !self.controllable();
-            let focused = surface.focus == Some(toggle_key(id));
-            head = head.child(
-                leaf(
-                    "Routine switch",
-                    ToggleLeaf {
-                        on,
-                        enabled: !disabled,
-                        pending,
-                        focused,
-                        rtl: lang.is_rtl(),
-                    },
-                )
-                .semantic()
-                .id(toggle_key(id))
-                .hit()
-                .focusable()
-                .disabled(disabled)
-                .semantics(Role::Button)
-                .selected(on)
-                .name_text(fill(
-                    t(
-                        lang,
-                        if on {
-                            Words::BotsRoutinePauseName
-                        } else {
-                            Words::BotsRoutineTurnOnName
-                        },
-                    ),
-                    &[&name],
-                )),
-            );
-        }
-        let mut group = col("Routine")
-            .id(Key::model(id.as_uuid().as_u128(), "routine-group"))
-            .semantics(Role::Group)
-            .name_text(name.clone())
-            .gap(Space::S1)
-            .child(head);
-        if open
-            || switchable(item) != Some(true)
+        name
+    }
+
+    /// The lines a Routine shows only when they matter: a state that is not
+    /// simply on, a control on its way, a decision, a conflict.
+    fn status_lines(
+        &self,
+        item: &BotRoutineListItem,
+        surface: &Surface,
+        engine: &mut TextEngine,
+        lang: Lang,
+        name: &str,
+        mut group: El,
+    ) -> El {
+        let id = item.schedule_id;
+        if switchable(item) != Some(true)
             || self.controls.doing(id).is_some()
             || self.controls.checking == Some(id)
         {
             group = group.child(line(t(lang, self.state_words(item))));
-        }
-        if let Some(live) = live(item)
-            && matches!(live.state, ScheduleState::Active { .. })
-        {
-            group = group.child(line(match live.next {
-                RoutineNextObservation::Exact { at_ms } => {
-                    fill(t(lang, Words::BotsRoutineNextAt), &[&date(lang, *at_ms)])
-                }
-                RoutineNextObservation::OwnerLocal {} => {
-                    t(lang, Words::BotsRoutineNextOwnerLocal).into()
-                }
-                RoutineNextObservation::Inactive {} => {
-                    t(lang, Words::BotsRoutineNextInactive).into()
-                }
-                RoutineNextObservation::Unavailable {} => {
-                    t(lang, Words::BotsRoutineNextUnavailable).into()
-                }
-            }));
         }
         if switchable(item) == Some(false) && self.running(item) {
             group = group.child(line(t(lang, Words::BotsRoutineRunWillFinish)));
@@ -580,12 +539,6 @@ impl Data {
                 },
             )));
         }
-        if open {
-            group = group.child(line(fill(
-                t(lang, Words::BotsRoutineUpdated),
-                &[&date(lang, item.creation.updated_at_ms)],
-            )));
-        }
         if let Some(refusal) = item.creation.refusal {
             group = group.child(line(t(
                 lang,
@@ -599,12 +552,156 @@ impl Data {
                 },
             )));
         }
-        // The access the Routine runs under now.
-        if open {
-            group = group.child(line(access_now(lang, &item.grant)));
+        group
+    }
+
+    /// **One row of the list**: the name and when it runs, which open the
+    /// Routine's page, and its switch.
+    fn group(
+        &self,
+        item: &BotRoutineListItem,
+        surface: &Surface,
+        engine: &mut TextEngine,
+        lang: Lang,
+    ) -> El {
+        let id = item.schedule_id;
+        let name = self.name_of(item, lang);
+        let mut words = col("Routine words")
+            .fill()
+            .gap(Space::S0_5)
+            .pad_y(Space::S1)
+            .radius(koru_draw::theme::Radius::S)
+            .id(details_key(id))
+            .hit()
+            .focusable()
+            .states(&LINK_STATES)
+            .semantics(Role::Button)
+            .name_text(name.clone())
+            .child(
+                text(name.clone())
+                    .named("Routine name")
+                    .role(roles::ROW)
+                    .wrap(),
+            );
+        if let Some(timing) = timing_words(item, lang) {
+            words = words.child(
+                text(timing.clone())
+                    .name_text(timing)
+                    .named("Routine timing")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .wrap(),
+            );
         }
-        let mut actions = row("Routine actions").gap(Space::S1);
-        if open && switchable(item).is_some() {
+        let mut head = row("Routine heading")
+            .gap(Space::S2)
+            .items_center()
+            .child(words);
+        if let Some(on) = switchable(item) {
+            let pending = self.controls.doing(id).is_some() || self.controls.checking == Some(id);
+            let disabled = !self.controllable();
+            let focused = surface.focus == Some(toggle_key(id));
+            head = head.child(
+                leaf(
+                    "Routine switch",
+                    ToggleLeaf {
+                        on,
+                        enabled: !disabled,
+                        pending,
+                        focused,
+                        rtl: lang.is_rtl(),
+                    },
+                )
+                .semantic()
+                .id(toggle_key(id))
+                .hit()
+                .focusable()
+                .disabled(disabled)
+                .semantics(Role::Button)
+                .selected(on)
+                .name_text(fill(
+                    t(
+                        lang,
+                        if on {
+                            Words::BotsRoutinePauseName
+                        } else {
+                            Words::BotsRoutineTurnOnName
+                        },
+                    ),
+                    &[&name],
+                )),
+            );
+        }
+        let group = col("Routine")
+            .id(Key::model(id.as_uuid().as_u128(), "routine-group"))
+            .semantics(Role::Group)
+            .name_text(name.clone())
+            .gap(Space::S1)
+            .child(head);
+        self.status_lines(item, surface, engine, lang, &name, group)
+    }
+
+    /// **One Routine's page**: its name, when it runs, its task, *Edit* and
+    /// *Run now*, then its runs.
+    fn page_of(
+        &self,
+        item: &BotRoutineListItem,
+        surface: &Surface,
+        engine: &mut TextEngine,
+        lang: Lang,
+    ) -> El {
+        let id = item.schedule_id;
+        let name = self.name_of(item, lang);
+        let mut page = col("Routine")
+            .id(Key::model(id.as_uuid().as_u128(), "routine-group"))
+            .semantics(Role::Group)
+            .name_text(name.clone())
+            .gap(Space::S1)
+            .child(
+                text(name.clone())
+                    .named("Routine name")
+                    .semantics(Role::Heading)
+                    .name_text(name.clone())
+                    .role(roles::ROW)
+                    .emphasis(true)
+                    .wrap(),
+            );
+        if let Some(timing) = timing_words(item, lang) {
+            page = page.child(
+                text(timing.clone())
+                    .name_text(timing)
+                    .named("Routine timing")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .wrap(),
+            );
+        }
+        if let Some(objective) = self
+            .detail
+            .held
+            .as_ref()
+            .filter(|held| held.schedule_id == id)
+            .and_then(|held| held.objective.clone())
+            .filter(|objective| !objective.trim().is_empty())
+        {
+            page = page.child(
+                text(objective.clone())
+                    .name_text(objective)
+                    .named("Routine task")
+                    .role(roles::UI)
+                    .wrap()
+                    .pad_top(Space::S1),
+            );
+        }
+        page = self.status_lines(item, surface, engine, lang, &name, page);
+        let mut actions = row("Routine actions").gap(Space::S2).child(spacer());
+        actions = actions.child(surface.button(
+            engine,
+            detail::EDIT_TIMING,
+            t(lang, Words::BotsRoutineEdit).into(),
+            !self.timing,
+        ));
+        if switchable(item).is_some() {
             let label = match self.controls.doing(id) {
                 Some(control::Doing::Testing) => t(lang, Words::BotsRoutineTestStarting).into(),
                 _ => t(lang, Words::BotsRoutineRunNow).to_owned(),
@@ -620,15 +717,58 @@ impl Data {
                     .name_text(format!("{label}: {name}")),
             );
         }
-        if open {
-            group = group.child(actions);
-        }
-        if open {
-            group = group.child(detail::content(self, surface, engine, lang));
-        }
-        group
+        page.child(actions.pad_y(Space::S1))
+            .child(detail::content(self, surface, engine, lang))
     }
 }
+
+/// **When a Routine runs, in words** ("Every day at 8:00 AM"), from the
+/// timing its row carries.
+fn timing_words(item: &BotRoutineListItem, lang: Lang) -> Option<String> {
+    let BotRoutineLiveObservation::Current {
+        recurrence: Some(rule),
+        ..
+    } = &item.live
+    else {
+        return None;
+    };
+    Some(crate::schedule_words::format_parts(
+        rule.cron().parts(),
+        &koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None),
+    ))
+}
+
+/// A row or link that acts: lit under the pointer, ringed under the keyboard.
+pub(super) static LINK_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
+    name: "routine link",
+    base: koru_draw::el::Look::NONE,
+    selected: koru_draw::el::Look::NONE,
+    hover: koru_draw::el::Look::bg(koru_draw::theme::Surface::Hover),
+    pressed: koru_draw::el::Look::NONE,
+    selected_hover: koru_draw::el::Look::NONE,
+    selected_pressed: koru_draw::el::Look::NONE,
+    disabled: koru_draw::el::Look::NONE,
+    focus: Some(koru_draw::el::Ring::Line(koru_draw::theme::Line::Focus)),
+};
+
+/// A text link in the accent: *+ Add*, *All routines*.
+fn link(key: Key, label: &str, disabled: bool) -> El {
+    text(label)
+        .named("Routine link")
+        .id(key)
+        .role(roles::ROW)
+        .ink(if disabled { Ink::Hint } else { Ink::Accent })
+        .pad_x(Space::S1)
+        .pad_y(Space::S0_5)
+        .radius(koru_draw::theme::Radius::S)
+        .hit()
+        .focusable()
+        .disabled(disabled)
+        .states(&LINK_STATES)
+        .semantics(Role::Button)
+        .name_text(label)
+}
+
 /// The access a Routine has now, in one line.
 pub(super) fn access_now(lang: Lang, grant: &BotRoutineGrantSummary) -> String {
     match grant.access {
@@ -802,8 +942,11 @@ impl BotView {
         schedule: ScheduleId,
         name: koru_delegate_schedule::ScheduleName,
         recurrence: koru_recurrence::RecurrenceRule,
+        objective: Option<String>,
     ) -> Result<(), Words> {
-        let command = self.routines.save_timing(schedule, name, recurrence)?;
+        let command = self
+            .routines
+            .save_timing(schedule, name, recurrence, objective)?;
         if !self.link.as_ref().is_some_and(|link| link.send(command)) {
             self.routines.control_unsent();
         }

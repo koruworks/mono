@@ -41,6 +41,7 @@ fn item(on: bool) -> BotRoutineListItem {
             } else {
                 RoutineNextObservation::Inactive {}
             },
+            recurrence: None,
         },
         local_conversations: BotRoutineLocalConversations::Available {
             items: vec![],
@@ -85,11 +86,13 @@ fn detail_of(
         definition_revision,
         state,
         next,
+        ..
     } = &item.live
     else {
         panic!("a live row")
     };
     BotRoutineDetail {
+        objective: None,
         bot_id: bot,
         schedule_id: item.schedule_id,
         bot_revision: 1,
@@ -242,12 +245,13 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
     assert_eq!(seed.name.as_str(), "Morning reading");
     let name = ScheduleName::new("Evening reading").unwrap();
     let command = routines
-        .save_timing(id, name.clone(), rule("30 18 * * *"))
+        .save_timing(id, name.clone(), rule("30 18 * * *"), None)
         .unwrap();
     let (seq, command) = sent(Some(command));
     assert_eq!(
         command,
         BotCommand::EditRoutine {
+            objective: None,
             bot_id: bot,
             schedule_id: id,
             expected_definition_revision: 2,
@@ -263,7 +267,7 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
     // One Save is one command: a second is refused while it is out.
     assert_eq!(
         routines
-            .save_timing(id, name.clone(), rule("30 18 * * *"))
+            .save_timing(id, name.clone(), rule("30 18 * * *"), None)
             .err(),
         Some(Words::BotsRoutineErrPending)
     );
@@ -290,7 +294,9 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
 
     // A changed Routine: the dialog keeps what was typed and is told why.
     detail(&mut routines, bot, &on, vec![]);
-    let command = routines.save_timing(id, name, rule("0 7 * * *")).unwrap();
+    let command = routines
+        .save_timing(id, name, rule("0 7 * * *"), None)
+        .unwrap();
     let (seq, _) = sent(Some(command));
     assert!(routines.control_answer(seq, bot, id, Err(Refusal::code("revision_conflict")), 0));
     assert_eq!(

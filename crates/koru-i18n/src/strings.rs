@@ -4169,6 +4169,64 @@ pub enum Key {
     BotsRoutineCreate,
     BotsRoutineCreateHelp,
     BotsRoutineAll,
+    /// Small capitals label over the Bot panel's Routines list: how many there are. Non-English columns machine-written, awaiting a native read.
+    BotsRoutinesCount,
+    /// Small capitals label over the Bot panel's Routines list when there is one. Non-English columns machine-written, awaiting a native read.
+    BotsRoutinesCountOne,
+    /// Link beside the Routines count that opens New routine. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineAddShort,
+    /// Link at the top of one Routine's page, back to the list. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineAllBack,
+    /// Button on one Routine's page: change its name, task and timing. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineEdit,
+    /// Small capitals label over one Routine's past runs. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineRuns,
+    /// One run of a Routine that did not happen: the computer was off or asleep at its time. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineMissedShort,
+    /// One run of a Routine skipped because the previous one was still going. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSkippedBusyShort,
+    /// Under New routine for {Bot}: what a Routine is. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineCreateSubtitle,
+    /// Title of the dialog that edits one Routine: its name. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineEditTitle,
+    /// Over the New routine form's three suggestions. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestionsLabel,
+    /// Under the New routine form's task: how to write it. {} is the Bot's name. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineTaskHint,
+    /// Label over the New routine form's timing. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineWhen,
+    /// Label over the New routine form's time of day. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineAt,
+    /// Footer of the New routine form, beside Cancel and Create routine. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineQueueNote,
+    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestRecapName,
+    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestRecapTask,
+    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestWatchName,
+    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestWatchTask,
+    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestReadingName,
+    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineSuggestReadingTask,
+    /// Kind of a Bot's artifact: a document page. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactDoc,
+    /// Kind of a Bot's artifact: a table. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactTable,
+    /// Kind of a Bot's artifact: a task. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactTask,
+    /// Where a Bot's artifact came from: the Routine named. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactFromRoutine,
+    /// Where a Bot's artifact came from: a conversation with the person. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactFromChat,
+    /// The Bot panel's Artifacts before the Bot has made anything. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactsEmpty,
+    /// The Bot panel's Artifacts when they could not be read; Try again follows. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactsUnavailable,
+    /// Under the Bot panel's Artifacts when the Bot made more than the list shows. Non-English columns machine-written, awaiting a native read.
+    BotsArtifactsNewest,
     BotsRoutineCreateHint,
     /// The Test button while the Test waits for its owner. Non-English columns machine-written, awaiting a native read.
     BotsRoutineTestStarting,
@@ -4327,6 +4385,42 @@ pub enum Key {
     BotsReviewEditDraft,
     /// Link on a document row of a Routine result card: open that document. Non-English columns machine-written, awaiting a native read.
     BotsReviewOpenDocument,
+    /// Heading over the person's reply on a Routine result card read again from its run. Non-English columns machine-written, awaiting a native read.
+    BotsReviewYouReplied,
+    /// Name of the Needs-you count button that opens the queue's menu. Non-English columns machine-written, awaiting a native read.
+    BotsReviewCountMenu,
+    /// Heading over the queue menu's choice of which cards to show. Non-English columns machine-written, awaiting a native read.
+    BotsReviewShow,
+    /// Queue menu choice: cards from every Routine. Non-English columns machine-written, awaiting a native read.
+    BotsReviewShowAll,
+    /// Queue menu item that asks to clear every waiting result; {} is how many. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearAll,
+    /// Button beside the one-Routine filter that asks to clear its results; {} is how many. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearThese,
+    /// Name of the filter chip's close button: show every Routine's cards again. Non-English columns machine-written, awaiting a native read.
+    BotsReviewShowEvery,
+    /// Confirmation heading: first {} is how many cards, second the Routine's name. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearRoutineTitle,
+    /// Confirmation heading for one card; {} is the Routine's name. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearRoutineTitleOne,
+    /// Confirmation heading for clearing every Routine's results; {} is how many. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearAllTitle,
+    /// Confirmation heading for clearing the one waiting result. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearAllTitleOne,
+    /// What clearing one Routine's cards means. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearMeans,
+    /// What clearing every Routine's cards means. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearMeansAll,
+    /// Confirmation note: {} questions a run waits on are not cleared. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearQuestionsStay,
+    /// Confirmation note: the one question a run waits on is not cleared. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearQuestionStays,
+    /// Confirmation's primary button; {} is how many cards. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearConfirm,
+    /// Confirmation's button that clears nothing. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearCancel,
+    /// Confirmation's button that clears the Routine's cards and pauses it. Non-English columns machine-written, awaiting a native read.
+    BotsReviewClearAndPause,
     // ------------------------------------- a Bot's quick setup (QUESTIONS O155)
     // Drawn in a Bot's empty main conversation: a greeting in the Bot's
     // voice and a text area for its role. A presentation, never a stored
@@ -5657,7 +5751,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4081] = [
+    pub const ALL: [Key; 4128] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8502,6 +8596,35 @@ impl Key {
         Key::BotsRoutineCreate,
         Key::BotsRoutineCreateHelp,
         Key::BotsRoutineAll,
+        Key::BotsRoutinesCount,
+        Key::BotsRoutinesCountOne,
+        Key::BotsRoutineAddShort,
+        Key::BotsRoutineAllBack,
+        Key::BotsRoutineEdit,
+        Key::BotsRoutineRuns,
+        Key::BotsRoutineMissedShort,
+        Key::BotsRoutineSkippedBusyShort,
+        Key::BotsRoutineCreateSubtitle,
+        Key::BotsRoutineEditTitle,
+        Key::BotsRoutineSuggestionsLabel,
+        Key::BotsRoutineTaskHint,
+        Key::BotsRoutineWhen,
+        Key::BotsRoutineAt,
+        Key::BotsRoutineQueueNote,
+        Key::BotsRoutineSuggestRecapName,
+        Key::BotsRoutineSuggestRecapTask,
+        Key::BotsRoutineSuggestWatchName,
+        Key::BotsRoutineSuggestWatchTask,
+        Key::BotsRoutineSuggestReadingName,
+        Key::BotsRoutineSuggestReadingTask,
+        Key::BotsArtifactDoc,
+        Key::BotsArtifactTable,
+        Key::BotsArtifactTask,
+        Key::BotsArtifactFromRoutine,
+        Key::BotsArtifactFromChat,
+        Key::BotsArtifactsEmpty,
+        Key::BotsArtifactsUnavailable,
+        Key::BotsArtifactsNewest,
         Key::BotsRoutineCreateHint,
         Key::BotsRoutineTestStarting,
         Key::BotsRoutineTestAvailableAt,
@@ -8581,6 +8704,24 @@ impl Key {
         Key::BotsReviewRunAgain,
         Key::BotsReviewEditDraft,
         Key::BotsReviewOpenDocument,
+        Key::BotsReviewYouReplied,
+        Key::BotsReviewCountMenu,
+        Key::BotsReviewShow,
+        Key::BotsReviewShowAll,
+        Key::BotsReviewClearAll,
+        Key::BotsReviewClearThese,
+        Key::BotsReviewShowEvery,
+        Key::BotsReviewClearRoutineTitle,
+        Key::BotsReviewClearRoutineTitleOne,
+        Key::BotsReviewClearAllTitle,
+        Key::BotsReviewClearAllTitleOne,
+        Key::BotsReviewClearMeans,
+        Key::BotsReviewClearMeansAll,
+        Key::BotsReviewClearQuestionsStay,
+        Key::BotsReviewClearQuestionStays,
+        Key::BotsReviewClearConfirm,
+        Key::BotsReviewClearCancel,
+        Key::BotsReviewClearAndPause,
         Key::BotsSetupGreeting,
         Key::BotsSetupTitle,
         Key::BotsSetupRoleLabel,
@@ -24001,6 +24142,35 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineCreate, en: "Create routine", es: "Crear rutina", pt_br: "Criar rotina", de: "Routine erstellen", fr: "Créer la routine", ar: "إنشاء مهمة دورية", zh_hans: "创建例行任务", ja: "ルーティンを作成" },
     Row { key: Key::BotsRoutineCreateHelp, en: "Something your Bot does on a schedule. Anything that needs you goes to its queue.", es: "Algo que tu bot hace según un horario. Lo que necesite tu atención irá a su cola.", pt_br: "Algo que seu bot faz em horários definidos. O que precisar de você vai para a fila dele.", de: "Etwas, das dein Bot nach Zeitplan erledigt. Was dich braucht, kommt in seine Warteschlange.", fr: "Une tâche planifiée pour votre bot. Ce qui nécessite votre attention rejoint sa file.", ar: "شيء يفعله البوت وفق جدول. ما يحتاج إلى انتباهك ينتقل إلى قائمة مراجعته.", zh_hans: "机器人按计划执行的任务。需要你关注的内容会进入它的队列。", ja: "Bot がスケジュールに従って行う作業です。あなたの対応が必要なものはキューに入ります。" },
     Row { key: Key::BotsRoutineAll, en: "All routines", es: "Todas las rutinas", pt_br: "Todas as rotinas", de: "Alle Routinen", fr: "Toutes les routines", ar: "كل المهام الدورية", zh_hans: "所有例行任务", ja: "すべてのルーティン" },
+    Row { key: Key::BotsRoutinesCount, en: "{} routines", es: "{} rutinas", pt_br: "{} rotinas", de: "{} Routinen", fr: "{} routines", ar: "{} مهام دورية", zh_hans: "{} 个例行任务", ja: "{} 件のルーティン" },
+    Row { key: Key::BotsRoutinesCountOne, en: "1 routine", es: "1 rutina", pt_br: "1 rotina", de: "1 Routine", fr: "1 routine", ar: "مهمة دورية واحدة", zh_hans: "1 个例行任务", ja: "1 件のルーティン" },
+    Row { key: Key::BotsRoutineAddShort, en: "+ Add", es: "+ Añadir", pt_br: "+ Adicionar", de: "+ Hinzufügen", fr: "+ Ajouter", ar: "+ إضافة", zh_hans: "+ 添加", ja: "+ 追加" },
+    Row { key: Key::BotsRoutineAllBack, en: "← All routines", es: "← Todas las rutinas", pt_br: "← Todas as rotinas", de: "← Alle Routinen", fr: "← Toutes les routines", ar: "→ كل المهام الدورية", zh_hans: "← 所有例行任务", ja: "← すべてのルーティン" },
+    Row { key: Key::BotsRoutineEdit, en: "Edit", es: "Editar", pt_br: "Editar", de: "Bearbeiten", fr: "Modifier", ar: "تعديل", zh_hans: "编辑", ja: "編集" },
+    Row { key: Key::BotsRoutineRuns, en: "Runs", es: "Ejecuciones", pt_br: "Execuções", de: "Durchläufe", fr: "Exécutions", ar: "مرات التشغيل", zh_hans: "运行记录", ja: "実行履歴" },
+    Row { key: Key::BotsRoutineMissedShort, en: "Missed", es: "Omitida", pt_br: "Perdida", de: "Verpasst", fr: "Manquée", ar: "فائتة", zh_hans: "已错过", ja: "見送り" },
+    Row { key: Key::BotsRoutineSkippedBusyShort, en: "Skipped: still busy", es: "Omitida: aún ocupada", pt_br: "Ignorada: ainda ocupada", de: "Übersprungen: noch beschäftigt", fr: "Ignorée : encore occupée", ar: "تم التخطي: ما زال مشغولًا", zh_hans: "已跳过：仍在忙", ja: "スキップ: まだ実行中" },
+    Row { key: Key::BotsRoutineCreateSubtitle, en: "Something {} does on its own, on a schedule.", es: "Algo que {} hace por su cuenta, según un horario.", pt_br: "Algo que {} faz sozinho, em horários definidos.", de: "Etwas, das {} selbstständig nach Zeitplan erledigt.", fr: "Une tâche que {} accomplit seul, selon un horaire.", ar: "شيء يفعله {} بمفرده وفق جدول.", zh_hans: "{} 按计划自行完成的事。", ja: "{} がスケジュールに沿って自分で行う作業です。" },
+    Row { key: Key::BotsRoutineEditTitle, en: "Edit {}", es: "Editar {}", pt_br: "Editar {}", de: "{} bearbeiten", fr: "Modifier {}", ar: "تعديل {}", zh_hans: "编辑 {}", ja: "{} を編集" },
+    Row { key: Key::BotsRoutineSuggestionsLabel, en: "Start from one of these, or write your own", es: "Empieza con una de estas o escribe la tuya", pt_br: "Comece por uma destas ou escreva a sua", de: "Beginne mit einer davon oder schreibe deine eigene", fr: "Partez de l'une d'elles ou écrivez la vôtre", ar: "ابدأ بواحدة من هذه أو اكتب ما تريد", zh_hans: "从以下示例开始，或自己填写", ja: "次のいずれかから始めるか、自分で書いてください" },
+    Row { key: Key::BotsRoutineTaskHint, en: "Say what to look at and what you want back. {} uses its skills and the folders it can read.", es: "Di qué revisar y qué quieres recibir. {} usa sus habilidades y las carpetas que puede leer.", pt_br: "Diga o que verificar e o que você quer de volta. {} usa suas habilidades e as pastas que pode ler.", de: "Sag, was angesehen werden soll und was du zurückbekommen willst. {} nutzt seine Fähigkeiten und die Ordner, die es lesen kann.", fr: "Dites quoi examiner et ce que vous voulez en retour. {} utilise ses compétences et les dossiers qu'il peut lire.", ar: "قل ما الذي يجب النظر فيه وما تريده في المقابل. يستخدم {} مهاراته والمجلدات التي يمكنه قراءتها.", zh_hans: "说明要查看什么、希望得到什么。{} 会使用它的技能和可读取的文件夹。", ja: "何を確認し、何を返してほしいかを書いてください。{} は自分のスキルと読めるフォルダーを使います。" },
+    Row { key: Key::BotsRoutineWhen, en: "When it runs", es: "Cuándo se ejecuta", pt_br: "Quando é executada", de: "Wann sie läuft", fr: "Quand elle s'exécute", ar: "متى تعمل", zh_hans: "运行时间", ja: "実行タイミング" },
+    Row { key: Key::BotsRoutineAt, en: "at", es: "a las", pt_br: "às", de: "um", fr: "à", ar: "في", zh_hans: "时间", ja: "時刻" },
+    Row { key: Key::BotsRoutineQueueNote, en: "Anything that needs you goes to your queue.", es: "Lo que necesite tu atención irá a tu cola.", pt_br: "O que precisar de você vai para a sua fila.", de: "Was dich braucht, kommt in deine Warteschlange.", fr: "Ce qui nécessite votre attention rejoint votre file.", ar: "ما يحتاج إليك ينتقل إلى قائمتك.", zh_hans: "需要你处理的内容会进入你的队列。", ja: "あなたの対応が必要なものはキューに入ります。" },
+    Row { key: Key::BotsRoutineSuggestRecapName, en: "Weekly competitor recap", es: "Resumen semanal de la competencia", pt_br: "Resumo semanal da concorrência", de: "Wöchentlicher Wettbewerbsüberblick", fr: "Récap hebdo de la concurrence", ar: "ملخص أسبوعي للمنافسين", zh_hans: "每周竞品回顾", ja: "週次の競合まとめ" },
+    Row { key: Key::BotsRoutineSuggestRecapTask, en: "Every Friday, sum up what changed for our competitors this week: pricing, launches and news, with links.", es: "Cada viernes, resume qué cambió esta semana en la competencia: precios, lanzamientos y noticias, con enlaces.", pt_br: "Toda sexta-feira, resuma o que mudou na concorrência nesta semana: preços, lançamentos e notícias, com links.", de: "Fasse jeden Freitag zusammen, was sich diese Woche bei der Konkurrenz geändert hat: Preise, Neuerscheinungen und News, mit Links.", fr: "Chaque vendredi, résumez ce qui a changé chez nos concurrents cette semaine : prix, lancements et actualités, avec les liens.", ar: "كل يوم جمعة، لخّص ما تغيّر لدى منافسينا هذا الأسبوع: الأسعار والإطلاقات والأخبار، مع الروابط.", zh_hans: "每周五总结竞争对手本周的变化：价格、新品发布和新闻，并附上链接。", ja: "毎週金曜日、今週の競合の変化（価格、新製品、ニュース）をリンク付きでまとめてください。" },
+    Row { key: Key::BotsRoutineSuggestWatchName, en: "Watch a page for changes", es: "Vigilar cambios en una página", pt_br: "Acompanhar mudanças em uma página", de: "Eine Seite auf Änderungen prüfen", fr: "Surveiller les changements d'une page", ar: "مراقبة صفحة لرصد التغييرات", zh_hans: "监控页面变化", ja: "ページの変更を見守る" },
+    Row { key: Key::BotsRoutineSuggestWatchTask, en: "Check this page for changes and tell me what changed since last time: (paste the address here)", es: "Revisa esta página y dime qué cambió desde la última vez: (pega la dirección aquí)", pt_br: "Verifique esta página e diga o que mudou desde a última vez: (cole o endereço aqui)", de: "Prüfe diese Seite auf Änderungen und sag mir, was sich seit dem letzten Mal geändert hat: (Adresse hier einfügen)", fr: "Vérifiez cette page et dites-moi ce qui a changé depuis la dernière fois : (collez l'adresse ici)", ar: "تحقّق من هذه الصفحة وأخبرني بما تغيّر منذ المرة الأخيرة: (الصق العنوان هنا)", zh_hans: "检查此页面的变化，告诉我自上次以来有什么改变：（在此粘贴网址）", ja: "このページの変更を確認し、前回から変わった点を教えてください:（ここにアドレスを貼り付け）" },
+    Row { key: Key::BotsRoutineSuggestReadingName, en: "Morning reading list", es: "Lista de lectura matutina", pt_br: "Lista de leitura matinal", de: "Morgendliche Leseliste", fr: "Liste de lecture du matin", ar: "قائمة قراءة صباحية", zh_hans: "晨间阅读清单", ja: "朝の読書リスト" },
+    Row { key: Key::BotsRoutineSuggestReadingTask, en: "Each morning, pick three articles worth my time on the topics I follow, with one line on why.", es: "Cada mañana, elige tres artículos que valgan la pena sobre los temas que sigo, con una línea sobre por qué.", pt_br: "Toda manhã, escolha três artigos que valham meu tempo sobre os temas que acompanho, com uma linha explicando por quê.", de: "Wähle jeden Morgen drei lesenswerte Artikel zu meinen Themen aus, mit einer Zeile, warum.", fr: "Chaque matin, choisissez trois articles qui valent mon temps sur les sujets que je suis, avec une ligne expliquant pourquoi.", ar: "كل صباح، اختر ثلاث مقالات تستحق وقتي في الموضوعات التي أتابعها، مع سطر يوضح السبب.", zh_hans: "每天早上，从我关注的主题中挑选三篇值得读的文章，并各用一句话说明理由。", ja: "毎朝、私がフォローしているテーマから読む価値のある記事を3本選び、理由を一言添えてください。" },
+    Row { key: Key::BotsArtifactDoc, en: "Doc", es: "Doc", pt_br: "Doc", de: "Dok", fr: "Doc", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
+    Row { key: Key::BotsArtifactTable, en: "Table", es: "Tabla", pt_br: "Tabela", de: "Tabelle", fr: "Tableau", ar: "جدول", zh_hans: "表格", ja: "表" },
+    Row { key: Key::BotsArtifactTask, en: "Task", es: "Tarea", pt_br: "Tarefa", de: "Aufgabe", fr: "Tâche", ar: "مهمة", zh_hans: "任务", ja: "タスク" },
+    Row { key: Key::BotsArtifactFromRoutine, en: "from {}", es: "de {}", pt_br: "de {}", de: "aus {}", fr: "de {}", ar: "من {}", zh_hans: "来自 {}", ja: "{} から" },
+    Row { key: Key::BotsArtifactFromChat, en: "from your chat", es: "de tu chat", pt_br: "do seu chat", de: "aus deinem Chat", fr: "de votre conversation", ar: "من محادثتك", zh_hans: "来自你的对话", ja: "あなたのチャットから" },
+    Row { key: Key::BotsArtifactsEmpty, en: "Nothing made yet. Pages, tables and tasks this Bot saves appear here.", es: "Aún no ha creado nada. Aquí aparecerán las páginas, tablas y tareas que guarde este bot.", pt_br: "Nada criado ainda. Páginas, tabelas e tarefas que este bot salvar aparecem aqui.", de: "Noch nichts erstellt. Seiten, Tabellen und Aufgaben, die dieser Bot speichert, erscheinen hier.", fr: "Rien de créé pour l'instant. Les pages, tableaux et tâches enregistrés par ce bot apparaissent ici.", ar: "لم يُنشأ شيء بعد. تظهر هنا الصفحات والجداول والمهام التي يحفظها هذا البوت.", zh_hans: "还没有创建任何内容。此机器人保存的页面、表格和任务会显示在这里。", ja: "まだ何も作成されていません。この Bot が保存したページ、表、タスクがここに表示されます。" },
+    Row { key: Key::BotsArtifactsUnavailable, en: "Couldn't load what this Bot made.", es: "No se pudo cargar lo que creó este bot.", pt_br: "Não foi possível carregar o que este bot criou.", de: "Was dieser Bot erstellt hat, konnte nicht geladen werden.", fr: "Impossible de charger ce que ce bot a créé.", ar: "تعذّر تحميل ما أنشأه هذا البوت.", zh_hans: "无法加载此机器人创建的内容。", ja: "この Bot が作成したものを読み込めませんでした。" },
+    Row { key: Key::BotsArtifactsNewest, en: "Showing the newest {}.", es: "Se muestran los {} más recientes.", pt_br: "Mostrando os {} mais recentes.", de: "Die neuesten {} werden angezeigt.", fr: "Affichage des {} plus récents.", ar: "يُعرض أحدث {}.", zh_hans: "显示最新的 {} 项。", ja: "最新の {} 件を表示しています。" },
     Row { key: Key::BotsRoutineCreateHint, en: "Add a routine here, or ask your Bot in the conversation.", es: "Añade una rutina aquí o pídeselo a tu bot en la conversación.", pt_br: "Adicione uma rotina aqui ou peça ao seu bot na conversa.", de: "Füge hier eine Routine hinzu oder bitte deinen Bot im Gespräch darum.", fr: "Ajoutez une routine ici ou demandez à votre bot dans la conversation.", ar: "أضف مهمة دورية هنا، أو اطلب من البوت في المحادثة.", zh_hans: "在这里添加例行任务，或在对话中请机器人创建。", ja: "ここでルーティンを追加するか、会話で Bot に依頼してください。" },
     Row { key: Key::BotsRoutineTestStarting, en: "Starting test…", es: "Iniciando prueba…", pt_br: "Iniciando teste…", de: "Test wird gestartet…", fr: "Démarrage du test…", ar: "جارٍ بدء الاختبار…", zh_hans: "正在开始测试…", ja: "テストを開始しています…" },
     Row { key: Key::BotsRoutineTestAvailableAt, en: "Test available at {}", es: "Prueba disponible a las {}", pt_br: "Teste disponível às {}", de: "Test verfügbar um {}", fr: "Test disponible à {}", ar: "الاختبار متاح عند \u{2068}{}\u{2069}", zh_hans: "{} 可测试", ja: "{} にテストできます" },
@@ -24081,6 +24251,24 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsReviewRunAgain, en: "Run again", es: "Ejecutar de nuevo", pt_br: "Executar de novo", de: "Erneut ausführen", fr: "Relancer", ar: "تشغيل مرة أخرى", zh_hans: "再次运行", ja: "もう一度実行" },
     Row { key: Key::BotsReviewEditDraft, en: "Edit draft", es: "Editar borrador", pt_br: "Editar rascunho", de: "Entwurf bearbeiten", fr: "Modifier le brouillon", ar: "تعديل المسودة", zh_hans: "编辑草稿", ja: "下書きを編集" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },
+    Row { key: Key::BotsReviewYouReplied, en: "You replied", es: "Respondiste", pt_br: "Você respondeu", de: "Deine Antwort", fr: "Vous avez répondu", ar: "رددت", zh_hans: "你的回复", ja: "あなたの返信" },
+    Row { key: Key::BotsReviewCountMenu, en: "Cards waiting", es: "Tarjetas pendientes", pt_br: "Cartões pendentes", de: "Wartende Karten", fr: "Cartes en attente", ar: "بطاقات بانتظارك", zh_hans: "等待中的卡片", ja: "待機中のカード" },
+    Row { key: Key::BotsReviewShow, en: "Show", es: "Mostrar", pt_br: "Mostrar", de: "Anzeigen", fr: "Afficher", ar: "عرض", zh_hans: "显示", ja: "表示" },
+    Row { key: Key::BotsReviewShowAll, en: "All routines", es: "Todas las rutinas", pt_br: "Todas as rotinas", de: "Alle Routinen", fr: "Toutes les routines", ar: "كل المهام الدورية", zh_hans: "所有例行任务", ja: "すべてのルーティン" },
+    Row { key: Key::BotsReviewClearAll, en: "Clear all {}…", es: "Borrar las {}…", pt_br: "Limpar todos os {}…", de: "Alle {} entfernen…", fr: "Tout effacer ({})…", ar: "مسح الكل (\u{2068}{}\u{2069})…", zh_hans: "全部清除（{}）…", ja: "すべてクリア（{}）…" },
+    Row { key: Key::BotsReviewClearThese, en: "Clear these {}", es: "Borrar estas {}", pt_br: "Limpar estes {}", de: "Diese {} entfernen", fr: "Effacer ces {}", ar: "مسح هذه (\u{2068}{}\u{2069})", zh_hans: "清除这 {} 个", ja: "この {} 件をクリア" },
+    Row { key: Key::BotsReviewShowEvery, en: "Show all routines", es: "Mostrar todas las rutinas", pt_br: "Mostrar todas as rotinas", de: "Alle Routinen anzeigen", fr: "Afficher toutes les routines", ar: "عرض كل المهام الدورية", zh_hans: "显示所有例行任务", ja: "すべてのルーティンを表示" },
+    Row { key: Key::BotsReviewClearRoutineTitle, en: "Clear {} cards from {}?", es: "¿Borrar {} tarjetas de {}?", pt_br: "Limpar {} cartões de {}?", de: "{} Karten von {} entfernen?", fr: "Effacer {} cartes de {} ?", ar: "مسح \u{2068}{}\u{2069} بطاقة من \u{2068}{}\u{2069}؟", zh_hans: "清除 {} 张来自 {} 的卡片？", ja: "{} 件のカードを {} からクリアしますか？" },
+    Row { key: Key::BotsReviewClearRoutineTitleOne, en: "Clear 1 card from {}?", es: "¿Borrar 1 tarjeta de {}?", pt_br: "Limpar 1 cartão de {}?", de: "1 Karte von {} entfernen?", fr: "Effacer 1 carte de {} ?", ar: "مسح بطاقة واحدة من \u{2068}{}\u{2069}؟", zh_hans: "清除来自 {} 的 1 张卡片？", ja: "{} の 1 件のカードをクリアしますか？" },
+    Row { key: Key::BotsReviewClearAllTitle, en: "Clear all {} cards?", es: "¿Borrar las {} tarjetas?", pt_br: "Limpar todos os {} cartões?", de: "Alle {} Karten entfernen?", fr: "Effacer les {} cartes ?", ar: "مسح كل البطاقات (\u{2068}{}\u{2069})؟", zh_hans: "清除全部 {} 张卡片？", ja: "{} 件のカードをすべてクリアしますか？" },
+    Row { key: Key::BotsReviewClearAllTitleOne, en: "Clear 1 card?", es: "¿Borrar 1 tarjeta?", pt_br: "Limpar 1 cartão?", de: "1 Karte entfernen?", fr: "Effacer 1 carte ?", ar: "مسح بطاقة واحدة؟", zh_hans: "清除 1 张卡片？", ja: "1 件のカードをクリアしますか？" },
+    Row { key: Key::BotsReviewClearMeans, en: "They're skipped, not answered: nothing is shared or sent. The routine keeps running, so new cards will still arrive.", es: "Se omiten, no se responden: no se comparte ni se envía nada. La rutina sigue ejecutándose, así que seguirán llegando tarjetas nuevas.", pt_br: "Eles são pulados, não respondidos: nada é compartilhado nem enviado. A rotina continua rodando, então novos cartões ainda vão chegar.", de: "Sie werden übersprungen, nicht beantwortet: Nichts wird geteilt oder gesendet. Die Routine läuft weiter, neue Karten kommen also weiterhin.", fr: "Elles sont ignorées, sans réponse : rien n'est partagé ni envoyé. La routine continue de tourner, de nouvelles cartes arriveront donc encore.", ar: "تُتخطى دون رد: لا يُشارك أو يُرسل أي شيء. تستمر المهمة الدورية في العمل، لذا ستصل بطاقات جديدة.", zh_hans: "它们会被跳过，而不是答复：不会共享或发送任何内容。例行任务会继续运行，因此仍会有新卡片。", ja: "回答ではなくスキップされます。何も共有・送信されません。ルーティンは動き続けるので、新しいカードは引き続き届きます。" },
+    Row { key: Key::BotsReviewClearMeansAll, en: "They're skipped, not answered: nothing is shared or sent. Routines keep running, so new cards will still arrive.", es: "Se omiten, no se responden: no se comparte ni se envía nada. Las rutinas siguen ejecutándose, así que seguirán llegando tarjetas nuevas.", pt_br: "Eles são pulados, não respondidos: nada é compartilhado nem enviado. As rotinas continuam rodando, então novos cartões ainda vão chegar.", de: "Sie werden übersprungen, nicht beantwortet: Nichts wird geteilt oder gesendet. Die Routinen laufen weiter, neue Karten kommen also weiterhin.", fr: "Elles sont ignorées, sans réponse : rien n'est partagé ni envoyé. Les routines continuent de tourner, de nouvelles cartes arriveront donc encore.", ar: "تُتخطى دون رد: لا يُشارك أو يُرسل أي شيء. تستمر المهام الدورية في العمل، لذا ستصل بطاقات جديدة.", zh_hans: "它们会被跳过，而不是答复：不会共享或发送任何内容。例行任务会继续运行，因此仍会有新卡片。", ja: "回答ではなくスキップされます。何も共有・送信されません。ルーティンは動き続けるので、新しいカードは引き続き届きます。" },
+    Row { key: Key::BotsReviewClearQuestionsStay, en: "{} questions stay: a run waits on each until you answer.", es: "{} preguntas se quedan: una ejecución espera cada una hasta que respondas.", pt_br: "{} perguntas ficam: uma execução espera cada uma até você responder.", de: "{} Fragen bleiben: Ein Lauf wartet jeweils auf deine Antwort.", fr: "{} questions restent : une exécution attend chacune jusqu'à votre réponse.", ar: "تبقى \u{2068}{}\u{2069} أسئلة: ينتظر تشغيلٌ كل سؤال حتى تجيب.", zh_hans: "{} 个问题会保留：每个都有一次运行在等你回答。", ja: "{} 件の質問は残ります。それぞれ実行があなたの回答を待っています。" },
+    Row { key: Key::BotsReviewClearQuestionStays, en: "1 question stays: its run waits until you answer.", es: "1 pregunta se queda: su ejecución espera hasta que respondas.", pt_br: "1 pergunta fica: a execução dela espera até você responder.", de: "1 Frage bleibt: Ihr Lauf wartet auf deine Antwort.", fr: "1 question reste : son exécution attend votre réponse.", ar: "يبقى سؤال واحد: ينتظر تشغيله حتى تجيب.", zh_hans: "1 个问题会保留：它的运行在等你回答。", ja: "1 件の質問は残ります。その実行があなたの回答を待っています。" },
+    Row { key: Key::BotsReviewClearConfirm, en: "Clear {}", es: "Borrar {}", pt_br: "Limpar {}", de: "{} entfernen", fr: "Effacer {}", ar: "مسح \u{2068}{}\u{2069}", zh_hans: "清除 {} 个", ja: "{} 件をクリア" },
+    Row { key: Key::BotsReviewClearCancel, en: "Cancel", es: "Cancelar", pt_br: "Cancelar", de: "Abbrechen", fr: "Annuler", ar: "إلغاء", zh_hans: "取消", ja: "キャンセル" },
+    Row { key: Key::BotsReviewClearAndPause, en: "Clear and pause the routine", es: "Borrar y pausar la rutina", pt_br: "Limpar e pausar a rotina", de: "Entfernen und Routine pausieren", fr: "Effacer et mettre la routine en pause", ar: "مسح وإيقاف المهمة الدورية مؤقتًا", zh_hans: "清除并暂停例行任务", ja: "クリアしてルーティンを一時停止" },
     // ------------------------------------- a Bot's quick setup (QUESTIONS O155)
     Row { key: Key::BotsSetupGreeting, en: "Hi, I'm {}. What would you like me to do?", es: "Hola, soy {}. ¿Qué quieres que haga?", pt_br: "Oi, eu sou {}. O que você gostaria que eu fizesse?", de: "Hallo, ich bin {}. Was soll ich für dich tun?", fr: "Bonjour, je suis {}. Que voulez-vous que je fasse ?", ar: "مرحبًا، أنا \u{2068}{}\u{2069}. ماذا تريد أن أفعل؟", zh_hans: "你好，我是 {}。你想让我做什么？", ja: "こんにちは、{} です。何をしましょうか？" },
     Row { key: Key::BotsSetupTitle, en: "Set up {}", es: "Configurar {}", pt_br: "Configurar {}", de: "{} einrichten", fr: "Configurer {}", ar: "إعداد \u{2068}{}\u{2069}", zh_hans: "设置 {}", ja: "{} を設定" },

@@ -23,6 +23,19 @@ pub enum Command {
     Reviews {
         bot: BotId,
         before: Option<Cursor>,
+        /// Only what this Routine left in the queue (2026-11-24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
+    },
+    /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
+    /// or of one of its Routines, that reached the queue by `through_ms`
+    /// are recorded skipped. Questions a run waits on stay.
+    ClearReviews {
+        id: Uuid,
+        bot: BotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
+        through_ms: i64,
     },
     Review {
         bot: BotId,
@@ -133,6 +146,11 @@ pub enum Response {
         item: ReviewItem,
         replayed: bool,
     },
+    ClearedReviews {
+        request: Uuid,
+        cleared: u64,
+        replayed: bool,
+    },
     SavedReview {
         request: Uuid,
         document: Uuid,
@@ -210,6 +228,29 @@ pub struct ReviewPage {
     pub count: u64,
     pub items: Vec<ReviewItem>,
     pub next: Option<Cursor>,
+    /// Each Routine's share of the whole queue, on a first page
+    /// (2026-11-24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<RoutineShare>,
+}
+
+/// One Routine's waiting results and questions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineQueueShare")]
+pub struct RoutineShare {
+    pub routine: Uuid,
+    pub name: String,
+    /// Its revision now, to pause it from the queue.
+    pub revision: u32,
+    pub enabled: bool,
+    /// Results that can be cleared.
+    pub results: u64,
+    /// Questions a run waits on: they stay until answered.
+    pub questions: u64,
+    /// When its newest waiting result reached the queue: a clear goes
+    /// through it, and leaves what came after.
+    #[serde(default)]
+    pub newest_ms: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -220,4 +261,7 @@ pub struct ReviewDetail {
     pub text: String,
     pub offset: usize,
     pub next: Option<usize>,
+    /// What the person replied to this result, when they did (2026-11-24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replied: Option<String>,
 }

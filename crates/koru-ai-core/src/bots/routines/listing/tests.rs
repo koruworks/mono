@@ -31,6 +31,7 @@ fn page() -> BotRoutineListPage {
                     reason: SchedulePauseReason::Manual,
                 },
                 next: RoutineNextObservation::Inactive {},
+                recurrence: None,
             },
             local_conversations: BotRoutineLocalConversations::Available {
                 items: vec![],
@@ -183,6 +184,7 @@ fn listing_maximum_legitimate_page_roundtrips_without_payload_or_firing_fields()
             requests: (0..256).map(|_| HandoffId::mint()).collect(),
         },
         next: RoutineNextObservation::Inactive {},
+        recurrence: None,
     };
     item.local_conversations = BotRoutineLocalConversations::Available {
         items: (0..4)

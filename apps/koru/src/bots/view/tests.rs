@@ -60,7 +60,9 @@ impl Fixture {
                     assert_eq!(bot, self.bot.id, "about this tab's Bot");
                     return seq;
                 }
-                Command::ListChats { .. } | Command::ReadLibrary { .. } => continue,
+                Command::ListChats { .. }
+                | Command::ReadLibrary { .. }
+                | Command::Artifacts { .. } => continue,
                 Command::List { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }

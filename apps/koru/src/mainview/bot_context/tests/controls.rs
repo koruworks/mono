@@ -47,6 +47,7 @@ fn routine(name: &str, on: bool, next: RoutineNextObservation) -> BotRoutineList
         definition_revision: 2,
         state: state(on),
         next,
+        recurrence: None,
     };
     row
 }
@@ -181,18 +182,11 @@ fn routine_control_list_shows_each_routines_next_time_and_true_state() {
     for name in ["Morning reading", "Weekly digest", "Owned elsewhere"] {
         assert!(says(&v, name), "{name}");
     }
-    // The state in words, and the next time from the list read.
+    // The state in words where it is not simply on; the row's own line
+    // is when it runs, and its next time waits on its page (Steven's
+    // design, 2026-11-24).
     assert!(says(&v, "Paused"));
-    assert!(says(&v, &next_line(at)), "{shown}");
-    assert!(says(&v, "Next: Owner local"));
-    // A paused Routine says no next time.
-    assert_eq!(
-        said(&v)
-            .iter()
-            .filter(|line| line.starts_with("Next: "))
-            .count(),
-        2
-    );
+    assert!(!says(&v, &next_line(at)), "{shown}");
     // The switch is the state, for the eye and for assistive technology.
     let data = v
         .bot_context
@@ -793,4 +787,107 @@ fn routine_control_every_word_the_pane_says_is_in_all_eight_languages() {
         // short words are the same in two or three languages.
         assert!(seen.len() >= 5, "{key:?}: {seen:?}");
     }
+}
+
+/// **Routines follow the design** (Steven, 2026-11-24). The list says how
+/// many, offers *+ Add*, and each row says when it runs in words; a
+/// Routine's page says what it does, with *Edit* and *Run now* and its
+/// runs. Edit is the Routine form prefilled — name, task and timing — and
+/// its Save sends the task too. New routine offers suggestions that fill
+/// the form, and keeps to the device's time.
+#[test]
+fn routines_follow_the_design() {
+    use crate::bots::view::context_routines::ADD;
+    use crate::mainview::delegate::{Hit, modal};
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let mut on = routine(
+        "Mentions of Koru",
+        true,
+        RoutineNextObservation::OwnerLocal {},
+    );
+    if let BotRoutineLiveObservation::Current { recurrence, .. } = &mut on.live {
+        *recurrence = Some(koru_recurrence::RecurrenceRule::floating(
+            koru_recurrence::CronExpression::parse("0 8 * * *").unwrap(),
+        ));
+    }
+    let id = on.schedule_id;
+    let listed = listing(&bot, vec![on]);
+    let (commands, tx) = setup(&mut v, &bot, listed.clone());
+    for line in [
+        "1 routine",
+        "+ Add",
+        "Mentions of Koru",
+        "Every day at 8:00 AM",
+    ] {
+        assert!(says(&v, line), "{line}: {}", lines(&v));
+    }
+    // The page.
+    assert!(v.bot_context_action(details_key(id)));
+    let (seq, ..) = detail_request(&mut v, &commands);
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("Look for posts that mention Koru.".into());
+    detail_answer(&mut v, &tx, &bot, seq, id, Ok(detail));
+    for line in [
+        "← All routines",
+        "Look for posts that mention Koru.",
+        "Edit",
+        "Run now: Mentions of Koru",
+        "Runs",
+    ] {
+        assert!(says(&v, line), "{line}: {}", lines(&v));
+    }
+    // Edit: the Routine form, prefilled, saving the task too.
+    assert!(v.bot_context_action(EDIT_TIMING));
+    let modal = v.delegation.as_mut().expect("the Edit dialog");
+    assert!(
+        modal
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| host.editing)
+    );
+    assert_eq!(modal.objective.value(), "Look for posts that mention Koru.");
+    let ring = modal.controls();
+    assert!(ring.contains(&Hit::Objective) && ring.contains(&Hit::Submit));
+    assert!(!ring.iter().any(|hit| matches!(
+        hit,
+        Hit::ScheduleAdvanced | Hit::ScheduleZoned | Hit::Suggestion(_)
+    )));
+    modal
+        .objective
+        .set_text(&mut v.engine, "Look for posts and draft replies.");
+    let outcome = modal.activate_with_engine(&mut v.engine, Hit::Submit);
+    let modal::Outcome::SaveRoutineTiming { objective, .. } = &outcome else {
+        panic!("Save is the Routine's edit")
+    };
+    assert_eq!(
+        objective.as_deref(),
+        Some("Look for posts and draft replies.")
+    );
+    v.delegation = None;
+    // New routine: suggestions fill the form.
+    v.bot_context_action(crate::bots::view::context_routines::BACK);
+    assert!(v.bot_context_action(ADD));
+    let modal = v.delegation.as_mut().expect("New routine");
+    let ring = modal.controls();
+    assert_eq!(
+        ring.iter()
+            .filter(|hit| matches!(hit, Hit::Suggestion(_)))
+            .count(),
+        3
+    );
+    assert!(!ring.contains(&Hit::ScheduleAdvanced));
+    modal.activate_with_engine(&mut v.engine, Hit::Suggestion(0));
+    assert_eq!(modal.schedule_name.value(), "Weekly competitor recap");
+    assert!(modal.objective.value().starts_with("Every Friday"));
+    // Fridays at 5:00 PM, however the editor spells it.
+    assert_eq!(
+        modal.repeat.rule().map(|rule| rule.cron().parts()),
+        Some(
+            koru_recurrence::CronExpression::parse("0 17 * * FRI")
+                .unwrap()
+                .parts()
+        )
+    );
+    assert!(modal.ready());
 }

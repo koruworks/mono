@@ -365,6 +365,9 @@ pub(crate) struct BotView {
     // ---------------------------------------- the conversations (S8)
     /// Boxed for the reason the settings are.
     conversations: Box<conversations::Conversations>,
+    /// What the Bot has made, for the panel's Artifacts (2026-11-24).
+    /// Boxed for the reason the settings are.
+    pub(crate) artifacts: Box<crate::bots::artifacts::Artifacts>,
     /// The conversation column's right edge as last drawn, so the pointer
     /// over the conversation costs no layout of the tab's own.
     column_right: Cell<f32>,
@@ -544,6 +547,7 @@ impl BotView {
             picker_hover: None,
             page_titles: HashMap::new(),
             conversations: Box::default(),
+            artifacts: Default::default(),
             column_right: Cell::new(f32::NEG_INFINITY),
             pointer: Cell::new((0.0, 0.0)),
             seen_status: koru_chats_ui::ChatStatus::Idle,
@@ -993,6 +997,7 @@ impl BotView {
     /// Bot's — the main one, unless this tab is on another of its chats.
     fn know(&mut self, facts: BotFacts) {
         self.conversations.set_bot(facts.id);
+        self.artifacts.set_bot(facts.id);
         self.lifecycle.set_bot(facts.id);
         self.lifecycle_awaits_read = false;
         // A conversation's Trash is offered only while the Bot is active:
@@ -1110,6 +1115,19 @@ impl BotView {
         self.settle_agent_refreshes();
         let library = self.library_pass();
         let routines = self.routines_pass();
+        // The Artifacts list reads while the panel shows it.
+        let artifacts = self.context_library_visible
+            && match self.artifacts.read() {
+                Some(command) => {
+                    let sent = self.send_list(command);
+                    if !sent {
+                        self.artifacts.unsent();
+                    }
+                    sent
+                }
+                None => false,
+            };
+
         // Whether the tab draws the conversation's empty transcript (O155).
         let setup = self.setup_pass();
         asked
@@ -1121,6 +1139,7 @@ impl BotView {
             || catalog
             || library
             || routines
+            || artifacts
     }
 
     // ------------------------------------ mentioning another Bot
@@ -1379,6 +1398,9 @@ impl BotView {
                 } if Some(bot) == creating => changed |= self.create_answer(request, result),
                 Answer::Chats { seq, bot, result } => {
                     changed |= self.conversations.answer(seq, bot, result);
+                }
+                Answer::Artifacts { seq, bot, result } => {
+                    changed |= self.artifacts.answer(seq, bot, result);
                 }
                 // The workspace's Bots, asked for when the conversation's
                 // `@` opened: who it may offer (`bots::mentions`).

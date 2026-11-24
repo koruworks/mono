@@ -96,6 +96,10 @@ pub enum BotRoutineLiveObservation {
         /// The next time the Routine is due, computed as the detail computes
         /// it. `inactive` while it is paused.
         next: RoutineNextObservation,
+        /// **When it runs**, so the row can say it in words ("Every day at
+        /// 8:00 AM"; 2026-11-24). Absent from an owner that does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recurrence: Option<RoutineRecurrenceRule>,
     },
     NotLive {},
     Unavailable {},
@@ -127,6 +131,7 @@ impl BotRoutineLiveObservation {
                     definition_revision,
                     state,
                     next,
+                    recurrence: Some(recurrence),
                 }
             }
             RoutineOverviewObservation::NotLive => Self::NotLive {},

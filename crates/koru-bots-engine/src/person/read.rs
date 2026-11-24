@@ -97,7 +97,11 @@ fn page<T: Serialize>(
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
-        Query::RoutineReviews { bot, before } => value(db.routine_reviews(who, bot, before)?),
+        Query::RoutineReviews {
+            bot,
+            before,
+            routine,
+        } => value(db.routine_reviews_of(who, bot, before, routine)?),
         Query::RoutineReview {
             bot,
             occurrence,
@@ -221,6 +225,9 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             })
         }
         Query::Team => value(team(c, who)?),
+        Query::Artifacts { bot, before, limit } => {
+            value(lists::artifacts(c, who, bot, before, limit)?)
+        }
         Query::Conversations { bot, after, limit } => {
             lists::conversations(c, who, bot, after, limit)
         }

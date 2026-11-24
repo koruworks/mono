@@ -28,6 +28,9 @@ pub(crate) struct Host {
     pub tab: u64,
     pub name: String,
     pub uncertain: bool,
+    /// Editing an existing Routine (its timing dialog's target is set):
+    /// the form saves instead of creating.
+    pub editing: bool,
     cache: RefCell<TextCache>,
 }
 impl Host {
@@ -38,12 +41,63 @@ impl Host {
             tab,
             name,
             uncertain,
+            editing: false,
             cache: RefCell::default(),
         }
     }
 }
+/// How many suggestions the New routine form offers.
+pub(crate) const SUGGESTIONS: u8 = 3;
+
+/// **One suggestion** (Steven's design, 2026-11-24): its name, its task and
+/// its timing as cron.
+pub(crate) fn suggestion(
+    lang: koru_i18n::Lang,
+    index: u8,
+) -> Option<(String, String, &'static str)> {
+    let (name, task, cron) = match index {
+        0 => (
+            Words::BotsRoutineSuggestRecapName,
+            Words::BotsRoutineSuggestRecapTask,
+            "0 17 * * FRI",
+        ),
+        1 => (
+            Words::BotsRoutineSuggestWatchName,
+            Words::BotsRoutineSuggestWatchTask,
+            "0 9 * * *",
+        ),
+        2 => (
+            Words::BotsRoutineSuggestReadingName,
+            Words::BotsRoutineSuggestReadingTask,
+            "0 8 * * *",
+        ),
+        _ => return None,
+    };
+    Some((t(lang, name).to_owned(), t(lang, task).to_owned(), cron))
+}
+
+/// How a line of the form's own words reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Title,
+    Subtitle,
+    Label,
+    Hint,
+}
+impl Style {
+    fn role(self) -> koru_draw::theme::TextRole {
+        match self {
+            Self::Title => roles::POPOVER_HEADING,
+            Self::Subtitle | Self::Label => roles::UI,
+            Self::Hint => roles::META,
+        }
+    }
+    fn dim(self) -> bool {
+        matches!(self, Self::Subtitle | Self::Hint)
+    }
+}
 enum Paint {
-    Text(String),
+    Styled(String, Style),
     Field(Hit, Words, bool),
     Objective,
     Button(Hit, String, ActionStyle),
@@ -53,8 +107,8 @@ impl Paint {
     fn hit(&self) -> Option<Hit> {
         match self {
             Self::Field(hit, ..) | Self::Button(hit, ..) | Self::Chip(hit, ..) => Some(*hit),
+            Self::Styled(..) => None,
             Self::Objective => Some(Hit::Objective),
-            _ => None,
         }
     }
 }
@@ -82,6 +136,7 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::Submit => 14,
         Hit::Close => 15,
         Hit::Retry => 16,
+        Hit::Suggestion(index) => 40 + u128::from(index),
         _ => unreachable!("only routine form controls"),
     };
     Key::model(id, "routine-form-control")
@@ -135,155 +190,254 @@ pub(crate) fn published(
 fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<(Key, Paint)>) {
     let host = modal.routine_creation.as_ref().unwrap();
     let lang = crate::format::lang();
-    let mut parts = vec![
-        Paint::Text(fill(t(lang, Words::BotsRoutineCreateTitle), &[&host.name])),
-        Paint::Text(t(lang, Words::BotsRoutineCreateHelp).into()),
-    ];
+    let controls = modal.controls();
+    let mut tree = el::col("Routine form contents")
+        .pad(Space::S4)
+        .gap(Space::S2);
+    let mut paint: Vec<(Key, Paint)> = Vec::new();
+    let mut index = 0u128;
+    let gap = Space::S2.px(theme::Profile::default());
+    // Words of the form's own: measured as they are painted.
+    let mut words = |paint: &mut Vec<(Key, Paint)>, value: String, style: Style| {
+        index += 1;
+        let key = Key::model(index, "routine-form-label");
+        let element = el::text(value.clone()).role(style.role()).wrap().id(key);
+        paint.push((key, Paint::Styled(value, style)));
+        element
+    };
+    // A control: its key, its accessible name and role, enabled or not.
+    let control = |hit: Hit, element: El, label: String| -> El {
+        let enabled = controls.contains(&hit);
+        element
+            .id(control_key(hit))
+            .hit()
+            .focusable()
+            .disabled(!enabled)
+            .name_text(label)
+            .semantics(
+                if matches!(
+                    hit,
+                    Hit::Objective | Hit::ScheduleName | Hit::ScheduleTime | Hit::ScheduleDay
+                ) {
+                    Role::TextInput
+                } else {
+                    Role::Button
+                },
+            )
+    };
+    let chip_w = |engine: &mut TextEngine, label: &str| {
+        ActionButton::new(label, ActionStyle::Secondary, None)
+            .width(engine)
+            .min(width)
+    };
+    // Chips wrap as whole words across rows.
+    let chips = |engine: &mut TextEngine,
+                 items: Vec<(Hit, String, bool)>,
+                 paint: &mut Vec<(Key, Paint)>| {
+        let mut rows = el::col("Routine choices").gap(Space::S2);
+        let mut line = el::row("Routine choice row").gap(Space::S2);
+        let mut used = 0.0;
+        let mut any = false;
+        for (hit, label, selected) in items {
+            let w = chip_w(engine, &label);
+            if any && used + gap + w > width {
+                rows = rows.child(line);
+                line = el::row("Routine choice row").gap(Space::S2);
+                used = 0.0;
+            }
+            used += if used == 0.0 { w } else { gap + w };
+            any = true;
+            line = line.child(control(
+                hit,
+                el::col("Routine choice")
+                    .h(metrics::BUTTON_MIN)
+                    .w(Length::Runtime(w, "measured choice label")),
+                label.clone(),
+            ));
+            paint.push((control_key(hit), Paint::Chip(hit, label, selected)));
+        }
+        if any {
+            rows = rows.child(line);
+        }
+        rows
+    };
+
+    let title = if host.editing {
+        fill(
+            t(lang, Words::BotsRoutineEditTitle),
+            &[&modal.schedule_name.value()],
+        )
+    } else {
+        fill(t(lang, Words::BotsRoutineCreateTitle), &[&host.name])
+    };
+    tree = tree.child(
+        el::col("Routine form heading")
+            .gap(Space::S0_5)
+            .child(words(&mut paint, title, Style::Title))
+            .child(words(
+                &mut paint,
+                fill(t(lang, Words::BotsRoutineCreateSubtitle), &[&host.name]),
+                Style::Subtitle,
+            )),
+    );
     if let Phase::Editing {
-        problem: Some(words),
+        problem: Some(problem),
     } = modal.phase
     {
-        parts.push(Paint::Text(t(lang, words).into()));
+        tree = tree.child(words(&mut paint, t(lang, problem).into(), Style::Label));
     }
-    // Reuse the recurrence editor's labels, validation, and available choices.
-    // Its legacy coordinates are discarded: this form's element frame owns geometry.
+    if !host.editing && !host.uncertain {
+        tree = tree.child(words(
+            &mut paint,
+            t(lang, Words::BotsRoutineSuggestionsLabel).into(),
+            Style::Hint,
+        ));
+        let items = (0..SUGGESTIONS)
+            .filter_map(|i| suggestion(lang, i).map(|(name, ..)| (Hit::Suggestion(i), name, false)))
+            .collect();
+        tree = tree.child(chips(engine, items, &mut paint));
+    }
+    // The schedule editor's own pieces, relabelled as the design reads, and
+    // without its advanced cron and time basis (this form keeps to the
+    // device's time).
     let mut recurrence = Vec::new();
     schedule_pieces(engine, modal, lang, 0.0, width, &mut 0.0, &mut recurrence);
+    let summary = match recurrence.last() {
+        Some(Piece::Guidance { text, .. }) => Some(text.clone()),
+        _ => None,
+    };
+    let cut = recurrence
+        .iter()
+        .position(|piece| matches!(piece, Piece::Label(Words::DelegateScheduleAdvanced)))
+        .unwrap_or(recurrence.len());
+    recurrence.truncate(cut);
+    let mut pending_chips: Vec<(Hit, String, bool)> = Vec::new();
+    let flush = |tree: El,
+                 pending: &mut Vec<(Hit, String, bool)>,
+                 paint: &mut Vec<(Key, Paint)>,
+                 engine: &mut TextEngine| {
+        if pending.is_empty() {
+            tree
+        } else {
+            tree.child(chips(engine, std::mem::take(pending), paint))
+        }
+    };
     for piece in recurrence {
         match piece {
-            Piece::Label(words) => parts.push(Paint::Text(t(lang, words).into())),
-            Piece::Guidance { text, .. } | Piece::Dim(text) => parts.push(Paint::Text(text)),
-            Piece::Field {
-                hit,
-                placeholder,
-                invalid,
-                ..
-            } => {
-                parts.push(Paint::Field(hit, placeholder, invalid));
-                if hit == Hit::ScheduleName {
-                    parts.push(Paint::Text(fill(
-                        t(lang, Words::BotsRoutineCreateTask),
-                        &[&host.name],
-                    )));
-                    parts.push(Paint::Objective);
-                }
-            }
             Piece::Chip {
                 hit,
                 label,
                 selected,
                 ..
-            } => parts.push(Paint::Chip(hit, label, selected)),
-            _ => {}
-        }
-    }
-    parts.push(Paint::Button(
-        Hit::Cancel,
-        t(lang, Words::DelegateCancel).into(),
-        ActionStyle::Secondary,
-    ));
-    parts.push(Paint::Button(
-        Hit::Submit,
-        t(
-            lang,
-            if host.uncertain {
-                Words::TerminalRetry
-            } else {
-                Words::BotsRoutineCreate
-            },
-        )
-        .into(),
-        ActionStyle::Primary,
-    ));
-    let controls = modal.controls();
-    let mut tree = el::col("Routine form contents")
-        .pad(Space::S4)
-        .gap(Space::S2);
-    let mut paint = Vec::new();
-    let mut choices = Vec::new();
-    let mut used = 0.0;
-    let gap = Space::S2.px(theme::Profile::default());
-    for (index, part) in parts.into_iter().enumerate() {
-        // Non-model furniture is local to this layout; interactive identity is
-        // the existing modal's Hit, used by both keyboard and pointer readers.
-        let hit = part.hit();
-        let key = hit
-            .map(control_key)
-            .unwrap_or_else(|| Key::model(index as u128, "routine-form-label"));
-        let enabled = hit.is_some_and(|hit| controls.contains(&hit));
-        let mut element = match &part {
-            Paint::Text(value) => el::text(value.clone()).role(roles::UI).wrap(),
-            Paint::Objective => el::col("Routine task input").h(Length::Runtime(
-                metrics::BUTTON_MIN.value * 3.0,
-                "three form rows",
-            )),
-            Paint::Field(..) => el::col("Routine field").h(metrics::BUTTON_MIN),
-            Paint::Chip(_, label, _) => {
-                let w = ActionButton::new(label, ActionStyle::Secondary, None)
-                    .width(engine)
-                    .min(width);
-                el::col("Routine recurrence choice")
-                    .h(metrics::BUTTON_MIN)
-                    .w(Length::Runtime(w, "measured choice label"))
-            }
-            Paint::Button(..) => el::col("Routine form action").h(metrics::BUTTON_MIN),
-        }
-        .id(key);
-        if let Some(hit) = hit {
-            let label = match &part {
-                Paint::Field(_, words, _) => t(lang, *words).to_owned(),
-                Paint::Objective => fill(t(lang, Words::BotsRoutineCreateTask), &[&host.name]),
-                Paint::Button(_, label, _) | Paint::Chip(_, label, _) => label.clone(),
-                _ => unreachable!(),
-            };
-            element = element
-                .hit()
-                .focusable()
-                .disabled(!enabled)
-                .name_text(label)
-                .semantics(
-                    if matches!(
+            } => pending_chips.push((hit, label, selected)),
+            other => {
+                tree = flush(tree, &mut pending_chips, &mut paint, engine);
+                match other {
+                    Piece::Label(label) => {
+                        let label = match label {
+                            Words::DelegateScheduleLabel => Words::BotsRoutineWhen,
+                            Words::DelegateScheduleTime => Words::BotsRoutineAt,
+                            other => other,
+                        };
+                        tree = tree.child(words(&mut paint, t(lang, label).into(), Style::Label));
+                    }
+                    Piece::Guidance { text, .. } | Piece::Dim(text) => {
+                        tree = tree.child(words(&mut paint, text, Style::Hint));
+                    }
+                    Piece::Field {
                         hit,
-                        Hit::Objective
-                            | Hit::ScheduleName
-                            | Hit::ScheduleTime
-                            | Hit::ScheduleDay
-                            | Hit::ScheduleZone
-                            | Hit::ScheduleAdvanced
-                    ) {
-                        Role::TextInput
-                    } else {
-                        Role::Button
-                    },
-                );
-        }
-        if let Paint::Chip(_, label, _) = &part {
-            let w = ActionButton::new(label, ActionStyle::Secondary, None)
-                .width(engine)
-                .min(width);
-            if !choices.is_empty() && used + gap + w > width {
-                tree = tree.child(
-                    el::row("Recurrence choices")
-                        .gap(Space::S2)
-                        .children(std::mem::take(&mut choices)),
-                );
-                used = 0.0;
+                        placeholder,
+                        invalid,
+                        ..
+                    } => {
+                        let label = t(lang, placeholder).to_owned();
+                        tree = tree.child(control(
+                            hit,
+                            el::col("Routine field").h(metrics::BUTTON_MIN),
+                            label,
+                        ));
+                        paint.push((control_key(hit), Paint::Field(hit, placeholder, invalid)));
+                        if hit == Hit::ScheduleName {
+                            let task = fill(t(lang, Words::BotsRoutineCreateTask), &[&host.name]);
+                            tree = tree.child(words(&mut paint, task.clone(), Style::Label));
+                            tree = tree.child(control(
+                                Hit::Objective,
+                                el::col("Routine task input").h(Length::Runtime(
+                                    metrics::BUTTON_MIN.value * 3.0,
+                                    "three form rows",
+                                )),
+                                task,
+                            ));
+                            paint.push((control_key(Hit::Objective), Paint::Objective));
+                            tree = tree.child(words(
+                                &mut paint,
+                                fill(t(lang, Words::BotsRoutineTaskHint), &[&host.name]),
+                                Style::Hint,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
             }
-            used += if choices.is_empty() { w } else { gap + w };
-            choices.push(element);
-        } else {
-            if !choices.is_empty() {
-                tree = tree.child(
-                    el::row("Recurrence choices")
-                        .gap(Space::S2)
-                        .children(std::mem::take(&mut choices)),
-                );
-                used = 0.0;
-            }
-            tree = tree.child(element);
         }
-        paint.push((key, part));
     }
+    tree = flush(tree, &mut pending_chips, &mut paint, engine);
+    if let Some(summary) = summary {
+        tree = tree.child(words(&mut paint, summary, Style::Hint));
+    }
+    // The footer: the queue's promise, then Cancel and the primary action.
+    let cancel = t(lang, Words::DelegateCancel).to_owned();
+    let submit = t(
+        lang,
+        if host.uncertain {
+            Words::TerminalRetry
+        } else if host.editing {
+            Words::BotsRoutineSave
+        } else {
+            Words::BotsRoutineCreate
+        },
+    )
+    .to_owned();
+    let button_w = |engine: &mut TextEngine, label: &str, style| {
+        ActionButton::new(label, style, None).width(engine)
+    };
+    let cancel_w = button_w(engine, &cancel, ActionStyle::Ghost);
+    let submit_w = button_w(engine, &submit, ActionStyle::Primary);
+    let note = words(
+        &mut paint,
+        t(lang, Words::BotsRoutineQueueNote).into(),
+        Style::Hint,
+    )
+    .fill();
+    tree = tree.child(
+        el::row("Routine form footer")
+            .gap(Space::S2)
+            .items_center()
+            .pad_top(Space::S2)
+            .child(note)
+            .child(control(
+                Hit::Cancel,
+                el::col("Routine form action")
+                    .h(metrics::BUTTON_MIN)
+                    .w(Length::Runtime(cancel_w, "measured action")),
+                cancel.clone(),
+            ))
+            .child(control(
+                Hit::Submit,
+                el::col("Routine form action")
+                    .h(metrics::BUTTON_MIN)
+                    .w(Length::Runtime(submit_w, "measured action")),
+                submit.clone(),
+            )),
+    );
+    paint.push((
+        control_key(Hit::Cancel),
+        Paint::Button(Hit::Cancel, cancel, ActionStyle::Ghost),
+    ));
+    paint.push((
+        control_key(Hit::Submit),
+        Paint::Button(Hit::Submit, submit, ActionStyle::Primary),
+    ));
     (tree, paint)
 }
 fn form(engine: &mut TextEngine, modal: &Delegation, viewport: (f32, f32)) -> Form {
@@ -414,10 +568,15 @@ pub(crate) fn draw(
                 return;
             };
             match part {
-                Paint::Text(value) => {
+                Paint::Styled(value, style) => {
                     let layout =
-                        engine.simple_layout_wrapped(value, theme::role::ui(), r.w.max(1.0));
-                    scene::draw_layout(canvas, root, &layout, r.x, r.y, Some(theme::p().text));
+                        engine.simple_layout_wrapped(value, style.role().style(), r.w.max(1.0));
+                    let ink = if style.dim() {
+                        theme::p().text_dim
+                    } else {
+                        theme::p().text
+                    };
+                    scene::draw_layout(canvas, root, &layout, r.x, r.y, Some(ink));
                 }
                 Paint::Field(hit, placeholder, invalid) => {
                     let field = match hit {
@@ -442,14 +601,18 @@ pub(crate) fn draw(
                         0.0,
                     );
                 }
-                Paint::Objective => modal.objective.draw(
-                    canvas,
-                    root,
-                    engine,
-                    r,
-                    None,
-                    focus == Some(Hit::Objective),
-                ),
+                Paint::Objective => {
+                    let focused = focus == Some(Hit::Objective);
+                    modal.objective.draw_in(
+                        canvas,
+                        root,
+                        engine,
+                        r,
+                        None,
+                        focused,
+                        koru_ui::text_input::InputStyle::form(focused),
+                    )
+                }
                 Paint::Button(hit, label, style) => {
                     let button = ActionButton::new(label, *style, None);
                     if controls.contains(hit) {

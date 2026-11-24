@@ -57,14 +57,14 @@ const WAITING_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.turn
      WHERE r.bot=?1 AND q.state='open' AND t.state='needs_you' AND t.stopped=0
      AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)";
 
-fn waiting_questions(c: &Connection, bot: Uuid) -> Result<Vec<Item>, Error> {
+fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result<Vec<Item>, Error> {
     let rows = c
         .prepare(&format!(
             "SELECT q.id,t.thread,q.prompt,t.created_at_ms,r.id,r.name,r.revision,
              EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0)
-             {WAITING_QUESTIONS} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
+             {WAITING_QUESTIONS} AND (?2 IS NULL OR r.id=?2) ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
         ))?
-        .query_map([bot.to_string()], |r| {
+        .query_map(params![bot.to_string(), routine.map(|r| r.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -115,6 +115,73 @@ pub struct Page {
     pub count: u64,
     pub items: Vec<Item>,
     pub next: Option<Cursor>,
+    /// **Each Routine's share of the whole queue** (Steven, 2026-11-24: "I
+    /// have 308 events I won't be able to go through all of them"), for
+    /// the count's menu: on a first page only, filtered or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<RoutineShare>,
+}
+
+/// One Routine's waiting results and questions.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RoutineShare {
+    pub routine: Uuid,
+    pub name: String,
+    /// Its revision now, to pause it from the queue.
+    pub revision: u32,
+    pub enabled: bool,
+    /// Results that can be cleared.
+    pub results: u64,
+    /// Questions a run waits on: they stay until answered.
+    pub questions: u64,
+    /// When its newest waiting result reached the queue: a clear goes
+    /// through it, and leaves what came after.
+    pub newest_ms: i64,
+}
+
+/// Every Routine of `bot` with something waiting, most waiting first.
+fn shares(c: &Connection, bot: Uuid) -> Result<Vec<RoutineShare>, Error> {
+    let rows = c
+        .prepare(&format!(
+            "SELECT x.id,x.name,x.revision,x.enabled,
+             (SELECT count(*) FROM routine_occurrences o WHERE o.routine=x.id AND o.review='pending'),
+             (SELECT count(*) {WAITING_QUESTIONS} AND r.id=x.id),
+             (SELECT max(m.accepted_at_ms) FROM routine_occurrences o JOIN messages m ON m.id=o.reply WHERE o.routine=x.id AND o.review='pending')
+             FROM routines x WHERE x.bot=?1"
+        ))?
+        .query_map([bot.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, u64>(4)?,
+                r.get::<_, u64>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut shares = rows
+        .into_iter()
+        .filter(|row| row.4 + row.5 > 0)
+        .map(|row| {
+            Ok(RoutineShare {
+                routine: id(row.0)?,
+                name: row.1,
+                revision: row.2,
+                enabled: row.3,
+                results: row.4,
+                questions: row.5,
+                newest_ms: row.6.unwrap_or(0),
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    shares.sort_by(|a, b| {
+        (b.results + b.questions)
+            .cmp(&(a.results + a.questions))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(shares)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,6 +191,10 @@ pub struct Detail {
     pub text: String,
     pub offset: usize,
     pub next: Option<usize>,
+    /// **What the person replied to this result** (2026-11-24), their
+    /// first message anchored on its card, for the card read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replied: Option<String>,
 }
 
 impl std::fmt::Debug for Item {
@@ -199,13 +270,25 @@ impl Database {
         bot: Uuid,
         before: Option<Cursor>,
     ) -> Result<Page, Error> {
+        self.routine_reviews_of(who, bot, before, None)
+    }
+
+    /// The queue, or only what one Routine left in it (2026-11-24).
+    pub fn routine_reviews_of(
+        &self,
+        who: &Person,
+        bot: Uuid,
+        before: Option<Cursor>,
+        routine: Option<Uuid>,
+    ) -> Result<Page, Error> {
         authorize(&self.connection, who, bot)?;
+        let only = routine.map(|r| r.to_string());
         let results: u64 = self.connection.query_row(
-            "SELECT count(*) FROM routine_occurrences o JOIN routines r ON r.id=o.routine WHERE r.bot=?1 AND o.review='pending'",
-            [bot.to_string()], |r| r.get(0))?;
+            "SELECT count(*) FROM routine_occurrences o JOIN routines r ON r.id=o.routine WHERE r.bot=?1 AND o.review='pending' AND (?2 IS NULL OR r.id=?2)",
+            params![bot.to_string(), only], |r| r.get(0))?;
         let asked: u64 = self.connection.query_row(
-            &format!("SELECT count(*) {WAITING_QUESTIONS}"),
-            [bot.to_string()],
+            &format!("SELECT count(*) {WAITING_QUESTIONS} AND (?2 IS NULL OR r.id=?2)"),
+            params![bot.to_string(), only],
             |r| r.get(0),
         )?;
         let count = results + asked;
@@ -215,6 +298,7 @@ impl Database {
                 "SELECT o.id FROM routine_occurrences o JOIN routines r ON r.id=o.routine
              JOIN messages m ON m.id=o.reply WHERE r.bot=?1 AND o.review='pending'
              AND (?2 IS NULL OR m.accepted_at_ms<?2 OR (m.accepted_at_ms=?2 AND o.id<?3))
+             AND (?5 IS NULL OR r.id=?5)
              ORDER BY m.accepted_at_ms DESC,o.id DESC LIMIT ?4",
             )?
             .query_map(
@@ -222,7 +306,8 @@ impl Database {
                     bot.to_string(),
                     before.as_ref().map(|v| v.at_ms),
                     before.as_ref().map(|v| v.id.to_string()),
-                    MAX_REVIEW_PAGE_ENTRIES + 1
+                    MAX_REVIEW_PAGE_ENTRIES + 1,
+                    only
                 ],
                 |r| r.get::<_, String>(0),
             )?
@@ -234,11 +319,16 @@ impl Database {
             // Questions lead the first page: a run is stopped until they
             // are answered.
             items: if before.is_none() {
-                waiting_questions(&self.connection, bot)?
+                waiting_questions(&self.connection, bot, routine)?
             } else {
                 vec![]
             },
             next: None,
+            routines: if before.is_none() {
+                shares(&self.connection, bot)?
+            } else {
+                vec![]
+            },
         };
         let questions = page.items.len();
         // Include framing/cursor and JSON escaping, not just raw preview bytes.
@@ -328,6 +418,60 @@ impl Database {
     }
 }
 
+impl Database {
+    /// **Clear what waits** (Steven, 2026-11-24: "Let's implement a way to
+    /// clear specific cards"): every waiting result of `bot` — or of one of
+    /// its Routines — that reached the queue no later than `through_ms`, is
+    /// recorded skipped, as Skip records one. A result that arrives after
+    /// the person chose to clear stays. Questions a run waits on are not
+    /// results and stay until answered. Answers how many were cleared.
+    pub fn clear_routine_reviews(
+        &mut self,
+        who: &Person,
+        command: Uuid,
+        bot: Uuid,
+        routine: Option<Uuid>,
+        through_ms: i64,
+        now: i64,
+    ) -> Result<Receipt<u64>, Error> {
+        if command.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let digest =
+            messages::receipts::digest("clear-routine-reviews", &(bot, routine, through_ms))?;
+        let subject = who.receipt_subject();
+        let tx = self.connection.transaction()?;
+        authorize(&tx, who, bot)?;
+        if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
+            return Ok(Receipt {
+                answer,
+                replayed: true,
+            });
+        }
+        let cleared = tx.execute(
+            "UPDATE routine_occurrences SET review='skipped',reviewed_at_ms=?4
+             WHERE review='pending'
+             AND routine IN (SELECT id FROM routines WHERE bot=?1 AND (?2 IS NULL OR id=?2))
+             AND reply IN (SELECT id FROM messages WHERE accepted_at_ms<=?3)",
+            params![
+                bot.to_string(),
+                routine.map(|r| r.to_string()),
+                through_ms,
+                now
+            ],
+        )? as u64;
+        if cleared != 0 {
+            invalidate(&tx, bot, now)?;
+        }
+        messages::receipts::save(&tx, &subject, command, &digest, &cleared, now)?;
+        tx.commit()?;
+        Ok(Receipt {
+            answer: cleared,
+            replayed: false,
+        })
+    }
+}
+
 pub(crate) fn invalidate(c: &Connection, bot: Uuid, now: i64) -> Result<(), Error> {
     c.execute(
         "UPDATE threads SET updated_at_ms=MAX(updated_at_ms+1,?2) WHERE bot=?1 AND kind='main'",
@@ -348,12 +492,29 @@ pub(crate) fn detail(
     }
     let text = prefix(&body[offset..], MAX_ROUTINE_RESULT_CHUNK_BYTES).to_owned();
     let end = offset + text.len();
+    let replied = if offset == 0 {
+        c.query_row(
+            "SELECT json_extract(CAST(m.payload AS TEXT),'$.body') FROM messages m
+             JOIN messages card ON card.id=?1
+             WHERE m.thread=card.thread AND m.kind='words' AND m.sender LIKE 'person:%'
+             AND json_extract(CAST(m.payload AS TEXT),'$.in_reply_to')=?1
+             ORDER BY m.sequence LIMIT 1",
+            [item.card.to_string()],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .map(|reply| prefix(&reply, MAX_ROUTINE_EXCERPT_BYTES).to_owned())
+    } else {
+        None
+    };
     Ok(Detail {
         bot,
         item,
         text,
         offset,
         next: (end < body.len()).then_some(end),
+        replied,
     })
 }
 

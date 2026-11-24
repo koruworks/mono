@@ -247,7 +247,8 @@ pub enum BotCommand {
         action: BotRoutineLifecycleAction,
     },
     /// Replace one Routine's name and timing in one revision-checked commit,
-    /// while it is on or paused. Its task, context and access are not
+    /// while it is on or paused — and its task, when `objective` is given
+    /// (the Routine page's Edit, 2026-11-24). Its context and access are not
     /// changed. Answered `routine_control`.
     EditRoutine {
         bot_id: BotId,
@@ -257,6 +258,10 @@ pub enum BotCommand {
         expected_name: ScheduleName,
         name: ScheduleName,
         recurrence: RecurrenceRule,
+        /// **A new objective** (2026-11-24): the Routine's Edit dialog
+        /// changes what it does too. Absent, the objective stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objective: Option<String>,
     },
     /// Replace one paused Routine's own access. Refused while the Routine is
     /// on and while a Run of it has not finished. The access it was set up
@@ -419,6 +424,15 @@ pub enum BotCommand {
         cursor: Option<BotChatCursor>,
         limit: u16,
     },
+    /// **One page of what a Bot has made** (2026-11-24): every page, table
+    /// and task it saved, in any of its conversations outside Trash, newest
+    /// first. `cursor` is the previous page's `next_cursor`; `limit` is 1 to
+    /// 100.
+    ListBotArtifacts {
+        bot_id: BotId,
+        cursor: Option<BotArtifactCursor>,
+        limit: u16,
+    },
     /// One bounded page of the owner's Bot conversations in Trash whose Bot
     /// lives in `workspace`, whatever the Bot's lifecycle: each names the
     /// operation that put it there and which Restore brings it back.
@@ -557,6 +571,9 @@ pub enum BotResponse {
     },
     Chats {
         page: BotChatPage,
+    },
+    Artifacts {
+        page: BotArtifactPage,
     },
     TrashedChats {
         page: BotTrashedChatPage,
@@ -702,6 +719,49 @@ impl std::fmt::Debug for BotSummary {
             .field("open_requests", &self.open_requests)
             .finish_non_exhaustive()
     }
+}
+
+/// The most artifacts one [`BotCommand::ListBotArtifacts`] page returns.
+pub const BOT_ARTIFACT_PAGE_LIMIT: u16 = 100;
+
+/// Where the next page of a Bot's artifacts starts: after this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotArtifactCursor {
+    pub saved_at_ms: i64,
+    pub id: uuid::Uuid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotArtifactKind {
+    Page,
+    Table,
+    Task,
+}
+
+/// **One thing a Bot made** (2026-11-24): what it is, its title, when it
+/// was saved, and the Routine that made it — absent for one made in a
+/// conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotArtifact {
+    pub id: uuid::Uuid,
+    pub kind: BotArtifactKind,
+    pub document: Option<DocumentId>,
+    pub workspace: Option<WorkspaceId>,
+    pub title: String,
+    pub saved_at_ms: i64,
+    pub routine: Option<String>,
+}
+
+/// One page of a Bot's artifacts; `next_cursor` is absent on the last page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotArtifactPage {
+    pub artifacts: Vec<BotArtifact>,
+    pub next_cursor: Option<BotArtifactCursor>,
 }
 
 /// The most conversations one [`BotCommand::ListBotChats`] page returns.

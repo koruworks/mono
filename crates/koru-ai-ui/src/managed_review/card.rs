@@ -289,7 +289,15 @@ impl ChatSurface {
                 Some(koru_keys::ShortcutId::ReviewSkip),
             ),
             Part::EditDraft => (Words::BotsReviewEditDraft, None),
-            Part::More
+            Part::Count => (Words::BotsReviewCountMenu, None),
+            Part::ShowEvery => (Words::BotsReviewShowEvery, None),
+            Part::Show(_)
+            | Part::ClearAll
+            | Part::ClearThese
+            | Part::ConfirmClear
+            | Part::ConfirmPause
+            | Part::CancelClear
+            | Part::More
             | Part::Retry
             | Part::Ok
             | Part::RunAgain

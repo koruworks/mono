@@ -53,7 +53,7 @@ impl MainView {
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
         if self.active_context_library().is_some() {
-            vec![Section::Library, Section::Routines]
+            vec![Section::Artifacts, Section::Routines]
         } else if self.snapshot_target_agrees() {
             Section::visible()
         } else {
@@ -98,14 +98,14 @@ impl MainView {
         if data.is_some() {
             if !matches!(
                 self.context_view.section(),
-                Section::Library | Section::Routines
+                Section::Artifacts | Section::Routines
             ) {
                 self.context_document_section = self.context_view.section();
-                self.context_view.select(Section::Library);
+                self.context_view.select(Section::Artifacts);
             }
         } else if matches!(
             self.context_view.section(),
-            Section::Library | Section::Routines
+            Section::Artifacts | Section::Routines
         ) {
             self.context_view.select(self.context_document_section);
         }
@@ -134,7 +134,8 @@ impl MainView {
                 TabView::Bot(view) => {
                     let visible = active.is_some()
                         && view.context_subject(tab.id).map(|d| (d.tab, d.instance)) == active;
-                    let changed = view.show_context_library(visible && section == Section::Library);
+                    let changed =
+                        view.show_context_library(visible && section == Section::Artifacts);
                     let bot = view.bot();
                     changed
                         | view
@@ -276,7 +277,7 @@ impl MainView {
         };
         self.apply_bot_context_action(action)
     }
-    fn apply_bot_context_action(&mut self, action: Action) -> bool {
+    pub(super) fn apply_bot_context_action(&mut self, action: Action) -> bool {
         if let Action::Section(section) = &action {
             let changed = self.context_view.select(*section);
             self.sync_bot_context();
@@ -287,7 +288,7 @@ impl MainView {
             self.dismiss_bot_context();
             return true;
         }
-        let dismiss = matches!(action, Action::Open(_) | Action::Manage);
+        let dismiss = matches!(action, Action::Open(_));
         let changed = match self.active_view() {
             TabView::Bot(view) => match action {
                 Action::Routine(action) => view.perform_context_routine(action),
@@ -486,7 +487,7 @@ impl MainView {
                 let mut nodes: Vec<_> = frame.nodes.iter().filter(|node| node.focusable).collect();
                 nodes.sort_by_key(|node| match node.key {
                     Some(crate::bots::view::context_library::ROUTINES_SECTION) => 0,
-                    Some(crate::bots::view::context_library::LIBRARY_SECTION) => 1,
+                    Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 1,
                     _ => 2,
                 });
                 nodes

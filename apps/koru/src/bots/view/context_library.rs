@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Canonical Library links. BotView keeps the only reader and draft; this
-//! surface owns just layout and transient interaction in window coordinates.
+//! **The Bot panel: Routines and Artifacts** (Steven, 2026-11-24: "the
+//! routines tab and artifacts (not library)"). Artifacts lists what the Bot
+//! has made, newest first, each opening its page; the Library (Role,
+//! Knowledge, Memory) lives in the Bot's settings. BotView keeps the
+//! readers; this surface owns just layout and transient interaction in
+//! window coordinates.
 use super::{BotView, controls::ButtonLeaf};
 use crate::panes::context::Section;
 use koru_ai_core::bots::{BotId, BotLifecycle, BotPage};
@@ -21,20 +25,36 @@ use winit::keyboard::{Key as InputKey, ModifiersState, NamedKey};
 pub(crate) const SURFACE: &str = "bot-context-library";
 pub(crate) const BODY: Key = Key::surface(SURFACE, "body");
 pub(crate) const RELOAD: Key = Key::surface(SURFACE, "reload");
-pub(crate) const MANAGE: Key = Key::surface(SURFACE, "manage");
-pub(crate) const LIBRARY_SECTION: Key = Key::surface(SURFACE, "section-library");
+pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
 pub(crate) const ROUTINES_SECTION: Key = Key::surface(SURFACE, "section-routines");
 const SECTIONS: Key = Key::surface(SURFACE, "sections");
 static NEXT_OCCURRENCE: AtomicU64 = AtomicU64::new(1);
+/// A row that opens: lit under the pointer, ringed under the keyboard.
+static ROW_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
+    name: "bot panel row",
+    base: koru_draw::el::Look::NONE,
+    selected: koru_draw::el::Look::NONE,
+    hover: koru_draw::el::Look::bg(koru_draw::theme::Surface::Hover),
+    pressed: koru_draw::el::Look::NONE,
+    selected_hover: koru_draw::el::Look::NONE,
+    selected_pressed: koru_draw::el::Look::NONE,
+    disabled: koru_draw::el::Look::NONE,
+    focus: Some(koru_draw::el::Ring::Line(koru_draw::theme::Line::Focus)),
+};
 pub(super) fn mint_instance() -> u64 {
     NEXT_OCCURRENCE.fetch_add(1, Ordering::Relaxed)
 }
 
+/// One thing the Bot made, as its row shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Page {
     pub key: Key,
-    pub page: BotPage,
+    /// Its page, when it has one to open (a task has none here).
+    pub page: Option<BotPage>,
     pub label: String,
+    /// "Doc · from Weekly market digest · today".
+    pub detail: String,
+    pub kind: koru_ai_core::bots::BotArtifactKind,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Data {
@@ -55,7 +75,6 @@ pub(crate) enum Action {
     Routine(super::context_routines::Action),
     Open(BotPage),
     Reload,
-    Manage,
     Escape,
 }
 
@@ -78,7 +97,7 @@ impl BotView {
             pages: Vec::new(),
             notices: Vec::new(),
             loading: false,
-            section: Section::Library,
+            section: Section::Artifacts,
             routines: None,
         })
     }
@@ -86,39 +105,72 @@ impl BotView {
         self.context_library_visible
     }
     pub(crate) fn context_library_data(&self, tab: u64) -> Option<Data> {
+        use koru_ai_core::bots::BotArtifactKind;
         let mut data = self.context_subject(tab)?;
-        let bot = self.settings.bot()?;
-        let mut pages = Vec::new();
-        if let Some(held) = self.library.held() {
-            let mut add = |page: &BotPage, part: &'static str, purpose: Words| {
-                pages.push(Page {
-                    key: Key::model(page.document.as_uuid().as_u128(), part),
-                    page: page.clone(),
-                    label: format!("{} · {}", t(self.lang, purpose), self.page_title(page)),
-                })
-            };
-            add(&held.role, "context-role", Words::BotsRole);
-            for page in &held.knowledge {
-                add(page, "context-knowledge", Words::BotsKnowledge);
-            }
-            if let Some(page) = &held.memory {
-                add(page, "context-memory", Words::BotsMemory);
-            }
-        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let pages = self
+            .artifacts
+            .items()
+            .iter()
+            .map(|artifact| {
+                let kind = t(
+                    self.lang,
+                    match artifact.kind {
+                        BotArtifactKind::Page => Words::BotsArtifactDoc,
+                        BotArtifactKind::Table => Words::BotsArtifactTable,
+                        BotArtifactKind::Task => Words::BotsArtifactTask,
+                    },
+                );
+                let source = match &artifact.routine {
+                    Some(routine) => {
+                        koru_i18n::fill(t(self.lang, Words::BotsArtifactFromRoutine), &[routine])
+                    }
+                    None => t(self.lang, Words::BotsArtifactFromChat).to_owned(),
+                };
+                let when = koru_i18n::time::relative_long(self.lang, artifact.saved_at_ms, now);
+                Page {
+                    key: Key::model(artifact.id.as_u128(), "context-artifact"),
+                    page: artifact
+                        .workspace
+                        .zip(artifact.document)
+                        .map(|(workspace, document)| BotPage {
+                            workspace,
+                            document,
+                        }),
+                    label: if artifact.title.trim().is_empty() {
+                        t(self.lang, Words::AiDocumentLinkUntitled).to_owned()
+                    } else {
+                        artifact.title.clone()
+                    },
+                    detail: format!("{kind} · {source} · {when}"),
+                    kind: artifact.kind,
+                }
+            })
+            .collect::<Vec<_>>();
         let mut notices = Vec::new();
-        if let Some(words) = self.library.notice() {
-            notices.push(self.words(words));
-        }
-        if self.library.loading() || (self.library.held().is_none() && notices.is_empty()) {
+        if self.artifacts.failed() {
+            notices.push(self.words(Words::BotsArtifactsUnavailable));
+        } else if self.artifacts.loading() {
             notices.push(self.words(Words::BotsLoading));
+        } else if pages.is_empty() {
+            notices.push(self.words(Words::BotsArtifactsEmpty));
+        } else if self.artifacts.more() {
+            // Never a silent cut: the list says it holds the newest.
+            notices.push(koru_i18n::fill(
+                t(self.lang, Words::BotsArtifactsNewest),
+                &[&pages.len().to_string()],
+            ));
         }
-        if self.library.dirty() || self.library.saving() || self.library.retrying() {
-            notices.push(self.words(Words::BotsLibraryDraftInSettings));
-        }
-        data.revision = bot.revision.max(self.library.known_revision());
+        // Rows read again may be other rows: a new revision retires a press
+        // and an accessibility occurrence made on the old ones.
+        data.revision = data
+            .revision
+            .wrapping_add(self.artifacts.generation() << 32);
         data.pages = pages;
         data.notices = notices;
-        data.loading = self.library.loading();
+        data.loading = self.artifacts.loading();
         Some(data)
     }
     pub(crate) fn show_context_library(&mut self, visible: bool) -> bool {
@@ -127,7 +179,7 @@ impl BotView {
         }
         self.context_library_visible = visible;
         if visible {
-            self.library.owe_read();
+            self.artifacts.owe_read();
         }
         true
     }
@@ -138,17 +190,14 @@ impl BotView {
         match action {
             Action::Section(_) | Action::Routine(_) => false,
             Action::Open(page) => {
-                if !data.pages.iter().any(|p| p.page == page) {
+                if !data.pages.iter().any(|p| p.page.as_ref() == Some(&page)) {
                     return false;
                 }
                 self.role_request = Some(page);
                 true
             }
-            Action::Reload => self.perform_library(super::library::Action::Reload),
-            Action::Manage => {
-                self.set_settings_open(true);
-                self.focus = Some(super::region::OPEN_ROLE);
-                self.reveal_focus();
+            Action::Reload => {
+                self.artifacts.owe_read();
                 true
             }
             Action::Escape => self.release_keyboard(),
@@ -243,7 +292,7 @@ impl Surface {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let mut keys = vec![ROUTINES_SECTION, LIBRARY_SECTION];
+        let mut keys = vec![ROUTINES_SECTION, ARTIFACTS_SECTION];
         if let Some(routines) = &data.routines {
             keys.extend(routines.keys());
             return keys;
@@ -251,17 +300,22 @@ impl Surface {
         keys.extend(
             data.pages
                 .iter()
-                .map(|p| p.key)
-                .chain((!data.loading).then_some(RELOAD))
-                .chain([MANAGE])
-                .collect::<Vec<_>>(),
+                .filter(|p| p.page.is_some())
+                .map(|p| p.key),
         );
+        if data
+            .notices
+            .iter()
+            .any(|n| n == t(data.lang, Words::BotsArtifactsUnavailable))
+        {
+            keys.push(RELOAD);
+        }
         keys
     }
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
-        if key == LIBRARY_SECTION {
-            return Some(Action::Section(Section::Library));
+        if key == ARTIFACTS_SECTION {
+            return Some(Action::Section(Section::Artifacts));
         }
         if key == ROUTINES_SECTION {
             return Some(Action::Section(Section::Routines));
@@ -270,13 +324,13 @@ impl Surface {
             return routines.action(key).map(Action::Routine);
         }
         match key {
-            RELOAD if !data.loading => Some(Action::Reload),
-            MANAGE => Some(Action::Manage),
+            RELOAD => Some(Action::Reload),
             _ => data
                 .pages
                 .iter()
                 .find(|p| p.key == key)
-                .map(|p| Action::Open(p.page.clone())),
+                .and_then(|p| p.page.clone())
+                .map(Action::Open),
         }
     }
     pub(super) fn button(
@@ -287,7 +341,7 @@ impl Surface {
         disabled: bool,
     ) -> El {
         let selected = self.data.as_ref().is_some_and(|data| match key {
-            LIBRARY_SECTION => data.section == Section::Library,
+            ARTIFACTS_SECTION => data.section == Section::Artifacts,
             ROUTINES_SECTION => data.section == Section::Routines,
             _ => data.routines.as_ref().is_some_and(|r| r.selected(key)),
         });
@@ -314,67 +368,88 @@ impl Surface {
         .name_text(label)
         .fill()
     }
-    fn library_content(&self, engine: &mut TextEngine, data: &Data) -> El {
-        let mut content = col("Context Library content")
-            .pad(Space::S3)
-            .gap(Space::S2)
-            .child(
-                text(t(data.lang, Words::BotsLibrary))
-                    .named("Library heading")
-                    .role(roles::UI),
-            );
+    /// **What the Bot has made** (2026-11-24): one row each, its kind's
+    /// mark, its title, and what it is, where it came from and when.
+    fn artifacts_content(&self, engine: &mut TextEngine, data: &Data) -> El {
+        use koru_ai_core::bots::BotArtifactKind;
+        let mut content = col("Bot artifacts").pad(Space::S3).gap(Space::S1);
         for notice in &data.notices {
             content = content.child(
                 text(notice.clone())
-                    .named("Library notice")
+                    .name_text(notice.clone())
+                    .named("Artifacts notice")
                     .role(roles::META)
                     .ink(Ink::Secondary)
                     .wrap(),
             );
         }
-        for page in &data.pages {
-            content = content.child(
-                row("Context Library page")
-                    .gap(Space::S2)
-                    .items_center()
-                    .child(
-                        text(page.label.clone())
-                            .named("Library page title")
-                            .role(roles::ROW)
-                            .fill()
-                            .truncate(),
-                    )
-                    .child(
-                        leaf(
-                            "Open Library page",
-                            super::controls::IconLeaf {
-                                glyph: koru_draw::icons::POP_OUT,
-                                disabled: false,
-                            },
-                        )
-                        .semantic()
-                        .id(page.key)
-                        .hit()
-                        .focusable()
-                        .states(&super::actions::ICON_STATES)
-                        .semantics(Role::Button)
-                        .name_text(page.label.clone()),
-                    ),
-            );
-        }
-        content = content
-            .child(row("Context Library refresh").child(self.button(
+        if data
+            .notices
+            .iter()
+            .any(|n| n == t(data.lang, Words::BotsArtifactsUnavailable))
+        {
+            content = content.child(row("Artifacts retry").child(self.button(
                 engine,
                 RELOAD,
-                t(data.lang, Words::BotsRefreshLibrary).into(),
+                t(data.lang, Words::BotsRetry).into(),
                 data.loading,
-            )))
-            .child(row("Context Library management").child(self.button(
-                engine,
-                MANAGE,
-                t(data.lang, Words::BotsManageLibrary).into(),
-                false,
             )));
+        }
+        for page in &data.pages {
+            let glyph = match page.kind {
+                BotArtifactKind::Page => koru_draw::icons::FILE_DOC,
+                BotArtifactKind::Table => koru_draw::icons::TABLE,
+                BotArtifactKind::Task => koru_draw::icons::CHECK_SQUARE,
+            };
+            let mut entry = row("Bot artifact")
+                .gap(Space::S2)
+                .pad_y(Space::S1)
+                .pad_x(Space::S1)
+                .radius(koru_draw::theme::Radius::M)
+                .items_center()
+                .child(
+                    row("Artifact mark")
+                        .w(koru_draw::el::Length::Runtime(28.0, "artifact mark"))
+                        .h(koru_draw::el::Length::Runtime(28.0, "artifact mark"))
+                        .radius(koru_draw::theme::Radius::M)
+                        .bg(koru_draw::theme::Surface::Hover)
+                        .items_center()
+                        .child(koru_draw::el::spacer())
+                        .child(
+                            koru_draw::el::icon(glyph, koru_draw::theme::IconSize::S)
+                                .decorative()
+                                .ink(Ink::Secondary),
+                        )
+                        .child(koru_draw::el::spacer()),
+                )
+                .child(
+                    col("Artifact words")
+                        .fill()
+                        .child(
+                            text(page.label.clone())
+                                .named("Artifact title")
+                                .role(roles::ROW)
+                                .truncate(),
+                        )
+                        .child(
+                            text(page.detail.clone())
+                                .named("Artifact detail")
+                                .role(roles::META)
+                                .ink(Ink::Secondary)
+                                .truncate(),
+                        ),
+                );
+            if page.page.is_some() {
+                entry = entry
+                    .id(page.key)
+                    .hit()
+                    .focusable()
+                    .states(&ROW_STATES)
+                    .semantics(Role::Button)
+                    .name_text(format!("{}, {}", page.label, page.detail));
+            }
+            content = content.child(entry);
+        }
         content
     }
     pub(crate) fn layout(&self, engine: &mut TextEngine) -> Option<(El, Frame)> {
@@ -382,14 +457,14 @@ impl Surface {
         let content = if let Some(routines) = &data.routines {
             routines.content(self, engine, data.lang)
         } else {
-            self.library_content(engine, data)
+            self.artifacts_content(engine, data)
         };
         let labels = [
             t(data.lang, Words::BotsRoutines).to_owned(),
-            t(data.lang, Words::BotsLibrary).to_owned(),
+            t(data.lang, Words::ArtifactsTitle).to_owned(),
         ];
-        let section_keys = [ROUTINES_SECTION, LIBRARY_SECTION];
-        let selected = usize::from(data.section == Section::Library);
+        let section_keys = [ROUTINES_SECTION, ARTIFACTS_SECTION];
+        let selected = usize::from(data.section == Section::Artifacts);
         let selector = leaf(
             "Bot context sections",
             super::controls::ChoiceLeaf::new(
@@ -412,7 +487,7 @@ impl Surface {
             .name(if data.section == Section::Routines {
                 Words::BotsRoutines
             } else {
-                Words::BotsLibrary
+                Words::ArtifactsTitle
             })
             .child(col("Bot context content").child(selector).child(content));
         let mut frame = tree.layout(

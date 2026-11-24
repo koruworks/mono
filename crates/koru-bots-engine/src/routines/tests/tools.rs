@@ -734,3 +734,118 @@ fn a_routine_output_in_main_is_placed_by_when_it_was_saved() {
         "after the message before it was saved, before the one after"
     );
 }
+
+/// **What a Bot made, and what the person replied** (Steven's design,
+/// 2026-11-24). The Artifacts list holds every output of the Bot's
+/// conversations outside Trash, newest first, with the Routine that made
+/// it; a Routine result read again carries the person's reply to it.
+#[test]
+fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let occurrence = f
+        .change(
+            Change::RunNow {
+                bot: f.bot,
+                routine: routine.id,
+                revision: routine.revision,
+            },
+            1,
+        )
+        .occurrence
+        .unwrap();
+    let delivery = f.claim(&routine, 2);
+    f.publish(&delivery, 3);
+    let (source, card): (String, String) =
+        f.db.connection
+            .query_row(
+                "SELECT message,card FROM routine_occurrences WHERE id=?1",
+                [occurrence.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    f.db.connection
+        .execute_batch("PRAGMA foreign_keys=OFF")
+        .unwrap();
+    let output = |f: &mut Fixture, title: &str, at: i64, thread: Uuid| {
+        f.db.connection
+            .execute(
+                "INSERT INTO outputs(id,message,operation,scope,bot,thread,kind,reference) VALUES (?1,?2,?3,'own',?4,?5,'page',CAST(?6 AS BLOB))",
+                params![
+                    Uuid::new_v4().to_string(),
+                    source,
+                    Uuid::new_v4().to_string(),
+                    f.bot.to_string(),
+                    thread.to_string(),
+                    json!({"document":Uuid::new_v4(),"workspace":Uuid::new_v4(),"title":title,"confirmed_at_ms":at}).to_string()
+                ],
+            )
+            .unwrap();
+    };
+    output(&mut f, "Older digest", 10, routine.thread);
+    output(&mut f, "Market digest", 20, routine.thread);
+    let main = f.main;
+    output(&mut f, "Chat notes", 15, main);
+    f.db.connection
+        .execute_batch("PRAGMA foreign_keys=ON")
+        .unwrap();
+    let read = |f: &mut Fixture| -> Value {
+        person::handle(
+            &mut f.db,
+            &Default::default(),
+            &mut Default::default(),
+            person::Request {
+                owner: f.who.owner.clone(),
+                sender: f.who.sender.clone(),
+                command: person::Command::Read {
+                    query: person::Query::Artifacts {
+                        bot: f.bot,
+                        before: None,
+                        limit: 2,
+                    },
+                },
+            },
+            30,
+        )
+        .unwrap()
+        .0
+    };
+    let page = read(&mut f);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Market digest", "Chat notes"],
+        "newest first, a page at a time"
+    );
+    assert_eq!(items[0]["routine"], json!(routine.name));
+    assert!(items[1]["routine"].is_null(), "made in a conversation");
+    assert!(!page["next"].is_null(), "an older one remains");
+
+    // The person's reply to the result, anchored on its card.
+    assert!(
+        f.db.routine_review(&f.who, f.bot, occurrence.id, 0)
+            .unwrap()
+            .replied
+            .is_none()
+    );
+    f.db.connection
+        .execute(
+            "INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,(SELECT MAX(sequence)+1 FROM messages WHERE thread=?2),'person:0','words',CAST(?3 AS BLOB),'accepted',40)",
+            params![
+                Uuid::new_v4().to_string(),
+                f.main.to_string(),
+                json!({"body":"Share it with CFO","attachments":[],"references":[],"in_reply_to":card,"deadline_ms":null}).to_string()
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        f.db.routine_review(&f.who, f.bot, occurrence.id, 0)
+            .unwrap()
+            .replied
+            .as_deref(),
+        Some("Share it with CFO")
+    );
+}

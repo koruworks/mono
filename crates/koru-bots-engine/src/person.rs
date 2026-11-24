@@ -7,6 +7,7 @@ mod cards;
 pub(crate) mod change;
 mod lifecycle_ops;
 mod lists;
+pub use lists::{Artifact, ArtifactCursor, ArtifactPage};
 mod read;
 mod summary;
 
@@ -51,6 +52,15 @@ pub enum Command {
         /// OK rather than Skip: handled, nothing to do.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         done: bool,
+    },
+    /// Clear the waiting results of a Bot, or of one of its Routines,
+    /// that reached the queue by `through_ms` (2026-11-24).
+    ClearRoutineReviews {
+        id: Uuid,
+        bot: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
+        through_ms: i64,
     },
     ClaimRoutineStartup {
         id: Uuid,
@@ -99,9 +109,18 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    /// What the Bot has made, newest first (2026-11-24).
+    Artifacts {
+        bot: Uuid,
+        before: Option<ArtifactCursor>,
+        limit: u16,
+    },
     RoutineReviews {
         bot: Uuid,
         before: Option<crate::routines::review::Cursor>,
+        /// Only what this Routine left (2026-11-24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
     },
     RoutineReview {
         bot: Uuid,
@@ -528,6 +547,12 @@ pub fn handle(
             occurrence,
             done,
         } => value(db.settle_routine_review(&who, id, bot, occurrence, done, now)?),
+        Command::ClearRoutineReviews {
+            id,
+            bot,
+            routine,
+            through_ms,
+        } => value(db.clear_routine_reviews(&who, id, bot, routine, through_ms, now)?),
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }

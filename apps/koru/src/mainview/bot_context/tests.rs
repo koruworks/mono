@@ -3,13 +3,12 @@
 use super::*;
 mod controls;
 mod routines;
-use crate::bots::view::context_library::{BODY, MANAGE, RELOAD, SURFACE};
+use crate::bots::view::context_library::{ARTIFACTS_SECTION, BODY, SURFACE};
 use crate::bots::{
     BotView,
     link::{Answer, BotsLink, Command},
 };
 use crate::mainview::{harness::on_document, tab::Tab};
-use koru_ai_core::bots::library::BotLibraryView;
 use koru_ai_core::bots::{Bot, BotId, BotPage};
 use koru_store_core::ids::WorkspaceId;
 use koru_workspace_host::View;
@@ -55,25 +54,38 @@ fn loaded(
     let seq = commands
         .try_iter()
         .find_map(|cmd| match cmd {
-            Command::ReadLibrary { seq, .. } => Some(seq),
+            Command::Artifacts { seq, .. } => Some(seq),
             _ => None,
         })
         .unwrap();
     answers
-        .send(Answer::Library {
+        .send(Answer::Artifacts {
             seq,
             bot: bot.id,
-            result: Ok(BotLibraryView {
-                bot_id: bot.id,
-                revision: bot.revision,
-                role: bot.config.role.clone(),
-                knowledge: pages,
-                memory,
-            }),
+            result: Ok(artifacts(pages.into_iter().chain(memory))),
         })
         .unwrap();
     view.shown_pass(None);
     (view, commands, answers)
+}
+/// What the Bot made, one artifact per page, newest first.
+fn artifacts(pages: impl IntoIterator<Item = BotPage>) -> koru_ai_core::bots::BotArtifactPage {
+    koru_ai_core::bots::BotArtifactPage {
+        artifacts: pages
+            .into_iter()
+            .enumerate()
+            .map(|(index, page)| koru_ai_core::bots::BotArtifact {
+                id: uuid::Uuid::new_v4(),
+                kind: koru_ai_core::bots::BotArtifactKind::Page,
+                document: Some(page.document),
+                workspace: Some(page.workspace),
+                title: format!("Made {index}"),
+                saved_at_ms: 1_000 - index as i64,
+                routine: Some("Weekly market digest".into()),
+            })
+            .collect(),
+        next_cursor: None,
+    }
 }
 fn install(
     v: &mut MainView,
@@ -111,16 +123,19 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
     assert!(v.history_target().is_some());
     let first = bot();
     let _first_link = install(&mut v, &first, vec![page(&first)], None);
-    assert_eq!(v.context_sections(), [Section::Library, Section::Routines]);
+    assert_eq!(
+        v.context_sections(),
+        [Section::Artifacts, Section::Routines]
+    );
     assert!(
         v.history_target().is_none(),
         "last document is not Bot authority"
     );
     assert!(v.bot_context_current());
-    let old = v.bot_context.occurrence(MANAGE).unwrap();
+    let old = v.bot_context.occurrence(ARTIFACTS_SECTION).unwrap();
     let second = bot();
     let _second_link = install(&mut v, &second, vec![], None);
-    assert_ne!(v.bot_context.occurrence(MANAGE), Some(old));
+    assert_ne!(v.bot_context.occurrence(ARTIFACTS_SECTION), Some(old));
     let target = Occurrence::instance(
         WindowSlot::from_raw(1),
         ViewSlot::from_raw(1),
@@ -132,7 +147,7 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
     v.tabs_mut().select(1);
     v.sync_bot_context();
     assert!(v.history_target().is_some());
-    assert!(!v.context_sections().contains(&Section::Library));
+    assert!(!v.context_sections().contains(&Section::Artifacts));
     assert_eq!(v.context_view.section(), Section::History);
     let (link, _, _) = BotsLink::test_pair();
     v.tabs_mut().push(Tab::bot(BotView::creating_with_link(
@@ -148,16 +163,19 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
 fn context_library_actions_revalidate_subject() {
     let (mut v, mut w) = on_document();
     let first = bot();
-    let _link = install(&mut v, &first, vec![], None);
-    let r = rect(&v, MANAGE);
+    let _link = install(&mut v, &first, vec![page(&first)], None);
+    let first_row = v.bot_context.data.as_ref().unwrap().pages[0].key;
+    let r = rect(&v, first_row);
     assert!(v.mouse_down(&mut w.ws, r.x + 2.0, r.y + 2.0, false));
+    // Another Bot's panel replaced it before the release: nothing opens.
     let second = bot();
-    let _other = install(&mut v, &second, vec![], None);
+    let _other = install(&mut v, &second, vec![page(&second)], None);
     assert!(v.mouse_up(&mut w.ws));
-    assert!(matches!(v.active_view(),TabView::Bot(view) if !view.settings_shown()));
-    click(&mut v, &mut w.ws, MANAGE);
-    assert!(matches!(v.active_view(),TabView::Bot(view) if view.settings_shown()));
-    assert!(v.bot_context.focus.is_none());
+    let opened = match v.active_view() {
+        TabView::Bot(view) => view.take_role_request(),
+        _ => None,
+    };
+    assert!(opened.is_none());
     let role = v.bot_context.data.as_ref().unwrap().pages[0].clone();
     v.context.set_immediately(true);
     v.sync_bot_context();
@@ -168,7 +186,7 @@ fn context_library_actions_revalidate_subject() {
         TabView::Bot(view) => view.take_role_request(),
         _ => None,
     };
-    assert_eq!(opened, Some(role.page));
+    assert_eq!(opened, role.page);
 }
 
 #[test]
@@ -245,11 +263,12 @@ fn context_library_keyboard_and_narrow_disclosure() {
 fn context_library_same_tab_replacement_retires_actions_and_focus_return() {
     let (mut v, mut w) = on_document();
     let bot = bot();
-    let _old = install(&mut v, &bot, vec![], None);
+    let _old = install(&mut v, &bot, vec![page(&bot)], None);
     v.focus_bot_context();
     let old_instance = v.bot_context.data.as_ref().unwrap().instance;
-    let old_occurrence = v.bot_context.occurrence(MANAGE).unwrap();
-    let r = rect(&v, MANAGE);
+    let row = v.bot_context.data.as_ref().unwrap().pages[0].key;
+    let old_occurrence = v.bot_context.occurrence(row).unwrap();
+    let r = rect(&v, row);
     v.mouse_down(&mut w.ws, r.x + 2.0, r.y + 2.0, false);
     let (replacement, _commands, _answers) = loaded(&bot, vec![], None);
     v.tabs_mut().active_mut().view = TabView::Bot(replacement);
@@ -264,7 +283,11 @@ fn context_library_same_tab_replacement_retires_actions_and_focus_return() {
         ControlPart::ROOT,
     );
     assert!(!v.accessibility_action(&mut w.ws, target, accesskit::Action::Click, None));
-    assert!(matches!(v.active_view(),TabView::Bot(view) if !view.settings_shown()));
+    let opened = match v.active_view() {
+        TabView::Bot(view) => view.take_role_request(),
+        _ => None,
+    };
+    assert!(opened.is_none(), "the replaced panel's press opens nothing");
 }
 
 #[test]
@@ -302,58 +325,37 @@ fn context_library_resize_and_normal_toggle_restore_the_same_view_focus() {
 #[test]
 fn context_library_new_canonical_revision_retires_old_press_and_action() {
     let (mut v, mut w) = on_document();
-    let mut bot = bot();
+    let bot = bot();
     let selected = page(&bot);
     let (commands, answers) = install(&mut v, &bot, vec![selected.clone()], None);
-    let page_key = v.bot_context.data.as_ref().unwrap().pages[1].key;
+    let page_key = v.bot_context.data.as_ref().unwrap().pages[0].key;
     let old_occurrence = v.bot_context.occurrence(page_key).unwrap();
     let r = rect(&v, page_key);
     v.mouse_down(&mut w.ws, r.x + 2.0, r.y + 2.0, false);
-    // A remove/re-add may be observed only at its later canonical revision.
+    // The artifacts are read again: their rows may not be the same rows.
     commands.try_iter().for_each(drop);
     if let TabView::Bot(view) = v.active_view() {
         view.perform_context_library(Action::Reload);
         view.shown_pass(None);
     }
-    let sent: Vec<_> = commands.try_iter().collect();
-    let read = sent
-        .iter()
+    let listed = commands
+        .try_iter()
         .find_map(|cmd| match cmd {
-            Command::Read { seq, .. } => Some(*seq),
+            Command::Artifacts { seq, .. } => Some(seq),
             _ => None,
         })
         .unwrap();
-    let library = sent
-        .iter()
-        .find_map(|cmd| match cmd {
-            Command::ReadLibrary { seq, .. } => Some(*seq),
-            _ => None,
-        })
-        .unwrap();
-    bot.revision += 2;
     answers
-        .send(Answer::Read {
-            seq: read,
+        .send(Answer::Artifacts {
+            seq: listed,
             bot: bot.id,
-            result: Ok(bot.clone()),
-        })
-        .unwrap();
-    answers
-        .send(Answer::Library {
-            seq: library,
-            bot: bot.id,
-            result: Ok(BotLibraryView {
-                bot_id: bot.id,
-                revision: bot.revision,
-                role: bot.config.role.clone(),
-                knowledge: vec![selected],
-                memory: None,
-            }),
+            result: Ok(artifacts([selected])),
         })
         .unwrap();
     if let TabView::Bot(view) = v.active_view() {
         view.shown_pass(None);
     }
+    v.sync_bot_context();
     assert!(v.mouse_up(&mut w.ws));
     let opened = match v.active_view() {
         TabView::Bot(view) => view.take_role_request(),
@@ -372,38 +374,23 @@ fn context_library_new_canonical_revision_retires_old_press_and_action() {
 
 #[test]
 fn context_library_reload_uses_the_existing_reader() {
-    let (mut v, mut w) = on_document();
+    let (mut v, _w) = on_document();
     let bot = bot();
     let (commands, _answers) = install(&mut v, &bot, vec![], None);
     commands.try_iter().for_each(drop);
-    click(&mut v, &mut w.ws, RELOAD);
     if let TabView::Bot(view) = v.active_view() {
+        assert!(view.perform_context_library(Action::Reload));
         view.shown_pass(None);
     }
     assert_eq!(
         commands
             .try_iter()
-            .filter(|cmd| matches!(cmd, Command::ReadLibrary { .. }))
+            .filter(|cmd| matches!(cmd, Command::Artifacts { .. }))
             .count(),
         1
     );
-    if let TabView::Bot(view) = v.active_view() {
-        view.set_settings_open(true);
-        view.shown_pass(None);
-    }
-    assert_eq!(
-        commands
-            .try_iter()
-            .filter(|cmd| matches!(cmd, Command::ReadLibrary { .. }))
-            .count(),
-        0,
-        "Settings shares the in-flight read"
-    );
     v.context.set_immediately(false);
     v.sync_bot_context();
-    if let TabView::Bot(view) = v.active_view() {
-        view.set_settings_open(false);
-    }
     assert!(!v.bot_context_current());
 }
 
@@ -419,12 +406,10 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
         Some(memory.clone()),
     );
     let data = v.bot_context.data.as_ref().unwrap();
-    assert_eq!(data.pages.len(), 3);
-    assert_ne!(
-        data.pages[0].key, data.pages[1].key,
-        "same page has distinct purposes"
-    );
-    assert_eq!(data.pages[2].page, memory);
+    assert_eq!(data.pages.len(), 2);
+    assert_ne!(data.pages[0].key, data.pages[1].key);
+    assert_eq!(data.pages[1].page, Some(memory));
+    let last = data.pages[1].key;
     let window = WindowSlot::from_raw(7);
     v.seat_accessibility(window);
     let cx = super::super::accessibility::Shell {
@@ -436,11 +421,15 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        7,
-        "two selectors, three links, refresh and manage"
+        4,
+        "two selectors and one row per artifact"
     );
     for (index, key, selected) in [
-        (1, crate::bots::view::context_library::LIBRARY_SECTION, true),
+        (
+            1,
+            crate::bots::view::context_library::ARTIFACTS_SECTION,
+            true,
+        ),
         (
             0,
             crate::bots::view::context_library::ROUTINES_SECTION,
@@ -453,9 +442,9 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
         );
         assert_eq!(semantic.children[index].selected, Some(selected));
     }
-    let manage = semantic.children.last().unwrap().occurrence;
-    assert!(v.accessibility_action(&mut w.ws, manage, accesskit::Action::Focus, None));
-    assert_eq!(v.bot_context.focus, Some(MANAGE));
+    let row = semantic.children.last().unwrap().occurrence;
+    assert!(v.accessibility_action(&mut w.ws, row, accesskit::Action::Focus, None));
+    assert_eq!(v.bot_context.focus, Some(last));
     assert!(
         v.bot_context
             .with_frame(|frame| frame.node(BODY).unwrap().viewport.is_some())
@@ -469,7 +458,7 @@ fn context_library_yields_focus_and_actions_to_a_higher_modal() {
     let bot = bot();
     let _link = install(&mut v, &bot, vec![], None);
     View::set_viewport(&mut v, 420.0, 400.0);
-    let occurrence = v.bot_context.occurrence(MANAGE).unwrap();
+    let occurrence = v.bot_context.occurrence(ARTIFACTS_SECTION).unwrap();
     assert!(View::report_error(
         &mut v,
         koru_workspace_host::ErrorReport::new("Test refusal", "Nothing changed.")

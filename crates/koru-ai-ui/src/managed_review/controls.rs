@@ -44,6 +44,12 @@ pub(super) struct Spec<'a> {
     pub id: Uuid,
     pub heading: &'a str,
     pub position: Option<&'a str>,
+    /// The position opens the queue's menu, under this name
+    /// (2026-11-24).
+    pub count_menu: Option<&'a str>,
+    /// **Showing one Routine**: its name, the chip's close name, and the
+    /// label that clears its cards.
+    pub filter: Option<(&'a str, &'a str, &'a str)>,
     pub arrows: [Arrow<'a>; 3],
     /// The footer's leading icon buttons: the reply actions a chat reply
     /// has (copy, save as document), in the same glyphs.
@@ -108,8 +114,13 @@ impl Chrome {
         let inset = Space::S3.px(Profile::Desktop);
         let small = Space::S1.px(Profile::Desktop);
         let available = (width - 2.0 * inset).max(1.0);
+        let caret_w = if spec.count_menu.is_some() {
+            ICON_BUTTON.value * 0.5 + small
+        } else {
+            0.0
+        };
         let position_w = spec.position.map_or(0.0, |position| {
-            engine.simple_layout(position, crate::role::meta()).width() + small
+            engine.simple_layout(position, crate::role::meta()).width() + small + caret_w
         });
         let buttons_w = 3.0 * (ICON_BUTTON.value + small);
         // Emphasis is a little wider than the measured regular face.
@@ -131,8 +142,37 @@ impl Chrome {
                     .truncate()
                     .w(Length::Runtime(heading_w, "bounded review heading")),
             );
-        if let Some(position) = spec.position {
-            header = header.child(text(position).role(roles::META).ink(Ink::Secondary));
+        match (spec.position, spec.count_menu) {
+            // **The count is a menu** (2026-11-24): where the cards come
+            // from, one Routine only, or clear them.
+            (Some(position), Some(name)) => {
+                let key = key(spec.id, Part::Count);
+                keys.push((Part::Count, key, true));
+                header = header.child(
+                    row("Routine review count")
+                        .h(ICON_BUTTON)
+                        .pad_x(Space::S1)
+                        .gap(Space::S1)
+                        .items_center()
+                        .radius(Radius::M)
+                        .child(text(position).role(roles::META).ink(Ink::Secondary))
+                        .child(
+                            icon(icons::CARET_DOWN, IconSize::S)
+                                .decorative()
+                                .ink(Ink::Secondary),
+                        )
+                        .states(&ICON_STATES)
+                        .id(key)
+                        .hit()
+                        .focusable()
+                        .semantics(Role::Button)
+                        .name_text(&format!("{name}, {position}")),
+                );
+            }
+            (Some(position), None) => {
+                header = header.child(text(position).role(roles::META).ink(Ink::Secondary));
+            }
+            (None, _) => {}
         }
         header = header.child(spacer());
         for arrow in &spec.arrows {
@@ -142,11 +182,66 @@ impl Chrome {
             keys.push((arrow.part, key, enabled));
             header = header.child(icon_button(key, arrow.part, arrow.name, enabled));
         }
-        let header = col("Routine review header slot").child(
-            col(HEADER_BLOCK)
-                .child(header)
-                .child(divider(Line::Divider)),
-        );
+        let mut block = col(HEADER_BLOCK)
+            .child(header)
+            .child(divider(Line::Divider));
+        // **Showing one Routine** (2026-11-24): a chip says which, its
+        // close shows them all again, and its cards can be cleared.
+        if let Some((name, every, clear)) = spec.filter {
+            let every_key = key(spec.id, Part::ShowEvery);
+            keys.push((Part::ShowEvery, every_key, true));
+            let clear_key = key(spec.id, Part::ClearThese);
+            keys.push((Part::ClearThese, clear_key, !spec.busy));
+            let measured = ActionButton::new(clear, ActionStyle::Secondary, None)
+                .width(engine)
+                .min(available * 0.5);
+            let chip =
+                row("Routine review filter chip")
+                    .pad_x(Space::S2)
+                    .gap(Space::S1)
+                    .items_center()
+                    .radius(Radius::L)
+                    .bg(Surface::Hover)
+                    .child(
+                        text(name).role(roles::META).ink(Ink::Primary).truncate().w(
+                            Length::Runtime(
+                                engine
+                                    .simple_layout(name, crate::role::meta())
+                                    .width()
+                                    .min((available - measured - ICON_BUTTON.value * 2.0).max(1.0)),
+                                "bounded filter name",
+                            ),
+                        ),
+                    )
+                    .child(icon_button(every_key, Part::ShowEvery, every, true));
+            block = block
+                .child(
+                    row("Routine review filter")
+                        .pad_x(Space::S3)
+                        .pad_y(Space::S1)
+                        .gap(Space::S2)
+                        .items_center()
+                        .child(chip)
+                        .child(spacer())
+                        .child(
+                            elements::button(
+                                "Routine review clear these",
+                                &ButtonSpec {
+                                    key: clear_key,
+                                    label: clear.to_owned(),
+                                    width: measured,
+                                    primary: false,
+                                    disabled: spec.busy,
+                                    focused: spec.focused == Some(Part::ClearThese),
+                                    mnemonic: None,
+                                },
+                            )
+                            .w(Length::Runtime(measured, "measured clear these")),
+                        ),
+                )
+                .child(divider(Line::Divider));
+        }
+        let header = col("Routine review header slot").child(block);
 
         let gap = Space::S2.px(Profile::Desktop);
         let mut start = vec![];
@@ -173,7 +268,7 @@ impl Chrome {
                 .width(engine)
                 .min(available);
             let key = key(spec.id, *part);
-            if matches!(part, Part::Ok | Part::Action(_)) {
+            if part.leads() {
                 keys.insert(lead + led, (*part, key, !spec.busy));
             } else {
                 keys.push((*part, key, !spec.busy));
@@ -204,7 +299,7 @@ impl Chrome {
             .w(Length::Runtime(measured, "measured review action"));
             // *Show more* reads the result, so it sits with it at the start;
             // the decisions about the result sit at the end.
-            if matches!(part, Part::Ok | Part::Action(_)) {
+            if part.leads() {
                 start_w += measured + if start.is_empty() { 0.0 } else { gap };
                 start.insert(led, button);
                 led += 1;
@@ -497,4 +592,147 @@ pub(super) fn body(
                 .h(Length::Runtime(height, "laid-out result words")),
             ),
     )
+}
+
+/// **The queue's menu** (2026-11-24): which cards to show — every
+/// Routine's, or one Routine's — each with how many wait, then *Clear all*.
+pub(super) struct MenuSpec<'a> {
+    pub id: Uuid,
+    pub heading: &'a str,
+    /// Each choice: its part, its label, how many, and whether it is the
+    /// one shown now.
+    pub rows: Vec<(Part, String, String, bool)>,
+    pub clear: Option<(Part, String)>,
+    pub focused: Option<Part>,
+}
+
+const MENU: &str = "Routine review menu";
+/// The menu's widest: a Routine's name and its count side by side.
+pub(super) const MENU_W: f32 = 300.0;
+
+pub(super) struct Menu {
+    tree: El,
+    keys: Vec<(Part, Key)>,
+    focused: Option<Key>,
+}
+
+impl Menu {
+    pub fn new(spec: &MenuSpec) -> Self {
+        let mut keys = vec![];
+        let item = |key: Key, children: Vec<El>, name: &str| {
+            row("Routine review menu item")
+                .h(Metric::new("REVIEW_MENU_ITEM", 36.0))
+                .pad_x(Space::S2)
+                .gap(Space::S2)
+                .items_center()
+                .radius(Radius::M)
+                .children(children)
+                .states(&ICON_STATES)
+                .id(key)
+                .hit()
+                .focusable()
+                .semantics(Role::MenuItem)
+                .name_text(name)
+        };
+        let tick = |checked: bool| {
+            if checked {
+                icon(icons::CHECK, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Accent)
+            } else {
+                row("Routine review menu tick")
+                    .w(Metric::new("REVIEW_MENU_TICK", 16.0))
+                    .h(Metric::new("REVIEW_MENU_TICK", 16.0))
+            }
+        };
+        let mut menu = col(MENU)
+            .pad(Space::S1)
+            .semantics(Role::Menu)
+            .name_text(spec.heading)
+            .child(
+                text(spec.heading)
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .emphasis(true)
+                    .pad_x(Space::S2)
+                    .pad_y(Space::S1),
+            );
+        for (part, label, count, checked) in &spec.rows {
+            let key = key(spec.id, *part);
+            keys.push((*part, key));
+            menu = menu.child(item(
+                key,
+                vec![
+                    tick(*checked),
+                    text(label).role(roles::ROW).ink(Ink::Primary).truncate(),
+                    spacer(),
+                    text(count).role(roles::META).ink(Ink::Secondary),
+                ],
+                &format!("{label}, {count}"),
+            ));
+        }
+        if let Some((part, label)) = &spec.clear {
+            let key = key(spec.id, *part);
+            keys.push((*part, key));
+            menu = menu.child(divider(Line::Divider)).child(item(
+                key,
+                vec![
+                    tick(false),
+                    text(label).role(roles::ROW).ink(Ink::Primary).truncate(),
+                ],
+                label,
+            ));
+        }
+        Self {
+            tree: col("Routine review menu slot").child(menu),
+            keys,
+            focused: spec.focused.map(|part| key(spec.id, part)),
+        }
+    }
+    pub fn height(&self, width: f32) -> f32 {
+        measure(&self.tree, MENU, width)
+    }
+    pub fn hit(&self, rect: Rect, x: f32, y: f32) -> Option<Part> {
+        let hit = elements::layout(&self.tree, rect, FrameCx::root()).hit_at(x, y)?;
+        self.keys
+            .iter()
+            .find(|(_, key)| *key == hit)
+            .map(|(part, _)| *part)
+    }
+    pub fn targets(&self, rect: Rect) -> Vec<(Part, Rect, bool)> {
+        let frame = elements::layout(&self.tree, rect, FrameCx::root());
+        self.keys
+            .iter()
+            .filter_map(|(part, key)| frame.node(*key).map(|node| (*part, node.rect, true)))
+            .collect()
+    }
+    pub fn draw(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        pointer: (f32, f32),
+    ) {
+        let _panel = scene::floating_panel_scope(
+            canvas,
+            root,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            &scene::Panel::popover(Space::S2.px(Profile::Desktop)),
+        );
+        let hot = elements::layout(&self.tree, rect, FrameCx::root()).hit_at(pointer.0, pointer.1);
+        elements::layout(
+            &self.tree,
+            rect,
+            FrameCx::root().with_interaction(Interaction {
+                hot,
+                pressed: None,
+                focused: self.focused,
+            }),
+        )
+        .paint(&self.tree, canvas, root, engine);
+    }
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::bots::link::Failure;
 use crate::bots::view::{
-    context_library::{LIBRARY_SECTION, ROUTINES_SECTION},
+    context_library::{ARTIFACTS_SECTION, ROUTINES_SECTION},
     context_routines::{detail::occurrence_key, details_key},
 };
 use koru_ai_core::bots::routines::*;
@@ -38,6 +38,7 @@ pub(super) fn item() -> BotRoutineListItem {
                 owner: DeviceId::new(),
             },
             next: RoutineNextObservation::OwnerLocal {},
+            recurrence: None,
         },
         local_conversations: BotRoutineLocalConversations::Available {
             items: vec![BotRoutineLocalConversation {
@@ -88,6 +89,13 @@ pub(super) fn answer(
     .unwrap();
     held(v).shown_pass(None);
     v.sync_bot_context();
+}
+/// Read the Routines again, as Refresh does: the design offers the button
+/// only when the list may be old (2026-11-24), so a test asks directly.
+pub(super) fn refresh(v: &mut MainView) {
+    v.apply_bot_context_action(crate::bots::view::context_library::Action::Routine(
+        crate::bots::view::context_routines::Action::Refresh,
+    ));
 }
 pub(super) fn setup(
     v: &mut MainView,
@@ -155,6 +163,7 @@ pub(super) fn detail_page(
         BotRoutineLiveObservation::Unavailable {} => RoutineDetailLive::Unavailable {},
     };
     BotRoutineDetail {
+        objective: None,
         bot_id: bot.id,
         schedule_id: id,
         bot_revision: bot.revision,
@@ -296,7 +305,7 @@ fn routine_context_reads_only_selected_visible_section() {
     ));
     held(&mut v).shown_pass(None);
     assert!(commands.try_recv().is_err());
-    v.bot_context_action(LIBRARY_SECTION);
+    v.bot_context_action(ARTIFACTS_SECTION);
     held(&mut v).shown_pass(None);
     assert!(
         !commands
@@ -371,7 +380,6 @@ fn routine_context_partial_states_do_not_invent_names_or_history() {
     assert!(!labels.contains("Morning reading"));
     assert!(!labels.contains(&id.to_string()));
     assert!(labels.contains("Routine setup"));
-    assert!(labels.contains("Date unavailable"));
     assert!(labels.contains("Access at setup"));
     assert!(labels.contains(koru_i18n::t(
         koru_i18n::Lang::En,
@@ -393,6 +401,7 @@ fn routine_context_partial_states_do_not_invent_names_or_history() {
             reason: koru_delegate_core::SchedulePauseReason::Manual,
         },
         next: RoutineNextObservation::Inactive {},
+        recurrence: None,
     };
     mixed.items[2].live = BotRoutineLiveObservation::Current {
         name: ScheduleName::new("Owner transfer").unwrap(),
@@ -402,12 +411,14 @@ fn routine_context_partial_states_do_not_invent_names_or_history() {
             requests: vec![],
         },
         next: RoutineNextObservation::Inactive {},
+        recurrence: None,
     };
     mixed.items[3].live = BotRoutineLiveObservation::Current {
         name: ScheduleName::new("Retired").unwrap(),
         definition_revision: 2,
         state: ScheduleState::Retired,
         next: RoutineNextObservation::Inactive {},
+        recurrence: None,
     };
     mixed.items[4].live = BotRoutineLiveObservation::NotLive {};
     mixed.items[5].live = BotRoutineLiveObservation::Unavailable {};
@@ -511,7 +522,7 @@ fn routine_context_ambiguous_failure_clears_prior_content() {
         let (mut v, _w) = on_document();
         let bot = bot();
         let (commands, tx) = setup(&mut v, &bot, page(&bot));
-        v.bot_context_action(crate::bots::view::context_routines::REFRESH);
+        refresh(&mut v);
         let seq = request(&mut v, &commands);
         let error = crate::bots::routines::listed(Err(crate::bots::link::Said::new(code, true)))
             .unwrap_err();
@@ -535,7 +546,7 @@ fn routine_context_transport_stale_disables_navigation_until_refresh() {
             .action(occurrence_key(chat.as_uuid()))
             .is_some()
     );
-    v.bot_context_action(crate::bots::view::context_routines::REFRESH);
+    refresh(&mut v);
     let seq = request(&mut v, &commands);
     let error = crate::bots::routines::connection_failure(koru_store_core::Code::StoreUnreachable);
     answer(&mut v, &tx, &bot, seq, Err(error));
@@ -547,7 +558,7 @@ fn routine_context_transport_stale_disables_navigation_until_refresh() {
             .is_none()
     );
     assert!(lines(&v).contains("may be old"));
-    v.bot_context_action(crate::bots::view::context_routines::REFRESH);
+    refresh(&mut v);
     let seq = request(&mut v, &commands);
     answer(&mut v, &tx, &bot, seq, Ok(p));
     select_detail(&mut v, &commands, &tx, &bot, id);
@@ -577,7 +588,7 @@ fn routine_context_retires_old_press_and_accessibility_occurrence() {
         "focused action has physical geometry"
     );
     assert!(v.mouse_down(&mut w.ws, r.x + r.w / 2.0, r.y + r.h / 2.0, false));
-    v.bot_context_action(crate::bots::view::context_routines::REFRESH);
+    refresh(&mut v);
     assert!(v.bot_context.pressed.is_none());
     let seq = request(&mut v, &commands);
     answer(&mut v, &tx, &bot, seq, Ok(p));
@@ -694,7 +705,7 @@ fn routine_context_open_requires_expected_bot_including_existing_tab() {
                 _ => None,
             })
             .unwrap();
-        v.bot_context_action(crate::bots::view::context_routines::REFRESH);
+        refresh(&mut v);
         let read = request(&mut v, &commands);
         let fresh = page(&bot);
         let fresh_id = fresh.items[0].schedule_id;
@@ -809,7 +820,7 @@ fn routine_detail_selection_hidden_aba_retire() {
     );
     held(&mut v).routines.detail_refresh(false);
     let (hidden, _, _) = detail_request(&mut v, &commands);
-    v.bot_context_action(LIBRARY_SECTION);
+    v.bot_context_action(ARTIFACTS_SECTION);
     detail_answer(&mut v, &tx, &bot, hidden, a, Ok(detail_page(&bot, &p, a)));
     assert!(held(&mut v).routines.detail.stale);
     assert!(!held(&mut v).routines.detail.data().navigable);

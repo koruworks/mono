@@ -29,6 +29,11 @@ pub struct BotRoutineDetail {
     pub access: BotRoutineGrantSummary,
     /// The original grant, frozen at creation.
     pub access_at_setup: BotRoutineGrantSummary,
+    /// **What the Routine does**, in the person's or the Bot's words
+    /// (2026-11-24), for the Routine's page. Absent from an owner that does
+    /// not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<String>,
     pub configured_model: BotRoutineModelObservation,
     pub destination: RoutineDestinationObservation,
     pub live: RoutineDetailLive,

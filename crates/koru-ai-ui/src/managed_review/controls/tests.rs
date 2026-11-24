@@ -6,6 +6,8 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
         id: Uuid::from_u128(7),
         heading: "Needs you",
         position: Some("1 of 8"),
+        count_menu: None,
+        filter: None,
         arrows: [
             Arrow {
                 part: Part::Previous,

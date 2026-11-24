@@ -441,7 +441,7 @@ impl MainView {
             on: seed.on,
             zone: crate::bots::view::context_routines::detail::zone_words(lang, &seed.zone),
         };
-        self.delegation = Some(Delegation::open_routine_timing(
+        let mut modal = Delegation::open_routine_timing(
             &mut self.engine,
             world,
             self.reminder_environment.locale.clone(),
@@ -449,7 +449,21 @@ impl MainView {
             timing,
             &seed.name,
             &seed.recurrence,
-        ));
+        );
+        // **Edit is the Routine form, prefilled** (Steven's design,
+        // 2026-11-24): name, task and timing together, when the owner said
+        // what the Routine does; the timing-only dialog otherwise.
+        if let Some(objective) = &seed.objective {
+            let name = self
+                .asking_bot_tab_mut(tab, bot)
+                .map(|view| view.label())
+                .unwrap_or_default();
+            modal.objective.set_text(&mut self.engine, objective);
+            let mut host = crate::bots::view::routine_modal::form::Host::new(bot, tab, name, false);
+            host.editing = true;
+            modal.routine_creation = Some(host);
+        }
+        self.delegation = Some(modal);
         true
     }
 
@@ -1065,6 +1079,7 @@ impl MainView {
                 schedule,
                 name,
                 recurrence,
+                objective,
             } => {
                 let Some(routine) = self
                     .delegation
@@ -1074,7 +1089,7 @@ impl MainView {
                     return false;
                 };
                 let sent = match self.asking_bot_tab_mut(routine.tab, routine.bot) {
-                    Some(view) => view.save_routine_timing(schedule, name, recurrence),
+                    Some(view) => view.save_routine_timing(schedule, name, recurrence, objective),
                     None => {
                         self.delegation = None;
                         return self.say_asking_tab_gone();

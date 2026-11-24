@@ -450,6 +450,7 @@ fn timing_retry_uses_original_intent_after_another_edit_changes_objective() {
     };
     let rule = RoutineRecurrenceRule::zoned("0 18 * * *".parse().unwrap(), "UTC").unwrap();
     let command = BotCommand::EditRoutine {
+        objective: None,
         bot_id: bot.id,
         schedule_id: receipt.schedule_id,
         expected_definition_revision: 1,

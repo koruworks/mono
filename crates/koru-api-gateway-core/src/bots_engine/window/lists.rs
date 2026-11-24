@@ -133,6 +133,53 @@ impl Gateway {
                     },
                 })
             }
+            BotCommand::ListBotArtifacts {
+                bot_id,
+                cursor,
+                limit,
+            } => {
+                let page: person::ArtifactPage = self.person_read(
+                    owner,
+                    Query::Artifacts {
+                        bot: bot_id.as_uuid(),
+                        before: cursor.map(|c| person::ArtifactCursor {
+                            saved_at_ms: c.saved_at_ms,
+                            id: c.id,
+                        }),
+                        limit,
+                    },
+                )?;
+                let artifacts = page
+                    .items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let kind = match item.kind.as_str() {
+                            "page" => koru_ai_core::bots::BotArtifactKind::Page,
+                            "table" => koru_ai_core::bots::BotArtifactKind::Table,
+                            "task" => koru_ai_core::bots::BotArtifactKind::Task,
+                            _ => return None,
+                        };
+                        Some(koru_ai_core::bots::BotArtifact {
+                            id: item.id,
+                            kind,
+                            document: item.document.map(koru_ai_core::DocumentId::from_uuid),
+                            workspace: item.workspace.map(koru_ai_core::WorkspaceId::from_uuid),
+                            title: item.title,
+                            saved_at_ms: item.saved_at_ms,
+                            routine: item.routine,
+                        })
+                    })
+                    .collect();
+                Ok(BotResponse::Artifacts {
+                    page: koru_ai_core::bots::BotArtifactPage {
+                        artifacts,
+                        next_cursor: page.next.map(|c| koru_ai_core::bots::BotArtifactCursor {
+                            saved_at_ms: c.saved_at_ms,
+                            id: c.id,
+                        }),
+                    },
+                })
+            }
             BotCommand::ListTrashedBotChats {
                 workspace,
                 cursor: after,
