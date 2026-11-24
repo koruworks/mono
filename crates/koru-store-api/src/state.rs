@@ -847,6 +847,25 @@ impl AppState {
         self.manifest_changes.subscribe()
     }
 
+    /// Reopen the rooms a removal blocked (`Rooms::block_and_disconnect`),
+    /// now that `workspace` is live again. The restore routes reopen them for
+    /// a workspace brought out of the Trash; a rejoin that restores a removed
+    /// copy reopens them here, or every live session of the copy would be
+    /// accepted and dropped again until the Store restarts. Called under the
+    /// lock of the write that made the workspace live, so no removal can
+    /// block the rooms again in between.
+    pub fn reopen_workspace_rooms(&self, store: &mut KoruStore, workspace: WorkspaceId) {
+        let mut rooms = vec![crate::rooms::Room::Manifest(workspace)];
+        match store.workspace_rooms(workspace) {
+            Ok(documents) => {
+                rooms.extend(documents.into_iter().map(crate::rooms::Room::Document));
+            }
+            Err(error) => tracing::warn!(%workspace, code = error.code().as_str(),
+                "reopen: the workspace's rooms were not readable; only its manifest reopens"),
+        }
+        self.rooms.unblock(&rooms);
+    }
+
     /// The membership record of `workspace` moved, by a local or a foreign
     /// change: every Room subscription of that workspace is re-authorized at
     /// the new position. Each is retired and told to join again, so the

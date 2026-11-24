@@ -391,6 +391,25 @@ async fn live_rejoin_refusals_leave_a_trashed_copy_trashed_and_the_rejoin_restor
         .local_client()
         .delete_workspace(workspace, at())
         .expect("a former member removes their copy");
+    // What the Remove copy route does beside the deletion: the copy's rooms
+    // refuse every live session until the copy is live again.
+    let rooms = [
+        koru_store_api::rooms::Room::Manifest(workspace),
+        koru_store_api::rooms::Room::Document(document),
+    ];
+    b.fixture.state.rooms.block_and_disconnect(&rooms);
+    let joins = |room: &koru_store_api::rooms::Room| {
+        let live = &b.fixture.state.rooms;
+        let who = live.next_connection();
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let joined = live.join(room.clone(), who, sender);
+        live.leave_all(who);
+        joined
+    };
+    assert!(
+        !rooms.iter().any(joins),
+        "a removed copy's room took a session"
+    );
     let copy = copy_state(&b, root_b.path(), workspace);
     assert!(copy.1, "the copy is in the Trash");
 
@@ -443,6 +462,10 @@ async fn live_rejoin_refusals_leave_a_trashed_copy_trashed_and_the_rejoin_restor
     rejoin(&a, &b, MemberRole::Editor).await;
     let (_, deleted) = copy_state(&b, root_b.path(), workspace);
     assert!(!deleted, "the rejoin did not restore the copy");
+    assert!(
+        rooms.iter().all(joins),
+        "the rejoined copy still refuses its live sessions"
+    );
     assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
     let (bytes, _) = honest_edit_in(&b, workspace, document, "after the rejoin");
     assert!(local_edit(&b, workspace, document, bytes, true).is_ok());

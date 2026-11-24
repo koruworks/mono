@@ -642,11 +642,13 @@ async fn complete_rejoin(
             None
         };
         lifetime.check()?;
-        state
-            .store
-            .lock()
-            .map_err(|_| refused())?
-            .finish_rejoin(&job, staged.as_ref())
+        let mut store = state.store.lock().map_err(|_| refused())?;
+        let complete = store.finish_rejoin(&job, staged.as_ref())?;
+        // Remove copy blocked the copy's rooms in this process; the finish
+        // made it a member's workspace again (restoring it from the Trash
+        // when it was there), so they reopen under the same lock.
+        state.reopen_workspace_rooms(&mut store, workspace);
+        Ok::<_, Error>(complete)
     })
     .await
     .map_err(|_| refused())??;
