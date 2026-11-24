@@ -210,3 +210,29 @@ fn the_disposition_crosses_unchanged() {
         assert_eq!(disposition, expected);
     }
 }
+
+/// **A Bot is a place search offers by its name** (2026-11-23): its id is
+/// `bot:` and the Bot's own id, which names it back — and never a task list
+/// this app would try to open instead.
+#[test]
+fn a_bots_place_names_the_bot_and_is_no_list() {
+    let bot = uuid::Uuid::new_v4();
+    let id = format!("{BOT_PREFIX}{bot}");
+    assert_eq!(bot_of(&id), Some(bot));
+    assert_eq!(bot_of("bot:not-an-id"), None);
+    assert_eq!(bot_of(&bot.to_string()), None, "a list id is not a Bot");
+    assert!(queue_of(&id).is_none());
+    assert!(
+        pane_request(Target::List {
+            profile: store::ProfileId::new(),
+            workspace: store::WorkspaceId::new(),
+            list: id,
+            disposition: Disposition::CurrentWindow,
+        })
+        .is_none(),
+        "the window opens a Bot; no pane request names one"
+    );
+    let mut surface = SearchSurface::new();
+    surface.offer_places(WorkspaceId::new(), false, [(bot, "WebDev".to_owned(), 30)]);
+    assert_eq!(surface.take_chosen_bot(), None, "nothing chosen yet");
+}

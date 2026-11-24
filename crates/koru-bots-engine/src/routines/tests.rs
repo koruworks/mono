@@ -222,6 +222,7 @@ impl Fixture {
             name: "Scout".into(),
             avatar: None,
             configuration: crate::configuration::Configuration {
+                fresh_session: false,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,

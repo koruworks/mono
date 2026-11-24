@@ -40,6 +40,10 @@ pub(crate) struct State {
     cursor: usize,
     target_cursor: usize,
     pub open: Option<(koru_ai_core::bots::BotId, String, ChatId)>,
+    /// **Another Bot, asked to open as itself** (Steven, 2026-11-23): a
+    /// row naming the Bot this one talked to opens that Bot, not their
+    /// private conversation — that is the Bot menu's *Private conversations*.
+    pub open_bot: Option<(koru_ai_core::bots::BotId, String)>,
     pub pending: Option<wire::Command>,
     pub retry: Option<Instant>,
 }
@@ -63,6 +67,8 @@ struct Row {
     targets: Vec<exchange::Target>,
     replies: Vec<reply::Reply>,
     routine: bool,
+    /// A recipient's turn that could not start: the row offers *Retry*.
+    stalled: Option<exchange::Stalled>,
 }
 impl Row {
     fn rect(&self, area: Rect, scroll: f32) -> Rect {
@@ -283,7 +289,7 @@ impl ChatSurface {
             .as_ref()
             .map_or(&self.host_navigation, |state| &state.navigation)
     }
-    fn navigation_mut(&mut self) -> &mut State {
+    pub(crate) fn navigation_mut(&mut self) -> &mut State {
         self.managed
             .as_mut()
             .map_or(&mut self.host_navigation, |state| &mut state.navigation)
@@ -300,6 +306,25 @@ impl ChatSurface {
                 row.top = f32::NAN;
             }
         }
+    }
+    /// **Retry a Bot that could not start answering** another Bot's
+    /// message: the engine's own *Retry* for that turn, in the two Bots'
+    /// conversation.
+    fn retry_stalled(&mut self, stalled: exchange::Stalled) -> bool {
+        let thread = stalled.chat;
+        self.queue_command(Command::Engine {
+            thread,
+            command: koru_ai_wire::bot_threads::Command::Retry {
+                id: Uuid::new_v4(),
+                thread,
+                turn: stalled.turn,
+                fresh: false,
+            },
+        })
+    }
+    /// The Bot a row asked to open as itself ([`State::open_bot`]).
+    pub fn take_open_bot(&mut self) -> Option<(koru_ai_core::bots::BotId, String)> {
+        self.navigation_mut().open_bot.take()
     }
     /// Host opens the selected engine conversation using its normal Bot tabs.
     pub fn take_open_bot_conversation(
@@ -338,6 +363,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
+                stalled: None,
             })
         };
         if !state.snapshot.joined && !observer {
@@ -385,15 +411,19 @@ impl ChatSurface {
             );
         }
         // Names are display data, never provider identities or copied prose.
-        let single_main = state.snapshot.conversation.label.purpose
-            == koru_ai_core::bots::BotChatPurpose::Main
-            && state.snapshot.participants.len() == 1
-            && state.snapshot.participants[0].bot
-                == state.snapshot.conversation.label.bot_id.as_uuid();
+        // In a Bot's own conversation its words need no name: the tab says
+        // whose chat it is (2026-11-23). Another Bot that joined is named.
+        let host = state
+            .snapshot
+            .conversation
+            .label
+            .bot_id
+            .as_uuid()
+            .to_string();
         for message in state
             .messages
             .values()
-            .filter(|m| m.kind == "words" && !single_main)
+            .filter(|m| m.kind == "words" && m.sender != host)
         {
             if let Some(bot) = state
                 .snapshot
@@ -691,9 +721,13 @@ impl ChatSurface {
                     if let Some(url) = reply::link_at(row, &frame, x, y) {
                         return Some(self.follow_link(&url));
                     }
+                    if let Some(stalled) = row.stalled.clone()
+                        && frame.hit_at(x, y) == Some(exchange::retry_key(row.id))
+                    {
+                        return Some(self.retry_stalled(stalled));
+                    }
                     if let Some(target) = reply::target_at(row, &frame, x, y).cloned() {
-                        self.navigation_mut().open =
-                            Some((target.owner, target.owner_name, target.chat));
+                        self.navigation_mut().open_bot = Some((target.owner, target.owner_name));
                         return Some(true);
                     }
                     if row.routine
@@ -708,8 +742,7 @@ impl ChatSurface {
                         .find(|target| frame.hit_at(x, y) == Some(exchange::target_key(target)))
                     {
                         let target = target.clone();
-                        self.navigation_mut().open =
-                            Some((target.owner, target.owner_name, target.chat));
+                        self.navigation_mut().open_bot = Some((target.owner, target.owner_name));
                         return Some(true);
                     }
                     return Some(false);
@@ -820,7 +853,7 @@ impl ChatSurface {
             .and_then(|row| row.targets.get(self.navigation().target_cursor))
             .cloned()
         {
-            self.navigation_mut().open = Some((target.owner, target.owner_name, target.chat));
+            self.navigation_mut().open_bot = Some((target.owner, target.owner_name));
             return true;
         }
         if let Some(Action::Thread(bot, name, chat)) = self

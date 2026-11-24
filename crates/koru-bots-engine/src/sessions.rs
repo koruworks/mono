@@ -94,6 +94,8 @@ pub trait Port: Send + Sync + 'static {
 pub struct Start {
     pub thread: Uuid,
     pub worker: Uuid,
+    /// Ignore the saved agent session: the person asked to start new.
+    pub fresh: bool,
     pub request: ManagedProviderRequest,
     pub factory: Arc<dyn ManagedProviderFactory>,
     pub port: Arc<dyn Port>,

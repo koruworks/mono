@@ -86,18 +86,15 @@ impl Database {
             thread,
             sequence: next_sequence(&tx, thread)?,
         };
-        let mut recipients = koru_ai_core::prompt_links::mentioned_bots(&envelope.body);
-        if recipients.len() > 8 {
-            return Err(Error::InvalidRequest);
-        }
-        if recipients.is_empty() {
-            let starter: String = tx.query_row(
-                "SELECT bot FROM threads WHERE id=?1",
-                [thread.to_string()],
-                |r| r.get(0),
-            )?;
-            recipients.push(id(starter)?);
-        }
+        // **Only the conversation's own Bot answers** (Steven, 2026-11-23).
+        // A Bot named in the message is a reference for it — it may ask
+        // that Bot itself — never a second recipient answering here.
+        let starter: String = tx.query_row(
+            "SELECT bot FROM threads WHERE id=?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )?;
+        let recipients = vec![id(starter)?];
         // Result authority is scoped to this Bot. Do not accept a contextual
         // instruction whose mentions redirect its work to a different Bot.
         if context.is_some() && recipients.iter().any(|recipient| *recipient != envelope.to) {

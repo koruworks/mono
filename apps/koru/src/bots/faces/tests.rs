@@ -72,7 +72,7 @@ fn a_row_shows_the_stored_face_and_the_default_one() {
         let faces: Vec<Rect> = frame.named("Bot face").map(|node| node.rect).collect();
         assert_eq!(faces.len(), 2, "one face a row");
         for (face, row) in faces.iter().zip(&rows) {
-            assert_eq!((face.w, face.h), (ROW_FACE.value, ROW_FACE.value));
+            assert_eq!((face.w, face.h), (LIST_FACE.value, LIST_FACE.value));
             let plate = frame.node(row_key(row.id)).expect("the row").rect;
             assert!(plate.h >= ROW_MIN.value, "{plate:?}");
             assert!(

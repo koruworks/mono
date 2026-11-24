@@ -346,14 +346,17 @@ impl CronExpression {
     /// - hourly: `M * * * *`, `*/N * * * *`, or `M1,M2,... * * * *`;
     /// - daily: `M H * * *`;
     /// - weekly: `M H * * WEEKDAYS`, where `WEEKDAYS` is one or more
-    ///   three-letter names (`MON`..`SUN`) joined by commas, or one inclusive
-    ///   range such as `MON-FRI`;
+    ///   weekdays joined by commas, or one inclusive range — each a
+    ///   three-letter name (`MON`..`SUN`, a range such as `MON-FRI`) or
+    ///   standard cron's number, `0` to `7` with Sunday both `0` and `7`
+    ///   (a range such as `1-5`; 2026-11-23). Both spell one canonical
+    ///   form, the names;
     /// - monthly: `M H D * *`.
     ///
     /// Literal `M`, `H`, and `D` values are single decimal values in their
     /// valid ranges. An hourly minute may instead be an every-minute step or
     /// a list of two or more distinct minutes.
-    /// Seconds, years, month restrictions, numeric weekdays, other lists and
+    /// Seconds, years, month restrictions, other lists and
     /// steps, macros, and a simultaneous day-of-month and day-of-week are
     /// rejected rather than delegated to `cron`'s wider language. Minute steps
     /// and lists require every other field to be `*`.
@@ -599,6 +602,18 @@ fn weekday_selector(value: &str) -> Result<Option<WeekdaySet>, DialectError> {
         if value.matches('-').count() != 1 || value.contains(',') {
             return Err(DialectError::InvalidWeekday);
         }
+        // Standard cron's numbers count from Sunday (`0`, and `7` again):
+        // walked as numbers, so `0-6` is the whole week, not a backwards
+        // range in Koru's Monday-first order.
+        if let (Some(start), Some(end)) = (cron_weekday_number(start), cron_weekday_number(end)) {
+            if start > end {
+                return Err(DialectError::InvalidWeekday);
+            }
+            for number in start..=end {
+                selected |= numbered_weekday(number).bit();
+            }
+            return WeekdaySet::from_bits(selected).map(Some);
+        }
         let start = weekday(start)?;
         let end = weekday(end)?;
         let start = start as u8;
@@ -629,7 +644,31 @@ fn weekday_selector(value: &str) -> Result<Option<WeekdaySet>, DialectError> {
     WeekdaySet::from_bits(selected).map(Some)
 }
 
+/// A standard cron weekday number, `0` to `7`.
+fn cron_weekday_number(value: &str) -> Option<u8> {
+    (value.len() == 1)
+        .then(|| value.parse::<u8>().ok())
+        .flatten()
+        .filter(|number| *number <= 7)
+}
+
+/// Standard cron's weekday number: `0` and `7` are Sunday, `1` Monday.
+fn numbered_weekday(number: u8) -> Weekday {
+    match number % 7 {
+        0 => Weekday::Sunday,
+        1 => Weekday::Monday,
+        2 => Weekday::Tuesday,
+        3 => Weekday::Wednesday,
+        4 => Weekday::Thursday,
+        5 => Weekday::Friday,
+        _ => Weekday::Saturday,
+    }
+}
+
 fn weekday(value: &str) -> Result<Weekday, DialectError> {
+    if let Some(number) = cron_weekday_number(value) {
+        return Ok(numbered_weekday(number));
+    }
     match value.to_ascii_uppercase().as_str() {
         "MON" => Ok(Weekday::Monday),
         "TUE" => Ok(Weekday::Tuesday),

@@ -14,13 +14,16 @@
 //! decides a face itself.
 use super::{Bot, BotError};
 
-/// How many faces there are. A stored choice is `0..BOT_AVATAR_COUNT`;
-/// migration 024's CHECK holds the same bound.
+/// How many faces there are. A stored choice is `0..BOT_AVATAR_COUNT`, which
+/// the engine's `bots.avatar` (0 to 255) holds: the 24 Initial Faces, then
+/// twelve of each of DiceBear's other fifteen styles (2026-11-23,
+/// `koru_draw::face::ALL_FACES`). The legacy ai.db column (migration 024,
+/// 0 to 23) is no longer written.
 ///
 /// **The order of the table is frozen.** A stored choice is an index into
 /// it, and [`DEFAULT_AVATAR`] names its first row, so reordering it would
-/// change faces people already know.
-pub const BOT_AVATAR_COUNT: u8 = 24;
+/// change faces people already know; new faces are only appended.
+pub const BOT_AVATAR_COUNT: u8 = 204;
 
 /// **The face of a Bot that never picked one**, and the one the *New bot*
 /// dialog opens on: the first of the table, the gray face with two dot eyes

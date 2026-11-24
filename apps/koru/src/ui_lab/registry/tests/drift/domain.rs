@@ -1634,6 +1634,12 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             (
+                "managed_failure",
+                Module::Excluded(
+                    "orchestration: a Bot turn that could not start and its Retry, Start new and Stop commands; the footer draws them",
+                ),
+            ),
+            (
                 "managed_navigation",
                 Module::Excluded(
                     "Bots branch: side-thread receipts, previews and reply context in a Bot conversation; UI Lab record pending",

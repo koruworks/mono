@@ -380,9 +380,12 @@ impl MainView {
                 let roster = self.explore.bots();
                 roster.load() == Load::Ready && roster.bots().is_empty()
             }
+            // A tab the person opened from beside it is theirs to see: the
+            // Trash too (2026-11-23), where the Bots they trashed are, or
+            // the column's own Trash row would open it out of sight.
             && !matches!(
                 self.tabs().active_tab().view,
-                TabView::Bot(_) | TabView::Settings(_) | TabView::Feedback(_)
+                TabView::Bot(_) | TabView::Settings(_) | TabView::Feedback(_) | TabView::Trash(_)
             )
     }
 

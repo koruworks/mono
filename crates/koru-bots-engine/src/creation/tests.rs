@@ -16,6 +16,7 @@ impl Fixture {
             name: "synthetic".into(),
             avatar: Some(3),
             configuration: crate::configuration::Configuration {
+                fresh_session: false,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,

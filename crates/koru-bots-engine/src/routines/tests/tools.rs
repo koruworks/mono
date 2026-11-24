@@ -380,3 +380,357 @@ fn routine_trigger_never_bypasses_target_owner_pause_or_thread_busy() {
         1
     );
 }
+
+/// **A Bot's schedule mistakes are said as such, and standard weekday
+/// numbers work** (2026-11-23). A Bot asked `0 9 * * 1-5` three times and
+/// was told only `invalid_request`: now `1-5` is Monday to Friday, a cron
+/// or zone outside the dialect is `invalid_schedule`, and the tool's own
+/// description spells the dialect out.
+#[test]
+fn weekday_numbers_create_and_a_bad_schedule_is_invalid_schedule() {
+    let mut f = Fixture::new();
+    let (worker, secret, _) = session(&mut f);
+    let mut weekdays = create();
+    weekdays["recurrence"] = json!({"type":"zoned","cron":"0 9 * * 1-5","zone":"Europe/London"});
+    let created = call(&mut f, worker, &secret, "create_routine", weekdays).unwrap();
+    let routine: Routine = serde_json::from_value(created["routine"].clone()).unwrap();
+    assert_eq!(
+        routine.recurrence.cron().as_str(),
+        koru_recurrence::CronExpression::parse("0 9 * * MON-FRI")
+            .unwrap()
+            .as_str()
+    );
+    for recurrence in [
+        json!({"type":"floating","cron":"0 9 * JAN 1-5"}),
+        json!({"type":"floating","cron":"@daily"}),
+        json!({"type":"zoned","cron":"0 9 * * *","zone":"Mars/Olympus"}),
+    ] {
+        let mut request = create();
+        request["recurrence"] = recurrence.clone();
+        assert_eq!(
+            call(&mut f, worker, &secret, "create_routine", request).err(),
+            Some(Error::InvalidSchedule),
+            "{recurrence}"
+        );
+    }
+    let described = crate::routines::tools::catalog()
+        .into_iter()
+        .find(|tool| tool["name"] == "create_routine")
+        .unwrap();
+    let words = described["description"].as_str().unwrap();
+    assert!(words.contains("MON-FRI or 1-5") && words.contains("invalid_schedule"));
+}
+
+/// **A Routine result's card** (Steven, 2026-11-24: "explain to the bot how
+/// to generate the card so we can display it"). `show_card` checks the card
+/// against its bounds, keeps it on the live turn, and the published result
+/// comes back for review with the card and the Routine's revision — and
+/// needing the person, since a card always does.
+#[test]
+fn show_card_keeps_the_card_with_the_result_and_needs_the_person() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let occurrence = f
+        .change(
+            Change::RunNow {
+                bot: f.bot,
+                routine: routine.id,
+                revision: routine.revision,
+            },
+            1,
+        )
+        .occurrence
+        .unwrap();
+    let worker = Worker {
+        bot: f.bot,
+        incarnation: Uuid::new_v4(),
+    };
+    f.db.connection
+        .execute(
+            "INSERT INTO workers VALUES (?1,?2,0,0)",
+            params![f.bot.to_string(), worker.incarnation.to_string()],
+        )
+        .unwrap();
+    let issued =
+        f.db.mint_session(
+            worker,
+            Mint {
+                command: Uuid::new_v4(),
+                thread: routine.thread,
+                predecessor: None,
+            },
+            2,
+        )
+        .unwrap();
+    let delivery =
+        f.db.claim_session_messages(
+            worker,
+            issued.session,
+            messages::Resume::Rebuilt,
+            128 * 1024,
+            3,
+        )
+        .unwrap()
+        .unwrap();
+    f.db.delivery_accepted(delivery.turn, delivery.id).unwrap();
+    let secret = issued.secret.unwrap();
+    let card = json!({
+        "title": "Pay the hosting invoice, $84.20?",
+        "body": "Matches last month's amount.",
+        "actions": [{"id":"pay","label":"Pay it","primary":true},{"id":"hold","label":"Hold"}]
+    });
+    let mut two = card.clone();
+    two["actions"][1]["primary"] = json!(true);
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "show_card",
+            json!({"id":Uuid::new_v4(),"occurrence":occurrence.id,"card":two})
+        )
+        .err(),
+        Some(Error::InvalidCard)
+    );
+    let mut unknown = card.clone();
+    unknown["buttons"] = json!([]);
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "show_card",
+            json!({"id":Uuid::new_v4(),"occurrence":occurrence.id,"card":unknown})
+        )
+        .err(),
+        Some(Error::InvalidCard)
+    );
+    // Said not to need the person first: the card overrides it.
+    call(
+        &mut f,
+        worker,
+        &secret,
+        "set_routine_attention",
+        json!({"id":Uuid::new_v4(),"occurrence":occurrence.id,"needs_person":false}),
+    )
+    .unwrap();
+    let shown = json!({"id":Uuid::new_v4(),"occurrence":occurrence.id,"card":card});
+    assert_eq!(
+        call(&mut f, worker, &secret, "show_card", shown.clone()).unwrap()["shown"],
+        true
+    );
+    assert_eq!(
+        call(&mut f, worker, &secret, "show_card", shown).unwrap()["shown"],
+        true,
+        "a repeat with the same id replays"
+    );
+    f.db.publish_reply(
+        &messages::Publish {
+            command: Uuid::new_v4(),
+            turn: delivery.turn,
+            body: "The invoice matches last month's.".into(),
+            outputs: vec![],
+        },
+        6,
+    )
+    .unwrap();
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(page.count, 1, "a card needs the person");
+    let item = &page.items[0];
+    assert_eq!(item.revision, routine.revision);
+    let shown: koru_ai_core::bots::ResultCard = serde_json::from_value(card).unwrap();
+    assert_eq!(item.shown_card.as_ref(), Some(&shown));
+}
+
+/// **A question asked during a Routine run is in the queue** (Steven,
+/// 2026-11-24: the dot stayed after every result was seen, because the
+/// question waited in a conversation nothing opens). It leads the review
+/// page and its count, and leaves once it is no longer open.
+#[test]
+fn a_routine_run_question_waits_in_the_review_queue() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let occurrence = f
+        .change(
+            Change::RunNow {
+                bot: f.bot,
+                routine: routine.id,
+                revision: routine.revision,
+            },
+            1,
+        )
+        .occurrence
+        .unwrap();
+    let _ = occurrence;
+    let worker = Worker {
+        bot: f.bot,
+        incarnation: Uuid::new_v4(),
+    };
+    f.db.connection
+        .execute(
+            "INSERT INTO workers VALUES (?1,?2,0,0)",
+            params![f.bot.to_string(), worker.incarnation.to_string()],
+        )
+        .unwrap();
+    let issued =
+        f.db.mint_session(
+            worker,
+            Mint {
+                command: Uuid::new_v4(),
+                thread: routine.thread,
+                predecessor: None,
+            },
+            2,
+        )
+        .unwrap();
+    let delivery =
+        f.db.claim_session_messages(
+            worker,
+            issued.session,
+            messages::Resume::Rebuilt,
+            128 * 1024,
+            3,
+        )
+        .unwrap()
+        .unwrap();
+    f.db.delivery_accepted(delivery.turn, delivery.id).unwrap();
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 0);
+    let question = Uuid::new_v4();
+    let prompt = json!({"kind":"questions","questions":[{"id":"q1","question":"Pay the hosting invoice, $84.20?","options":[{"label":"Pay it"},{"label":"Hold"}]}],"blocking":true,"delivery":"in_turn"});
+    f.db.connection
+        .execute(
+            "INSERT INTO questions(id,turn,prompt,state) VALUES (?1,?2,?3,'open')",
+            params![
+                question.to_string(),
+                delivery.turn.id.to_string(),
+                serde_json::to_vec(&prompt).unwrap()
+            ],
+        )
+        .unwrap();
+    f.db.connection
+        .execute(
+            "UPDATE turns SET state='needs_you' WHERE id=?1",
+            [delivery.turn.id.to_string()],
+        )
+        .unwrap();
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(page.count, 1);
+    let item = &page.items[0];
+    assert_eq!(item.review.as_deref(), Some("question"));
+    assert_eq!(item.occurrence, question);
+    assert_eq!(item.preview, "Pay the hosting invoice, $84.20?");
+    let waiting = item.question.as_ref().unwrap();
+    assert_eq!((waiting.id, waiting.thread), (question, routine.thread));
+    assert_eq!(waiting.prompt, prompt);
+    f.db.connection
+        .execute(
+            "UPDATE questions SET state='answered' WHERE id=?1",
+            [question.to_string()],
+        )
+        .unwrap();
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!((page.count, page.items.len()), (0, 0));
+}
+
+/// **A Routine's document sits where it happened** (Steven, 2026-11-24:
+/// "That artifact is stuck at the bottom of the chat, it should be time
+/// based"). Saved in the Routine's conversation, it has no message in the
+/// main one; it takes the place of the last main message before it was
+/// saved, so later messages follow it.
+#[test]
+fn a_routine_output_in_main_is_placed_by_when_it_was_saved() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let occurrence = f
+        .change(
+            Change::RunNow {
+                bot: f.bot,
+                routine: routine.id,
+                revision: routine.revision,
+            },
+            1,
+        )
+        .occurrence
+        .unwrap();
+    let source: String =
+        f.db.connection
+            .query_row(
+                "SELECT message FROM routine_occurrences WHERE id=?1",
+                [occurrence.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let insert = |f: &mut Fixture, sequence: i64, at: i64| {
+        f.db.connection
+            .execute(
+                "INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,'person:0','words',CAST('{\"body\":\"x\",\"attachments\":[],\"references\":[],\"in_reply_to\":null,\"deadline_ms\":null}' AS BLOB),'accepted',?4)",
+                params![Uuid::new_v4().to_string(), f.main.to_string(), sequence, at],
+            )
+            .unwrap();
+    };
+    let base: i64 =
+        f.db.connection
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0) FROM messages WHERE thread=?1",
+                [f.main.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let saved_at: i64 =
+        f.db.connection
+            .query_row(
+                "SELECT accepted_at_ms FROM messages WHERE id=?1",
+                [source.clone()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    insert(&mut f, base + 100, saved_at - 1);
+    insert(&mut f, base + 101, saved_at + 1_000);
+    f.db.connection
+        .execute_batch("PRAGMA foreign_keys=OFF")
+        .unwrap();
+    f.db.connection
+        .execute(
+            "INSERT INTO outputs(id,message,operation,scope,bot,thread,kind,reference) VALUES (?1,?2,?3,'own',?4,?5,'page',CAST('{\"document\":\"00000000-0000-0000-0000-000000000009\"}' AS BLOB))",
+            params![
+                Uuid::new_v4().to_string(),
+                source,
+                Uuid::new_v4().to_string(),
+                f.bot.to_string(),
+                routine.thread.to_string()
+            ],
+        )
+        .unwrap();
+    f.db.connection
+        .execute_batch("PRAGMA foreign_keys=ON")
+        .unwrap();
+    let cards = person::handle(
+        &mut f.db,
+        &Default::default(),
+        &mut Default::default(),
+        person::Request {
+            owner: f.who.owner.clone(),
+            sender: f.who.sender.clone(),
+            command: person::Command::Read {
+                query: person::Query::Cards {
+                    thread: f.main,
+                    after: None,
+                },
+            },
+        },
+        20,
+    )
+    .unwrap()
+    .0;
+    let output = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["kind"] == "output")
+        .expect("the Routine's document is listed in main");
+    assert_eq!(
+        output["sequence"],
+        json!(base + 100),
+        "after the message before it was saved, before the one after"
+    );
+}

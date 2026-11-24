@@ -40,7 +40,7 @@ fn a_stored_choice_wins_and_one_outside_the_table_falls_back_to_the_default_face
         assert_eq!(validate_avatar(Some(face)), Ok(()));
     }
     assert_eq!(validate_avatar(None), Ok(()));
-    for outside in [BOT_AVATAR_COUNT, 100, u8::MAX] {
+    for outside in [BOT_AVATAR_COUNT, 250, u8::MAX] {
         assert_eq!(validate_avatar(Some(outside)), Err(BotError::Invalid));
         assert_eq!(bot_avatar(Some(outside)), DEFAULT_AVATAR);
     }

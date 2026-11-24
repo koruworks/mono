@@ -5,8 +5,8 @@ use rusqlite::params;
 mod lifecycle;
 mod lists;
 mod permissions;
-mod settings;
 mod presentation;
+mod settings;
 
 struct Fixture {
     db: Database,
@@ -25,6 +25,7 @@ impl Fixture {
             name: "Scout".into(),
             avatar: None,
             configuration: Configuration {
+                fresh_session: false,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,
@@ -273,6 +274,7 @@ fn failed_configuration_transaction_rolls_back_and_setup_retry_is_exact() {
     let turn = Uuid::new_v4();
     f.db.connection.execute("INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms) VALUES (?1,?2,?3,x'7b7d','needs_you',1,?4,1)",params![turn.to_string(),f.bot.main_thread.to_string(),f.bot.id.to_string(),br#"{"setup_failure":"configuration"}"#.as_slice()]).unwrap();
     f.change(Change::RetrySetup {
+        fresh: false,
         thread: f.bot.main_thread,
         turn,
     });
@@ -282,6 +284,7 @@ fn failed_configuration_transaction_rolls_back_and_setup_retry_is_exact() {
             &f.who,
             Uuid::new_v4(),
             &Change::RetrySetup {
+                fresh: false,
                 thread: f.bot.main_thread,
                 turn
             },
@@ -426,4 +429,84 @@ fn list_is_owner_scoped_and_paged_without_dropping_entries() {
     )
     .unwrap();
     assert!(empty["items"].as_array().unwrap().is_empty());
+}
+
+/// **A turn that could not start offers Retry, Start new and Stop**
+/// (2026-11-23). *Start new* is a Retry that marks the turn for a fresh
+/// agent session; *Stop* ends it and cancels what was waiting behind it,
+/// so nothing starts again on its own — even for a turn that reserved no
+/// reply.
+#[test]
+fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
+    let mut f = Fixture::new();
+    let thread = f.bot.main_thread;
+    let waiting = f.send(thread);
+    let failed = |f: &mut Fixture| {
+        let turn = Uuid::new_v4();
+        f.db.connection.execute("INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms,worker_incarnation,session) VALUES (?1,?2,?3,x'7b7d','needs_you',(SELECT COALESCE(MAX(generation),0)+1 FROM turns WHERE thread=?2),?4,1,?5,?5)",params![turn.to_string(),thread.to_string(),f.bot.id.to_string(),br#"{"setup_failure":"provider"}"#.as_slice(),Uuid::nil().to_string()]).unwrap();
+        turn
+    };
+    let details = |f: &Fixture, turn: Uuid| -> (String, String) {
+        f.db.connection
+            .query_row(
+                "SELECT state,CAST(details AS TEXT) FROM turns WHERE id=?1",
+                [turn.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+
+    let turn = failed(&mut f);
+    f.change(Change::RetrySetup {
+        thread,
+        turn,
+        fresh: true,
+    });
+    let (state, json) = details(&f, turn);
+    assert_eq!(state, "interrupted");
+    assert!(json.contains("\"fresh_session\":true"), "{json}");
+
+    let plain = failed(&mut f);
+    f.change(Change::RetrySetup {
+        thread,
+        turn: plain,
+        fresh: false,
+    });
+    assert!(!details(&f, plain).1.contains("fresh_session"));
+
+    let stopped = failed(&mut f);
+    let generation: u64 =
+        f.db.connection
+            .query_row(
+                "SELECT generation FROM turns WHERE id=?1",
+                [stopped.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let answer =
+        f.db.stop_turn(
+            &f.who,
+            Uuid::new_v4(),
+            messages::Turn {
+                id: stopped,
+                generation,
+                worker: Uuid::nil(),
+                session: Uuid::nil(),
+            },
+            6,
+        )
+        .unwrap()
+        .answer;
+    assert!(answer.cancelled >= 1, "the waiting message is cancelled");
+    assert_eq!(details(&f, stopped).0, "stopped");
+    let owed: i64 =
+        f.db.connection
+            .query_row(
+                "SELECT COUNT(*) FROM obligations WHERE thread=?1 AND bot=?2 AND state='owed'",
+                params![thread.to_string(), f.bot.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(owed, 0, "nothing is left to start on its own");
+    let _ = waiting;
 }

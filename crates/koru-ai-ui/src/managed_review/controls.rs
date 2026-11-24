@@ -48,6 +48,11 @@ pub(super) struct Spec<'a> {
     /// The footer's leading icon buttons: the reply actions a chat reply
     /// has (copy, save as document), in the same glyphs.
     pub tools: &'a [Arrow<'a>],
+    /// The card's documents, each a row with *Open*: its part, its label
+    /// and its quiet detail line.
+    pub documents: &'a [(Part, String, Option<String>)],
+    /// *Open*, in the person's language.
+    pub open: &'a str,
     /// The footer's labelled actions, in focus order; `true` is primary.
     pub actions: &'a [(Part, String, bool)],
     pub focused: Option<Part>,
@@ -71,6 +76,7 @@ fn icon_button(key: Key, part: Part, name: &str, enabled: bool) -> El {
         Part::Next => icons::CARET_RIGHT,
         Part::Copy => icons::COPY,
         Part::Save => icons::FLOPPY_DISK,
+        Part::EditDraft => icons::PENCIL,
         _ => icons::WINDOW_CLOSE,
     };
     row("Routine review header button")
@@ -146,6 +152,10 @@ impl Chrome {
         let mut start = vec![];
         let mut end = vec![];
         let (mut start_w, mut end_w) = (0.0, 0.0);
+        // Where the start's keys begin: OK goes ahead of the icons.
+        let lead = keys.len();
+        // The card's answers lead in the Bot's order, as OK does alone.
+        let mut led = 0;
         for tool in spec.tools {
             let enabled = tool.enabled && !spec.busy;
             let key = key(spec.id, tool.part);
@@ -163,7 +173,11 @@ impl Chrome {
                 .width(engine)
                 .min(available);
             let key = key(spec.id, *part);
-            keys.push((*part, key, !spec.busy));
+            if matches!(part, Part::Ok | Part::Action(_)) {
+                keys.insert(lead + led, (*part, key, !spec.busy));
+            } else {
+                keys.push((*part, key, !spec.busy));
+            }
             let button = elements::button(
                 "Routine review action",
                 &ButtonSpec {
@@ -190,7 +204,11 @@ impl Chrome {
             .w(Length::Runtime(measured, "measured review action"));
             // *Show more* reads the result, so it sits with it at the start;
             // the decisions about the result sit at the end.
-            if *part == Part::More {
+            if matches!(part, Part::Ok | Part::Action(_)) {
+                start_w += measured + if start.is_empty() { 0.0 } else { gap };
+                start.insert(led, button);
+                led += 1;
+            } else if *part == Part::More {
                 start_w += measured + if start.is_empty() { 0.0 } else { gap };
                 start.push(button);
             } else {
@@ -198,28 +216,81 @@ impl Chrome {
                 end.push(button);
             }
         }
-        let footer = (!spec.actions.is_empty() || !spec.tools.is_empty()).then(|| {
-            let line = |name, children: Vec<El>, lead: bool| {
-                let mut line = row(name).gap(Space::S2).items_center();
-                if lead {
-                    line = line.child(spacer());
-                }
-                line.children(children)
-            };
-            if start.is_empty() || start_w + gap + end_w <= available {
-                let mut one = row(FOOTER).pad(Space::S3).gap(Space::S2).items_center();
-                one = one.children(start).child(spacer()).children(end);
-                col("Routine review footer slot").child(one)
-            } else {
-                col("Routine review footer slot").child(
-                    col(FOOTER)
-                        .pad(Space::S3)
-                        .gap(Space::S2)
-                        .child(line("Routine review reading", start, false))
-                        .child(line("Routine review decisions", end, true)),
-                )
+        // **The card's documents** (2026-11-24): one row each, its label
+        // and detail, and *Open*, above the answers.
+        let mut documents = col("Routine review documents").gap(Space::S1);
+        for (part, label, detail) in spec.documents {
+            let key = key(spec.id, *part);
+            keys.push((*part, key, !spec.busy));
+            let mut words = col("Routine review document words")
+                .child(text(label).role(roles::ROW).ink(Ink::Primary).truncate());
+            if let Some(detail) = detail {
+                words = words.child(
+                    text(detail)
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .truncate(),
+                );
             }
-        });
+            documents = documents.child(
+                row("Routine review document")
+                    .pad(Space::S2)
+                    .gap(Space::S2)
+                    .items_center()
+                    .radius(Radius::M)
+                    .bg(Surface::Hover)
+                    .child(
+                        icon(icons::FILE_DOC, IconSize::S)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    )
+                    .child(words)
+                    .child(spacer())
+                    .child(
+                        text(spec.open)
+                            .id(key)
+                            .role(roles::ROW)
+                            .ink(Ink::Accent)
+                            .pad_x(Space::S1)
+                            .radius(Radius::S)
+                            .hit()
+                            .focusable()
+                            .action(koru_draw::el::Action::Click)
+                            .semantics(Role::Button)
+                            .name_text(&format!("{} {label}", spec.open))
+                            .states(&ICON_STATES),
+                    ),
+            );
+        }
+        let has_documents = !spec.documents.is_empty();
+        let footer =
+            (!spec.actions.is_empty() || !spec.tools.is_empty() || has_documents).then(|| {
+                let line = |name, children: Vec<El>, lead: bool| {
+                    let mut line = row(name).gap(Space::S2).items_center();
+                    if lead {
+                        line = line.child(spacer());
+                    }
+                    line.children(children)
+                };
+                let mut footer = col(FOOTER).pad(Space::S3).gap(Space::S2);
+                if has_documents {
+                    footer = footer.child(documents);
+                }
+                if start.is_empty() || start_w + gap + end_w <= available {
+                    let one = row("Routine review answers")
+                        .gap(Space::S2)
+                        .items_center()
+                        .children(start)
+                        .child(spacer())
+                        .children(end);
+                    footer = footer.child(one);
+                } else {
+                    footer = footer
+                        .child(line("Routine review reading", start, false))
+                        .child(line("Routine review decisions", end, true));
+                }
+                col("Routine review footer slot").child(footer)
+            });
         Self {
             header,
             footer,
@@ -331,18 +402,20 @@ pub(super) fn measure(tree: &El, name: &str, width: f32) -> f32 {
     .map_or(0.0, |rect| rect.h)
 }
 
-/// The result's words: their own laid-out text, so a drag or a double
-/// click selects in them as in a chat reply.
+/// The result's words: the reply's own Markdown blocks, laid out, so a drag
+/// or a double click selects in them as in a chat reply.
 pub(super) const WORDS: &str = "Routine review words";
 
 struct Words {
-    layout: std::rc::Rc<parley::Layout<koru_draw::theme::Brush>>,
+    blocks: std::rc::Rc<Vec<super::card::CardBlock>>,
+    height: f32,
+    /// In bytes of the blocks' joined text.
     selected: Option<std::ops::Range<usize>>,
 }
 
 impl koru_draw::el::Leaf for Words {
     fn measure(&self, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(self.layout.width()), self.layout.height())
+        (width.unwrap_or(0.0), self.height)
     }
     fn paint(
         &self,
@@ -355,43 +428,57 @@ impl koru_draw::el::Leaf for Words {
     ) {
         use parley::editing::{Cursor, Selection};
         use parley::layout::Affinity;
-        if let Some(range) = self.selected.clone().filter(|r| !r.is_empty()) {
-            Selection::new(
-                Cursor::from_byte_index(&self.layout, range.start, Affinity::Downstream),
-                Cursor::from_byte_index(&self.layout, range.end, Affinity::Upstream),
-            )
-            .geometry_with(&self.layout, |bb, _| {
-                scene::fill(
-                    canvas,
-                    root,
-                    theme::selection_color(),
-                    &scene::rect(
-                        at.x + bb.x0 as f32,
-                        at.y + bb.y0 as f32,
-                        (bb.x1 - bb.x0) as f32,
-                        (bb.y1 - bb.y0) as f32,
-                    ),
-                );
-            });
+        for card in self.blocks.iter() {
+            let (block, y) = (&card.block, at.y + card.top);
+            if let Some(table) = &block.table {
+                koru_markdown::table::draw_grid(canvas, root, table, at.x, y, 0.0, None);
+                continue;
+            }
+            let len = block.text.len();
+            if let Some(range) = self.selected.clone()
+                && block.image.is_none()
+                && range.start < card.start + len
+                && range.end > card.start
+            {
+                let from = range.start.saturating_sub(card.start).min(len);
+                let to = (range.end - card.start).min(len);
+                Selection::new(
+                    Cursor::from_byte_index(&block.layout, from, Affinity::Downstream),
+                    Cursor::from_byte_index(&block.layout, to, Affinity::Upstream),
+                )
+                .geometry_with(&block.layout, |bb, _| {
+                    scene::fill(
+                        canvas,
+                        root,
+                        theme::selection_color(),
+                        &scene::rect(
+                            at.x + bb.x0 as f32,
+                            y + bb.y0 as f32,
+                            (bb.x1 - bb.x0) as f32,
+                            (bb.y1 - bb.y0) as f32,
+                        ),
+                    );
+                });
+            }
+            // A picture's alt text stands in for it, dimmed, as it does
+            // while a reply's picture loads.
+            let ink = if block.image.is_some() {
+                theme::p().text_dim
+            } else {
+                theme::p().text
+            };
+            scene::draw_layout(canvas, root, &block.layout, at.x, y, Some(ink));
         }
-        scene::draw_layout(
-            canvas,
-            root,
-            &self.layout,
-            at.x,
-            at.y,
-            Some(theme::p().text),
-        );
     }
 }
 
 /// The result itself: where it came from and when, then its words.
 pub(super) fn body(
     meta: &str,
-    words: std::rc::Rc<parley::Layout<koru_draw::theme::Brush>>,
+    blocks: std::rc::Rc<Vec<super::card::CardBlock>>,
+    height: f32,
     selected: Option<std::ops::Range<usize>>,
 ) -> El {
-    let height = words.height();
     col("Routine review result slot").child(
         col(BODY)
             .pad(Space::S3)
@@ -401,7 +488,8 @@ pub(super) fn body(
                 koru_draw::el::leaf(
                     WORDS,
                     Words {
-                        layout: words,
+                        blocks,
+                        height,
                         selected,
                     },
                 )

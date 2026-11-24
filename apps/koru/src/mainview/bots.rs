@@ -698,9 +698,9 @@ impl MainView {
     /// workspace to create in.
     ///
     /// The heading's `+` and the roster's *Create a bot* now open the *New
-    /// bot* dialog (QUESTIONS O155, `mainview/new_bot.rs`), whose *Open the
-    /// full form* puts this same form in the strip on the dialog's draft.
-    /// This door is kept for a caller that wants the form with no dialog.
+    /// bot* dialog (QUESTIONS O155, `mainview/new_bot.rs`); this form is in
+    /// the strip only when that dialog is closed during a creation. This
+    /// door is kept for a caller that wants the form with no dialog.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn open_bot_create_tab(&mut self) -> bool {
         if !crate::bots::shown() {
@@ -759,8 +759,15 @@ impl MainView {
         let TabView::Bot(view) = &mut self.tabs_mut().active_mut().view else {
             return false;
         };
-        let Some(request) = view.take_open_request() else {
-            return false;
+        let request = match view.take_open_request() {
+            None => return false,
+            Some(crate::bots::view::OpenRequest::Bot { bot }) => {
+                // Another Bot, opened as itself (2026-11-23).
+                return self
+                    .roster_bot(bot)
+                    .is_some_and(|row| self.open_bot_tab(row));
+            }
+            Some(crate::bots::view::OpenRequest::Conversation(request)) => request,
         };
         if let Some(occurrence) = request.result {
             let opened = self.open_routine_conversation(request.bot, request.chat);

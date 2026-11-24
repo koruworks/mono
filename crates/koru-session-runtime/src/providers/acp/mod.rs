@@ -374,6 +374,11 @@ impl AcpControl {
     fn ensure_transport(&mut self) -> Result<(), ProviderFailure> {
         if self.transport.is_none() {
             let mut environment = self.config.route.environment.clone();
+            environment.extend(
+                self.config
+                    .route
+                    .installed_claude(koru_session_profiles::resolve_executable),
+            );
             let scratch = if self.config.route.dialect.unpacks_into_temp() {
                 let directory = private_temp()?;
                 for name in ["TMP", "TEMP"] {

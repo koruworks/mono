@@ -54,11 +54,6 @@ impl NewBotDialog {
         col("New bot folder controls")
             .gap(Space::S2)
             .child(folder)
-            .child(actions.child(spacer()).child(self.settings_link(
-                "New bot full form",
-                FULL_FORM,
-                Words::BotsNewBotFullForm,
-                false,
-            )))
+            .child(actions)
     }
 }

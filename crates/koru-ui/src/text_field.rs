@@ -1418,6 +1418,54 @@ impl TextArea {
         placeholder: Option<&str>,
         focused: bool,
     ) {
+        let bare = crate::text_input::InputStyle::bare(self.style);
+        self.draw_in(scene, root, engine, rect, placeholder, focused, bare);
+    }
+
+    /// **The text area in a box**: `input`'s fill, border and radius around
+    /// the text, and its caret — the person's own (their Settings width and
+    /// height, the bar a document draws) or none in the off half of a blink
+    /// ([`InputStyle::caret_shown`](crate::text_input::InputStyle::caret_shown)).
+    /// The one way a multi-line field is drawn as a field, so every one of
+    /// them is the same box as a one-line [`TextInput`](crate::TextInput)
+    /// of the same style (2026-11-23).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_in(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: koru_draw::geometry::Rect,
+        placeholder: Option<&str>,
+        focused: bool,
+        input: crate::text_input::InputStyle,
+    ) {
+        if let Some(fill) = input.fill {
+            koru_draw::scene::fill(
+                scene,
+                root,
+                fill,
+                &koru_draw::scene::rrect(rect.x, rect.y, rect.w, rect.h, input.radius),
+            );
+        }
+        if let Some(border) = input.border {
+            let width = theme::BORDER_W as f32;
+            let half = width * 0.5;
+            koru_draw::scene::stroke(
+                scene,
+                root,
+                border,
+                theme::BORDER_W,
+                &koru_draw::scene::rrect(
+                    rect.x + half,
+                    rect.y + half,
+                    rect.w - width,
+                    rect.h - width,
+                    input.radius,
+                ),
+            );
+        }
+        let show_caret = focused && input.caret != FieldCaret::Hidden;
         let composition = self.field.composition_span();
         let width = (rect.w - PAD * 2.0).max(1.0);
         self.prepare(engine, width);
@@ -1473,7 +1521,7 @@ impl TextArea {
             let ghost = engine.simple_layout_wrapped(placeholder, self.style, width);
             draw_layout(scene, root, &ghost, x, y, Some(theme::p().placeholder));
         }
-        if focused
+        if show_caret
             && let (Some(cursor), Some(layout)) = (
                 self.field.editor.cursor_geometry(theme::caret_w()),
                 self.field.editor.try_layout(),
@@ -2428,6 +2476,45 @@ mod tests {
             assert_eq!(f.caret(), spoken.len());
             assert!(f.history.past.is_empty());
         }
+    }
+
+    /// **A text area drawn as a field** (2026-11-23): the shared form box —
+    /// its border the accent while focused — and the person's own caret,
+    /// gone in the off half of the blink; the bare draw has neither box.
+    #[test]
+    fn a_text_area_in_a_form_box_draws_its_border_and_blinks_its_caret() {
+        use koru_draw::inspect;
+        let records = |input: Option<crate::text_input::InputStyle>| {
+            let mut engine = TextEngine::new();
+            let mut area = TextArea::new(&mut engine, theme::role::row());
+            area.set_text(&mut engine, "You are one of them.");
+            let mut scene = Scene::new();
+            let root = Affine::IDENTITY;
+            let capture =
+                inspect::Frame::begin(1, root, koru_draw::scene::rect(0.0, 0.0, 400.0, 200.0));
+            let rect = koru_draw::geometry::Rect::new(10.0, 10.0, 300.0, 120.0);
+            match input {
+                Some(input) => area.draw_in(&mut scene, root, &mut engine, rect, None, true, input),
+                None => area.draw(&mut scene, root, &mut engine, rect, None, true),
+            }
+            capture.finish().records
+        };
+        let named = |records: &[inspect::Record], name: &str| {
+            records.iter().filter(|r| r.name == name).count()
+        };
+        let form = crate::text_input::InputStyle {
+            caret: FieldCaret::Preference,
+            ..crate::text_input::InputStyle::form(true)
+        };
+        let on = records(Some(form));
+        assert_eq!(named(&on, "stroke"), 1, "the border");
+        assert_eq!(named(&on, "Cursor"), 1, "the caret");
+        let off = records(Some(form.caret_shown(false)));
+        assert_eq!(named(&off, "stroke"), 1, "the border stays");
+        assert_eq!(named(&off, "Cursor"), 0, "the blink's off half");
+        let bare = records(None);
+        assert_eq!(named(&bare, "stroke"), 0, "no box");
+        assert_eq!(named(&bare, "Cursor"), 1);
     }
 
     #[test]

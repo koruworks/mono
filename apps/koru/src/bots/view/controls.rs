@@ -61,6 +61,8 @@ pub(crate) struct AreaLeaf {
     pub(crate) input: Rc<RefCell<TextArea>>,
     pub(crate) placeholder: String,
     pub(crate) focused: bool,
+    /// The window's caret blink: `false` in its off half.
+    pub(crate) caret_on: bool,
 }
 
 /// How many form rows the role's text is tall.
@@ -80,13 +82,22 @@ impl Leaf for AreaLeaf {
         _cx: &FrameCx,
         _state: ElState,
     ) {
-        self.input.borrow_mut().draw(
+        // **A form's field** (2026-11-23): the shared box, its border the
+        // accent while focused, and the person's own caret — their Settings
+        // width and height — blinking with the window's.
+        let style = koru_ui::text_input::InputStyle {
+            caret: koru_ui::text_field::FieldCaret::Preference,
+            ..koru_ui::text_input::InputStyle::form(self.focused)
+        }
+        .caret_shown(self.caret_on);
+        self.input.borrow_mut().draw_in(
             scene,
             root,
             engine,
             at,
             Some(&self.placeholder),
             self.focused,
+            style,
         );
     }
 }

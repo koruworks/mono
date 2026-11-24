@@ -54,6 +54,12 @@ impl AcpControl {
                 if method == super::elicitation::CREATE && self.config.questions {
                     return self.elicitation(id.clone(), &frame["params"]);
                 }
+                if method == super::elicitation::GROK_QUESTION
+                    && self.config.questions
+                    && self.config.route.is_grok()
+                {
+                    return self.grok_question(id.clone(), &frame["params"]);
+                }
                 self.mark_unknown();
                 return self.transport()?.send(&json!({"jsonrpc":"2.0","id":id,
                     "error":{"code":-32601,"message":"Method not found"}}));

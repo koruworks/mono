@@ -25,11 +25,15 @@ use koru_draw::theme::Metric;
 use vello::Scene;
 use vello::kurbo::Affine;
 
-/// A Bot's row in the Bots panel: its face.
+/// A face in a row of controls: the setup's greeting, Settings' face
+/// choices.
 pub(crate) const ROW_FACE: Metric = Metric::new("BOT_FACE_ROW", 28.0);
+/// A Bot's row in the Bots panel: its face (2026-11-23: larger, with room
+/// around it, as the list Steven pointed at).
+pub(crate) const LIST_FACE: Metric = Metric::new("BOT_FACE_LIST", 40.0);
 /// A Bot's row in the Bots panel: the least it is high, the face and its
 /// breathing room.
-pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 36.0);
+pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 56.0);
 /// A Bot tab's header: the face beside the name.
 pub(crate) const HEADER_FACE: Metric = Metric::new("BOT_FACE_HEADER", 28.0);
 /// The empty view's three overlapping faces.

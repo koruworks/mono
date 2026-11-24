@@ -1732,7 +1732,8 @@ impl BotsRoster {
             .fill()
             .min_h(super::faces::ROW_MIN)
             .pad_x(alias::ROW_PLATE_INSET)
-            .gap(Space::S2)
+            .pad_y(Space::S1)
+            .gap(Space::S3)
             .items_center()
             .radius(Radius::M)
             .states(&BOT_ROW_STATES)
@@ -1752,7 +1753,7 @@ impl BotsRoster {
                         face: bot.avatar,
                         name: bot.name.clone(),
                         pose: self.face_pose(bot),
-                        size: super::faces::ROW_FACE,
+                        size: super::faces::LIST_FACE,
                     },
                 )
                 .decorative(),
@@ -1837,6 +1838,7 @@ impl BotsRoster {
                 .fill()
                 .offset(self.scroll)
                 .scrollbar()
+                .gap(Space::S0_5)
                 .semantics(Role::List)
                 .name(Words::BotsTitle)
                 .children(self.bots.iter().map(|bot| self.bot_row(bot)))

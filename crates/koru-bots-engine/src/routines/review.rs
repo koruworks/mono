@@ -24,6 +24,89 @@ pub struct Item {
     pub review: Option<String>,
     pub preview: String,
     pub truncated: bool,
+    /// The Routine's revision now, for the card's *Run again* (2026-11-24).
+    #[serde(default)]
+    pub revision: u32,
+    /// The card the Bot showed with this result, if it showed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_card: Option<koru_ai_core::bots::ResultCard>,
+    /// **A question the Bot asked during a Routine run** (2026-11-24), in
+    /// the queue beside the results so the person can find and answer it.
+    /// Such an item's `occurrence` is the question's id, `review` is
+    /// `"question"`, and it has no card or reply message yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<WaitingQuestion>,
+}
+
+/// A Routine run's open question, waiting on the person.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WaitingQuestion {
+    pub id: Uuid,
+    /// The Routine's conversation, where the question was asked.
+    pub thread: Uuid,
+    /// The question as the Bot asked it.
+    pub prompt: Value,
+    /// The Bot's session still listens; when not, the question can only be
+    /// asked again from its conversation.
+    pub provider_available: bool,
+}
+
+/// Open questions of the Bot's Routine runs whose turn waits on the person.
+const WAITING_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.turn
+     JOIN routines r ON r.thread=t.thread AND r.bot=t.bot
+     WHERE r.bot=?1 AND q.state='open' AND t.state='needs_you' AND t.stopped=0
+     AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)";
+
+fn waiting_questions(c: &Connection, bot: Uuid) -> Result<Vec<Item>, Error> {
+    let rows = c
+        .prepare(&format!(
+            "SELECT q.id,t.thread,q.prompt,t.created_at_ms,r.id,r.name,r.revision,
+             EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0)
+             {WAITING_QUESTIONS} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
+        ))?
+        .query_map([bot.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, u32>(6)?,
+                r.get::<_, bool>(7)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut items = Vec::new();
+    for row in rows {
+        let question = id(row.0)?;
+        let prompt: Value = decode(&row.2)?;
+        let preview = prompt["questions"][0]["question"]
+            .as_str()
+            .or_else(|| prompt["summary"].as_str())
+            .unwrap_or_default();
+        let preview = prefix(preview, MAX_ROUTINE_EXCERPT_BYTES).to_owned();
+        items.push(Item {
+            occurrence: question,
+            routine: id(row.4)?,
+            name: row.5,
+            card: Uuid::nil(),
+            reply: Uuid::nil(),
+            published_at_ms: row.3,
+            review: Some("question".into()),
+            truncated: false,
+            preview,
+            revision: row.6,
+            shown_card: None,
+            question: Some(WaitingQuestion {
+                id: question,
+                thread: id(row.1)?,
+                prompt,
+                provider_available: row.7,
+            }),
+        });
+    }
+    Ok(items)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,7 +143,8 @@ pub(crate) fn prefix(text: &str, bound: usize) -> &str {
 fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error> {
     let row = c
         .query_row(
-            "SELECT r.id,r.name,o.card,o.reply,m.accepted_at_ms,o.review,m.payload
+            "SELECT r.id,r.name,o.card,o.reply,m.accepted_at_ms,o.review,m.payload,r.revision,
+         (SELECT json_extract(CAST(t.details AS TEXT),'$.routine_card.\"'||o.id||'\"') FROM turns t WHERE t.reply_message=o.reply AND t.bot=r.bot)
          FROM routine_occurrences o JOIN routines r ON r.id=o.routine
          JOIN messages m ON m.id=o.reply AND m.thread=r.thread AND m.sender=r.bot
          JOIN messages card ON card.id=o.card AND card.kind='thread_reference' AND card.state='published' AND card.sender=r.bot
@@ -76,6 +160,8 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
                     r.get(4)?,
                     r.get(5)?,
                     r.get::<_, Vec<u8>>(6)?,
+                    r.get::<_, u32>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             },
         )
@@ -94,6 +180,13 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
             review: row.5,
             truncated: preview.len() < content.body.len(),
             preview,
+            question: None,
+            revision: row.7,
+            // A card that no longer reads is left out; the words remain.
+            shown_card: row
+                .8
+                .and_then(|card| serde_json::from_str(&card).ok())
+                .filter(|card: &koru_ai_core::bots::ResultCard| card.validate().is_ok()),
         },
         content.body,
     ))
@@ -107,9 +200,15 @@ impl Database {
         before: Option<Cursor>,
     ) -> Result<Page, Error> {
         authorize(&self.connection, who, bot)?;
-        let count = self.connection.query_row(
+        let results: u64 = self.connection.query_row(
             "SELECT count(*) FROM routine_occurrences o JOIN routines r ON r.id=o.routine WHERE r.bot=?1 AND o.review='pending'",
             [bot.to_string()], |r| r.get(0))?;
+        let asked: u64 = self.connection.query_row(
+            &format!("SELECT count(*) {WAITING_QUESTIONS}"),
+            [bot.to_string()],
+            |r| r.get(0),
+        )?;
+        let count = results + asked;
         let keys = self
             .connection
             .prepare(
@@ -132,9 +231,16 @@ impl Database {
         let mut page = Page {
             bot,
             count,
-            items: vec![],
+            // Questions lead the first page: a run is stopped until they
+            // are answered.
+            items: if before.is_none() {
+                waiting_questions(&self.connection, bot)?
+            } else {
+                vec![]
+            },
             next: None,
         };
+        let questions = page.items.len();
         // Include framing/cursor and JSON escaping, not just raw preview bytes.
         for key in keys.into_iter().take(MAX_REVIEW_PAGE_ENTRIES) {
             page.items.push(result(&self.connection, bot, id(key)?)?.0);
@@ -144,7 +250,7 @@ impl Database {
                 break;
             }
         }
-        if more {
+        if more && page.items.len() > questions {
             page.next = page.items.last().map(|v| Cursor {
                 at_ms: v.published_at_ms,
                 id: v.occurrence,
@@ -175,10 +281,29 @@ impl Database {
         occurrence: Uuid,
         now: i64,
     ) -> Result<Receipt<Item>, Error> {
+        self.settle_routine_review(who, command, bot, occurrence, false, now)
+    }
+
+    /// **Skip a waiting result, or say OK to it** (2026-11-23): either takes
+    /// it out of the queue; OK (`done`) records it handled — seen, nothing
+    /// to do — and Skip records it skipped.
+    pub fn settle_routine_review(
+        &mut self,
+        who: &Person,
+        command: Uuid,
+        bot: Uuid,
+        occurrence: Uuid,
+        done: bool,
+        now: i64,
+    ) -> Result<Receipt<Item>, Error> {
         if command.is_nil() {
             return Err(Error::InvalidRequest);
         }
-        let digest = messages::receipts::digest("skip-routine-review", &(bot, occurrence))?;
+        let digest = if done {
+            messages::receipts::digest("done-routine-review", &(bot, occurrence))?
+        } else {
+            messages::receipts::digest("skip-routine-review", &(bot, occurrence))?
+        };
         let subject = who.receipt_subject();
         let tx = self.connection.transaction()?;
         authorize(&tx, who, bot)?;
@@ -189,7 +314,7 @@ impl Database {
             });
         }
         result(&tx, bot, occurrence)?;
-        let changed = tx.execute("UPDATE routine_occurrences SET review='skipped',reviewed_at_ms=?2 WHERE id=?1 AND review='pending'",params![occurrence.to_string(),now])?;
+        let changed = tx.execute("UPDATE routine_occurrences SET review=?3,reviewed_at_ms=?2 WHERE id=?1 AND review='pending'",params![occurrence.to_string(),now,if done { "handled" } else { "skipped" }])?;
         if changed != 0 {
             invalidate(&tx, bot, now)?;
         }
@@ -259,7 +384,26 @@ pub(crate) fn declare(
     if row.2 != "running" {
         return Err(Error::StaleTurn);
     }
-    let eligible: bool = tx.query_row(
+    if !eligible(&tx, occurrence, bot, &row.0, turn)? {
+        return Err(Error::NotAllowed);
+    }
+    tx.execute("UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),?2,json(?3)) AS BLOB) WHERE id=?1",
+        params![turn.id.to_string(),format!("$.routine_attention.\"{occurrence}\""),if needs_person { "true" } else { "false" }])?;
+    let answer = json!({"occurrence":occurrence,"needs_person":needs_person});
+    messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
+    tx.commit()?;
+    Ok(answer)
+}
+
+/// The occurrence is the one this live turn is answering, still unanswered.
+fn eligible(
+    tx: &Connection,
+    occurrence: Uuid,
+    bot: Uuid,
+    thread: &str,
+    turn: messages::Turn,
+) -> Result<bool, Error> {
+    Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM routine_occurrences r JOIN routines s ON s.id=r.routine
          JOIN obligations o ON o.message=r.message AND o.bot=s.bot AND o.thread=s.thread
          JOIN delivery_obligations x ON x.obligation=o.id JOIN deliveries d ON d.id=x.delivery
@@ -268,17 +412,49 @@ pub(crate) fn declare(
         params![
             occurrence.to_string(),
             bot.to_string(),
-            row.0,
+            thread,
             turn.id.to_string()
         ],
         |r| r.get(0),
-    )?;
-    if !eligible {
+    )?)
+}
+
+/// **A Routine result's card** (2026-11-24), kept on the live turn as its
+/// attention is, keyed by occurrence, and read back from the turn that
+/// published the result. A card always needs the person, so it declares
+/// that too. The newest card for an occurrence wins.
+pub(crate) fn show_card(
+    db: &mut Database,
+    turn: messages::Turn,
+    bot: Uuid,
+    command: Uuid,
+    occurrence: Uuid,
+    card: &koru_ai_core::bots::ResultCard,
+    now: i64,
+) -> Result<Value, Error> {
+    if command.is_nil() {
+        return Err(Error::InvalidRequest);
+    }
+    let digest = messages::receipts::digest("show-card", &(turn, occurrence, card))?;
+    let subject = format!("routine-card:{}", turn.id);
+    let tx = db.connection.transaction()?;
+    let row = messages::turns::turn_row(&tx, turn)?;
+    if row.1 != bot.to_string() {
         return Err(Error::NotAllowed);
     }
-    tx.execute("UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),?2,json(?3)) AS BLOB) WHERE id=?1",
-        params![turn.id.to_string(),format!("$.routine_attention.\"{occurrence}\""),if needs_person { "true" } else { "false" }])?;
-    let answer = json!({"occurrence":occurrence,"needs_person":needs_person});
+    if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
+        return Ok(answer);
+    }
+    if row.2 != "running" {
+        return Err(Error::StaleTurn);
+    }
+    if !eligible(&tx, occurrence, bot, &row.0, turn)? {
+        return Err(Error::NotAllowed);
+    }
+    let card_json = serde_json::to_string(card).map_err(|_| Error::InvalidCard)?;
+    tx.execute("UPDATE turns SET details=CAST(json_set(json_set(CAST(details AS TEXT),?2,json(?3)),?4,json('true')) AS BLOB) WHERE id=?1",
+        params![turn.id.to_string(),format!("$.routine_card.\"{occurrence}\""),card_json,format!("$.routine_attention.\"{occurrence}\"")])?;
+    let answer = json!({"occurrence":occurrence,"shown":true});
     messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
     tx.commit()?;
     Ok(answer)

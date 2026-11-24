@@ -68,6 +68,7 @@ fn configured(config: &BotCreationConfig, folder: Option<String>) -> Result<Conf
         )
     };
     Ok(Configuration {
+        fresh_session: false,
         provider,
         working_folder: folder,
         selection: koru_session_protocol::LaunchSelection {

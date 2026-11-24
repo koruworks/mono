@@ -381,3 +381,31 @@ fn history_loading_is_bounded_and_local_blocks_offer_no_durable_link() {
     assert_eq!(reads, 1);
     assert!(surface.managed.as_ref().unwrap().history_pending);
 }
+
+/// **The setup's role goes to the Bot as the person's first message**
+/// (2026-11-23): one Send to the conversation's own Bot, with the words as
+/// typed, and the composer's draft untouched. Nothing for empty words.
+#[test]
+fn the_setup_role_is_sent_as_the_first_message() {
+    let (mut surface, commands, _) = surface();
+    surface.composer.set_text("a draft of my own");
+    while commands.try_recv().is_ok() {}
+    assert!(!surface.send_to_bot("   "));
+    assert!(surface.send_to_bot("Hi WebDev\n\nWebDev builds koru.do."));
+    let sent = commands.try_iter().find_map(|command| match command {
+        Command::Engine {
+            command: C::Send { body, bot, .. },
+            ..
+        } => Some((body, bot)),
+        _ => None,
+    });
+    let state = surface.managed.as_ref().unwrap();
+    assert_eq!(
+        sent,
+        Some((
+            "Hi WebDev\n\nWebDev builds koru.do.".to_owned(),
+            state.snapshot.conversation.label.bot_id
+        ))
+    );
+    assert_eq!(surface.composer.text(), "a draft of my own");
+}

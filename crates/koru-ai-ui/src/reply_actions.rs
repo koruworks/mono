@@ -106,6 +106,8 @@ impl ChatSurface {
 
     fn reply_actions_visible(&self, index: usize, message: &MessageLayout) -> bool {
         self.response_message_hover == Some(index)
+            // The Save prompt hangs from its icon: the row stays while open.
+            || (message.id.is_some() && self.destination_open == message.id)
             || message
                 .id
                 .is_some_and(|id| self.work_focus() == Some(work_view::WorkHit::Header(id)))
@@ -186,7 +188,7 @@ impl ChatSurface {
 
     fn reply_action_hit(&self, x: f32, y: f32) -> Option<(usize, ReplyAction, Rect)> {
         let area = self.conversation_hit_rect;
-        if !area.contains(x, y) {
+        if !area.contains(x, y) || self.review_covers(x, y) {
             return None;
         }
         for (index, message) in self.message_layouts.iter().enumerate() {
@@ -207,6 +209,31 @@ impl ChatSurface {
             }
         }
         None
+    }
+
+    /// Where the Save icon that opened the name prompt is now — on the
+    /// Routine card, or on its reply in the transcript while that is in view.
+    pub(crate) fn save_anchor(&self) -> Option<Rect> {
+        let message = self.destination_open?;
+        if let Some(rect) = self.review_save_anchor(message) {
+            return Some(rect);
+        }
+        let area = self.conversation_hit_rect;
+        let layout = self
+            .message_layouts
+            .iter()
+            .find(|m| m.id == Some(message))?;
+        let card = message_card(
+            area,
+            area.y - self.conversation_scroll + layout.top,
+            self.shown_message_height(layout),
+            layout,
+        );
+        let slot = self
+            .reply_actions(layout)
+            .position(|action| action == ReplyAction::Store)?;
+        let rect = self.reply_action_rect(layout, card, slot);
+        (rect.y >= area.y && rect.y + rect.h <= area.y + area.h).then_some(rect)
     }
 
     pub(crate) fn response_action_at(&self, x: f32, y: f32) -> Option<ResponseAction> {

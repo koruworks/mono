@@ -188,6 +188,7 @@ impl Gateway {
                 id,
                 bot,
                 occurrence,
+                done,
             } => {
                 let result: Receipt<native::review::Item> =
                     serde_json::from_value(self.execute_owner(
@@ -196,6 +197,7 @@ impl Gateway {
                             id,
                             bot: bot.as_uuid(),
                             occurrence,
+                            done,
                         },
                     )?)
                     .map_err(|_| Error::EngineUnavailable)?;

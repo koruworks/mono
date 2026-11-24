@@ -13,6 +13,7 @@ pub fn handles(name: &str) -> bool {
             | "list_routines"
             | "run_routine"
             | "set_routine_attention"
+            | "show_card"
     )
 }
 
@@ -23,8 +24,9 @@ pub fn catalog() -> Vec<Value> {
     ]});
     vec![
         json!({"name":"set_routine_attention","description":"Before finishing a Routine result, declare whether the person needs to review or act on it. Use the occurrence from the delivered Routine message. Set needs_person=false for no changes, nothing found or purely informational results; true when the person should review or act. Omission queues the result conservatively. This does not answer the Routine: finish with your result as usual. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"occurrence":{"type":"string","format":"uuid"},"needs_person":{"type":"boolean"}},"required":["id","occurrence","needs_person"],"additionalProperties":false}}),
-        json!({"name":"create_routine","description":"Create an enabled Routine for yourself with default narrow access. Use a five-field cron and either the device's floating time or an explicit IANA zone. Obtain expected_bot_revision from list_routines. Reuse id and identical arguments after uncertainty. Explain the timing and task. The person can review timing, pause it or change access in Routines; do not broaden its access or restart an existing paused Routine.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"expected_bot_revision":{"type":"integer","minimum":1},"name":{"type":"string"},"objective":{"type":"string"},"recurrence":rule},"required":["id","expected_bot_revision","name","objective","recurrence"],"additionalProperties":false}}),
-        json!({"name":"edit_routine","description":"Update your Routine's name, objective and timing using the revision from list_routines. Its on/off setting and separate access grant stay unchanged. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"routine":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1},"name":{"type":"string"},"objective":{"type":"string"},"recurrence":rule},"required":["id","routine","revision","name","objective","recurrence"],"additionalProperties":false}}),
+        json!({"name":"show_card","description":"Show the person this Routine result as a card in their review queue, instead of writing a card out as text. Use the occurrence from the delivered Routine message, call it before finishing, and still finish with your result as usual: your words appear under the card. A card always needs the person. title: the question or news in one line. body: a few words of context (Markdown). documents: Koru documents it is about, each shown with Open. draft: text you prepared for them (editable unless editable=false). actions: up to 3 answers, at most one primary; Not now is always offered, so do not add one. When the person presses an action, you receive their reply to this result as 'label [id]' followed by the draft as they left it; then do the work. Nothing happens before that press. invalid_card means the card is outside these bounds. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"occurrence":{"type":"string","format":"uuid"},"card":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":200},"body":{"type":"string","maxLength":2000},"documents":{"type":"array","maxItems":4,"items":{"type":"object","properties":{"document":{"type":"string","format":"uuid"},"label":{"type":"string","minLength":1,"maxLength":60},"detail":{"type":"string","minLength":1,"maxLength":60}},"required":["document","label"],"additionalProperties":false}},"draft":{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":4000},"editable":{"type":"boolean"}},"required":["text"],"additionalProperties":false},"actions":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":60},"label":{"type":"string","minLength":1,"maxLength":60},"primary":{"type":"boolean"}},"required":["id","label"],"additionalProperties":false}}},"required":["title"],"additionalProperties":false}},"required":["id","occurrence","card"],"additionalProperties":false}}),
+        json!({"name":"create_routine","description":"Create an enabled Routine for yourself with default narrow access. Use a five-field cron and either the device's floating time or an explicit IANA zone. Schedules use Koru's five-field cron, minute hour day-of-month month day-of-week, with month always *: hourly M * * * *, */N * * * * or M1,M2 * * * *; daily M H * * *; weekly M H * * DAYS, where DAYS are names MON..SUN or standard numbers 0-7 (0 and 7 are Sunday), as a list (MON,WED,FRI or 1,3,5) or one range (MON-FRI or 1-5); monthly M H D * *. Not a day of the month and weekdays together; no seconds, @macros, or steps other than */N minutes. invalid_schedule means the cron or the zone is outside these rules. Obtain expected_bot_revision from list_routines. Reuse id and identical arguments after uncertainty. Explain the timing and task. The person can review timing, pause it or change access in Routines; do not broaden its access or restart an existing paused Routine.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"expected_bot_revision":{"type":"integer","minimum":1},"name":{"type":"string"},"objective":{"type":"string"},"recurrence":rule},"required":["id","expected_bot_revision","name","objective","recurrence"],"additionalProperties":false}}),
+        json!({"name":"edit_routine","description":"Update your Routine's name, objective and timing using the revision from list_routines. Its on/off setting and separate access grant stay unchanged. Schedules use Koru's five-field cron, minute hour day-of-month month day-of-week, with month always *: hourly M * * * *, */N * * * * or M1,M2 * * * *; daily M H * * *; weekly M H * * DAYS, where DAYS are names MON..SUN or standard numbers 0-7 (0 and 7 are Sunday), as a list (MON,WED,FRI or 1,3,5) or one range (MON-FRI or 1-5); monthly M H D * *. Not a day of the month and weekdays together; no seconds, @macros, or steps other than */N minutes. invalid_schedule means the cron or the zone is outside these rules. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"routine":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1},"name":{"type":"string"},"objective":{"type":"string"},"recurrence":rule},"required":["id","routine","revision","name","objective","recurrence"],"additionalProperties":false}}),
         json!({"name":"list_routines","description":"List your Routines, their exact revisions, timing and on/off state. Pass next as after for another page.","inputSchema":{"type":"object","properties":{"after":{"type":["string","null"],"format":"uuid"}},"additionalProperties":false}}),
         json!({"name":"run_routine","description":"Request one run of your existing Routine using its revision from list_routines, without changing its on/off setting or access. Reuse id and identical arguments after uncertainty. The returned occurrence is the durable queued or skipped receipt, not a completed result. Queued work waits for capacity: briefly acknowledge its actual state and finish this main turn. Do not perform the Routine objective here or poll while holding capacity. Results remain readable in Routine history; results needing the person enter this Bot's review queue.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"routine":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1}},"required":["id","routine","revision"],"additionalProperties":false}}),
     ]
@@ -94,6 +96,29 @@ pub fn execute(
             now,
         );
     }
+    if call.tool() == "show_card" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            id: Uuid,
+            occurrence: Uuid,
+            card: Value,
+        }
+        let args: Arguments =
+            serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+        let card: koru_ai_core::bots::ResultCard =
+            serde_json::from_value(args.card).map_err(|_| Error::InvalidCard)?;
+        card.validate().map_err(|_| Error::InvalidCard)?;
+        return review::show_card(
+            db,
+            identity.binding.turn,
+            identity.bot,
+            args.id,
+            args.occurrence,
+            &card,
+            now,
+        );
+    }
     if call.tool() == "list_routines" {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -122,6 +147,13 @@ pub fn execute(
         return Err(Error::InvalidRequest);
     }
     object.insert("action".into(), json!(action));
+    // The schedule first, on its own: a cron outside the dialect, or a
+    // zone that does not exist, is `invalid_schedule`, not a bare refusal
+    // the Bot cannot place (2026-11-23).
+    if let Some(rule) = object.get("recurrence") {
+        serde_json::from_value::<RecurrenceRule>(rule.clone())
+            .map_err(|_| Error::InvalidSchedule)?;
+    }
     let request: Mutation = serde_json::from_value(arguments).map_err(|_| Error::InvalidRequest)?;
     let (command, change) = match request {
         Mutation::RunNow {

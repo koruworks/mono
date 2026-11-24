@@ -31,8 +31,10 @@ fn branch_copies_exact_prefix_and_settings_without_copying_work_and_retries_once
     let mut f = Fixture::new(2);
     let a = f.bots[0];
     let b = f.bots[1];
+    // A named Bot is a reference (2026-11-23): the conversation's own Bot
+    // answers.
     f.send(format!("[[koru://bot/{}#B]]", b.0));
-    let d = f.claim(b.0, a.1);
+    let d = f.claim(a.0, a.1);
     let response = f.publish(&d).answer.message;
     f.send("after selected response".into());
     let source = f.db.read_messages(&f.person, a.1, 0).unwrap();
@@ -69,7 +71,8 @@ fn branch_copies_exact_prefix_and_settings_without_copying_work_and_retries_once
             |r| r.get::<_, u64>(0)
         )
         .unwrap(),
-        2
+        1,
+        "the one Bot of the conversation"
     );
     assert_eq!(
         c.query_row(
@@ -266,20 +269,26 @@ fn cards_and_activity_project_actual_participants_without_joining() {
     let a = f.bots[0];
     let b = f.bots[1];
     let c = f.bots[2];
+    // Named Bots do not join (2026-11-23): the conversation's own Bot is
+    // the one at work, and asks another itself.
     f.send(format!("[[koru://bot/{}#B]] [[koru://bot/{}#C]]", b.0, c.0));
     let workspace = f.workspace.as_uuid();
     let activity = command(
         &mut f,
         person::Command::Read {
-            query: person::Query::Activity { workspace, after: None },
+            query: person::Query::Activity {
+                workspace,
+                after: None,
+            },
         },
     )
     .unwrap();
     let active = activity["items"].as_array().unwrap();
-    assert_eq!(active.len(), 2);
-    assert!(active.iter().all(|r| r["bot"] != json!(a.0)));
-    let d = f.claim(b.0, a.1);
-    let (_, asked) = f.ask(&d, (b.0, a.1), c.0);
+    assert_eq!(active.len(), 1);
+    assert!(active.iter().all(|r| r["bot"] == json!(a.0)));
+    assert!(active.iter().all(|r| r["bot"] != json!(b.0)));
+    let d = f.claim(a.0, a.1);
+    let (_, asked) = f.ask(&d, (a.0, a.1), c.0);
     let side: Uuid = serde_json::from_value(asked["thread"].clone()).unwrap();
     let view = command(
         &mut f,
@@ -303,7 +312,7 @@ fn cards_and_activity_project_actual_participants_without_joining() {
     .unwrap();
     let card = &cards["items"][0];
     assert_eq!(card["thread"], json!(side));
-    assert_eq!(card["bot"], json!(b.0));
+    assert_eq!(card["bot"], json!(a.0));
     assert_eq!(card["messages"], 1);
     let read_again = command(
         &mut f,
@@ -413,4 +422,47 @@ fn origin_cards_preview_only_the_exact_published_reply_from_the_recipient() {
         )
         .unwrap();
     assert!(read(&mut f)["items"][0]["dispatches"][0]["preview"].is_null());
+}
+
+/// **A recipient that could not start is reported on the asker's card**
+/// (2026-11-23): its waiting turn's id, so the row can offer Retry; gone
+/// again once the turn moves on.
+#[test]
+fn origin_cards_name_the_recipient_turn_that_could_not_start() {
+    let mut f = Fixture::new(2);
+    let a = f.bots[0];
+    let b = f.bots[1];
+    f.send("begin".into());
+    let origin = f.claim(a.0, a.1);
+    let (_, sent) = f.ask(&origin, a, b.0);
+    let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
+    let read = |f: &mut Fixture| {
+        command(
+            f,
+            person::Command::Read {
+                query: person::Query::Cards {
+                    thread: a.1,
+                    after: None,
+                },
+            },
+        )
+        .unwrap()["items"][0]["dispatches"][0]["stalled"]
+            .clone()
+    };
+    let delivery = f.claim(b.0, side);
+    assert!(read(&mut f).is_null(), "a running turn is only waiting");
+    f.db.connection
+        .execute(
+            "UPDATE turns SET state='needs_you',details=CAST(json_set(CAST(details AS TEXT),'$.setup_failure','provider') AS BLOB) WHERE id=?1",
+            [delivery.turn.id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(read(&mut f), json!(delivery.turn.id));
+    f.db.connection
+        .execute(
+            "UPDATE turns SET state='interrupted' WHERE id=?1",
+            [delivery.turn.id.to_string()],
+        )
+        .unwrap();
+    assert!(read(&mut f).is_null());
 }

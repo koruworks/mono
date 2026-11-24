@@ -10,7 +10,6 @@ use super::*;
 const OWNER: &str = "koru-ai-ui";
 
 const AGENTS: &str = "crates/koru-ai-ui/src/agents.rs";
-const APPROVAL_MODES: &str = "crates/koru-ai-ui/src/approval_modes.rs";
 /// Where the approval modes' vocabulary moved (Bots P1.8 S2c); `koru_ai_ui`
 /// re-exports it under its old path.
 const AGENT_CONFIG_MODES: &str = "crates/koru-agent-config-ui/src/modes.rs";

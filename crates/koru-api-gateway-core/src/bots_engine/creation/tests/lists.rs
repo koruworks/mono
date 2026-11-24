@@ -114,6 +114,24 @@ fn trash_list_keeps_conversation_and_bot_restore_identities_distinct() {
             expected_revision: 1,
         })
         .unwrap();
+    // The Trash page's Bot rows: the owner's trashed Bots in the workspace.
+    let BotResponse::List { bots } = f
+        .gateway
+        .window_command(BotCommand::ListLifecycle {
+            workspace: f.store.home,
+            lifecycle: koru_ai_core::bots::BotLifecycle::Trashed,
+        })
+        .unwrap()
+    else {
+        panic!("a list")
+    };
+    assert_eq!(bots.len(), 1, "the trashed Bot is listed");
+    assert_eq!(bots[0].id, bot.id);
+    assert_eq!(
+        bots[0].held_by.as_ref().map(|holder| holder.request_id),
+        Some(request),
+        "with the Trash that holds it, for its Restore"
+    );
     let mut cursor = None;
     let mut seen = std::collections::BTreeSet::new();
     loop {

@@ -200,6 +200,10 @@ pub struct Place {
     pub name: String,
     /// Drawn where a list draws its color square.
     pub glyph: char,
+    /// **A face instead of the glyph** (`koru_draw::face`): a Bot is a place
+    /// a person looks for by name, and its face is how they know it
+    /// (2026-11-23). Drawn with the place's name as its initial.
+    pub face: Option<u8>,
 }
 
 /// Where `query` spells `name`: every word typed begins a word of the name,
@@ -2060,13 +2064,10 @@ impl SearchSurface {
         }
     }
 
-    /// The glyph of the place a hit stands for, if it stands for one.
-    fn place_glyph(&self, hit: &SearchHit) -> Option<char> {
+    /// The place a hit stands for, if it stands for one.
+    fn place_of(&self, hit: &SearchHit) -> Option<&Place> {
         let list = hit.list.as_ref()?;
-        self.places
-            .iter()
-            .find(|place| place.id == list.id)
-            .map(|place| place.glyph)
+        self.places.iter().find(|place| place.id == list.id)
     }
 
     /// The host's footer chips, drawn in place of the hint line.
@@ -4274,7 +4275,19 @@ impl SearchSurface {
             } else {
                 icons::DOCUMENT
             };
-            if let Some(place) = self.place_glyph(&hit) {
+            let place = self.place_of(&hit).map(|place| (place.glyph, place.face));
+            if let Some((_, Some(face))) = place {
+                // A Bot draws its face, the initial its name gives it.
+                let side = 18.0;
+                let line = self.engine.simple_layout(" ", theme::role::row());
+                let top = y + content.title + (line.height() - side) * 0.5;
+                koru_draw::face::Face::new(face, &hit.title).draw(
+                    canvas,
+                    root,
+                    &mut self.engine,
+                    koru_draw::geometry::Rect::new(PAD - 1.0, top, side, side),
+                );
+            } else if let Some((place, None)) = place {
                 // A place the host named draws the glyph the host gave it.
                 let icon = self.engine.icon_layout(place, 16.0);
                 scene::draw_layout_first_line(

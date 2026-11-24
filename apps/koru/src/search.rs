@@ -32,7 +32,12 @@ use koru_window::WindowRequest;
 use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 
 /// Host adapter for the shared search surface.
-pub(crate) struct SearchSurface(koru_search_ui::SearchSurface);
+pub(crate) struct SearchSurface(
+    koru_search_ui::SearchSurface,
+    /// A Bot chosen among the results, for the window to open
+    /// ([`Self::take_chosen_bot`]): no pane request names a Bot.
+    Option<uuid::Uuid>,
+);
 
 impl SearchSurface {
     /// The query box and its engine — see
@@ -65,16 +70,19 @@ impl SearchSurface {
     }
 
     pub(crate) fn new() -> Self {
-        Self(koru_search_ui::SearchSurface::new_at(gateway_root()))
+        Self(koru_search_ui::SearchSurface::new_at(gateway_root()), None)
     }
 
     pub(crate) fn for_workspace(profile: ProfileId, workspace: WorkspaceId, name: String) -> Self {
-        Self(koru_search_ui::SearchSurface::for_workspace_at(
-            store_profile(profile),
-            store_workspace(workspace),
-            name,
-            gateway_root(),
-        ))
+        Self(
+            koru_search_ui::SearchSurface::for_workspace_at(
+                store_profile(profile),
+                store_workspace(workspace),
+                name,
+                gateway_root(),
+            ),
+            None,
+        )
     }
 
     pub(crate) fn resume(&mut self) {
@@ -89,19 +97,47 @@ impl SearchSurface {
     /// **Today, Next, Upcoming and Later are lists to the person looking for
     /// them**, and they are in no index: they are pages this app computes.
     /// So the app names them to the surface, which offers the ones the query
-    /// spells ahead of what the index found.
-    pub(crate) fn offer_queues(&mut self, workspace: WorkspaceId) {
+    /// spells ahead of what the index found — and **so are the Bots**
+    /// (2026-11-23): a Bot lives in the Bots engine, not the Store's index,
+    /// and a person looks for it by its name. `queues` is whether Tasks is
+    /// on; `bots` is each Bot's id, name and face.
+    pub(crate) fn offer_places(
+        &mut self,
+        workspace: WorkspaceId,
+        queues: bool,
+        bots: impl IntoIterator<Item = (uuid::Uuid, String, u8)>,
+    ) {
         use crate::panes::explore::rail;
-        let places = QUEUES
-            .into_iter()
-            .map(|(word, bucket, shown)| koru_search_ui::Place {
-                id: format!("{QUEUE_PREFIX}{word}"),
-                workspace: store_workspace(workspace),
-                name: rail::bucket_label(shown).to_owned(),
-                glyph: rail::bucket_glyph(bucket),
-            })
-            .collect();
+        let mut places: Vec<koru_search_ui::Place> = if queues {
+            QUEUES
+                .into_iter()
+                .map(|(word, bucket, shown)| koru_search_ui::Place {
+                    id: format!("{QUEUE_PREFIX}{word}"),
+                    workspace: store_workspace(workspace),
+                    name: rail::bucket_label(shown).to_owned(),
+                    glyph: rail::bucket_glyph(bucket),
+                    face: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        places.extend(
+            bots.into_iter()
+                .map(|(bot, name, face)| koru_search_ui::Place {
+                    id: format!("{BOT_PREFIX}{bot}"),
+                    workspace: store_workspace(workspace),
+                    name,
+                    glyph: koru_draw::icons::ROBOT,
+                    face: Some(face),
+                }),
+        );
         self.0.set_places(places);
+    }
+
+    /// The Bot chosen among the results, taken once.
+    pub(crate) fn take_chosen_bot(&mut self) -> Option<uuid::Uuid> {
+        self.1.take()
     }
 
     /// In-app search offers result navigation, with its keyboard hints below.
@@ -191,6 +227,14 @@ const QUEUES: [(
         ("later", Bucket::Later, Shown::Later),
     ]
 };
+
+/// The prefix of a Bot's place id; the Bot's id follows.
+const BOT_PREFIX: &str = "bot:";
+
+/// The Bot a place id names.
+fn bot_of(id: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(id.strip_prefix(BOT_PREFIX)?).ok()
+}
 
 /// The queue a place id names. A list's id never begins with the prefix.
 fn queue_of(id: &str) -> Option<koru_core::tasks::Bucket> {
@@ -415,7 +459,15 @@ impl View for SearchSurface {
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
-        self.0.take_target().and_then(pane_request)
+        let target = self.0.take_target()?;
+        // A Bot is the window's to open, not a pane request's.
+        if let koru_search_ui::Target::List { list, .. } = &target
+            && let Some(bot) = bot_of(list)
+        {
+            self.1 = Some(bot);
+            return None;
+        }
+        pane_request(target)
     }
 
     fn take_window_request(&mut self) -> Option<WindowRequest> {

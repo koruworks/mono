@@ -316,7 +316,7 @@ fn picking_a_face_and_show_me_others_update_the_preview_and_the_request() {
     let mut fx = open();
     fx.dialog.type_name("Scout");
     let shown = |fx: &Fx| -> Vec<u8> {
-        (0..FACE_COUNT)
+        (0..ALL_FACES)
             .filter(|face| fx.has(face_key(*face)))
             .collect()
     };
@@ -339,9 +339,13 @@ fn picking_a_face_and_show_me_others_update_the_preview_and_the_request() {
 
     assert_eq!(fx.press(face_key(17)), Outcome::Changed);
     assert_eq!(fx.dialog.preview(), (17, "S".to_owned()));
-    assert_eq!(fx.press(OTHERS), Outcome::Changed, "and back");
+    assert_eq!(fx.press(PREVIOUS_FACES), Outcome::Changed, "and back");
     assert_eq!(fx.dialog.set(), 0);
     assert_eq!(fx.dialog.preview(), (17, "S".to_owned()));
+    assert_eq!(fx.press(PREVIOUS_FACES), Outcome::Changed, "round again");
+    assert_eq!(fx.dialog.set(), PAGES - 1);
+    assert_eq!(fx.press(OTHERS), Outcome::Changed);
+    assert_eq!(fx.dialog.set(), 0);
 
     assert_eq!(fx.press(CREATE), Outcome::Changed);
     let BotCommand::CreateBotWithRole { config, .. } = fx.sent() else {
@@ -766,12 +770,14 @@ fn tab_follows_the_visual_order() {
             CLOSE,
             NAME,
             face_key(0),
+            PREVIOUS_FACES,
+            STYLE,
             OTHERS,
+            CREDIT,
             THIS_DEVICE,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
-            FULL_FORM,
             CANCEL
         ],
         "Create is not a stop while it cannot act"
@@ -783,19 +789,21 @@ fn tab_follows_the_visual_order() {
             CLOSE,
             NAME,
             face_key(0),
+            PREVIOUS_FACES,
+            STYLE,
             OTHERS,
+            CREDIT,
             THIS_DEVICE,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
-            FULL_FORM,
             CANCEL,
             CREATE
         ]
     );
     // From the name field, forward through every stop and round again.
     let mut walked = vec![fx.dialog.focus()];
-    for _ in 0..11 {
+    for _ in 0..13 {
         assert_eq!(fx.key(NamedKey::Tab), Outcome::Changed);
         walked.push(fx.dialog.focus());
     }
@@ -804,12 +812,14 @@ fn tab_follows_the_visual_order() {
         [
             NAME,
             face_key(0),
+            PREVIOUS_FACES,
+            STYLE,
             OTHERS,
+            CREDIT,
             THIS_DEVICE,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
-            FULL_FORM,
             CANCEL,
             CREATE,
             CLOSE,
@@ -941,29 +951,6 @@ fn a_failure_keeps_the_dialog_open_with_the_forms_own_words() {
     assert!(!fx.disabled(CREATE), "and the person may try again");
 }
 
-/// ***Open the full form* keeps the draft**: the name typed and the face
-/// picked go to the create tab, which then starts a Bot by its own rule
-/// (the agent's asking mode), and nothing was sent by asking.
-#[test]
-fn the_full_form_takes_the_draft_and_its_own_rules() {
-    let mut fx = open();
-    fx.dialog.type_name("Scout");
-    fx.press(face_key(9));
-    fx.scroll_to_action(FULL_FORM);
-    assert_eq!(fx.press(FULL_FORM), Outcome::OpenForm);
-    fx.nothing_sent();
-    let tab = fx.dialog.into_tab();
-    assert!(tab.is_creating());
-    let form = tab.create_form().expect("the create form");
-    assert_eq!(form.draft().name, "Scout");
-    assert_eq!(form.draft().avatar, Some(9));
-    assert_eq!(
-        tab.asking_mode().as_deref(),
-        Some("default"),
-        "the form's rule: the agent's asking mode"
-    );
-}
-
 /// **Every control is named and placed, and the panel fits the window.**
 /// At the design's size the panel is the design's width, in the middle; in
 /// a window too small for it the panel is what the window leaves, the body
@@ -1065,6 +1052,8 @@ fn every_published_control_has_a_name_and_answers_a_click() {
         PREVIEW,
         NAME,
         GRID,
+        PREVIOUS_FACES,
+        STYLE,
         OTHERS,
         RUNS,
         THIS_DEVICE,
@@ -1114,7 +1103,8 @@ fn every_new_word_is_in_all_eight_languages() {
         Words::BotsNewBotPreview,
         Words::BotsNewBotAvatar,
         Words::BotsNewBotFace,
-        Words::BotsNewBotOthers,
+        Words::BotsNewBotPreviousStyle,
+        Words::BotsNewBotNextStyle,
         Words::BotsNewBotRunsWhere,
         Words::BotsNewBotThisDevice,
         Words::BotsNewBotCloud,
@@ -1127,7 +1117,6 @@ fn every_new_word_is_in_all_eight_languages() {
         Words::SettingsTab,
         Words::BotsNewBotWorksIn,
         Words::BotsNewBotAgent,
-        Words::BotsNewBotFullForm,
     ];
     assert_eq!(Lang::ALL.len(), 8);
     for key in keys {
@@ -1187,7 +1176,7 @@ fn only_the_picked_face_moves_and_only_by_the_windows_clock() {
     let start = Instant::now();
     let later = start + Duration::from_secs(1);
     let moving = |fx: &Fx, at: Instant| -> Vec<u8> {
-        (0..FACE_COUNT)
+        (0..ALL_FACES)
             .filter(|face| fx.dialog.pose_of(*face, at) != FacePose::STILL)
             .collect()
     };
@@ -1246,4 +1235,132 @@ fn only_the_picked_face_moves_and_only_by_the_windows_clock() {
     fx.dialog.set_face_clock(&clock);
     assert!(moving(&fx, later).is_empty());
     fx.well_formed();
+}
+
+/// **Every DiceBear style is a page of the grid** (2026-11-23): the arrow
+/// after the style's name walks from the Initial Faces through each style
+/// by name, a face of any style is what Create sends, and the name says
+/// which style is shown.
+#[test]
+fn the_arrows_walk_every_style_and_a_styled_face_is_sent() {
+    use koru_draw::face::styles::STYLES;
+    let mut fx = open();
+    fx.dialog.type_name("Scout");
+    let label = |fx: &Fx| {
+        fx.dialog.with_frame(|frame, _| {
+            let node = frame.node(STYLE).expect("the style's name");
+            node.label.clone()
+        })
+    };
+    assert_eq!(
+        label(&fx),
+        Some(koru_draw::el::Name::Text("Initial Face".into()))
+    );
+    fx.press(OTHERS);
+    assert_eq!(
+        label(&fx),
+        Some(koru_draw::el::Name::Text("Initial Face".into())),
+        "its second page"
+    );
+    for (index, (style, _)) in STYLES.iter().enumerate() {
+        assert_eq!(fx.press(OTHERS), Outcome::Changed);
+        assert_eq!(fx.dialog.set(), 2 + index as u8);
+        assert_eq!(label(&fx), Some(koru_draw::el::Name::Text((*style).into())));
+        let first = (2 + index as u8) * SET;
+        assert!(fx.has(face_key(first)) && fx.has(face_key(first + SET - 1)));
+    }
+    let cameo = 2 * SET + 5;
+    while fx.dialog.set() != 2 {
+        fx.press(OTHERS);
+    }
+    assert_eq!(fx.press(face_key(cameo)), Outcome::Changed);
+    assert_eq!(fx.dialog.preview().0, cameo);
+    assert_eq!(fx.press(CREATE), Outcome::Changed);
+    let BotCommand::CreateBotWithRole { config, .. } = fx.sent() else {
+        panic!("a create");
+    };
+    assert_eq!(
+        config.avatar,
+        Some(cameo),
+        "a Cameo face is sent as its number"
+    );
+}
+
+/// **The style's field opens the list of every style** (2026-11-23), and a
+/// style chosen there — by the pointer or the keyboard — is the page the
+/// grid shows. The pick is untouched until a face is pressed.
+#[test]
+fn the_style_field_lists_every_style_and_jumps_to_it() {
+    use koru_draw::face::styles::STYLES;
+    let mut fx = open();
+    fx.dialog.type_name("Scout");
+    assert_eq!(fx.press(STYLE), Outcome::Changed);
+    let menu = fx.dialog.style_menu.as_ref().expect("the list is open");
+    assert_eq!(
+        menu.items().len(),
+        1 + STYLES.len(),
+        "Initial Face and every style"
+    );
+    assert_eq!(menu.hover, Some(0), "on the style shown");
+    // Every row leads with a face of its style.
+    for index in 0..menu.items().len() {
+        let face = menu
+            .lead_rect(fx.dialog.viewport, index)
+            .expect("a face slot");
+        assert!(face.w > 16.0 && face.w == face.h, "{face:?}");
+    }
+    // The pointer on Voxel Bot, the last: the grid previews it at once.
+    let last = menu.items().len() - 1;
+    let row = menu.item_rect(fx.dialog.viewport, last);
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    assert!(fx.dialog.mouse_move(x, y));
+    assert_eq!(fx.dialog.shown_set(), PAGES - 1, "previewed while hovered");
+    assert_eq!(fx.dialog.set(), 0, "not chosen yet");
+    assert_eq!(fx.dialog.mouse_down(x, y), Outcome::Changed);
+    assert!(fx.dialog.style_menu.is_none(), "closed by the choice");
+    assert_eq!(fx.dialog.set(), PAGES - 1, "Voxel Bot's page");
+    assert_eq!(fx.dialog.preview().0, 0, "the pick stays");
+
+    // The keyboard: open, up one, choose: Voxel Art.
+    fx.dialog.set_focus(STYLE);
+    assert_eq!(fx.key(NamedKey::Enter), Outcome::Changed);
+    assert!(fx.dialog.style_menu.is_some());
+    assert_eq!(fx.key(NamedKey::ArrowUp), Outcome::Changed);
+    assert_eq!(fx.key(NamedKey::Enter), Outcome::Changed);
+    assert_eq!(fx.dialog.set(), PAGES - 2);
+    // Escape closes the list, not the dialog, and a preview walked to with
+    // the keyboard goes with it.
+    assert_eq!(fx.key(NamedKey::Enter), Outcome::Changed);
+    assert_eq!(fx.key(NamedKey::ArrowUp), Outcome::Changed);
+    assert_eq!(
+        fx.dialog.shown_set(),
+        PAGES - 3,
+        "previewed from the keyboard"
+    );
+    assert_eq!(fx.key(NamedKey::Escape), Outcome::Changed);
+    assert!(fx.dialog.style_menu.is_none());
+    assert_eq!(fx.dialog.set(), PAGES - 2);
+    assert_eq!(fx.dialog.shown_set(), PAGES - 2, "back to the style chosen");
+    let mut scene = vello::Scene::new();
+    crate::input_engine::with(|engine| {
+        fx.dialog
+            .draw(&mut scene, vello::kurbo::Affine::IDENTITY, engine)
+    });
+}
+
+/// **Avatars by DiceBear** (2026-11-23): a thank-you under the faces, in
+/// every language, and *DiceBear* opens their site.
+#[test]
+fn the_faces_credit_dicebear_and_link_to_their_site() {
+    let mut fx = open();
+    assert!(fx.has(CREDIT));
+    for lang in Lang::ALL {
+        assert!(!t(lang, Words::BotsNewBotAvatarsBy).trim().is_empty());
+    }
+    koru_editor::browser::clear_last_launch();
+    assert_eq!(fx.press(CREDIT), Outcome::Changed);
+    assert_eq!(
+        koru_editor::browser::last_launch().map(|(url, _)| url),
+        Some(DICEBEAR_URL.to_owned())
+    );
 }

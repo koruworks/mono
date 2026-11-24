@@ -83,9 +83,10 @@ impl ChatSurface {
 
     pub(super) fn draw_footer(&mut self, canvas: &mut Scene, root: Affine, composer: Rect) {
         self.stored_open_link = None;
+        self.failure_links.clear();
         self.footer.close = None;
         let content = self.content_rect();
-        let Some((words, open)) = self.footer_layouts(content.w) else {
+        let Some((words, links)) = self.footer_layouts(content.w) else {
             return;
         };
         let height = self.footer_height(words.height());
@@ -134,9 +135,9 @@ impl ChatSurface {
                     node.rect.y,
                     Some(palette.text_dim),
                 );
-                if let Some((open, dx, dy)) = &open {
+                for (kind, link, dx, dy) in &links {
                     let (x, y) = (node.rect.x + dx, node.rect.y + dy);
-                    let hit = Rect::new(x - 3.0, y - 2.0, open.width() + 6.0, open.height() + 4.0);
+                    let hit = Rect::new(x - 3.0, y - 2.0, link.width() + 6.0, link.height() + 4.0);
                     if hit.contains(self.pointer.0, self.pointer.1) {
                         scene::fill(
                             canvas,
@@ -145,8 +146,11 @@ impl ChatSurface {
                             &scene::rrect(hit.x, hit.y, hit.w, hit.h, 4.0),
                         );
                     }
-                    scene::draw_layout_first_line(canvas, root, open, x, y, Some(palette.accent));
-                    self.stored_open_link = Some(hit);
+                    scene::draw_layout_first_line(canvas, root, link, x, y, Some(palette.accent));
+                    match kind {
+                        FooterLink::Open => self.stored_open_link = Some(hit),
+                        FooterLink::Failure(action) => self.failure_links.push((*action, hit)),
+                    }
                 }
             }
             "DismissNotice" => {

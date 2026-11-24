@@ -25,6 +25,8 @@ pub mod routines;
 pub use routines::*;
 pub mod children;
 pub use children::*;
+pub mod result_card;
+pub use result_card::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

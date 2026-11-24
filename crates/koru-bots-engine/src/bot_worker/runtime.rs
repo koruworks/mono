@@ -130,6 +130,11 @@ fn exchange(stream: &mut koru_ipc::Stream, command: &Command) -> Result<ControlR
 }
 fn failure(failure: &sessions::Failure) -> SetupFailure {
     match failure {
+        sessions::Failure::Provider(failure)
+            if failure.code == koru_session_protocol::ErrorCode::CapabilityNotNegotiated =>
+        {
+            SetupFailure::Unsupported
+        }
         sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
@@ -283,9 +288,11 @@ pub(super) fn run(
                         mcp_servers: vec![],
                         questions: true,
                     };
+                    let fresh = configuration.fresh_session;
                     let started = pool.admit(sessions::Start {
                         thread: reservation.key.thread,
                         worker: bootstrap.incarnation,
+                        fresh,
                         request,
                         factory: Arc::clone(&factory),
                         port: port.clone(),

@@ -125,6 +125,7 @@ impl Gateway {
                 selection,
                 ..
             } => Configuration {
+                fresh_session: false,
                 provider: provider.clone(),
                 selection: selection.clone(),
                 working_folder: None,

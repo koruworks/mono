@@ -13,6 +13,9 @@ fn item() -> wire::ReviewItem {
         review: Some("pending".into()),
         preview: "A price changed".into(),
         truncated: false,
+        revision: 3,
+        shown_card: None,
+        question: None,
     }
 }
 
@@ -231,7 +234,8 @@ fn hiding_preserves_uncertain_skip_and_reopening_uses_its_same_identity() {
     assert!(view.request_review(wire::Command::SkipReview {
         id,
         bot,
-        occurrence: Uuid::new_v4()
+        occurrence: Uuid::new_v4(),
+        done: false,
     }));
     let _ = commands.try_recv().unwrap();
     view.deactivate();
@@ -442,8 +446,14 @@ fn header_counts_the_queue_and_skip_moves_on_to_the_next_result() {
     assert_eq!(view.review_position_text().as_deref(), Some("1 of 2"));
     assert_eq!(
         view.review_parts(),
-        vec![Part::Next, Part::Close, Part::Skip],
-        "nothing before the first result; Skip ends the footer"
+        vec![
+            Part::Next,
+            Part::Close,
+            Part::Ok,
+            Part::RunAgain,
+            Part::Skip
+        ],
+        "nothing before the first result; OK leads the footer and Skip ends it"
     );
 
     assert!(view.review_action(Part::Skip));
@@ -626,7 +636,11 @@ fn a_result_reopened_from_a_reply_has_no_queue_position_and_next_starts_the_queu
     view.review.open = true;
     view.review.selected = Some(detail(bot, &handled));
     assert_eq!(view.review_position_text(), None);
-    assert_eq!(view.review_parts(), vec![Part::Next, Part::Close]);
+    // Run again stays on a reopened result: the Routine can still run.
+    assert_eq!(
+        view.review_parts(),
+        vec![Part::Next, Part::Close, Part::RunAgain]
+    );
 }
 
 #[test]
@@ -845,5 +859,442 @@ fn moving_onto_a_card_control_repaints_at_once_and_skip_has_its_tooltip() {
     assert_eq!(
         view.review_tooltip_at(inside.0, inside.1).unwrap().label,
         "Skip"
+    );
+}
+
+#[test]
+fn a_result_reopened_from_a_reply_is_a_reminder_with_no_pill_or_queue_keys() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let mut handled = item();
+    handled.review = Some("handled".into());
+    view.review.count = 0;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &handled));
+    assert_eq!(view.review_label(), None, "nothing waiting: no pill");
+    let hint = view.review_placeholder().unwrap();
+    assert!(!hint.contains("to skip"), "nothing to skip: {hint}");
+    view.focus = Focus::Composer;
+    assert_eq!(
+        view.review_key(&Key::Named(NamedKey::Tab), None, ModifiersState::SHIFT),
+        Some(true),
+        "the card is still reached from the composer"
+    );
+    assert_eq!(view.focus, Focus::RoutineReview);
+    view.review.count = 2;
+    assert!(
+        view.review_label().is_some(),
+        "a waiting result brings it back"
+    );
+}
+
+/// **The card draws its result as the chat draws a reply** (2026-11-23):
+/// Markdown blocks, not their source — and a selection reads the words as
+/// shown, across blocks.
+#[test]
+fn the_card_draws_its_result_as_markdown_and_selects_across_blocks() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(wire::ReviewDetail {
+        text: "**Leading stories**\n\n- Rates held.\n- Chips rallied.".into(),
+        ..detail(bot, &item())
+    });
+    view.viewport = Rect::new(0.0, 0.0, 420.0, 700.0);
+    view.composer_hit_rect = Rect::new(12.0, 600.0, 396.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let words = view.review.words.as_ref().unwrap();
+    assert!(words.blocks.len() >= 2, "a heading line and a list");
+    assert!(
+        !words.text.contains("**"),
+        "no Markdown source: {}",
+        words.text
+    );
+    assert!(words.text.starts_with("Leading stories"));
+    let at = view.review.words_at.unwrap();
+    let last = words.blocks.last().unwrap();
+    let (from, to) = (
+        (at.x + 1.0, at.y + 4.0),
+        (at.x + 300.0, at.y + last.top + last.block.height() - 2.0),
+    );
+    assert_eq!(view.review_press(from.0, from.1), Some(true));
+    assert!(view.review_pointer(from, to.0, to.1));
+    assert!(view.review_release());
+    let selected = view.review_selected_text().unwrap();
+    assert!(selected.contains("Leading stories") && selected.contains("Chips"));
+    assert!(!selected.contains("**"));
+}
+
+/// **The name prompt hangs from the Save icon that opened it** (2026-11-23).
+#[test]
+fn saving_from_the_card_opens_the_name_prompt_at_its_save_icon() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &item()));
+    view.viewport = Rect::new(0.0, 0.0, 900.0, 700.0);
+    view.conversation_hit_rect = Rect::new(0.0, 40.0, 900.0, 550.0);
+    view.composer_hit_rect = Rect::new(100.0, 600.0, 700.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let (_, icon, _) = *view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Save)
+        .unwrap();
+    assert!(view.review_action(Part::Save));
+    let (panel, _, _) = view.save_popover();
+    assert!(
+        panel.y + panel.h <= icon.y,
+        "above the icon, clear of the composer"
+    );
+    assert!((panel.x - icon.x).abs() <= 1.0, "starts at the icon");
+    view.review.open = false;
+    view.review.targets.clear();
+    let (centred, _, _) = view.save_popover();
+    assert!(
+        (centred.x + centred.w * 0.5 - 450.0).abs() < 1.0,
+        "no icon: centred"
+    );
+}
+
+/// **OK leads the footer and settles the result as handled** (2026-11-23):
+/// `OK [copy] [save] … Skip`, and pressing it sends the same command as
+/// Skip with `done`, so the card moves on the same way.
+#[test]
+fn ok_leads_the_footer_and_settles_the_result_as_handled() {
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let first = item();
+    view.review.items = vec![first.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    view.viewport = Rect::new(0.0, 0.0, 900.0, 700.0);
+    view.composer_hit_rect = Rect::new(100.0, 600.0, 700.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let at = |part: Part| {
+        view.review
+            .targets
+            .iter()
+            .find(|(p, _, _)| *p == part)
+            .map(|(_, rect, _)| *rect)
+            .unwrap_or_else(|| panic!("{part:?} drawn"))
+    };
+    let (ok, copy, save, skip) = (at(Part::Ok), at(Part::Copy), at(Part::Save), at(Part::Skip));
+    assert!(
+        ok.x < copy.x && copy.x < save.x && save.x < skip.x,
+        "OK [copy] [save] … Skip"
+    );
+    let parts = view.review_parts();
+    let position = |part| parts.iter().position(|p| *p == part).unwrap();
+    assert!(
+        position(Part::Ok) < position(Part::Skip),
+        "the keyboard meets OK first"
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(view.review_action(Part::Ok));
+    let Command::RoutineReview {
+        command: wire::Command::SkipReview {
+            occurrence, done, ..
+        },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("a settle");
+    };
+    assert_eq!(occurrence, first.occurrence);
+    assert!(done, "handled, not skipped");
+}
+
+/// **Run again** (Steven, 2026-11-24: "we should add a retry on the card").
+/// It sits before Skip, runs the Routine at the revision the result
+/// carries, and once the run has started the waiting result is settled as
+/// seen — the new run brings its own card.
+#[test]
+fn run_again_reruns_the_routine_then_settles_the_result() {
+    let (mut view, commands, _) = surface();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let result = item();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &result));
+    let parts: Vec<Part> = view
+        .review_actions()
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .collect();
+    assert_eq!(parts, vec![Part::Ok, Part::RunAgain, Part::Skip]);
+    assert!(view.review_action(Part::RunAgain));
+    let Command::RoutineReview {
+        request,
+        command:
+            wire::Command::RunNow {
+                id,
+                routine,
+                revision,
+                ..
+            },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("Run again is RunNow")
+    };
+    assert_eq!((routine, revision), (result.routine, 3));
+    let occurrence = wire::Occurrence {
+        id: Uuid::new_v4(),
+        routine,
+        definition_revision: 3,
+        occurrence_ms: 2,
+        manual: true,
+        state: "queued".into(),
+        reason: None,
+        message: None,
+        reply: None,
+        card: None,
+        recorded_at_ms: 2,
+        updated_at_ms: 2,
+        preview: None,
+        review: None,
+    };
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Started {
+            request: id,
+            occurrence,
+            replayed: false,
+        })
+    ));
+    let Command::RoutineReview {
+        command: wire::Command::SkipReview {
+            occurrence, done, ..
+        },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("the waiting result is settled")
+    };
+    assert_eq!((occurrence, done), (result.occurrence, true));
+}
+
+fn quote_card() -> koru_ai_core::bots::ResultCard {
+    serde_json::from_value(serde_json::json!({
+        "title": "A journalist asked for a quote on local-first apps",
+        "body": "Their deadline is 9:00 PM.",
+        "documents": [{"document": Uuid::from_u128(9), "label": "Market digest", "detail": "Doc · 1 page"}],
+        "draft": {"text": "Local-first means your notes live on your machine."},
+        "actions": [
+            {"id": "send", "label": "Send quote", "primary": true},
+            {"id": "rewrite", "label": "Rewrite"}
+        ]
+    }))
+    .unwrap()
+}
+
+/// **A Bot's card on the result** (Steven, 2026-11-24: "The action card
+/// should have a primary action and secondary actions"). Its answers take
+/// OK's place in the Bot's order, the draft can be moved into the composer
+/// and edited, its words lead the result, and a press is the person's
+/// reply to that result — the button's words and the draft as left — after
+/// which the result is settled as seen.
+#[test]
+fn a_card_answers_with_its_own_buttons_and_the_edited_draft() {
+    use koru_ai_wire::bot_threads::Command as C;
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let mut result = item();
+    result.shown_card = Some(quote_card());
+    view.review.pending = None;
+    view.restore_review_context(Some(Attachment {
+        detail: detail(bot, &result),
+        token: Uuid::new_v4(),
+    }));
+    let actions: Vec<_> = view
+        .review_actions()
+        .into_iter()
+        .map(|(part, label, primary)| (part, label, primary))
+        .collect();
+    assert_eq!(
+        actions.iter().map(|(p, _, _)| *p).collect::<Vec<_>>(),
+        vec![Part::Action(0), Part::Action(1), Part::RunAgain, Part::Skip],
+        "the card's answers take OK's place; Not now is Skip"
+    );
+    assert_eq!((actions[0].1.as_str(), actions[0].2), ("Send quote", true));
+    let (_, words) = view.review_words();
+    assert!(words.starts_with("### A journalist asked"), "{words}");
+    assert!(words.contains("> Local-first means"), "{words}");
+    assert!(words.ends_with(&result.preview), "the Bot's words follow");
+
+    view.composer.set_text("half a thought");
+    assert!(view.review_action(Part::EditDraft));
+    assert_eq!(
+        view.composer.text(),
+        "Local-first means your notes live on your machine."
+    );
+    view.composer
+        .set_text("Local-first means your notes live with you.");
+    assert!(view.review_action(Part::Action(0)));
+    let body = commands
+        .try_iter()
+        .find_map(|c| match c {
+            Command::Engine {
+                command: C::Send {
+                    body, in_reply_to, ..
+                },
+                ..
+            } if in_reply_to == Some(result.card) => Some(body),
+            _ => None,
+        })
+        .expect("the press is the person's reply to the result");
+    assert_eq!(
+        body,
+        "Send quote [send]\n\nLocal-first means your notes live with you."
+    );
+    assert!(matches!(
+        view.review.pending.as_ref().map(|(_, c)| c),
+        Some(wire::Command::SkipReview { done: true, occurrence, .. }) if *occurrence == result.occurrence
+    ));
+}
+
+/// The card's document row opens that document.
+#[test]
+fn a_card_document_opens_it() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let mut result = item();
+    result.shown_card = Some(quote_card());
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &result));
+    assert!(view.review_action(Part::Open(0)));
+    assert!(!view.review_action(Part::Open(1)), "no second document");
+}
+
+fn waiting(options: &[&str], available: bool) -> wire::ReviewItem {
+    let mut question = item();
+    let id = Uuid::new_v4();
+    question.occurrence = id;
+    question.review = Some("question".into());
+    question.question = Some(wire::WaitingQuestion {
+        id,
+        thread: ChatId::new(),
+        prompt: serde_json::from_value(serde_json::json!({
+            "kind": "questions",
+            "questions": [{
+                "id": "q1",
+                "question": "Pay the hosting invoice, $84.20?",
+                "options": options.iter().map(|l| serde_json::json!({"label": l, "description": "Sample"})).collect::<Vec<_>>()
+            }],
+            "blocking": true,
+            "delivery": "in_turn"
+        }))
+        .unwrap(),
+        provider_available: available,
+    });
+    question
+}
+
+/// **A question from a Routine run is answered from the queue** (Steven,
+/// 2026-11-24: the dot stayed with nothing to open). The card shows it
+/// without a read, its options are the buttons, the first the Bot's pick;
+/// a press is the same answer its conversation's card sends, Skip
+/// declines, and the item leaves the queue at once.
+#[test]
+fn a_waiting_question_is_answered_from_the_card() {
+    use koru_ai_wire::bot_threads::{Answer, Command as C, QuestionAnswerValue};
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let asked = waiting(&["Pay it", "Hold"], true);
+    let later = waiting(&["Yes", "No"], true);
+    view.review.pending = None;
+    view.review.items = vec![asked.clone(), later.clone()];
+    view.review.count = 2;
+    assert!(view.open_routine_result(bot, asked.occurrence));
+    assert!(view.review.pending.is_none(), "a question needs no read");
+    assert!(
+        view.review_words()
+            .1
+            .starts_with("### Pay the hosting invoice")
+    );
+    let actions = view.review_actions();
+    assert_eq!(
+        actions
+            .iter()
+            .map(|(p, l, primary)| (*p, l.as_str(), *primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (Part::Action(0), "Pay it", true),
+            (Part::Action(1), "Hold", false),
+            (Part::Skip, "Skip", false)
+        ]
+    );
+    assert!(view.review_action(Part::Action(1)));
+    let Command::Engine {
+        thread,
+        command:
+            C::Answer {
+                question,
+                answer:
+                    Answer::Questions {
+                        answers: Some(answers),
+                    },
+                ..
+            },
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("the question's own answer")
+    };
+    let waiting_on = asked.question.as_ref().unwrap();
+    assert_eq!((thread, question), (waiting_on.thread, waiting_on.id));
+    assert_eq!(answers[0].question_id, "q1");
+    assert!(matches!(&answers[0].value, QuestionAnswerValue::Option { label } if label == "Hold"));
+    assert_eq!(view.review.count, 1);
+    assert_eq!(
+        view.review_displayed().map(|d| d.item.occurrence),
+        Some(later.occurrence),
+        "the card moves on"
+    );
+    assert!(view.review_action(Part::Skip));
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Command::Engine {
+            command: C::Answer {
+                answer: Answer::Questions { answers: None },
+                ..
+            },
+            ..
+        }
+    ));
+    assert_eq!(view.review.count, 0);
+    assert!(!view.review.open);
+}
+
+/// A question the card cannot answer — its Bot no longer listening, or
+/// more than options — offers its conversation instead.
+#[test]
+fn a_question_the_card_cannot_answer_opens_its_conversation() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let asked = waiting(&["Pay it"], false);
+    view.review.pending = None;
+    view.review.items = vec![asked.clone()];
+    assert!(view.open_routine_result(bot, asked.occurrence));
+    assert_eq!(
+        view.review_actions()
+            .iter()
+            .map(|(p, _, _)| *p)
+            .collect::<Vec<_>>(),
+        vec![Part::OpenConversation, Part::Skip]
+    );
+    assert!(view.review_action(Part::OpenConversation));
+    assert_eq!(
+        view.take_open_bot_conversation().map(|(_, _, chat)| chat),
+        Some(asked.question.unwrap().thread)
     );
 }

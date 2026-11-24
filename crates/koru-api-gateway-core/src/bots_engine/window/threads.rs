@@ -320,12 +320,18 @@ impl Gateway {
                     replayed: result.replayed,
                 }
             }
-            wire::Command::Retry { id, thread, turn } => {
+            wire::Command::Retry {
+                id,
+                thread,
+                turn,
+                fresh,
+            } => {
                 let result: Receipt<Value> = convert(execute(Command::Change {
                     id,
                     action: Change::RetrySetup {
                         thread: thread.as_uuid(),
                         turn,
+                        fresh,
                     },
                 })?)?;
                 wire::Response::Changed {

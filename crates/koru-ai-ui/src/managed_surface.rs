@@ -9,7 +9,14 @@ pub(crate) mod tests;
 impl ChatSurface {
     pub(crate) fn managed_line(&self) -> Option<&'static str> {
         let state = self.managed.as_ref()?;
-        let key = if state.retry_send {
+        // A turn that could not start comes first: its line carries the
+        // only way on (Retry, Start new, Stop), and a turn that never
+        // started has no live reply for the gap line to speak of.
+        let key = if self.failed_start().is_some() {
+            koru_i18n::Key::BotsEngineCouldNotStart
+        } else if self.unsupported_start().is_some() {
+            koru_i18n::Key::BotsEngineAgentUnsupported
+        } else if state.retry_send {
             koru_i18n::Key::BotsEngineSendUncertain
         } else if state.gap {
             koru_i18n::Key::BotsEngineLiveGap
@@ -23,6 +30,33 @@ impl ChatSurface {
             return None;
         };
         Some(koru_i18n::t(self.lang, key))
+    }
+
+    /// **Send `text` to the Bot as the person's message**, as the composer
+    /// would, leaving whatever is drafted in the composer where it is: the
+    /// quick setup's role, after its Save (2026-11-23), so the Bot answers
+    /// it. `false` outside a Bot's own conversation, or for nothing to send.
+    pub fn send_to_bot(&mut self, text: &str) -> bool {
+        let Some(state) = &self.managed else {
+            return false;
+        };
+        if text.trim().is_empty() || self.observing_bot_thread() {
+            return false;
+        }
+        let thread = state.thread();
+        let bot = state.snapshot.conversation.label.bot_id;
+        self.queue_command(Command::Engine {
+            thread,
+            command: C::Send {
+                id: uuid::Uuid::new_v4(),
+                bot,
+                thread,
+                body: text.to_owned(),
+                in_reply_to: None,
+                attachments: vec![],
+                references: vec![],
+            },
+        })
     }
 
     pub(crate) fn leave_managed(&mut self) {
@@ -123,6 +157,7 @@ impl ChatSurface {
                         && turn.details.get("setup_failure").is_some()
                 })?;
                 C::Retry {
+                    fresh: false,
                     id: request.operation_id,
                     thread,
                     turn: turn.id,

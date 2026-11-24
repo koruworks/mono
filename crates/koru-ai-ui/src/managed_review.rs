@@ -58,6 +58,9 @@ pub(crate) struct State {
     /// The words' selection, anchor then focus, in bytes.
     selection: Option<(usize, usize)>,
     selecting: bool,
+    /// The result whose card's draft the person moved into the composer
+    /// to edit: a button pressed then sends the composer's text as it.
+    draft_editing: Option<Uuid>,
 }
 
 /// The tallest the card grows before its result scrolls inside it.
@@ -74,8 +77,23 @@ pub(crate) enum Part {
     More,
     Retry,
     Skip,
+    /// **OK** (2026-11-23): seen, nothing to do.
+    Ok,
     Copy,
     Save,
+    /// **Run again** (Steven, 2026-11-24): the Routine runs once more, and
+    /// this result is settled as seen once the new run has started — the
+    /// new run brings its own card.
+    RunAgain,
+    /// One of the Bot's card's answers, by its place (2026-11-24).
+    Action(u8),
+    /// *Open* on one of the card's documents, by its place.
+    Open(u8),
+    /// Move the card's draft into the composer to edit it.
+    EditDraft,
+    /// Open the Routine's conversation, for a question the card cannot
+    /// answer itself (2026-11-24).
+    OpenConversation,
 }
 
 impl Part {
@@ -87,8 +105,44 @@ impl Part {
             Self::More => "review-more",
             Self::Retry => "review-retry",
             Self::Skip => "review-skip",
+            Self::Ok => "review-ok",
             Self::Copy => "review-copy",
             Self::Save => "review-save",
+            Self::RunAgain => "review-run-again",
+            Self::Action(i) => ["review-action-0", "review-action-1", "review-action-2"]
+                .get(usize::from(i))
+                .copied()
+                .unwrap_or("review-action"),
+            Self::Open(i) => [
+                "review-open-0",
+                "review-open-1",
+                "review-open-2",
+                "review-open-3",
+            ]
+            .get(usize::from(i))
+            .copied()
+            .unwrap_or("review-open"),
+            Self::EditDraft => "review-edit-draft",
+            Self::OpenConversation => "review-open-conversation",
+        }
+    }
+    /// A number of its own for each part, for tooltip identities.
+    pub(crate) fn code(self) -> u64 {
+        match self {
+            Self::Previous => 0,
+            Self::Next => 1,
+            Self::Close => 2,
+            Self::More => 3,
+            Self::Retry => 4,
+            Self::Skip => 5,
+            Self::Ok => 6,
+            Self::Copy => 7,
+            Self::Save => 8,
+            Self::RunAgain => 9,
+            Self::EditDraft => 10,
+            Self::OpenConversation => 11,
+            Self::Action(i) => 0x100 | u64::from(i),
+            Self::Open(i) => 0x200 | u64::from(i),
         }
     }
 }
@@ -195,6 +249,26 @@ impl ChatSurface {
         self.review.open = true;
         self.review.token = Uuid::new_v4();
         self.review.scroll = 0.0;
+        if let Some(item) = self
+            .review
+            .items
+            .iter()
+            .find(|item| item.occurrence == occurrence && item.question.is_some())
+            .cloned()
+        {
+            let text = question_markdown(item.question.as_ref().expect("a question"));
+            let detail = wire::ReviewDetail {
+                bot: bot.as_uuid(),
+                item,
+                text,
+                offset: 0,
+                next: None,
+            };
+            self.review.shown = Some(detail.clone());
+            self.review.selected = Some(detail);
+            self.review.selection = None;
+            return true;
+        }
         self.review.selected = None;
         self.request_review(wire::Command::Review {
             bot,
@@ -310,6 +384,25 @@ impl ChatSurface {
                 ));
             }
             (
+                wire::Command::RunNow { id, routine, .. },
+                wire::Response::Started { request, .. },
+            ) if id == request => {
+                // The new run brings its own card: a result still waiting
+                // is settled as seen, and the card moves on.
+                if let Some(detail) = self.review_displayed().filter(|d| {
+                    d.item.routine == routine && d.item.review.as_deref() == Some("pending")
+                }) {
+                    let occurrence = detail.item.occurrence;
+                    self.review.skipped_at = Some(self.review_position().unwrap_or(0));
+                    self.request_review(wire::Command::SkipReview {
+                        id: Uuid::new_v4(),
+                        bot,
+                        occurrence,
+                        done: true,
+                    });
+                }
+            }
+            (
                 wire::Command::SkipReview { id, occurrence, .. },
                 wire::Response::SkippedReview { request, item, .. },
             ) if id == request && item.occurrence == occurrence => {
@@ -348,7 +441,9 @@ impl ChatSurface {
         if self.review.failed {
             return Some(t(self.lang, Words::BotsRetry).into());
         }
-        if self.review.count == 0 && !self.review.open {
+        // Nothing waiting, nothing to count: a result reopened from a reply
+        // is a reminder of what it said, not a queue (2026-11-23).
+        if self.review.count == 0 {
             return None;
         }
         Some(
@@ -366,7 +461,95 @@ impl ChatSurface {
     }
     fn review_selected_pending(&self) -> bool {
         self.review_displayed()
-            .is_some_and(|d| d.item.review.as_deref() == Some("pending"))
+            .is_some_and(|d| matches!(d.item.review.as_deref(), Some("pending" | "question")))
+    }
+    /// The displayed item's waiting question, when it is one.
+    fn review_question(&self) -> Option<&wire::WaitingQuestion> {
+        self.review_displayed()?.item.question.as_ref()
+    }
+    /// **The question's answers as buttons**: one question with options,
+    /// not secret, its Bot still listening. Anything else is answered in
+    /// the Routine's conversation.
+    fn question_options(&self) -> Option<Vec<String>> {
+        let question = self.review_question()?;
+        if !question.provider_available {
+            return None;
+        }
+        let koru_ai_wire::bot_threads::Prompt::Questions { questions, .. } = &question.prompt
+        else {
+            return None;
+        };
+        let [only] = questions.as_slice() else {
+            return None;
+        };
+        if only.secret || only.options.is_empty() {
+            return None;
+        }
+        Some(only.options.iter().map(|o| o.label.clone()).collect())
+    }
+    /// **Answer, or decline, the waiting question** (2026-11-24): the same
+    /// answer the question card in its conversation sends. The item leaves
+    /// the queue at once; the next refresh agrees.
+    fn answer_question(&mut self, choice: Option<usize>) -> bool {
+        let Some(question) = self.review_question().cloned() else {
+            return false;
+        };
+        let answers = match choice {
+            None => None,
+            Some(index) => {
+                let koru_ai_wire::bot_threads::Prompt::Questions { questions, .. } =
+                    &question.prompt
+                else {
+                    return false;
+                };
+                let Some((asked, option)) = questions
+                    .first()
+                    .and_then(|q| Some((q, q.options.get(index)?)))
+                else {
+                    return false;
+                };
+                Some(vec![koru_ai_wire::bot_threads::QuestionAnswer {
+                    question_id: asked.id.clone(),
+                    value: koru_ai_wire::bot_threads::QuestionAnswerValue::Option {
+                        label: option.label.clone(),
+                    },
+                }])
+            }
+        };
+        let sent = self.queue_command(Command::Engine {
+            thread: question.thread,
+            command: koru_ai_wire::bot_threads::Command::Answer {
+                id: Uuid::new_v4(),
+                question: question.id,
+                answer: koru_ai_wire::bot_threads::Answer::Questions { answers },
+            },
+        });
+        if !sent {
+            return false;
+        }
+        let at = self.review_position().unwrap_or(0);
+        self.review
+            .items
+            .retain(|item| item.occurrence != question.id);
+        self.review.count = self.review.count.saturating_sub(1);
+        self.review.selected = None;
+        self.review.shown = None;
+        let Some((bot, _, _)) = self.review_subject() else {
+            return true;
+        };
+        match self
+            .review
+            .items
+            .get(at.min(self.review.items.len().saturating_sub(1)))
+        {
+            Some(item) => {
+                let occurrence = item.occurrence;
+                self.open_routine_result(bot, occurrence);
+            }
+            None => self.review.open = false,
+        }
+        self.note_activity();
+        true
     }
     fn review_can_step(&self, forward: bool) -> bool {
         match (forward, self.review_position()) {
@@ -382,6 +565,27 @@ impl ChatSurface {
     /// a failed request, *Skip* dismisses a waiting result.
     fn review_actions(&self) -> Vec<(Part, String, bool)> {
         let mut actions = vec![];
+        if self.review_question().is_some() {
+            match self.question_options() {
+                Some(options) => actions.extend(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| (Part::Action(i as u8), label, i == 0)),
+                ),
+                None => actions.push((
+                    Part::OpenConversation,
+                    t(self.lang, Words::BotsChildOpenConversation).into(),
+                    true,
+                )),
+            }
+            actions.push((
+                Part::Skip,
+                t(self.lang, Words::AiQuestionsSkip).into(),
+                false,
+            ));
+            return actions;
+        }
         if self.review_displayed().is_some_and(|d| d.next.is_some()) {
             actions.push((
                 Part::More,
@@ -393,11 +597,49 @@ impl ChatSurface {
             actions.push((Part::Retry, t(self.lang, Words::BotsRetry).into(), true));
         }
         if self.review_selected_pending() {
+            // OK leads the footer, before the result's icons (Steven: "Ok
+            // [icons]"); Skip keeps the end. A card's own answers take OK's
+            // place, in the Bot's order (2026-11-24).
+            let answers: Vec<_> = self
+                .review_card()
+                .map(|card| {
+                    card.actions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| (Part::Action(i as u8), a.label.clone(), a.primary))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if answers.is_empty() {
+                actions.insert(
+                    0,
+                    (Part::Ok, t(self.lang, Words::BotsReviewOk).into(), false),
+                );
+            } else {
+                for (at, answer) in answers.into_iter().enumerate() {
+                    actions.insert(at, answer);
+                }
+            }
             actions.push((
                 Part::Skip,
                 t(self.lang, Words::AiQuestionsSkip).into(),
                 false,
             ));
+        }
+        if self.review_displayed().is_some_and(|d| d.item.revision > 0) {
+            // Before Skip, which keeps the end.
+            let at = actions
+                .iter()
+                .position(|(part, _, _)| *part == Part::Skip)
+                .unwrap_or(actions.len());
+            actions.insert(
+                at,
+                (
+                    Part::RunAgain,
+                    t(self.lang, Words::BotsReviewRunAgain).into(),
+                    false,
+                ),
+            );
         }
         actions
     }
@@ -425,7 +667,7 @@ impl ChatSurface {
         let position = self.review_position_text();
         let actions = self.review_actions();
         let shown = self.review_displayed().is_some();
-        let tools = [
+        let mut tools = vec![
             controls::Arrow {
                 part: Part::Copy,
                 enabled: shown,
@@ -437,6 +679,24 @@ impl ChatSurface {
                 name: t(self.lang, Words::AiReplySave),
             },
         ];
+        let card = self.review_card().cloned();
+        if card
+            .as_ref()
+            .and_then(|card| card.draft.as_ref())
+            .is_some_and(|draft| draft.editable)
+            && self.review_selected_pending()
+        {
+            tools.push(controls::Arrow {
+                part: Part::EditDraft,
+                enabled: shown,
+                name: t(self.lang, Words::BotsReviewEditDraft),
+            });
+        }
+        let documents: Vec<(Part, String, Option<String>)> = card
+            .iter()
+            .flat_map(|card| card.documents.iter().enumerate())
+            .map(|(i, d)| (Part::Open(i as u8), d.label.clone(), d.detail.clone()))
+            .collect();
         let spec = controls::Spec {
             id,
             heading,
@@ -458,7 +718,13 @@ impl ChatSurface {
                     name: t(self.lang, Words::ViewerClose),
                 },
             ],
-            tools: if shown { &tools } else { &[] },
+            tools: if shown && self.review_question().is_none() {
+                &tools
+            } else {
+                &[]
+            },
+            documents: &documents,
+            open: t(self.lang, Words::BotsReviewOpenDocument),
             actions: &actions,
             focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
             busy: self.review.pending.is_some() && !self.review.failed,
@@ -490,13 +756,61 @@ impl ChatSurface {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         let when = koru_i18n::time::relative_long(self.lang, detail.item.published_at_ms, now);
+        let mut words = detail.text.clone();
+        if detail.offset == 0
+            && let Some(card) = &detail.item.shown_card
+        {
+            words = card_markdown(card, &words);
+        }
         (
             koru_i18n::fill(
                 t(self.lang, Words::BotsReviewFrom),
                 &[&detail.item.name, &when],
             ),
-            detail.text.clone(),
+            words,
         )
+    }
+    /// The card the Bot showed with the displayed result.
+    pub(crate) fn review_card(&self) -> Option<&koru_ai_core::bots::ResultCard> {
+        self.review_displayed()?.item.shown_card.as_ref()
+    }
+    /// **Answer a card** (2026-11-24): the button's words, and the draft as
+    /// the person left it, go to the Bot as their reply to this result —
+    /// the same send as typing one with the card open — and the result is
+    /// settled as seen.
+    fn answer_card(&mut self, bot: BotId, index: usize) -> bool {
+        let Some(detail) = self.review.selected.clone() else {
+            return false;
+        };
+        let Some(card) = detail.item.shown_card.as_ref() else {
+            return false;
+        };
+        let Some(action) = card.actions.get(index) else {
+            return false;
+        };
+        if detail.item.review.as_deref() != Some("pending") {
+            return false;
+        }
+        let editing = self.review.draft_editing == Some(detail.item.occurrence);
+        let edited = editing.then(|| self.composer.message().markdown.trim().to_owned());
+        let reply = card.reply(action, edited.as_deref().filter(|d| !d.is_empty()));
+        let typing = (!editing).then(|| self.composer.stash());
+        self.composer.set_message(&reply, |_| String::new());
+        let sent = self.send_composer();
+        if let Some(typing) = typing {
+            self.composer.unstash(typing);
+        }
+        if !sent {
+            return false;
+        }
+        self.review.draft_editing = None;
+        self.review.skipped_at = Some(self.review_position().unwrap_or(0));
+        self.request_review(wire::Command::SkipReview {
+            id: Uuid::new_v4(),
+            bot,
+            occurrence: detail.item.occurrence,
+            done: true,
+        })
     }
     /// The composer's hint while a result card is attached.
     pub(crate) fn review_placeholder(&self) -> Option<String> {
@@ -509,7 +823,11 @@ impl ChatSurface {
             t(self.lang, Words::BotsReviewComposerPlaceholder),
             &[&state.snapshot.conversation.label.bot_name],
         );
-        // The card's keys, from the registry, where hints are shown.
+        // The card's keys, from the registry, where hints are shown — only
+        // for a waiting result: a reminder has nothing to skip.
+        if !self.review_selected_pending() {
+            return Some(ask);
+        }
         let hint = |id| koru_keys::show_hint(id, koru_keys::Section::Guide);
         let keys = match (
             hint(koru_keys::ShortcutId::ReviewPrevious),
@@ -524,6 +842,31 @@ impl ChatSurface {
         };
         Some(format!("{ask} · {keys}"))
     }
+    /// Whether `(x, y)` is on the open card: its header, body or footer.
+    pub(crate) fn review_covers(&self, x: f32, y: f32) -> bool {
+        self.review.open
+            && [self.review.header, self.review.body, self.review.footer]
+                .into_iter()
+                .flatten()
+                .any(|rect| rect.contains(x, y))
+    }
+
+    /// The card's Save icon, when the name prompt was opened from it.
+    pub(crate) fn review_save_anchor(&self, message: MessageId) -> Option<Rect> {
+        if !self.review.open {
+            return None;
+        }
+        let detail = self.review_displayed()?;
+        if detail.item.reply != message.as_uuid() {
+            return None;
+        }
+        self.review
+            .targets
+            .iter()
+            .find(|(part, _, _)| *part == Part::Save)
+            .map(|(_, rect, _)| *rect)
+    }
+
     pub(crate) fn review_action(&mut self, part: Part) -> bool {
         let Some((bot, _, _)) = self.review_subject() else {
             return false;
@@ -535,8 +878,58 @@ impl ChatSurface {
             self.focus = Focus::Composer;
             return true;
         }
+        if self.review_question().is_some()
+            && matches!(part, Part::Action(_) | Part::Skip | Part::OpenConversation)
+        {
+            return match part {
+                Part::Action(i) => self.answer_question(Some(usize::from(i))),
+                // Skip declines: the Bot carries on without an answer.
+                Part::Skip => self.answer_question(None),
+                Part::OpenConversation => {
+                    let Some(thread) = self.review_question().map(|q| q.thread) else {
+                        return false;
+                    };
+                    let name = self
+                        .managed
+                        .as_ref()
+                        .map(|state| state.snapshot.conversation.label.bot_name.clone())
+                        .unwrap_or_default();
+                    self.navigation_mut().open = Some((bot, name, thread));
+                    true
+                }
+                _ => false,
+            };
+        }
         if part == Part::Copy {
             return self.copy_review(bot);
+        }
+        if let Part::Open(i) = part {
+            let Some(document) = self
+                .review_card()
+                .and_then(|card| card.documents.get(usize::from(i)))
+                .map(|d| d.document)
+            else {
+                return false;
+            };
+            self.request_document_open(koru_link::KoruLink::Document {
+                document,
+                node: None,
+            });
+            return true;
+        }
+        if part == Part::EditDraft {
+            let Some((occurrence, draft)) = self.review_displayed().and_then(|d| {
+                let draft = d.item.shown_card.as_ref()?.draft.as_ref()?;
+                draft
+                    .editable
+                    .then(|| (d.item.occurrence, draft.text.clone()))
+            }) else {
+                return false;
+            };
+            self.composer.set_message(&draft, |_| String::new());
+            self.review.draft_editing = Some(occurrence);
+            self.focus = Focus::Composer;
+            return true;
         }
         if part == Part::Save {
             return self.ask_review_save_name();
@@ -574,7 +967,7 @@ impl ChatSurface {
                 }
                 false
             }
-            Part::Skip => {
+            Part::Skip | Part::Ok => {
                 let Some(detail) = self.review.selected.as_ref() else {
                     return false;
                 };
@@ -589,6 +982,7 @@ impl ChatSurface {
                     id: Uuid::new_v4(),
                     bot,
                     occurrence,
+                    done: part == Part::Ok,
                 })
             }
             Part::More => {
@@ -606,7 +1000,28 @@ impl ChatSurface {
                     offset,
                 })
             }
-            Part::Close | Part::Retry | Part::Copy | Part::Save => false,
+            Part::Action(i) => self.answer_card(bot, usize::from(i)),
+            Part::RunAgain => {
+                let Some(item) = self.review_displayed().map(|d| d.item.clone()) else {
+                    return false;
+                };
+                if item.revision == 0 {
+                    return false;
+                }
+                self.request_review(wire::Command::RunNow {
+                    id: Uuid::new_v4(),
+                    bot,
+                    routine: item.routine,
+                    revision: item.revision,
+                })
+            }
+            Part::Close
+            | Part::Retry
+            | Part::Copy
+            | Part::Save
+            | Part::Open(_)
+            | Part::EditDraft
+            | Part::OpenConversation => false,
         }
     }
     pub(crate) fn draw_review(&mut self, canvas: &mut Scene, root: Affine) {
@@ -630,11 +1045,11 @@ impl ChatSurface {
         let header_h = chrome.header_height(width);
         let footer_h = chrome.footer_height(width);
         let (meta, words) = self.review_words();
-        let words = self.review_words_layout(
+        let (blocks, height) = self.review_words_layout(
             &words,
             (width - 2.0 * Space::S3.px(Profile::Desktop)).max(1.0),
         );
-        let body = controls::body(&meta, words, self.review_selection_range());
+        let body = controls::body(&meta, blocks, height, self.review_selection_range());
         let content_h = controls::measure(&body, controls::BODY, width);
         let gap = Space::S2.px(Profile::Desktop);
         // The card fits its result, up to the room above the composer;
@@ -782,7 +1197,8 @@ impl ChatSurface {
             && mods.shift_key()
             && !koru_keys::is_chord(mods)
             && matches!(key, Key::Named(NamedKey::Tab))
-            && self.review_label().is_some()
+            // The pill, or an open card with no pill (a reminder).
+            && (self.review_label().is_some() || self.review.open)
         {
             self.focus = Focus::RoutineReview;
             self.review.cursor = self.review_parts()[0];
@@ -927,4 +1343,60 @@ impl ChatSurface {
         self.review.scroll = (self.review.scroll - dy).clamp(0.0, self.review.scroll_max);
         Some(true)
     }
+}
+
+/// **A card's own words, then the Bot's** (2026-11-24): the title as a
+/// heading, the body, and the draft quoted, drawn as the result's words
+/// are; the Bot's words follow under a rule.
+pub(crate) fn card_markdown(card: &koru_ai_core::bots::ResultCard, words: &str) -> String {
+    let mut out = format!("### {}", card.title.trim());
+    if let Some(body) = &card.body {
+        out.push_str("\n\n");
+        out.push_str(body.trim());
+    }
+    if let Some(draft) = &card.draft {
+        out.push_str("\n\n");
+        for line in draft.text.trim().lines() {
+            out.push_str("> ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !words.trim().is_empty() {
+        out.push_str("\n\n---\n\n");
+        out.push_str(words);
+    }
+    out
+}
+
+/// **A waiting question's words** (2026-11-24): each question as a heading,
+/// then its options with what the Bot said of each.
+pub(crate) fn question_markdown(question: &wire::WaitingQuestion) -> String {
+    use koru_ai_wire::bot_threads::Prompt;
+    let mut out = String::new();
+    match &question.prompt {
+        Prompt::Questions { questions, .. } => {
+            for asked in questions {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str("### ");
+                out.push_str(asked.question.trim());
+                for option in &asked.options {
+                    out.push_str("\n\n- **");
+                    out.push_str(option.label.trim());
+                    out.push_str("**");
+                    if !option.description.trim().is_empty() {
+                        out.push_str(" — ");
+                        out.push_str(option.description.trim());
+                    }
+                }
+            }
+        }
+        Prompt::Approval { summary, .. } => {
+            out.push_str("### ");
+            out.push_str(summary.trim());
+        }
+    }
+    out
 }

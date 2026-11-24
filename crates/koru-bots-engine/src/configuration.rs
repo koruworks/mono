@@ -73,6 +73,7 @@ pub(crate) fn set_conversation(
         return Err(Error::InvalidRequest);
     }
     let saved = Configuration {
+        fresh_session: false,
         provider: provider.clone(),
         selection: selection.clone(),
         working_folder: None,
@@ -93,6 +94,12 @@ pub struct Configuration {
     /// Bot's managed workspace. It freezes when the first input is accepted.
     #[serde(default)]
     pub working_folder: Option<String>,
+    /// **Start new** (2026-11-23): set only in what a worker is handed for
+    /// an attempt the person asked to start fresh, never stored. The worker
+    /// then ignores the saved agent session and opens a new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub fresh_session: bool,
 }
 
 impl Configuration {
@@ -116,6 +123,10 @@ pub enum SetupFailure {
     Provider,
     Input,
     Retirement,
+    /// **The agent cannot run as a Bot** (2026-11-24): Koru cannot switch
+    /// off the sub-agents it may start, so it refuses to hand it a Bot's
+    /// credentials and tools. No retry can change that; another agent can.
+    Unsupported,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {
@@ -127,10 +138,16 @@ impl Database {
         )?;
         let current: Configuration =
             serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-        let saved = conversation(&self.connection, who.bot, thread)?.configuration;
+        let mut saved = conversation(&self.connection, who.bot, thread)?.configuration;
         if current.provider != saved.provider {
             return Err(Error::InvalidRequest);
         }
+        // The newest turn, interrupted by the person's *Start new*.
+        saved.fresh_session = self.connection.query_row(
+            "SELECT COALESCE((SELECT state='interrupted' AND json_extract(CAST(details AS TEXT),'$.fresh_session')=1 FROM turns WHERE bot=?1 AND thread=?2 ORDER BY generation DESC LIMIT 1),0)",
+            [who.bot.to_string(), thread.to_string()],
+            |r| r.get(0),
+        )?;
         Ok(saved)
     }
     pub(crate) fn setup_failure(

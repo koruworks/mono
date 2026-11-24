@@ -14,7 +14,7 @@ use koru_workspace_host::{Settings, View};
 
 use super::*;
 use crate::bots::BotView;
-use crate::bots::onboard::{RoleKnown, RoleSave, Stage};
+use crate::bots::onboard::{RoleKnown, RoleSave};
 use crate::bots::roster::RosterBot;
 use crate::bots::view::onboard as ui;
 use crate::mainview::harness::*;
@@ -182,8 +182,8 @@ fn a_pending_or_failed_role_read_offers_no_save() {
 /// **A Save is written by a worker, once, and its answer reaches the tab.**
 /// The window's pass hands the write over and returns; nothing is written
 /// on the window thread, a second pass sends nothing more, a failure is
-/// shown for a retry, and the retry's answer moves the card on. The card's
-/// first write is marked to go only into a page still empty.
+/// shown for a retry, and the retry's answer ends the setup, in the book
+/// too. The write is marked to go only into a page still empty.
 #[test]
 fn a_role_save_goes_to_a_worker_once_and_its_answer_reaches_the_tab() {
     let bot = a_bot();
@@ -221,7 +221,7 @@ fn a_role_save_goes_to_a_worker_once_and_its_answer_reaches_the_tab() {
     answer.send(Err("store_unavailable".into())).unwrap();
     assert!(v.maintain_bot_setup());
     assert_eq!(tab(&mut v).setup().role_save(), RoleSave::Failed);
-    assert_eq!(tab(&mut v).setup().stage(), Stage::Role);
+    assert!(tab(&mut v).setup_shown(), "still there for a retry");
 
     tab(&mut v).settle_setup();
     assert!(tab(&mut v).accessibility_action(ui::SAVE_ROLE, true));
@@ -234,27 +234,10 @@ fn a_role_save_goes_to_a_worker_once_and_its_answer_reaches_the_tab() {
     );
     answer.send(Ok(())).unwrap();
     assert!(v.maintain_bot_setup());
-    assert_eq!(tab(&mut v).setup().role_save(), RoleSave::Saved);
-    assert_eq!(tab(&mut v).setup().stage(), Stage::Context);
-
-    // Back on step 1, untouched: Save writes nothing.
+    assert!(v.maintain_bot_setup(), "the pass writes the book");
     tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_action(ui::STEP_ROLE, true));
-    tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_action(ui::SAVE_ROLE, true));
-    v.maintain_bot_setup();
-    assert!(asked.lock().unwrap().writes.is_empty(), "unchanged text");
-
-    // Changed: the card's own text is replaced, with no second look.
-    tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_action(ui::STEP_ROLE, true));
-    tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_set_value(ui::ROLE_FIELD, "Review my specs, kindly."));
-    tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_action(ui::SAVE_ROLE, true));
-    v.maintain_bot_setup();
-    let (edit, _) = asked.lock().unwrap().writes.remove(0);
-    assert!(!edit.only_if_blank, "an edit of what the card wrote");
+    assert!(!tab(&mut v).setup_shown(), "saved: the setup is over");
+    assert!(onboard::dismissed(bot.id), "for good");
 }
 
 /// **A Role written while the card was open is not replaced either.** The
@@ -306,7 +289,7 @@ fn an_ended_setup_survives_the_session_file() {
     assert!(tab(&mut v).setup_shown());
     assert!(!onboard::dismissed(bot.id));
 
-    assert!(tab(&mut v).accessibility_action(ui::SKIP_ALL, true));
+    assert!(tab(&mut v).accessibility_action(ui::CANCEL, true));
     assert!(v.maintain_bot_setup(), "the pass writes the book");
     assert!(onboard::dismissed(bot.id));
 
@@ -333,10 +316,5 @@ fn an_ended_setup_survives_the_session_file() {
         again_asked.lock().unwrap().reads.is_empty(),
         "an ended setup reads nothing"
     );
-
-    // The way back in is remembered the same way.
-    tab(&mut v).settle_setup();
-    assert!(tab(&mut v).accessibility_action(ui::AGAIN, true));
-    assert!(v.maintain_bot_setup());
-    assert!(!onboard::dismissed(bot.id), "opened again");
+    onboard::note(bot.id, false);
 }

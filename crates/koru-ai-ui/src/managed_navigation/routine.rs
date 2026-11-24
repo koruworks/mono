@@ -47,6 +47,7 @@ pub(super) fn row(
         targets: Vec::new(),
         replies,
         routine: true,
+        stalled: None,
     })
 }
 

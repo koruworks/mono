@@ -1,26 +1,54 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+/// **A Bot's own words carry no name in its own conversations**: the tab
+/// says whose chat it is (2026-11-23, replacing the single-Bot-main-only
+/// rule). A Bot that joined is still named on each of its messages.
 #[test]
-fn single_bot_main_omits_identity_rows_but_side_and_shared_threads_keep_them() {
+fn a_bots_own_words_are_never_named_in_its_conversations_but_a_guests_are() {
     let (mut view, _, _) = crate::managed_surface::tests::surface();
     let state = view.managed.as_mut().unwrap();
     let bot = state.snapshot.conversation.label.bot_id.as_uuid();
-    state.snapshot.participants = vec![wire::Participant { bot, name: "Scout".into() }];
+    state.snapshot.participants = vec![wire::Participant {
+        bot,
+        name: "Scout".into(),
+    }];
     let mut message = crate::managed::tests::message(1, Uuid::new_v4());
     message.sender = bot.to_string();
     let id = message.id;
     state.ingest(message);
     view.rebuild_managed_navigation(420.0);
     assert!(!view.navigation().rows.iter().any(|r| r.id == id));
-    view.managed.as_mut().unwrap().snapshot.conversation.label.purpose = koru_ai_core::bots::BotChatPurpose::Additional;
+    view.managed
+        .as_mut()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .purpose = koru_ai_core::bots::BotChatPurpose::Additional;
     view.rebuild_managed_navigation(420.0);
-    assert!(view.navigation().rows.iter().any(|r| r.id == id && !r.targets.is_empty()));
+    assert!(
+        !view.navigation().rows.iter().any(|r| r.id == id),
+        "an additional conversation is the Bot's own too"
+    );
+    let guest = Uuid::new_v4();
     let state = view.managed.as_mut().unwrap();
     state.snapshot.conversation.label.purpose = koru_ai_core::bots::BotChatPurpose::Main;
-    state.snapshot.participants.push(wire::Participant { bot: Uuid::new_v4(), name: "Guest".into() });
+    state.snapshot.participants.push(wire::Participant {
+        bot: guest,
+        name: "Guest".into(),
+    });
+    let mut said = crate::managed::tests::message(2, Uuid::new_v4());
+    said.sender = guest.to_string();
+    let guest_words = said.id;
+    state.ingest(said);
     view.rebuild_managed_navigation(420.0);
-    assert!(view.navigation().rows.iter().any(|r| r.id == id && !r.targets.is_empty()));
+    let rows = &view.navigation().rows;
+    assert!(!rows.iter().any(|r| r.id == id), "still not the host's");
+    assert!(
+        rows.iter()
+            .any(|r| r.id == guest_words && !r.targets.is_empty())
+    );
 }
 use crate::managed_surface::tests::surface;
 
@@ -162,6 +190,7 @@ fn native_exchange_stays_with_its_sender_when_the_next_message_has_no_id() {
     view.message_layouts = vec![ask, pending];
     let mut card = side();
     card.dispatches.push(wire::Dispatch {
+        stalled: None,
         group: Uuid::new_v4(),
         origin_reply: Some(sender.as_uuid()),
         message: Uuid::new_v4(),
@@ -176,7 +205,12 @@ fn native_exchange_stays_with_its_sender_when_the_next_message_has_no_id() {
         ..Default::default()
     });
     view.rebuild_managed_navigation(420.0);
-    assert_eq!(view.navigation().rows[0].body, "Messaged");
+    // Unanswered is said as waiting (2026-11-23), not a bare *Messaged*.
+    assert_eq!(
+        view.navigation().rows[0].body,
+        "Messaged · waiting for a reply"
+    );
+    assert!(view.navigation().rows[0].stalled.is_none());
     card.dispatches[0].state = "answered".into();
     card.dispatches[0].reply = Some(Uuid::new_v4());
     view.managed.as_mut().unwrap().navigation = State::new(Page {
@@ -227,6 +261,7 @@ fn exchanges_group_by_causal_turn_and_count_only_recorded_replies() {
     let group = Uuid::new_v4();
     let mut first = side();
     first.dispatches.push(wire::Dispatch {
+        stalled: None,
         group,
         origin_reply: Some(sender.as_uuid()),
         message: Uuid::new_v4(),
@@ -239,6 +274,7 @@ fn exchanges_group_by_causal_turn_and_count_only_recorded_replies() {
     let mut second = side();
     second.messages = 99; // Unrelated history must not count as replies.
     second.dispatches.push(wire::Dispatch {
+        stalled: None,
         group,
         origin_reply: Some(sender.as_uuid()),
         message: Uuid::new_v4(),
@@ -266,14 +302,13 @@ fn exchanges_group_by_causal_turn_and_count_only_recorded_replies() {
     view.navigation_mut().cursor = index;
     view.navigation_mut().target_cursor = 1;
     assert!(view.activate_managed_navigation(index));
+    // The Bot it talked to opens as itself, not their private conversation
+    // (2026-11-23: that is the Bot menu's *Private conversations*).
     assert_eq!(
-        view.take_open_bot_conversation(),
-        Some((
-            second.bot.unwrap(),
-            second.bot_name.clone(),
-            second.thread.unwrap()
-        ))
+        view.take_open_bot(),
+        Some((second.bot.unwrap(), second.bot_name.clone()))
     );
+    assert_eq!(view.take_open_bot_conversation(), None);
     assert!(commands.try_recv().is_err(), "observing sends no command");
 
     first.dispatches[0].group = Uuid::new_v4();
@@ -307,6 +342,7 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
     }];
     let mut card = side();
     card.dispatches.push(wire::Dispatch {
+        stalled: None,
         group: Uuid::new_v4(),
         origin_reply: Some(sender.as_uuid()),
         message: Uuid::new_v4(),
@@ -407,7 +443,10 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
     });
     view.rebuild_managed_navigation(420.0);
     assert!(view.navigation().rows[0].replies.is_empty());
-    assert_eq!(view.navigation().rows[0].body, "Messaged");
+    assert_eq!(
+        view.navigation().rows[0].body,
+        "Messaged · waiting for a reply"
+    );
 }
 
 #[test]
@@ -420,6 +459,7 @@ fn native_preview_must_match_the_recorded_reply_and_is_not_invented() {
     let mut card = side();
     let answer = Uuid::new_v4();
     card.dispatches.push(wire::Dispatch {
+        stalled: None,
         group: Uuid::new_v4(),
         origin_reply: Some(sender.as_uuid()),
         message: Uuid::new_v4(),
@@ -746,4 +786,56 @@ fn origin_navigation_uses_the_origin_starter_not_the_asking_participant() {
     let request = surface.take_open_bot_conversation().unwrap();
     assert_eq!(request.0.as_uuid(), bot);
     assert_eq!(request.2, origin);
+}
+
+/// **A Bot that could not start answering is said, with Retry** (Steven,
+/// 2026-11-23: "if it times out, we can retry"). The row names the failure
+/// in place of *waiting*, and its Retry is the engine's own Retry for that
+/// turn, in the two Bots' conversation.
+#[test]
+fn a_recipient_that_could_not_start_offers_retry() {
+    let (mut view, commands, _) = surface();
+    view.managed.as_mut().unwrap().snapshot.turns.clear();
+    let sender = MessageId::new();
+    let mut ask = view.user_card("I will ask Claude.", Vec::new(), 420.0);
+    ask.id = Some(sender);
+    view.message_layouts = vec![ask];
+    let mut card = side();
+    let turn = Uuid::new_v4();
+    card.dispatches.push(wire::Dispatch {
+        stalled: Some(turn),
+        group: Uuid::new_v4(),
+        origin_reply: Some(sender.as_uuid()),
+        message: Uuid::new_v4(),
+        recipient: card.bot.unwrap(),
+        name: "Claude".into(),
+        state: "delivered".into(),
+        reply: None,
+        preview: None,
+    });
+    let chat = card.thread.unwrap();
+    view.managed.as_mut().unwrap().navigation = State::new(Page {
+        items: vec![card],
+        ..Default::default()
+    });
+    view.rebuild_managed_navigation(420.0);
+    let row = &view.navigation().rows[0];
+    assert_eq!(row.body, "Messaged · couldn't start");
+    let stalled = row.stalled.clone().expect("a Retry");
+    assert_eq!(
+        (stalled.chat, stalled.turn, stalled.words.as_str()),
+        (chat, turn, "Retry")
+    );
+    assert!(view.retry_stalled(stalled));
+    let sent = commands.try_recv().expect("the Retry went");
+    assert!(
+        matches!(
+            &sent,
+            Command::Engine {
+                thread,
+                command: wire::Command::Retry { turn: retried, fresh: false, thread: inner, .. },
+            } if *thread == chat && *inner == chat && *retried == turn
+        ),
+        "the engine's Retry for that turn"
+    );
 }

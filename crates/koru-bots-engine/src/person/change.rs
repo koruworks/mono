@@ -466,7 +466,11 @@ pub(super) fn apply(
             crate::questions::reask(&tx, who, *thread, *question, now)?;
             serde_json::json!({"question":question})
         }
-        Change::RetrySetup { thread, turn } => {
+        Change::RetrySetup {
+            thread,
+            turn,
+            fresh,
+        } => {
             let current = read::thread(&tx, who, *thread)?;
             if current.lifecycle != Lifecycle::Active {
                 return Err(Error::NotAllowed);
@@ -475,6 +479,12 @@ pub(super) fn apply(
             let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
             if changed != 1 {
                 return Err(Error::StaleTurn);
+            }
+            if *fresh {
+                tx.execute(
+                    "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.fresh_session',json('true')) AS BLOB) WHERE id=?1",
+                    [turn.to_string()],
+                )?;
             }
             serde_json::json!({"turn":turn})
         }

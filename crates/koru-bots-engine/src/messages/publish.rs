@@ -140,8 +140,20 @@ impl Database {
         ) {
             return Err(Error::StaleTurn);
         }
-        let cancelled=tx.execute("UPDATE obligations SET state='cancelled' WHERE state IN ('owed','delivered') AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])? as u64;
+        // **Stopping a turn that could not start ends the waiting too**
+        // (2026-11-23): what the person sent after it is not answered by a
+        // new attempt behind their back. *Start new* is the way to go on.
+        let failed_start: bool = tx.query_row(
+            "SELECT json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL FROM turns WHERE id=?1",
+            [turn.id.to_string()],
+            |r| r.get(0),
+        )?;
+        let mut cancelled=tx.execute("UPDATE obligations SET state='cancelled' WHERE state IN ('owed','delivered') AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])? as u64;
         tx.execute("DELETE FROM inbox WHERE id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])?;
+        if failed_start {
+            tx.execute("DELETE FROM inbox WHERE thread=?1 AND bot=?2 AND id IN (SELECT id FROM obligations WHERE thread=?1 AND bot=?2 AND state='owed')",params![row.0, row.1])?;
+            cancelled += tx.execute("UPDATE obligations SET state='cancelled' WHERE thread=?1 AND bot=?2 AND state='owed'",params![row.0, row.1])? as u64;
+        }
         tx.execute(
             "UPDATE turns SET state='stopped',stopped=1 WHERE id=?1",
             [turn.id.to_string()],
@@ -174,11 +186,17 @@ fn record_stopped_reply(
     bot: &str,
     now: i64,
 ) -> Result<(), Error> {
-    let message = id(tx.query_row(
+    // A turn that never started — a setup failure the engine recorded —
+    // reserved no reply: there is nothing to keep as history.
+    let Some(message) = tx.query_row(
         "SELECT reply_message FROM turns WHERE id=?1",
         [turn.id.to_string()],
-        |r| r.get::<_, String>(0),
-    )?)?;
+        |r| r.get::<_, Option<String>>(0),
+    )?
+    else {
+        return Ok(());
+    };
+    let message = id(message)?;
     let content = Content {
         body: String::new(),
         attachments: vec![],

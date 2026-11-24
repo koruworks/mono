@@ -44,7 +44,9 @@ pub(super) fn run(
     // Saved provider state is an optional optimization. Invalid or obsolete
     // state rebuilds from engine history; database/context read failures above
     // still fail closed rather than pretending that current content is empty.
+    // *Start new*: the saved session is the one that would not start.
     let previous = previous
+        .filter(|_| !start.fresh)
         .and_then(|row| serde_json::from_slice::<Saved>(&row.resume_state).ok())
         .filter(|saved| saved.version == 1 && saved.inputs.len() <= MAX_SAVED_INPUTS);
     let token = previous.as_ref().and_then(|saved| saved.token.clone());

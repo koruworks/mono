@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **A Bot's quick setup, drawn over its empty main conversation**
-//! (QUESTIONS O155): a greeting in the Bot's voice and a two-step card.
+//! **A Bot's quick setup, drawn in its empty main conversation**
+//! (QUESTIONS O155, simplified 2026-11-23): the Bot's greeting, and under
+//! it a text area for its role with *Save* and *Cancel*. That is all.
 //!
 //! ```text
 //! scroll_y  Bot setup                      the room the chat hands over, the shared scrollbar
-//!   col  Bot setup content                 S3 above and below, S4 between
-//!     row  Bot setup greeting              the Bot's face, its name, the greeting
-//!     col  Bot setup card                  on the raised plate
-//!       row  Bot setup header              *Set up {name}*, *Skip setup*
-//!       row  Bot setup steps               a list: *Explain its role*, *Add context*
-//!       col  Bot setup role                the text, what Save does, examples, Save, Skip
-//!        or  Bot setup context             what a context page is, the pages, Browse, Done, Skip
-//!        or  Bot setup finished            *{name} is ready…*, *Back to setup*
-//!     Bot setup hint                       *Or skip it and just start typing…*
+//!   row  Bot setup greeting                S3 above and below
+//!     Bot face                             decorative: the name beside it says who
+//!     col  Bot setup greeting words
+//!       Bot setup greeting name            the Bot's name
+//!       Bot setup greeting text            *Hi, I'm {name}. What would you like me to do?*
+//!       Bot setup role text                the text area, under the greeting's words
+//!       Bot setup role status              *Saving…*, or why it was not saved
+//!       row  Bot setup role actions        Save, Cancel
 //! ```
 //!
 //! **It is a presentation, never a message.** The shared chat hands the tab
@@ -24,14 +24,12 @@
 //! the keyboard until a control here is focused.
 //!
 //! **Where it shows**: the Bot's main conversation, read and empty, on an
-//! active Bot, while the card is not over on this install
-//! ([`crate::bots::onboard`]). A first message ends it for good.
+//! active Bot whose Role page is empty, while the setup has not ended on
+//! this install ([`crate::bots::onboard`]). Save (once the Store took it),
+//! Cancel and a first message each end it for good.
 //!
-//! **What it writes**, both through what exists: step 1's Save leaves one
-//! [`RoleWrite`] for the window, which replaces the Role page's text off
-//! its thread; step 2's Browse opens the tab's page picker and a page
-//! picked is added to Knowledge and saved by the Library's own
-//! `SetKnowledge` at once.
+//! **What it writes**: Save leaves one [`RoleWrite`] for the window, which
+//! replaces the Role page's text off its thread.
 //!
 //! Every control is a shared component hosted as a leaf ([`super::controls`])
 //! or an element; every size and color is a token.
@@ -39,151 +37,46 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use koru_ai_core::bots::library::BOT_KNOWLEDGE_LIMIT;
-use koru_ai_core::bots::{BotLifecycle, BotPage};
-use koru_draw::el::{
-    Action, El, ElState, Frame, FrameCx, Key, Leaf, Look, Object, Ring, Role, StateRecipe, col,
-    divider, icon, leaf, row, scroll_y, spacer, text,
-};
+use koru_ai_core::bots::BotLifecycle;
+use koru_draw::el::{El, Frame, FrameCx, Key, Object, Role, col, leaf, row, scroll_y, text};
 use koru_draw::geometry::Rect;
-use koru_draw::icons;
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{IconSize, Ink, Line, Metric, Radius, Space, Surface, metrics, roles};
+use koru_draw::theme::{Ink, Space, roles};
 use koru_i18n::{Key as Words, fill, t};
 use koru_ui::button::ActionStyle;
-use koru_ui::chip::Chip;
 use koru_ui::text_field::{TextArea, Typed};
-use vello::Scene;
-use vello::kurbo::Affine;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 use super::controls::AreaLeaf;
-use super::picker::Destination;
 use super::region::{Control, ControlRole, line};
 use super::{BotView, SURFACE};
 use crate::bots::faces::{self, FaceLeaf};
-use crate::bots::onboard::{
-    Example, Mark, News, RoleRead, RoleSave, RoleWrite, STEPS, Setup, Stage,
-};
+use crate::bots::onboard::{RoleRead, RoleSave, RoleWrite, Setup};
 
 /// The whole presentation: the scroll viewport over the chat's room.
 pub(crate) const SETUP: Key = Key::surface(SURFACE, "setup");
 pub(crate) const GREETING: Key = Key::surface(SURFACE, "setup-greeting");
-pub(crate) const CARD: Key = Key::surface(SURFACE, "setup-card");
-pub(crate) const SKIP_ALL: Key = Key::surface(SURFACE, "setup-skip-all");
-pub(crate) const STEPS_LIST: Key = Key::surface(SURFACE, "setup-steps");
-pub(crate) const STEP_ROLE: Key = Key::surface(SURFACE, "setup-step-role");
-pub(crate) const STEP_CONTEXT: Key = Key::surface(SURFACE, "setup-step-context");
 pub(crate) const ROLE_FIELD: Key = Key::surface(SURFACE, "setup-role");
-pub(crate) const ROLE_NOTE: Key = Key::surface(SURFACE, "setup-role-note");
-pub(crate) const TRY: Key = Key::surface(SURFACE, "setup-try");
-/// The three examples, in [`Example::ALL`]'s order.
-pub(crate) const EXAMPLES: [Key; 3] = [
-    Key::surface(SURFACE, "setup-example-digest"),
-    Key::surface(SURFACE, "setup-example-tasks"),
-    Key::surface(SURFACE, "setup-example-specs"),
-];
-/// *Saving…*, the failure's sentence, or *Saved*.
+/// *Saving…*, or the failure's sentence.
 pub(crate) const ROLE_STATUS: Key = Key::surface(SURFACE, "setup-role-status");
 pub(crate) const SAVE_ROLE: Key = Key::surface(SURFACE, "setup-save-role");
-pub(crate) const SKIP_ROLE: Key = Key::surface(SURFACE, "setup-skip-role");
-pub(crate) const CONTEXT_HINT: Key = Key::surface(SURFACE, "setup-context-hint");
-pub(crate) const CONTEXT_STATUS: Key = Key::surface(SURFACE, "setup-context-status");
-pub(crate) const BROWSE: Key = Key::surface(SURFACE, "setup-browse");
-pub(crate) const RETRY_CONTEXT: Key = Key::surface(SURFACE, "setup-retry-context");
-pub(crate) const DONE: Key = Key::surface(SURFACE, "setup-done");
-pub(crate) const SKIP_CONTEXT: Key = Key::surface(SURFACE, "setup-skip-context");
-pub(crate) const READY: Key = Key::surface(SURFACE, "setup-ready");
-pub(crate) const AGAIN: Key = Key::surface(SURFACE, "setup-again");
-pub(crate) const HINT: Key = Key::surface(SURFACE, "setup-hint");
-/// The part a context page's title is keyed by, under the page's own
-/// document id.
-pub(crate) const PAGE_PART: &str = "setup-page";
-
-/// A step's round mark: its number, or a tick once it was saved.
-const STEP_MARK: Metric = Metric::new("BOT_SETUP_STEP_MARK", 22.0);
-
-fn page_key(page: &BotPage) -> Key {
-    Key::model(page.document.as_uuid().as_u128(), PAGE_PART)
-}
-
-fn step_key(step: Stage) -> Key {
-    match step {
-        Stage::Role => STEP_ROLE,
-        _ => STEP_CONTEXT,
-    }
-}
-
-fn step_words(step: Stage) -> Words {
-    match step {
-        Stage::Role => Words::BotsSetupStepRole,
-        _ => Words::BotsSetupStepContext,
-    }
-}
+pub(crate) const CANCEL: Key = Key::surface(SURFACE, "setup-cancel");
 
 /// Whether `key` is one of the setup's own.
 pub(crate) fn is_setup_key(key: Key) -> bool {
     match key.object {
         Object::Surface(SURFACE) => key.part == "setup" || key.part.starts_with("setup-"),
-        Object::Model(_) => key.part == PAGE_PART,
         _ => false,
     }
 }
 
-/// A step: lit under the pointer, ringed under the keyboard. Which step is
-/// the current one is said by its mark, its weight and its name, never by
-/// this plate.
-static STEP_STATES: StateRecipe = StateRecipe {
-    name: "bot setup step",
-    base: Look::NONE,
-    selected: Look::NONE,
-    hover: Look::bg(Surface::Hover),
-    pressed: Look::bg(Surface::Hover),
-    selected_hover: Look::bg(Surface::Hover),
-    selected_pressed: Look::bg(Surface::Hover),
-    disabled: Look::NONE,
-    focus: Some(Ring::Line(Line::Focus)),
-};
-
-/// An example: the shared `Chip`, as wide as its words.
-struct ChipLeaf {
-    label: String,
-    /// Measured with the engine before the tree is built.
-    width: f32,
-}
-
-impl ChipLeaf {
-    fn new(engine: &mut TextEngine, label: String) -> Self {
-        let width = Chip::new(&label, false).width(engine);
-        Self { label, width }
-    }
-}
-
-impl Leaf for ChipLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (self.width, Chip::H)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        _cx: &FrameCx,
-        state: ElState,
-    ) {
-        Chip::new(&self.label, false).draw(scene, root, engine, at, state.hovered, state.focused);
-    }
-}
-
-/// **The setup's place in a Bot tab**: the card's state, step 1's field
-/// and where the chat last put the room. Boxed in the tab, which is moved
-/// by value and kept small.
+/// **The setup's place in a Bot tab**: its state, its text area and where
+/// the chat last put the room. Boxed in the tab, which is moved by value
+/// and kept small.
 #[derive(Default)]
 pub(crate) struct Card {
     pub(crate) setup: Setup,
-    /// Step 1's text, made the first time it is drawn.
+    /// The role's text area, made the first time it is drawn.
     field: RefCell<Option<Rc<RefCell<TextArea>>>>,
     /// The presentation's scroll offset; layout clamps it.
     scroll: Cell<f32>,
@@ -195,6 +88,8 @@ pub(crate) struct Card {
     seen_empty: bool,
     /// The keyboard moved: the next layout brings its control into view.
     pub(super) reveal: Cell<bool>,
+    /// The window's caret blink at the last draw: `true` until one says.
+    pub(super) caret_off: Cell<bool>,
 }
 
 impl BotView {
@@ -210,8 +105,8 @@ impl BotView {
     }
 
     /// **Whether the tab asks the chat for the empty transcript's room**:
-    /// an active Bot's main conversation, shown, with the card not over on
-    /// this install. The chat then gives the room only while the
+    /// an active Bot's main conversation, shown, with the setup not over
+    /// on this install. The chat then gives the room only while the
     /// conversation is read and holds nothing.
     pub(super) fn setup_wanted(&self) -> bool {
         let Some(facts) = &self.facts else {
@@ -231,11 +126,6 @@ impl BotView {
     /// the last draw.
     pub(crate) fn setup_shown(&self) -> bool {
         self.card.area.get().is_some() && self.setup_wanted()
-    }
-
-    /// Whether step 2 is up and reads the Bot's Library.
-    pub(super) fn setup_reads_library(&self) -> bool {
-        self.card.setup.stage() == Stage::Context && self.setup_wanted()
     }
 
     /// **The setup's part of a shown tab's pass**: tell the chat whether
@@ -327,13 +217,12 @@ impl BotView {
         self.card.setup.tell(dismissed)
     }
 
-    /// The setup was ended, or opened again: for the window's book. Taken
-    /// once.
-    pub(crate) fn take_setup_news(&mut self) -> Option<News> {
-        self.card.setup.take_news()
+    /// The setup ended here: for the window's book. Taken once.
+    pub(crate) fn take_setup_ended(&mut self) -> bool {
+        self.card.setup.take_ended()
     }
 
-    /// The Role write step 1's Save left, for the window's worker. Taken
+    /// The Role write Save left, for the window's worker. Taken
     /// once.
     pub(crate) fn take_role_write(&mut self) -> Option<RoleWrite> {
         self.card.setup.take_write()
@@ -343,8 +232,14 @@ impl BotView {
     /// the write on its way.
     pub(crate) fn role_written(&mut self, serial: u64, ok: bool) -> bool {
         let answered = self.card.setup.written(serial, ok);
-        if answered && self.card.setup.stage() == Stage::Context {
-            self.library.owe_read();
+        // **Saved: what was typed is the first message too** (Steven,
+        // 2026-11-23: "I should have seen" it sent, and the Bot's answer).
+        // The Role page holds it from now on; the Bot reads it on its turn.
+        if answered && ok {
+            let text = self.card.setup.text().to_owned();
+            if let Some(conversation) = self.conversation_mut() {
+                conversation.send_to_bot(&text);
+            }
         }
         answered
     }
@@ -377,7 +272,15 @@ impl BotView {
         self.card.setup.retry_role_read();
     }
 
-    /// The card's state. Test only.
+    /// The window's caret blink, for the text area's caret.
+    pub(super) fn setup_caret(&self, on: bool) {
+        self.card.caret_off.set(!on);
+        if let Some(create) = self.create.as_deref() {
+            create.caret_off.set(!on);
+        }
+    }
+
+    /// The setup's state. Test only.
     #[cfg(test)]
     pub(crate) fn setup(&self) -> &Setup {
         &self.card.setup
@@ -385,7 +288,7 @@ impl BotView {
 
     // ----------------------------------------------------------- frame
 
-    /// Step 1's field, on the engine the caller holds.
+    /// The role's text area, on the engine the caller holds.
     fn setup_field_with(&self, engine: &mut TextEngine) -> Rc<RefCell<TextArea>> {
         self.card
             .field
@@ -398,25 +301,23 @@ impl BotView {
             .clone()
     }
 
-    /// Step 1's field, outside a layout.
+    /// The role's text area, outside a layout.
     fn setup_field(&self) -> Rc<RefCell<TextArea>> {
         crate::input_engine::with(|engine| self.setup_field_with(engine))
     }
 
-    /// Put `words` in step 1, in the field and in the card's state.
+    /// Put `words` in the text area, and in the setup's state.
     fn setup_fill(&mut self, words: &str) -> bool {
         let input = self.setup_field();
         crate::input_engine::with(|engine| input.borrow_mut().set_text(engine, words));
         self.card.setup.edit(words)
     }
 
-    /// Step 1's line under its examples: a write on its way, a failure, or
-    /// what was saved.
+    /// The line under the text area: a write on its way, or a failure.
     fn setup_role_status(&self) -> Option<(String, Ink)> {
         match self.card.setup.role_save() {
             RoleSave::Idle => None,
             RoleSave::Saving => Some((self.words(Words::BotsSaving), Ink::Hint)),
-            RoleSave::Saved => Some((self.words(Words::BotsSaved), Ink::Hint)),
             RoleSave::Failed => Some((self.words(Words::BotsSetupRoleFailed), Ink::Accent)),
         }
     }
@@ -431,155 +332,32 @@ impl BotView {
                 .is_some_and(|bot| bot.lifecycle == BotLifecycle::Active)
     }
 
-    /// Step 2's line: what the Library last said, a save or a read on its
-    /// way, what was saved, or that there is no page yet.
-    fn setup_context_status(&self) -> Option<(String, Ink)> {
-        let library = &self.library;
-        if let Some(words) = library.notice() {
-            return Some((self.words(words), Ink::Accent));
-        }
-        if library.saving() {
-            return Some((self.words(Words::BotsSaving), Ink::Hint));
-        }
-        if library.loading() || library.held().is_none() {
-            return Some((self.words(Words::BotsLoading), Ink::Hint));
-        }
-        if library.saved() {
-            return Some((self.words(Words::BotsSaved), Ink::Hint));
-        }
-        library
-            .pages()
-            .is_empty()
-            .then(|| (self.words(Words::BotsKnowledgeEmpty), Ink::Secondary))
-    }
-
-    /// Whether a page can be added now: the Library is read at the Bot's
-    /// revision, nothing of it is on its way, and there is room.
-    fn setup_can_browse(&self) -> bool {
-        self.settings.bot().is_some_and(|bot| {
-            self.library.can_edit(bot)
-                && !self.settings.delivering()
-                && self.library.pages().len() < BOT_KNOWLEDGE_LIMIT
-        })
-    }
-
-    fn setup_steps(&self) -> El {
-        let setup = &self.card.setup;
-        let added = !self.library.pages().is_empty();
-        let total = koru_i18n::number::decimal(self.lang, STEPS.len() as u64);
-        let mut list = row("Bot setup steps")
-            .id(STEPS_LIST)
-            .pad(Space::S2)
-            .gap(Space::S2)
-            .items_center()
-            .semantics(Role::List)
-            .name(Words::BotsSetupSteps);
-        for (index, step) in STEPS.into_iter().enumerate() {
-            let mark = setup.mark(step, added);
-            let number = koru_i18n::number::decimal(self.lang, index as u64 + 1);
-            let name = self.words(step_words(step));
-            // In words, for a reader that sees no mark.
-            let said = fill(
-                t(
-                    self.lang,
-                    match mark {
-                        Mark::Done => Words::BotsSetupStepIsDone,
-                        Mark::Current => Words::BotsSetupStepIsCurrent,
-                        Mark::Waiting => Words::BotsSetupStepIsWaiting,
-                    },
-                ),
-                &[number.as_str(), total.as_str(), name.as_str()],
-            );
-            let (plate, ink) = match mark {
-                Mark::Done => (Surface::Chip, Ink::Accent),
-                Mark::Current => (Surface::Selected, Ink::Primary),
-                Mark::Waiting => (Surface::Chip, Ink::Hint),
-            };
-            // A tick once saved, else the step's number: a shape, not a
-            // color, says which.
-            let glyph = match mark {
-                Mark::Done => icon(icons::CHECK, IconSize::S).decorative().ink(ink),
-                _ => text(number)
-                    .named("Bot setup step number")
-                    .role(roles::META)
-                    .ink(ink)
-                    .emphasis(mark == Mark::Current),
-            };
-            list = list.child(
-                row("Bot setup step")
-                    .id(step_key(step))
-                    .fill()
-                    .min_h(metrics::BUTTON_MIN)
-                    .pad_x(Space::S2)
-                    .gap(Space::S2)
-                    .items_center()
-                    .radius(Radius::M)
-                    .states(&STEP_STATES)
-                    .hit()
-                    .focusable()
-                    .selected(mark == Mark::Current)
-                    .action(Action::Click)
-                    .action(Action::Focus)
-                    .semantics(Role::ListItem)
-                    .name_text(said)
-                    .child(
-                        row("Bot setup step mark")
-                            .w(STEP_MARK)
-                            .h(STEP_MARK)
-                            .radius(Radius::Full)
-                            .bg(plate)
-                            .items_center()
-                            .child(spacer())
-                            .child(glyph)
-                            .child(spacer()),
-                    )
-                    .child(
-                        text(name)
-                            .named("Bot setup step name")
-                            .role(roles::UI)
-                            .ink(if mark == Mark::Waiting {
-                                Ink::Secondary
-                            } else {
-                                Ink::Primary
-                            })
-                            .emphasis(mark == Mark::Current)
-                            .fill()
-                            .truncate(),
-                    ),
-            );
-        }
-        list
-    }
-
-    fn setup_role_panel(&self, engine: &mut TextEngine, name: &str) -> El {
+    /// **The setup as elements**, in the room the chat gives: the greeting,
+    /// and under its words the text area, Save and Cancel.
+    pub(crate) fn setup_tree(&self, engine: &mut TextEngine) -> El {
+        let name = self.setup_name();
+        let title = fill(t(self.lang, Words::BotsSetupTitle), &[name.as_str()]);
         let input = self.setup_field_with(engine);
-        let mut examples = col("Bot setup examples")
-            .gap(Space::S1)
-            .items_start()
+        let mut words = col("Bot setup greeting words")
+            .fill()
+            .gap(Space::S2)
             .child(
-                text(self.words(Words::BotsSetupTry))
-                    .named("Bot setup try")
-                    .id(TRY)
-                    .role(roles::META)
-                    .ink(Ink::Hint),
-            );
-        for (example, key) in Example::ALL.into_iter().zip(EXAMPLES) {
-            let label = self.words(example.label());
-            examples = examples.child(
-                leaf("Bot setup example", ChipLeaf::new(engine, label.clone()))
-                    .semantic()
-                    .id(key)
-                    .hit()
-                    .focusable()
-                    .action(Action::Click)
-                    .action(Action::Focus)
-                    .semantics(Role::Button)
-                    .name_text(label),
-            );
-        }
-        let mut panel = col("Bot setup role")
-            .pad(Space::S3)
-            .gap(Space::S3)
+                text(name.clone())
+                    .named("Bot setup greeting name")
+                    .role(roles::ROW)
+                    .emphasis(true)
+                    .truncate(),
+            )
+            .child(
+                text(fill(
+                    t(self.lang, Words::BotsSetupGreeting),
+                    &[name.as_str()],
+                ))
+                .named("Bot setup greeting text")
+                .id(GREETING)
+                .role(roles::UI)
+                .wrap(),
+            )
             .child(
                 leaf(
                     "Bot setup role text",
@@ -587,33 +365,30 @@ impl BotView {
                         input,
                         placeholder: self.words(Words::BotsSetupRolePlaceholder),
                         focused: self.focus == Some(ROLE_FIELD),
+                        caret_on: !self.card.caret_off.get(),
                     },
                 )
                 .semantic()
                 .id(ROLE_FIELD)
                 .hit()
                 .focusable()
-                .action(Action::Click)
-                .action(Action::Focus)
+                .action(koru_draw::el::Action::Click)
+                .action(koru_draw::el::Action::Focus)
                 .semantics(Role::TextInput)
-                .name_text(fill(t(self.lang, Words::BotsSetupRoleLabel), &[name])),
-            )
-            .child(line(
-                "Bot setup role note",
-                ROLE_NOTE,
-                fill(t(self.lang, Words::BotsSetupRoleNote), &[name]),
-                Ink::Secondary,
-            ))
-            .child(examples);
-        if let Some((words, ink)) = self.setup_role_status() {
-            panel = panel.child(line("Bot setup role status", ROLE_STATUS, words, ink));
+                .name_text(fill(
+                    t(self.lang, Words::BotsSetupRoleLabel),
+                    &[name.as_str()],
+                )),
+            );
+        if let Some((status, ink)) = self.setup_role_status() {
+            words = words.child(line("Bot setup role status", ROLE_STATUS, status, ink));
         }
         let save = if self.card.setup.role_save() == RoleSave::Failed {
             Words::BotsRetry
         } else {
             Words::BotsSave
         };
-        panel.child(
+        words = words.child(
             row("Bot setup role actions")
                 .gap(Space::S2)
                 .items_center()
@@ -627,170 +402,23 @@ impl BotView {
                 ))
                 .child(self.button(
                     engine,
-                    "Bot setup skip role",
-                    SKIP_ROLE,
-                    self.words(Words::BotsSetupSkip),
+                    "Bot setup cancel",
+                    CANCEL,
+                    self.words(Words::BotsDialogCancel),
                     ActionStyle::Ghost,
-                    false,
+                    self.card.setup.role_save() == RoleSave::Saving,
                 )),
-        )
-    }
-
-    fn setup_context_panel(&self, engine: &mut TextEngine, name: &str) -> El {
-        let mut panel = col("Bot setup context")
-            .pad(Space::S3)
-            .gap(Space::S3)
-            .child(line(
-                "Bot setup context hint",
-                CONTEXT_HINT,
-                fill(t(self.lang, Words::BotsSetupContextHint), &[name]),
-                Ink::Secondary,
-            ));
-        let pages = self.library.pages();
-        if !pages.is_empty() {
-            let mut list = col("Bot setup pages").gap(Space::S1);
-            for page in pages {
-                list = list.child(
-                    row("Bot setup page")
-                        .gap(Space::S2)
-                        .items_center()
-                        .child(
-                            icon(icons::DOCUMENT, IconSize::S)
-                                .decorative()
-                                .ink(Ink::Secondary),
-                        )
-                        .child(
-                            text(self.page_title(page))
-                                .named("Bot setup page title")
-                                .id(page_key(page))
-                                .role(roles::ROW)
-                                .fill()
-                                .truncate(),
-                        ),
-                );
-            }
-            panel = panel.child(list);
-        }
-        if let Some((words, ink)) = self.setup_context_status() {
-            panel = panel.child(line("Bot setup context status", CONTEXT_STATUS, words, ink));
-        }
-        let mut browse = row("Bot setup browse row")
-            .gap(Space::S2)
-            .items_center()
-            .child(self.button(
-                engine,
-                "Bot setup browse",
-                BROWSE,
-                self.words(Words::BotsSetupBrowse),
-                ActionStyle::Secondary,
-                !self.setup_can_browse(),
-            ));
-        if self.library.retrying() {
-            browse = browse.child(self.button(
-                engine,
-                "Bot setup retry context",
-                RETRY_CONTEXT,
-                self.words(Words::BotsRetry),
-                ActionStyle::Secondary,
-                self.settings.delivering(),
-            ));
-        }
-        panel.child(browse).child(
-            row("Bot setup context actions")
-                .gap(Space::S2)
-                .items_center()
-                .child(self.button(
-                    engine,
-                    "Bot setup done",
-                    DONE,
-                    self.words(Words::BotsSetupDone),
-                    ActionStyle::Primary,
-                    false,
-                ))
-                .child(self.button(
-                    engine,
-                    "Bot setup skip context",
-                    SKIP_CONTEXT,
-                    self.words(Words::BotsSetupSkip),
-                    ActionStyle::Ghost,
-                    false,
-                )),
-        )
-    }
-
-    fn setup_done_panel(&self, engine: &mut TextEngine, name: &str) -> El {
-        row("Bot setup finished")
-            .pad(Space::S3)
-            .gap(Space::S2)
-            .items_center()
-            .child(
-                text(fill(t(self.lang, Words::BotsSetupReady), &[name]))
-                    .named("Bot setup ready")
-                    .id(READY)
-                    .role(roles::UI)
-                    .ink(Ink::Secondary)
-                    .fill()
-                    .wrap(),
-            )
-            .child(self.button(
-                engine,
-                "Bot setup again",
-                AGAIN,
-                self.words(Words::BotsSetupAgain),
-                ActionStyle::Secondary,
-                false,
-            ))
-    }
-
-    /// **The setup as elements**, in the room the chat gives.
-    pub(crate) fn setup_tree(&self, engine: &mut TextEngine) -> El {
-        let name = self.setup_name();
-        let stage = self.card.setup.stage();
-        let title = fill(t(self.lang, Words::BotsSetupTitle), &[name.as_str()]);
-        let mut header = row("Bot setup header")
-            .pad_x(Space::S3)
-            .pad_y(Space::S2)
-            .gap(Space::S2)
-            .items_center()
-            .min_h(metrics::BUTTON_MIN)
-            .child(
-                text(title.clone())
-                    .named("Bot setup title")
-                    .role(roles::UI)
-                    .emphasis(true)
-                    .fill()
-                    .truncate(),
-            );
-        if stage != Stage::Done {
-            header = header.child(self.button(
-                engine,
-                "Bot setup skip",
-                SKIP_ALL,
-                self.words(Words::BotsSetupSkipAll),
-                ActionStyle::Ghost,
-                false,
-            ));
-        }
-        let panel = match stage {
-            Stage::Role => self.setup_role_panel(engine, &name),
-            Stage::Context => self.setup_context_panel(engine, &name),
-            Stage::Done => self.setup_done_panel(engine, &name),
-        };
-        let card = col("Bot setup card")
-            .id(CARD)
-            .bg(Surface::Raised)
-            .radius(Radius::L)
-            .child(header)
-            .child(divider(Line::Divider))
-            .child(self.setup_steps())
-            .child(divider(Line::Divider))
-            .child(panel);
+        );
         let face = self.facts.as_ref().map_or(0, |facts| facts.avatar);
-        let mut content = col("Bot setup content")
-            .pad_y(Space::S3)
-            .gap(Space::S4)
+        scroll_y("Bot setup")
+            .id(SETUP)
+            .offset(self.card.scroll.get())
+            .scrollbar()
+            .semantics(Role::Group)
+            .name_text(title)
             .child(
                 row("Bot setup greeting")
+                    .pad_y(Space::S3)
                     .gap(Space::S3)
                     .items_start()
                     // Its face, decorative: the name beside it says who.
@@ -806,45 +434,8 @@ impl BotView {
                         )
                         .decorative(),
                     )
-                    .child(
-                        col("Bot setup greeting words")
-                            .fill()
-                            .gap(Space::S1)
-                            .child(
-                                text(name.clone())
-                                    .named("Bot setup greeting name")
-                                    .role(roles::ROW)
-                                    .emphasis(true)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(fill(
-                                    t(self.lang, Words::BotsSetupGreeting),
-                                    &[name.as_str()],
-                                ))
-                                .named("Bot setup greeting text")
-                                .id(GREETING)
-                                .role(roles::UI)
-                                .wrap(),
-                            ),
-                    ),
+                    .child(words),
             )
-            .child(card);
-        if stage != Stage::Done {
-            content = content.child(line(
-                "Bot setup hint",
-                HINT,
-                fill(t(self.lang, Words::BotsSetupHint), &[name.as_str()]),
-                Ink::Hint,
-            ));
-        }
-        scroll_y("Bot setup")
-            .id(SETUP)
-            .offset(self.card.scroll.get())
-            .scrollbar()
-            .semantics(Role::Group)
-            .name_text(title)
-            .child(content)
     }
 
     /// The setup laid out in its room, when it shows: the one frame its
@@ -894,29 +485,7 @@ impl BotView {
 
     // ---------------------------------------------------------- acting
 
-    /// The keyboard stays on a control that is drawn: when the one it was
-    /// on left with its step, it goes to the step now shown, or to the
-    /// finished card's way back.
-    fn setup_keep_focus(&mut self) {
-        let Some(focus) = self.focus.filter(|key| is_setup_key(*key)) else {
-            return;
-        };
-        if self
-            .setup_frame(|frame| frame.contains(focus))
-            .unwrap_or(false)
-        {
-            return;
-        }
-        self.focus = Some(match self.card.setup.stage() {
-            Stage::Role => STEP_ROLE,
-            Stage::Context => STEP_CONTEXT,
-            Stage::Done => AGAIN,
-        });
-        self.card.reveal.set(true);
-    }
-
-    /// Step 1's Save: one write for the window, or straight on when the
-    /// Store already holds these words.
+    /// Save: one write for the window. The setup ends when it lands.
     fn setup_save_role(&mut self) -> bool {
         if !self.setup_can_save_role() {
             return false;
@@ -927,83 +496,18 @@ impl BotView {
         let (id, page, title) = (bot.id, bot.config.role.clone(), bot.config.name.clone());
         let before = self.words(Words::BotsSetupHistoryBefore);
         let after = self.words(Words::BotsSetupHistoryAfter);
-        let moved = self.card.setup.save(id, page, title, before, after);
-        if moved && self.card.setup.stage() == Stage::Context {
-            self.library.owe_read();
-        }
-        moved
+        self.card.setup.save(id, page, title, before, after)
     }
 
     /// **Do what pressing `key` asks.** `true` when anything changed.
     pub(super) fn setup_act(&mut self, key: Key) -> bool {
-        let done = if key == SKIP_ALL || key == DONE || key == SKIP_CONTEXT {
-            self.card.setup.finish()
-        } else if key == STEP_ROLE || key == AGAIN {
-            self.card.setup.go(Stage::Role)
-        } else if key == STEP_CONTEXT {
-            let moved = self.card.setup.go(Stage::Context);
-            if moved {
-                self.library.owe_read();
-            }
-            moved
-        } else if let Some(at) = EXAMPLES.iter().position(|example| *example == key) {
-            let words = self.words(Example::ALL[at].text());
-            self.setup_fill(&words);
-            // The words are there to be made one's own.
-            self.focus = Some(ROLE_FIELD);
-            true
-        } else if key == SAVE_ROLE {
+        if key == SAVE_ROLE {
             self.setup_save_role()
-        } else if key == SKIP_ROLE {
-            let moved = self.card.setup.skip_role();
-            if moved {
-                self.library.owe_read();
-            }
-            moved
-        } else if key == BROWSE {
-            if !self.setup_can_browse() {
-                return false;
-            }
-            self.open_setup_picker();
-            true
-        } else if key == RETRY_CONTEXT {
-            if self.settings.delivering() {
-                return false;
-            }
-            let Some(command) = self.settings.bot().and_then(|bot| self.library.save(bot)) else {
-                return false;
-            };
-            self.send_write(command);
-            true
+        } else if key == CANCEL {
+            self.card.setup.cancel()
         } else {
             false
-        };
-        if done {
-            self.card.scroll.set(0.0);
-            self.setup_keep_focus();
         }
-        done
-    }
-
-    /// **A page the picker gave step 2**: added to the Bot's Knowledge and
-    /// saved at once, through the Library's own draft and `SetKnowledge`.
-    /// Never the access card's selected pages: a context page grants
-    /// nothing.
-    pub(super) fn setup_add_page(&mut self, page: BotPage) -> bool {
-        if self.settings.delivering() {
-            return false;
-        }
-        let Some(bot) = self.settings.bot() else {
-            return false;
-        };
-        if !self.library.add(bot, page) {
-            return false;
-        }
-        let Some(command) = self.library.save(bot) else {
-            return true;
-        };
-        self.send_write(command);
-        true
     }
 
     // ----------------------------------------------------------- input
@@ -1013,7 +517,7 @@ impl BotView {
     }
 
     /// **A press in the setup's room**, which the chat handed over because
-    /// nothing of its own was over it. The field takes the caret; a button
+    /// nothing of its own was over it. The text area takes the caret; a button
     /// acts and, as everywhere in the tab, takes no keyboard ring from a
     /// pointer.
     pub(super) fn setup_press(&mut self, x: f32, y: f32) -> bool {
@@ -1041,8 +545,8 @@ impl BotView {
         true
     }
 
-    /// The pointer over the setup: what is lit, and a drag in step 1's
-    /// field. `(in the setup's room, what is lit changed)`.
+    /// The pointer over the setup: what is lit, and a drag in the text
+    /// area. `(in the setup's room, what is lit changed)`.
     pub(super) fn setup_move(&mut self, x: f32, y: f32) -> (bool, bool) {
         if !(self.setup_shown() && self.setup_room(x, y)) {
             let was = self.hot.is_some_and(is_setup_key);
@@ -1100,6 +604,14 @@ impl BotView {
         if matches!(key, WinitKey::Named(NamedKey::Tab | NamedKey::Escape)) {
             return None;
         }
+        // **Ctrl+Enter saves** (Cmd+Enter on a Mac; Steven, 2026-11-23):
+        // Enter alone is a new line in the role.
+        if focus == ROLE_FIELD
+            && matches!(key, WinitKey::Named(NamedKey::Enter))
+            && koru_keys::primary_only(mods)
+        {
+            return Some(self.setup_save_role());
+        }
         if focus == ROLE_FIELD {
             let input = self.setup_field();
             let handled = crate::input_engine::with(|engine| {
@@ -1126,41 +638,23 @@ impl BotView {
 
     /// A sentence of the setup, by its key.
     fn setup_line(&self, key: Key) -> Option<String> {
-        let name = self.setup_name();
-        let filled = |words: Words| fill(t(self.lang, words), &[name.as_str()]);
-        Some(if key == GREETING {
-            filled(Words::BotsSetupGreeting)
-        } else if key == ROLE_NOTE {
-            filled(Words::BotsSetupRoleNote)
-        } else if key == TRY {
-            self.words(Words::BotsSetupTry)
+        if key == GREETING {
+            let name = self.setup_name();
+            Some(fill(
+                t(self.lang, Words::BotsSetupGreeting),
+                &[name.as_str()],
+            ))
         } else if key == ROLE_STATUS {
-            self.setup_role_status()?.0
-        } else if key == CONTEXT_HINT {
-            filled(Words::BotsSetupContextHint)
-        } else if key == CONTEXT_STATUS {
-            self.setup_context_status()?.0
-        } else if key == READY {
-            filled(Words::BotsSetupReady)
-        } else if key == HINT {
-            filled(Words::BotsSetupHint)
-        } else if key.part == PAGE_PART {
-            let page = self
-                .library
-                .pages()
-                .iter()
-                .find(|page| page_key(page) == key)?;
-            self.page_title(page)
+            Some(self.setup_role_status()?.0)
         } else {
-            return None;
-        })
+            None
+        }
     }
 
     /// **The setup for the accessibility tree**: a group named *Set up
-    /// {name}* holding the greeting, the steps as a list (each named with
-    /// its number and whether it is done, current or not done, the current
-    /// one selected), step 1's field with its text, and every sentence and
-    /// control, in the keyboard's order. Nothing while it does not show.
+    /// {name}* holding the greeting, the text area with its text, and every
+    /// sentence and control, in the keyboard's order. Nothing while it does
+    /// not show.
     pub(super) fn setup_controls(&self) -> Vec<Control> {
         self.setup_frame(|frame| {
             let label = |name: &Option<koru_draw::el::Name>| match name {
@@ -1257,7 +751,7 @@ impl BotView {
         Some(self.setup_act(key))
     }
 
-    /// **A client set step 1's text**, as typing it would. `None` when
+    /// **A client set the role's text**, as typing it would. `None` when
     /// `key` is not that field.
     pub(super) fn setup_set_value(&mut self, key: Key, text: &str) -> Option<bool> {
         if key != ROLE_FIELD {
@@ -1271,19 +765,5 @@ impl BotView {
         }
         self.setup_fill(text);
         Some(true)
-    }
-
-    // ----------------------------------------------------- the picker
-
-    /// Open the tab's page picker under *Browse workspace…*.
-    fn open_setup_picker(&mut self) {
-        self.open_page_picker();
-        self.picker_destination = Destination::Setup;
-    }
-
-    /// Where *Browse workspace…* is, for the picker that opens under it.
-    pub(super) fn setup_browse_rect(&self) -> Option<Rect> {
-        self.setup_frame(|frame| frame.node(BROWSE).map(|node| node.rect))
-            .flatten()
     }
 }

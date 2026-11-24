@@ -6900,6 +6900,10 @@
               "bot": {
                 "$ref": "#/components/schemas/BotId"
               },
+              "done": {
+                "description": "**OK** (2026-11-23): the person saw it and there is nothing to\ndo — it is handled, not skipped.",
+                "type": "boolean"
+              },
               "id": {
                 "format": "uuid",
                 "type": "string"
@@ -8080,6 +8084,20 @@
             "format": "int64",
             "type": "integer"
           },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotRoutineWaitingQuestion"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "A question the Bot asked during a Routine run, waiting on the\nperson (2026-11-24). Such an item's `occurrence` is the question's\nid and `review` is `\"question\"`."
+          },
           "reply": {
             "format": "uuid",
             "type": "string"
@@ -8088,9 +8106,30 @@
             "nullable": true,
             "type": "string"
           },
+          "revision": {
+            "default": 0,
+            "description": "The Routine's revision now, for the card's *Run again*; `0` from an\nowner that does not say it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "routine": {
             "format": "uuid",
             "type": "string"
+          },
+          "shown_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultCard"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The card the Bot showed with this result (2026-11-24)."
           },
           "truncated": {
             "type": "boolean"
@@ -8185,6 +8224,37 @@
           "thread",
           "selected_pages",
           "occurrences"
+        ],
+        "type": "object"
+      },
+      "BotRoutineWaitingQuestion": {
+        "description": "A Routine run's open question.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/BotThreadPrompt"
+          },
+          "provider_available": {
+            "description": "The Bot's session still listens for the answer.",
+            "type": "boolean"
+          },
+          "thread": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            ],
+            "description": "The Routine's conversation, where it was asked."
+          }
+        },
+        "required": [
+          "id",
+          "thread",
+          "prompt",
+          "provider_available"
         ],
         "type": "object"
       },
@@ -8931,6 +9001,10 @@
           {
             "additionalProperties": false,
             "properties": {
+              "fresh": {
+                "description": "**Start new** (2026-11-23): the next attempt opens a fresh agent\nsession instead of resuming the one that failed to start.",
+                "type": "boolean"
+              },
               "id": {
                 "format": "uuid",
                 "type": "string"
@@ -9076,6 +9150,12 @@
             "$ref": "#/components/schemas/BotId"
           },
           "reply": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "stalled": {
+            "description": "**The recipient's turn that could not start** and waits for the\nperson (2026-11-23), while the message is still unanswered: the\nexchange row offers *Retry* for it.",
             "format": "uuid",
             "nullable": true,
             "type": "string"
@@ -11263,6 +11343,10 @@
           {
             "additionalProperties": false,
             "properties": {
+              "fresh": {
+                "description": "Start new: the attempt ignores the saved agent session.",
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "retry_setup"
@@ -11951,6 +12035,10 @@
               "bot": {
                 "format": "uuid",
                 "type": "string"
+              },
+              "done": {
+                "description": "OK rather than Skip: handled, nothing to do.",
+                "type": "boolean"
               },
               "id": {
                 "format": "uuid",
@@ -22321,6 +22409,112 @@
         "required": [
           "header",
           "document"
+        ],
+        "type": "object"
+      },
+      "ResultCard": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "The answers, in order; at most one is primary.",
+            "items": {
+              "$ref": "#/components/schemas/ResultCardAction"
+            },
+            "type": "array"
+          },
+          "body": {
+            "description": "A few words of context, Markdown.",
+            "nullable": true,
+            "type": "string"
+          },
+          "documents": {
+            "description": "Koru documents the card is about, each with *Open*.",
+            "items": {
+              "$ref": "#/components/schemas/ResultCardDocument"
+            },
+            "type": "array"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultCardDraft"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Text the Bot prepared for the person to send or use."
+          },
+          "title": {
+            "description": "The question or the news, in one line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "ResultCardAction": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The Bot's own name for the answer, returned with the press.",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "primary": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ResultCardDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "description": "One quiet line under the label, such as \"Doc · 1 page\".",
+            "nullable": true,
+            "type": "string"
+          },
+          "document": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ResultCardDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "editable": {
+            "default": true,
+            "description": "The person may edit it before answering. On unless the Bot says not.",
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
         ],
         "type": "object"
       },

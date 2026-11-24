@@ -39,7 +39,7 @@ use koru_core::schema::{Parent, WorkspaceDoc};
 use super::MainView;
 use super::canvas_runs::Reach;
 use super::tab::TabView;
-use crate::bots::onboard::{self, News, RoleRead, RoleWrite};
+use crate::bots::onboard::{self, RoleRead, RoleWrite};
 
 /// What a worker says when the window has no Store client to reach with.
 const UNAVAILABLE: &str = "store_unavailable";
@@ -250,8 +250,8 @@ impl MainView {
                 let Some(bot) = view.bot() else {
                     continue;
                 };
-                if let Some(news) = view.take_setup_news() {
-                    onboard::note(bot, news == News::Dismissed);
+                if view.take_setup_ended() {
+                    onboard::note(bot, true);
                     changed = true;
                 }
                 changed |= view.tell_setup(onboard::dismissed(bot));

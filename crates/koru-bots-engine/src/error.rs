@@ -8,6 +8,12 @@ pub enum Error {
     SchemaTooNew,
     StorageUnavailable,
     InvalidRequest,
+    /// A Routine's schedule is outside Koru's cron dialect, or names a zone
+    /// that does not exist (2026-11-23): said apart from every other
+    /// refusal, so a Bot knows which argument to change.
+    InvalidSchedule,
+    /// A Routine result's card is outside its bounds (2026-11-24).
+    InvalidCard,
     Unauthenticated,
     EngineUnavailable,
     Conflict,
@@ -36,6 +42,8 @@ impl std::fmt::Display for Error {
             Self::SchemaTooNew => "schema_too_new",
             Self::StorageUnavailable => "storage_unavailable",
             Self::InvalidRequest => "invalid_request",
+            Self::InvalidSchedule => "invalid_schedule",
+            Self::InvalidCard => "invalid_card",
             Self::Unauthenticated => "unauthenticated",
             Self::EngineUnavailable => "engine_unavailable",
             Self::Conflict => "conflict",

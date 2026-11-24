@@ -48,6 +48,9 @@ pub enum Command {
         id: Uuid,
         bot: Uuid,
         occurrence: Uuid,
+        /// OK rather than Skip: handled, nothing to do.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     ClaimRoutineStartup {
         id: Uuid,
@@ -335,6 +338,9 @@ pub enum Change {
     RetrySetup {
         thread: Uuid,
         turn: Uuid,
+        /// Start new: the attempt ignores the saved agent session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     Reask {
         thread: Uuid,
@@ -520,7 +526,8 @@ pub fn handle(
             id,
             bot,
             occurrence,
-        } => value(db.skip_routine_review(&who, id, bot, occurrence, now)?),
+            done,
+        } => value(db.settle_routine_review(&who, id, bot, occurrence, done, now)?),
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }

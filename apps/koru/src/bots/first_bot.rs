@@ -33,7 +33,7 @@ use koru_ai_ui::agent_catalog::config::picker::Agent;
 // One table of faces, two crates that must agree on its length: the one
 // that draws them and the one that stores the choice and bounds the column.
 const _: () = assert!(
-    koru_draw::face::FACE_COUNT == koru_ai_core::bots::BOT_AVATAR_COUNT,
+    koru_draw::face::ALL_FACES == koru_ai_core::bots::BOT_AVATAR_COUNT,
     "the face table and the stored avatar bound differ"
 );
 

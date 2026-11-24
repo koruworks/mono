@@ -119,6 +119,7 @@ impl Fixture {
                     name: "synthetic".into(),
                     avatar: None,
                     configuration: koru_bots_engine::configuration::Configuration {
+                        fresh_session: false,
                         provider: "claude-acp".parse().unwrap(),
                         selection: Default::default(),
                         working_folder: None,

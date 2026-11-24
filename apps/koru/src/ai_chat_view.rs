@@ -265,6 +265,12 @@ impl AiChatView {
         &mut self.surface
     }
 
+    /// Send `text` to this tab's Bot as the person's message
+    /// ([`ChatSurface::send_to_bot`]).
+    pub fn send_to_bot(&mut self, text: &str) -> bool {
+        self.surface.send_to_bot(text)
+    }
+
     /// The message in the composer, chips in their `[[koru://doc/…]]`
     /// spelling.
     #[cfg(test)]
@@ -538,6 +544,11 @@ impl AiChatView {
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.surface.take_open_document_request()
     }
+    /// The Bot a row of this conversation asked to open as itself.
+    pub(crate) fn take_open_bot(&mut self) -> Option<(koru_ai_core::bots::BotId, String)> {
+        self.surface.take_open_bot()
+    }
+
     pub(crate) fn take_open_bot_conversation(
         &mut self,
     ) -> Option<(koru_ai_core::bots::BotId, String, koru_ai_core::ChatId)> {

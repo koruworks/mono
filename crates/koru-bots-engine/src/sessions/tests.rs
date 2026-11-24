@@ -551,6 +551,7 @@ impl Fixture {
     }
     fn start(&self) -> Start {
         Start {
+            fresh: false,
             thread: self.thread,
             worker: self.port.worker,
             request: ManagedProviderRequest {

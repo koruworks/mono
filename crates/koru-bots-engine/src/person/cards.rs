@@ -13,10 +13,14 @@ pub(super) fn read(
     let current = read::thread(c, who, thread)?;
     // Main is also the Bot's artifacts list. Other threads show their own
     // outputs and immutable copies. Every row retains the original output id.
+    // An output saved in another conversation (a Routine run's document)
+    // has no message here: it takes the place of the last message here
+    // before it was saved, so it sits where it happened, not at the end
+    // (2026-11-24).
     let rows = c.prepare("SELECT id,sequence,message,kind,target,reference FROM (
         SELECT m.id,m.sequence,m.id AS message,'thread' AS kind,json_extract(CAST(m.payload AS TEXT),'$.references[0].thread') AS target,NULL AS reference FROM messages m WHERE m.thread=?1 AND m.kind='thread_reference'
         UNION ALL
-        SELECT o.id,COALESCE(m.sequence,cp.sequence,0),COALESCE(m.id,cp.id,o.message),'output',NULL,o.reference FROM outputs o
+        SELECT o.id,COALESCE(m.sequence,cp.sequence,(SELECT max(x.sequence) FROM messages x JOIN messages src ON src.id=o.message WHERE x.thread=?1 AND x.accepted_at_ms<=src.accepted_at_ms),0),COALESCE(m.id,cp.id,o.message),'output',NULL,o.reference FROM outputs o
         LEFT JOIN messages m ON m.id=o.message AND m.thread=?1
         LEFT JOIN (SELECT copied.id,copied.sequence,mc.source FROM message_copies mc JOIN messages copied ON copied.id=mc.message WHERE copied.thread=?1) cp ON cp.source=o.message
         WHERE m.id IS NOT NULL OR cp.id IS NOT NULL OR (?3='main' AND EXISTS(SELECT 1 FROM participants p JOIN threads t ON t.id=p.thread WHERE p.thread=o.thread AND p.participant=?4 AND p.kind='bot' AND t.lifecycle<>'trashed'))
@@ -60,9 +64,9 @@ pub(super) fn read(
             // The navigation reference alone names the thread's starter, not
             // the Bot being asked. Preserve the actual recipients and causal
             // turn so the UI can group a fan-out without guessing from prose.
-            let dispatches = c.prepare("SELECT a.origin_turn,a.message,a.recipient,b.name,o.state,o.answered_by,r.payload,origin.reply_message FROM bot_dispatches a JOIN messages m ON m.id=a.message JOIN bots b ON b.id=a.recipient JOIN obligations o ON o.message=a.message AND o.bot=a.recipient LEFT JOIN turns origin ON origin.id=a.origin_turn AND origin.thread=a.origin_thread LEFT JOIN messages r ON r.id=o.answered_by AND r.thread=m.thread AND r.sender=a.recipient AND r.kind='words' AND r.state='published' AND o.state='answered' WHERE a.origin_thread=?1 AND m.thread=?2 ORDER BY m.sequence,a.recipient LIMIT 64")?
+            let dispatches = c.prepare("SELECT a.origin_turn,a.message,a.recipient,b.name,o.state,o.answered_by,r.payload,origin.reply_message,(SELECT t.id FROM turns t WHERE t.thread=m.thread AND t.bot=a.recipient AND t.state='needs_you' AND t.stopped=0 AND json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NOT NULL AND o.state IN ('owed','delivered') AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=t.thread AND newer.bot=t.bot AND newer.generation>t.generation)) FROM bot_dispatches a JOIN messages m ON m.id=a.message JOIN bots b ON b.id=a.recipient JOIN obligations o ON o.message=a.message AND o.bot=a.recipient LEFT JOIN turns origin ON origin.id=a.origin_turn AND origin.thread=a.origin_thread LEFT JOIN messages r ON r.id=o.answered_by AND r.thread=m.thread AND r.sender=a.recipient AND r.kind='words' AND r.state='published' AND o.state='answered' WHERE a.origin_thread=?1 AND m.thread=?2 ORDER BY m.sequence,a.recipient LIMIT 64")?
                 .query_map(params![thread.to_string(),target.id.to_string()], |r| {
-                    Ok((json!({"group":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?,"recipient":r.get::<_,String>(2)?,"name":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?,"reply":r.get::<_,Option<String>>(5)?,"origin_reply":r.get::<_,Option<String>>(7)?}), r.get::<_,Option<Vec<u8>>>(6)?))
+                    Ok((json!({"group":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?,"recipient":r.get::<_,String>(2)?,"name":r.get::<_,String>(3)?,"state":r.get::<_,String>(4)?,"reply":r.get::<_,Option<String>>(5)?,"origin_reply":r.get::<_,Option<String>>(7)?,"stalled":r.get::<_,Option<String>>(8)?}), r.get::<_,Option<Vec<u8>>>(6)?))
                 })?.collect::<Result<Vec<_>,_>>()?;
             let dispatches = dispatches
                 .into_iter()

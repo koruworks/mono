@@ -6,11 +6,97 @@
 use super::*;
 use parley::editing::Selection;
 
-/// The words as last laid out, at the width they were laid out for.
+/// One block of the result, laid out as a chat reply's block is.
+pub(crate) struct CardBlock {
+    pub block: crate::layout_cache::BlockLayout,
+    /// Where the block's text starts in [`WordsLayout::text`].
+    pub start: usize,
+    /// The block's top, from the words' top.
+    pub top: f32,
+}
+
+impl CardBlock {
+    /// Text a selection can land in: not a table, picture or rule.
+    fn selectable(&self) -> bool {
+        self.block.table.is_none() && self.block.image.is_none() && !self.block.text.is_empty()
+    }
+}
+
+/// The result as last laid out, at the width it was laid out for.
+/// **Drawn as the chat draws a reply** (2026-11-23): the same Markdown
+/// blocks — headings, lists, emphasis, tables — not its raw source.
 pub(crate) struct WordsLayout {
-    pub text: String,
+    pub source: String,
     pub width: f32,
-    pub layout: std::rc::Rc<Layout<Brush>>,
+    /// The blocks' text, joined as their copy reads: what a selection
+    /// indexes, in bytes.
+    pub text: String,
+    pub blocks: std::rc::Rc<Vec<CardBlock>>,
+    pub height: f32,
+}
+
+impl WordsLayout {
+    fn new(engine: &mut TextEngine, source: &str, width: f32) -> Self {
+        let mut text = String::new();
+        let mut top = 0.0;
+        let mut blocks = Vec::new();
+        for (index, block) in
+            koru_ai_core::finalize_markdown(MessageId::from_uuid(Uuid::nil()), source)
+                .into_iter()
+                .enumerate()
+        {
+            if index > 0 {
+                top += crate::BLOCK_GAP;
+            }
+            let block = crate::render_chat_block(engine, block.id, &block.markdown, width);
+            let card = CardBlock {
+                start: 0,
+                top,
+                block,
+            };
+            top += card.block.height();
+            let card = if card.selectable() {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                let start = text.len();
+                text.push_str(&card.block.text);
+                CardBlock { start, ..card }
+            } else {
+                CardBlock {
+                    start: text.len(),
+                    ..card
+                }
+            };
+            blocks.push(card);
+        }
+        Self {
+            source: source.to_owned(),
+            width,
+            text,
+            blocks: std::rc::Rc::new(blocks),
+            height: top,
+        }
+    }
+
+    /// The text block at `y` from the words' top — the one under it, or
+    /// while dragging (`nearest`), the last one starting above it.
+    fn block_at(&self, y: f32, nearest: bool) -> Option<&CardBlock> {
+        let mut text = self.blocks.iter().filter(|block| block.selectable());
+        if !nearest {
+            return text.find(|b| y >= b.top && y < b.top + b.block.height());
+        }
+        let first = self.blocks.iter().find(|block| block.selectable());
+        text.filter(|b| b.top <= y).last().or(first)
+    }
+
+    /// The block holding byte `index` of [`Self::text`].
+    fn block_of(&self, index: usize) -> Option<&CardBlock> {
+        self.blocks
+            .iter()
+            .filter(|block| block.selectable() && block.start <= index)
+            .last()
+    }
 }
 
 impl ChatSurface {
@@ -21,38 +107,40 @@ impl ChatSurface {
         self.review.selected.as_ref().or(self.review.shown.as_ref())
     }
 
-    /// The result's words laid out at `width`, reused while neither changes.
+    /// The result laid out at `width`, reused while neither changes.
     pub(super) fn review_words_layout(
         &mut self,
-        text: &str,
+        source: &str,
         width: f32,
-    ) -> std::rc::Rc<Layout<Brush>> {
-        if let Some(words) = &self.review.words
-            && words.text == text
-            && (words.width - width).abs() < 0.5
-        {
-            return words.layout.clone();
+    ) -> (std::rc::Rc<Vec<CardBlock>>, f32) {
+        let fresh = self
+            .review
+            .words
+            .as_ref()
+            .is_some_and(|words| words.source == source && (words.width - width).abs() < 0.5);
+        if !fresh {
+            self.review.words = Some(WordsLayout::new(&mut self.engine, source, width));
         }
-        let layout = std::rc::Rc::new(chat_text_layout(&mut self.engine, text, width));
-        self.review.words = Some(WordsLayout {
-            text: text.to_owned(),
-            width,
-            layout: layout.clone(),
-        });
-        layout
+        let words = self.review.words.as_ref().unwrap();
+        (words.blocks.clone(), words.height)
     }
 
     /// The byte of the words under `(x, y)`, when the point is on them and
-    /// inside the card's visible body.
-    fn review_text_index(&self, x: f32, y: f32) -> Option<(usize, Selection)> {
+    /// inside the card's visible body — or, while dragging (`nearest`), the
+    /// nearest place in them.
+    fn review_text_index(&self, x: f32, y: f32, nearest: bool) -> Option<usize> {
         let at = self.review.words_at?;
         let body = self.review.body?;
-        if !at.contains(x, y) || !body.contains(x, y) {
+        if !nearest && (!at.contains(x, y) || !body.contains(x, y)) {
             return None;
         }
         let words = self.review.words.as_ref()?;
-        let selection = Selection::from_point(&words.layout, x - at.x, y - at.y);
-        Some((selection.focus().index(), selection))
+        let block = words.block_at(y - at.y, nearest)?;
+        let local = Selection::from_point(&block.block.layout, x - at.x, y - at.y - block.top)
+            .focus()
+            .index()
+            .min(block.block.text.len());
+        Some(block.start + local)
     }
 
     pub(super) fn review_selection_range(&self) -> Option<std::ops::Range<usize>> {
@@ -92,8 +180,11 @@ impl ChatSurface {
         let range = self.review_selection_range()?;
         let words = self.review.words.as_ref()?;
         let at = self.review.words_at?;
-        let caret = Cursor::from_byte_index(&words.layout, range.start, Affinity::Downstream)
-            .geometry(&words.layout, 1.0);
+        let block = words.block_of(range.start)?;
+        let local = (range.start - block.start).min(block.block.text.len());
+        let caret = Cursor::from_byte_index(&block.block.layout, local, Affinity::Downstream)
+            .geometry(&block.block.layout, 1.0);
+        let at = Rect::new(at.x, at.y + block.top, at.w, at.h);
         let top = at.y + caret.y0 as f32;
         // A first line scrolled out of the card's body offers nothing.
         if !self
@@ -108,7 +199,7 @@ impl ChatSurface {
 
     /// A press in the result's words starts a selection there.
     pub(super) fn review_text_press(&mut self, x: f32, y: f32) -> bool {
-        let Some((index, _)) = self.review_text_index(x, y) else {
+        let Some(index) = self.review_text_index(x, y, false) else {
             return false;
         };
         self.review.selection = Some((index, index));
@@ -122,10 +213,15 @@ impl ChatSurface {
             return None;
         }
         let at = self.review.words_at?;
-        let (_, _) = self.review_text_index(x, y)?;
+        self.review_text_index(x, y, false)?;
         let words = self.review.words.as_ref()?;
-        let word = Selection::word_from_point(&words.layout, x - at.x, y - at.y);
-        self.review.selection = Some((word.anchor().index(), word.focus().index()));
+        let block = words.block_at(y - at.y, false)?;
+        let word = Selection::word_from_point(&block.block.layout, x - at.x, y - at.y - block.top);
+        let len = block.block.text.len();
+        self.review.selection = Some((
+            block.start + word.anchor().index().min(len),
+            block.start + word.focus().index().min(len),
+        ));
         self.review.selecting = false;
         self.show_add_pill();
         Some(true)
@@ -139,7 +235,7 @@ impl ChatSurface {
         }
         let mut changed = false;
         if self.review.selecting
-            && let Some((index, _)) = self.review_text_index(x, y)
+            && let Some(index) = self.review_text_index(x, y, true)
             && let Some((anchor, focus)) = self.review.selection
             && focus != index
         {
@@ -192,11 +288,18 @@ impl ChatSurface {
                 Words::AiQuestionsSkip,
                 Some(koru_keys::ShortcutId::ReviewSkip),
             ),
-            Part::More | Part::Retry => return None,
+            Part::EditDraft => (Words::BotsReviewEditDraft, None),
+            Part::More
+            | Part::Retry
+            | Part::Ok
+            | Part::RunAgain
+            | Part::Action(_)
+            | Part::Open(_)
+            | Part::OpenConversation => return None,
         };
         Some(
             TooltipContent::new(
-                0x7265_7669_6577_0000 | part as u64,
+                0x7265_7669_6577_0000 | part.code(),
                 rect,
                 t(self.lang, words),
             )

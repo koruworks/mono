@@ -102,6 +102,10 @@ pub enum Command {
         id: Uuid,
         thread: ChatId,
         turn: Uuid,
+        /// **Start new** (2026-11-23): the next attempt opens a fresh agent
+        /// session instead of resuming the one that failed to start.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     /// Save one published Bot reply as a document in the Bot's home
     /// workspace. `id` is the save request and `document` the page it makes:
@@ -226,6 +230,11 @@ pub struct Dispatch {
     pub name: String,
     pub state: String,
     pub reply: Option<Uuid>,
+    /// **The recipient's turn that could not start** and waits for the
+    /// person (2026-11-23), while the message is still unanswered: the
+    /// exchange row offers *Retry* for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled: Option<Uuid>,
     /// Exact answered-by message, bounded for the origin's read-only preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<koru_ai_core::bots::BotReplyPreview>,

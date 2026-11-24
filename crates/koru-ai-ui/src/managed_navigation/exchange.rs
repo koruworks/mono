@@ -15,6 +15,19 @@ pub(super) struct Target {
     pub chat: ChatId,
 }
 
+/// **A recipient's turn that could not start**, for the row's *Retry*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stalled {
+    pub chat: ChatId,
+    pub turn: Uuid,
+    /// *Retry*, in the person's language.
+    pub words: String,
+}
+
+pub(super) fn retry_key(row: Uuid) -> koru_draw::el::Key {
+    koru_draw::el::Key::model(row.as_u128(), "exchange-retry")
+}
+
 pub(super) fn target_key(target: &Target) -> koru_draw::el::Key {
     koru_draw::el::Key::model(target.chat.as_uuid().as_u128(), "exchange-target")
 }
@@ -70,8 +83,30 @@ pub(super) fn rows(
                 d.reply.is_none() && matches!(d.state.as_str(), "expired" | "cancelled")
             })
             .count();
+        // **Waiting, said** (Steven, 2026-11-23): a Bot can take minutes to
+        // answer, and a row saying only *Messaged* read as nothing
+        // happening. A turn that could not start is said instead, with
+        // *Retry*.
+        let stalled = dispatches.iter().find_map(|(card, d)| {
+            Some(Stalled {
+                chat: card.thread?,
+                turn: d.stalled?,
+                words: t(lang, Words::BotsRetry).to_owned(),
+            })
+        });
+        let waiting = dispatches
+            .iter()
+            .any(|(_, d)| d.reply.is_none() && matches!(d.state.as_str(), "owed" | "delivered"));
         if let Some(mut row) = summary(id, targets, replied, ended, dispatches.len(), None, lang) {
             row.after = Some(after);
+            if stalled.is_some() {
+                row.body.push_str(" · ");
+                row.body.push_str(t(lang, Words::BotsExchangeCouldNotStart));
+            } else if waiting {
+                row.body.push_str(" · ");
+                row.body.push_str(t(lang, Words::BotsExchangeWaiting));
+            }
+            row.stalled = stalled;
             for (card, dispatch) in &dispatches {
                 if let Some(preview) = dispatch
                     .preview
@@ -141,6 +176,7 @@ fn summary(
         targets,
         replies: Vec::new(),
         routine: false,
+        stalled: None,
     })
 }
 
@@ -211,6 +247,21 @@ pub(super) fn tree(
         } else {
             gap + chip_width
         };
+    }
+    if let Some(stalled) = &entry.stalled {
+        line = line.child(
+            text(&stalled.words)
+                .named("Exchange retry")
+                .id(retry_key(entry.id))
+                .role(roles::META)
+                .ink(Ink::Accent)
+                .hit()
+                .focusable()
+                .action(ElAction::Click)
+                .semantics(Role::Button)
+                .name_text(&stalled.words)
+                .states(&THREAD_STATES),
+        );
     }
     lines = lines.child(
         row("Centered targets")

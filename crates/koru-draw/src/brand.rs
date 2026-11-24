@@ -269,8 +269,18 @@ pub static META: BrandIcon = BrandIcon::new(
     "M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z",
 );
 
+/// Google's Antigravity arch, worn by the Antigravity agent. Not in Simple
+/// Icons, so it comes from the same set as Grok's; drawn in one colour like
+/// every other agent mark, not Google's gradient.
+/// Source: LobeHub `@lobehub/icons-static-svg` 1.106.0 `antigravity.svg`
+/// (icon package MIT; the mark is Google's).
+pub static ANTIGRAVITY: BrandIcon = BrandIcon::new(
+    "Antigravity",
+    "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z",
+);
+
 /// Every launch-product mark, for the parse test and a future picker.
-pub static ALL_BRANDS: [&BrandIcon; 11] = [
+pub static ALL_BRANDS: [&BrandIcon; 12] = [
     &CLAUDE,
     &OPENCODE,
     &OPENAI,
@@ -282,6 +292,7 @@ pub static ALL_BRANDS: [&BrandIcon; 11] = [
     &GEMINI,
     &QWEN,
     &META,
+    &ANTIGRAVITY,
 ];
 
 // ------------------------------------------------------ sign-in providers
@@ -365,14 +376,12 @@ pub fn for_profile(key: &str) -> Option<ProfileMark> {
         "copilot" => Some(ProfileMark::Brand(&COPILOT)),
         "gemini" => Some(ProfileMark::Brand(&GEMINI)),
         "qwen" => Some(ProfileMark::Brand(&QWEN)),
-        // Antigravity has no CC0 mark in the tree yet (Simple Icons carries
-        // none); the robot glyph stands in until one is sourced (AGENTUX
-        // QUESTIONS.md, phase D). Never Gemini's mark: a different product.
-        "antigravity" => Some(ProfileMark::Glyph(crate::icons::ROBOT)),
+        // Its own arch (2026-11-23), never Gemini's mark: a different
+        // product.
+        "antigravity" => Some(ProfileMark::Brand(&ANTIGRAVITY)),
         "muse" => Some(ProfileMark::Brand(&META)),
         // No licensed Devin or Cognition mark exists for the tree, and
-        // Windsurf's is another product's: a neutral code glyph, distinct
-        // from Antigravity's robot so the two rows are told apart.
+        // Windsurf's is another product's: a neutral code glyph.
         "devin" => Some(ProfileMark::Glyph(crate::icons::CODE)),
         _ => None,
     }

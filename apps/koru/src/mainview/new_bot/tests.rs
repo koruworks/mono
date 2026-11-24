@@ -235,11 +235,10 @@ fn the_dialog_owns_the_keys_and_escape_returns_the_keyboard() {
 }
 
 /// **The heading's `+` opens the same dialog**, never a second one and
-/// never the create tab; Cancel closes it and nothing was made. The full
-/// form is still there: *Open the full form* puts the dialog's draft in the
-/// strip as the create tab.
+/// never the create tab; Cancel closes it and nothing was made. There is
+/// no way from it to the full form (2026-11-23).
 #[test]
-fn the_heading_opens_the_dialog_and_the_full_form_is_reachable() {
+fn the_heading_opens_the_dialog() {
     let (mut v, w) = on_bots();
     let scout = RosterBot::from(a_bot(&v, "Scout"));
     listed(&mut v, vec![scout]);
@@ -274,31 +273,6 @@ fn the_heading_opens_the_dialog_and_the_full_form_is_reachable() {
         v.new_bot_open(),
         "a name somebody typed is not lost to a stray click"
     );
-
-    // The full form, on the same draft.
-    let draft = v.first_bot.dialog.as_ref().unwrap().draft_bot();
-    assert!(
-        v.first_bot
-            .dialog
-            .as_mut()
-            .unwrap()
-            .accessibility_set_name("Scout")
-    );
-    let outcome = v
-        .first_bot
-        .dialog
-        .as_mut()
-        .unwrap()
-        .activate(crate::bots::view::new_bot::FULL_FORM);
-    assert!(v.settle_new_bot(outcome));
-    assert!(!v.new_bot_open());
-    assert_eq!(v.tabs().len(), tabs + 1, "the create tab");
-    let TabView::Bot(view) = &v.tabs().active_tab().view else {
-        panic!("a Bot tab in front");
-    };
-    assert!(view.is_creating());
-    assert_eq!(view.create_bot(), draft, "the same draft");
-    assert_eq!(v.tabs().active_tab().label, "Scout", "its name came along");
 }
 
 /// Runtime configuration opens Settings without abandoning the new Bot draft.
@@ -596,4 +570,41 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     assert!(!v.bot_faces().animating());
     assert_eq!(v.bot_faces_deadline(), None, "no wake-up once it is closed");
     assert!(!v.sync_bot_faces(later + Duration::from_secs(1)));
+}
+
+/// **The pinned Trash opens the Trash from the Bots column too**, where
+/// trashed Bots are listed with their Restore (2026-11-23: "trash under
+/// bots is not … opening the trash page").
+#[test]
+fn the_trash_row_opens_the_trash_from_the_bots_column() {
+    for empty in [false, true] {
+        let (mut v, mut w) = on_bots();
+        // With Bots listed, and with none left — every one trashed.
+        let bots = if empty {
+            vec![]
+        } else {
+            vec![RosterBot::from(a_bot(&v, "Scout"))]
+        };
+        listed(&mut v, bots);
+        v.refresh_explore(&w.ws, true);
+        assert_eq!(v.bots_empty_visible(), empty, "the empty Bots view is up");
+        let area = v.explore_area();
+        let (_, trash) = v
+            .explore
+            .footer_rects(area)
+            .into_iter()
+            .find(|(row, _)| *row == crate::panes::explore::FooterRow::Trash)
+            .expect("the Trash row is drawn");
+        let (x, y) = (trash.x + trash.w * 0.5, trash.y + trash.h * 0.5);
+        View::mouse_down(&mut v, &mut w.ws, x, y, false);
+        View::mouse_up(&mut v, &mut w.ws);
+        assert!(
+            matches!(v.tabs().active_tab().view, TabView::Trash(_)),
+            "the Trash is in front (empty roster: {empty})"
+        );
+        assert!(
+            !v.bots_empty_visible(),
+            "and not hidden under the empty Bots view (empty roster: {empty})"
+        );
+    }
 }

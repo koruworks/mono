@@ -136,6 +136,7 @@ mod link_card;
 mod live_markdown;
 mod managed;
 mod managed_attention;
+mod managed_failure;
 mod managed_navigation;
 mod managed_questions;
 mod managed_review;
@@ -220,6 +221,15 @@ const JUMP_ICON: f32 = 16.0;
 const JUMP_THRESHOLD: f32 = 0.2;
 /// Between the end of *Stored “…” in Koru.* and its *Open* (D78).
 const STORED_OPEN_GAP: f32 = 6.0;
+
+/// A link after the footer's words.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum FooterLink {
+    /// *Open* the reply just stored (D78).
+    Open,
+    /// One of a failed start's three ways on.
+    Failure(managed_failure::FailureAction),
+}
 const CONTENT_MAX_W: f32 = 800.0;
 const USER_MESSAGE_MAX_FRACTION: f32 = 0.70;
 /// The composer's toolbar row — the private mark, the spaces, the mode, the
@@ -823,6 +833,8 @@ pub struct ChatSurface {
     stored_document: Option<(String, DocumentId)>,
     /// *Open* where it was last drawn, for the press.
     stored_open_link: Option<Rect>,
+    /// The failed-start line's actions, where they were last drawn.
+    failure_links: Vec<(managed_failure::FailureAction, Rect)>,
     footer: footer::Footer,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
@@ -1267,6 +1279,7 @@ impl ChatSurface {
             ollama_search_link: None,
             stored_document: None,
             stored_open_link: None,
+            failure_links: Vec::new(),
             footer: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
@@ -1973,6 +1986,7 @@ impl ChatSurface {
             || self
                 .stored_open_rect()
                 .is_some_and(|rect| rect.contains(p.0, p.1))
+            || self.failure_link_at(p.0, p.1).is_some()
         {
             return CursorIcon::Default;
         }
@@ -2473,38 +2487,94 @@ impl ChatSurface {
         self.stored_open_link
     }
 
-    /// **The footer line, laid out** at `width`: its words, wrapped, and —
-    /// after a stored reply (D78) — *Open*, with where it sits after the
-    /// last line's end. The words leave room for it at their side.
+    /// The links after the footer's words: *Open* after a stored reply
+    /// (D78), or a failed start's *Retry*, *Start new* and *Stop*.
+    fn footer_link_kinds(&self) -> Vec<FooterLink> {
+        if self.stored_open_document().is_some() {
+            return vec![FooterLink::Open];
+        }
+        let failed = self.failed_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineCouldNotStart,
+                ));
+        if failed {
+            return managed_failure::FailureAction::ALL
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
+        if self.unsupported_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineAgentUnsupported,
+                ))
+        {
+            return vec![FooterLink::Failure(managed_failure::FailureAction::Stop)];
+        }
+        Vec::new()
+    }
+
+    /// **The footer line, laid out** at `width`: its words, wrapped, and
+    /// its links ([`Self::footer_link_kinds`]), each with where it sits
+    /// after the last line's end. The words leave room for them at their
+    /// side.
     fn footer_layouts(
         &mut self,
         width: f32,
-    ) -> Option<(Layout<Brush>, Option<(Layout<Brush>, f32, f32)>)> {
+    ) -> Option<(Layout<Brush>, Vec<(FooterLink, Layout<Brush>, f32, f32)>)> {
         let line = self.footer_line()?.to_owned();
-        let open = self.stored_open_document().map(|_| {
-            self.engine.simple_layout(
-                koru_i18n::t(self.lang, koru_i18n::Key::AiOpenStoredDocument),
-                role::meta(),
-            )
-        });
-        let room = open
-            .as_ref()
-            .map_or(0.0, |open| open.width() + STORED_OPEN_GAP)
+        let links: Vec<(FooterLink, Layout<Brush>)> = self
+            .footer_link_kinds()
+            .into_iter()
+            .map(|kind| {
+                let words = match kind {
+                    FooterLink::Open => koru_i18n::Key::AiOpenStoredDocument,
+                    FooterLink::Failure(action) => action.words(),
+                };
+                (
+                    kind,
+                    self.engine
+                        .simple_layout(koru_i18n::t(self.lang, words), role::meta()),
+                )
+            })
+            .collect();
+        let room = links
+            .iter()
+            .map(|(_, link)| link.width() + STORED_OPEN_GAP)
+            .sum::<f32>()
             + self.footer_dismiss_room();
         let words = self
             .engine
             .simple_layout_wrapped(&line, role::meta(), (width - room).max(1.0));
-        let open = open.map(|open| {
-            let (end, top) = words.lines().last().map_or((0.0, 0.0), |last| {
-                let metrics = last.metrics();
-                (
-                    metrics.advance - metrics.trailing_whitespace,
-                    metrics.block_min_coord,
-                )
-            });
-            (open, end + STORED_OPEN_GAP, top)
+        let (end, top) = words.lines().last().map_or((0.0, 0.0), |last| {
+            let metrics = last.metrics();
+            (
+                metrics.advance - metrics.trailing_whitespace,
+                metrics.block_min_coord,
+            )
         });
-        Some((words, open))
+        let mut x = end;
+        let links = links
+            .into_iter()
+            .map(|(kind, link)| {
+                let at = x + STORED_OPEN_GAP;
+                x = at + link.width();
+                (kind, link, at, top)
+            })
+            .collect();
+        Some((words, links))
+    }
+
+    /// The failed-start action under `(x, y)`, as last drawn.
+    fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
+        self.failed_start()?;
+        self.failure_links
+            .iter()
+            .find(|(_, rect)| rect.contains(x, y))
+            .map(|(action, _)| *action)
     }
 
     /// *Open* pressed (D78): the stored document opens as a tab, the way a
@@ -2804,6 +2874,9 @@ impl ChatSurface {
         {
             return self.open_stored_document();
         }
+        if let Some(action) = self.failure_link_at(x, y) {
+            return self.run_failure_action(action);
+        }
         if self
             .footer_dismiss_rect()
             .is_some_and(|rect| rect.contains(x, y))
@@ -2838,7 +2911,7 @@ impl ChatSurface {
             return true;
         }
         if let Some(message) = self.destination_open {
-            let (panel, field, save) = save_layout(self.viewport);
+            let (panel, field, save) = self.save_popover();
             if save.contains(x, y) {
                 return self.start_export(message);
             }
@@ -3295,29 +3368,34 @@ impl ChatSurface {
         let old_message_hover = self.response_message_hover;
         let old_tool_hover = self.tool_activity_hover;
         let old_work_hover = self.work_hover;
-        self.response_message_hover = if self.showing_setup() {
+        // The Routine card floats over the transcript: what is under it is
+        // not hovered, so a reply's own Copy and Save never show through it.
+        let covered = self.showing_setup() || self.review_covers(x, y);
+        self.response_message_hover = if covered {
             None
         } else {
             self.response_message_hover_at(x, y, old_message_hover)
         };
-        self.response_hover = if self.showing_setup() {
+        self.response_hover = if covered {
             None
         } else {
             self.response_action_hover_at(x, y)
         };
-        let reply_hint = (!self.showing_setup())
-            .then(|| {
-                self.reply_tooltip_at(x, y)
-                    .or_else(|| self.review_tooltip_at(x, y))
-            })
-            .flatten();
+        let reply_hint = if self.showing_setup() {
+            None
+        } else if covered {
+            self.review_tooltip_at(x, y)
+        } else {
+            self.reply_tooltip_at(x, y)
+                .or_else(|| self.review_tooltip_at(x, y))
+        };
         let reply_hint_changed = self.reply_tooltip.set_hover(reply_hint, Instant::now());
-        self.tool_activity_hover = if self.showing_setup() {
+        self.tool_activity_hover = if covered {
             None
         } else {
             self.tool_activity_at(x, y)
         };
-        self.work_hover = if self.showing_setup() {
+        self.work_hover = if covered {
             None
         } else {
             self.work_hit_at(x, y)
@@ -7656,7 +7734,7 @@ impl ChatSurface {
             if self.send_button().contains(x, y) {
                 return Some((5, 4));
             }
-            if self.destination_open.is_some() && save_layout(self.viewport).2.contains(x, y) {
+            if self.destination_open.is_some() && self.save_popover().2.contains(x, y) {
                 return Some((8, 0));
             }
             None
@@ -10464,6 +10542,19 @@ impl ChatSurface {
         ))
     }
 
+    /// The save-name prompt's panel, field and Save button, hung from the
+    /// icon that opened it, kept above the composer.
+    pub(crate) fn save_popover(&self) -> (Rect, Rect, Rect) {
+        let area = self.conversation_hit_rect;
+        let room = Rect::new(
+            self.viewport.x,
+            self.viewport.y,
+            self.viewport.w,
+            (area.y + area.h - self.viewport.y).max(0.0),
+        );
+        save_layout(self.viewport, self.save_anchor(), room)
+    }
+
     /// **Save chat asks for a name** (2026-11-10): the heading, the name —
     /// the chat's title to start with, selected for typing over — and where
     /// it goes, the workspace on screen, beside *Save*.
@@ -10471,7 +10562,7 @@ impl ChatSurface {
         if self.destination_open.is_none() {
             return;
         }
-        let (panel, field, save) = save_layout(self.viewport);
+        let (panel, field, save) = self.save_popover();
         scene::floating_panel(
             canvas,
             root,
@@ -11563,14 +11654,28 @@ fn action_rect(card: Rect, index: usize) -> Rect {
 }
 
 /// *Save chat*'s panel, its name field and its *Save* button.
-fn save_layout(viewport: Rect) -> (Rect, Rect, Rect) {
-    let width = (viewport.w - PAD * 4.0).clamp(240.0, 420.0);
-    let panel = Rect::new(
-        viewport.x + (viewport.w - width) * 0.5,
-        viewport.y + 70.0,
-        width,
-        118.0,
-    );
+/// The save-name prompt's panel, name field and Save button. **Anchored to
+/// the Save icon that opened it** (2026-11-23) — on the reply, or on the
+/// Routine card — opening below it, or above where there is no room before
+/// the composer. With no icon on screen (a keyboard open, a reply scrolled
+/// away) it stands centred near the top, where it always stood before.
+fn save_layout(viewport: Rect, anchor: Option<Rect>, room: Rect) -> (Rect, Rect, Rect) {
+    const H: f32 = 118.0;
+    let panel = match anchor {
+        Some(anchor) => {
+            let width = (room.w - PAD * 2.0).clamp(240.0, 360.0);
+            PopoverShell::anchored(anchor, room, width, H, PopoverAlign::Start).rect
+        }
+        None => {
+            let width = (viewport.w - PAD * 4.0).clamp(240.0, 420.0);
+            Rect::new(
+                viewport.x + (viewport.w - width) * 0.5,
+                viewport.y + 70.0,
+                width,
+                H,
+            )
+        }
+    };
     let field = Rect::new(panel.x + 10.0, panel.y + 38.0, panel.w - 20.0, 32.0);
     let save = Rect::new(panel.x + panel.w - 10.0 - 76.0, panel.y + 80.0, 76.0, 28.0);
     (panel, field, save)

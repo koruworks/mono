@@ -477,6 +477,14 @@ pub(crate) struct ConversationTarget {
     pub result: Option<uuid::Uuid>,
 }
 
+/// What a Bot tab asks the window to open.
+pub(crate) enum OpenRequest {
+    /// A conversation, as before.
+    Conversation(ConversationTarget),
+    /// Another Bot as itself, on its own conversation (2026-11-23).
+    Bot { bot: BotId },
+}
+
 impl BotView {
     pub(crate) fn set_here(&mut self, here: Option<koru_ai_core::bots::DeviceId>) -> bool {
         let changed = self.here != here;
@@ -1177,18 +1185,23 @@ impl BotView {
         changed
     }
 
-    pub(crate) fn take_open_request(&mut self) -> Option<ConversationTarget> {
+    pub(crate) fn take_open_request(&mut self) -> Option<OpenRequest> {
         if let Some(request) = self.routine_result_target() {
-            return Some(request);
+            return Some(OpenRequest::Conversation(request));
         }
-        self.conversation
-            .as_mut()?
+        let conversation = self.conversation.as_mut()?;
+        if let Some((bot, _)) = conversation.take_open_bot() {
+            return Some(OpenRequest::Bot { bot });
+        }
+        conversation
             .take_open_bot_conversation()
-            .map(|(bot, name, chat)| ConversationTarget {
-                bot,
-                name,
-                chat,
-                result: None,
+            .map(|(bot, name, chat)| {
+                OpenRequest::Conversation(ConversationTarget {
+                    bot,
+                    name,
+                    chat,
+                    result: None,
+                })
             })
     }
 
@@ -2286,6 +2299,7 @@ impl View for BotView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        self.setup_caret(caret_on);
         self.shown_pass(crate::search::gateway_root());
         let bounds = self.area();
         // **One frame for the tab**: the header's place and the
@@ -2456,9 +2470,7 @@ impl View for BotView {
             (self.conversations.awaiting()
                 || self.trash_awaiting()
                 || (!self.stale
-                    && (self.settings_open
-                        || self.context_library_visible
-                        || self.setup_reads_library())
+                    && (self.settings_open || self.context_library_visible)
                     && self.library.awaiting())
                 // A Role read or write with the window's worker (O155),
                 // shown only.

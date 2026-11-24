@@ -128,6 +128,8 @@ pub(crate) struct CreateTab {
     pub(crate) form: CreateForm,
     title_field: RefCell<Option<Rc<RefCell<TextInput>>>>,
     text_field: RefCell<Option<Rc<RefCell<TextArea>>>>,
+    /// The window's caret blink at the last draw: `true` until one says.
+    pub(super) caret_off: std::cell::Cell<bool>,
     access_open: bool,
     /// The person pressed Abandon: the window asks before anything is sent.
     abandon_ask: bool,
@@ -141,7 +143,7 @@ pub(crate) struct CreateTab {
     /// list and in the agent's automatic mode
     /// (`crate::bots::first_bot`), where the create form starts on the
     /// preferred agent and in its asking mode. Cleared when the draft
-    /// moves to the full form, which then applies its own rules.
+    /// moves to the create tab, which then applies its own rules.
     pub(super) first_bot: bool,
 }
 
@@ -151,6 +153,7 @@ impl CreateTab {
             form: CreateForm::new(home),
             title_field: RefCell::new(None),
             text_field: RefCell::new(None),
+            caret_off: std::cell::Cell::new(false),
             access_open: false,
             abandon_ask: false,
             reveal_owed: false,
@@ -590,6 +593,10 @@ impl BotView {
                                 input,
                                 placeholder: self.words(Words::BotsRoleText),
                                 focused: self.focus == Some(TEXT_FIELD),
+                                caret_on: self
+                                    .create
+                                    .as_deref()
+                                    .is_none_or(|create| !create.caret_off.get()),
                             },
                         )
                         .semantic()

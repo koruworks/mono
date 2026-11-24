@@ -230,6 +230,7 @@ impl Fixture {
                         name: "Synthetic".into(),
                         avatar: Some(2),
                         configuration: koru_bots_engine::configuration::Configuration {
+                            fresh_session: false,
                             provider: "claude".parse().unwrap(),
                             selection: Default::default(),
                             working_folder: None,

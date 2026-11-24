@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::{authority::Binding, person};
-mod returns;
 mod branches;
+mod returns;
 
 struct Fixture {
     db: Database,
@@ -32,6 +32,7 @@ impl Fixture {
             name: "Fixture".into(),
             avatar: None,
             configuration: crate::configuration::Configuration {
+                fresh_session: false,
                 provider: "codex".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,
@@ -169,40 +170,46 @@ fn side_answer_continues_origin_without_holding_asking_turn_or_reply_loop() {
     assert_eq!(f.count("SELECT count(*) FROM bot_dispatches"), 1);
 }
 
+/// **A Bot named in a message is a reference, not a recipient** (Steven,
+/// 2026-11-23): only the conversation's own Bot is asked, and the Bots it
+/// names do not join the conversation. The words keep the names for the
+/// Bot to read; asking them is its own work.
 #[test]
-fn mentions_fan_out_atomically_and_each_bot_catches_up_without_extra_work() {
+fn mentions_are_references_and_only_the_conversations_bot_answers() {
     let mut f = Fixture::new(3);
     let a = f.bots[0];
     let b = f.bots[1];
     let c = f.bots[2];
-    f.send("earlier context".into());
-    let first = f.claim(a.0, a.1);
-    f.publish(&first);
     let named = f.send(format!(
-        "[[koru://bot/{}#Second]] [[koru://bot/{}#Third]]",
+        "Ask [[koru://bot/{}#Second]] and [[koru://bot/{}#Third]] what they do",
         b.0, c.0
     ));
-    assert_eq!(f.count("SELECT count(*) FROM inbox"), 2);
-    let second = f.claim(b.0, a.1);
-    let third = f.claim(c.0, a.1);
-    assert_eq!(second.work.len(), 1);
-    assert_eq!(second.work[0].id, named.message);
-    assert_eq!(third.work[0].id, named.message);
-    assert!(
-        second
-            .context
-            .iter()
-            .any(|m| m.content.body == "earlier context")
-    );
-    f.publish(&second);
-    f.db.recover_interrupted_turns().unwrap();
-    let resumed = f.claim(c.0, a.1);
-    assert_eq!(resumed.work[0].id, named.message);
+    assert_eq!(f.count("SELECT count(*) FROM inbox"), 1, "one recipient");
     assert_eq!(
-        f.count("SELECT count(*) FROM obligations WHERE state='answered'"),
-        2
+        f.count(&format!(
+            "SELECT count(*) FROM obligations WHERE bot='{}'",
+            a.0
+        )),
+        1,
+        "the conversation's own Bot"
     );
-    f.publish(&resumed);
+    for (bot, _) in [b, c] {
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM participants WHERE thread='{}' AND participant='{bot}'",
+                a.1
+            )),
+            0,
+            "a named Bot does not join"
+        );
+    }
+    let turn = f.claim(a.0, a.1);
+    assert_eq!(turn.work[0].id, named.message);
+    assert!(
+        turn.work[0].content.body.contains("koru://bot/"),
+        "the names stay"
+    );
+    f.publish(&turn);
     assert_eq!(f.count("SELECT count(*) FROM inbox"), 0);
 }
 

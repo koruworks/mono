@@ -205,7 +205,11 @@ fn stored_cron_has_one_canonical_spelling_and_a_bounded_language() {
         "5,60 * * * *",
         "5,30 9 * * *",
         "0 9 * JAN *",
-        "0 9 * * 1",
+        "0 9 * * 8",
+        "0 9 * * 5-1",
+        "0 9 * * 1-",
+        "0 9 * * 0,7",
+        "0 9 * * 10",
         "0 9 1 * MON",
         "0,30 9 * * *",
         "@daily",
@@ -608,4 +612,27 @@ fn generated_occurrences_are_always_canonical_whole_minutes() {
     assert_eq!(occurrence.instant_ms(), epoch("2026-07-01T09:07:00Z"));
     let wall = NaiveDateTime::parse_from_str("2026-07-01T09:07:00", "%Y-%m-%dT%H:%M:%S").unwrap();
     assert_eq!(occurrence.instant_ms(), wall.and_utc().timestamp_millis());
+}
+
+/// **Standard cron's weekday numbers are read** (2026-11-23): `1-5` is
+/// Monday to Friday, `0` and `7` are both Sunday, `0-6` every day (as
+/// `MON-SUN` already was), a
+/// list of numbers a list of days — each to the one canonical spelling the
+/// names give, so a number and a name never make two rules.
+#[test]
+fn standard_cron_weekday_numbers_read_as_the_named_days() {
+    for (numbers, names) in [
+        ("0 9 * * 1-5", "0 9 * * MON-FRI"),
+        ("0 9 * * 0", "0 9 * * SUN"),
+        ("0 9 * * 7", "0 9 * * SUN"),
+        ("0 9 * * 1,3,5", "0 9 * * MON,WED,FRI"),
+        ("30 7 * * 6,0", "30 7 * * SAT,SUN"),
+        ("0 9 * * 0-6", "0 9 * * MON-SUN"),
+        ("0 9 * * 1-7", "0 9 * * MON-SUN"),
+    ] {
+        let read = CronExpression::parse(numbers).unwrap_or_else(|e| panic!("{numbers}: {e:?}"));
+        let named = CronExpression::parse(names).unwrap();
+        assert_eq!(read, named, "{numbers} is {names}");
+        assert_eq!(read.as_str(), named.as_str());
+    }
 }

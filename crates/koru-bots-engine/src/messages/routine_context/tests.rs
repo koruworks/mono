@@ -142,9 +142,22 @@ fn forged_missing_foreign_and_redirected_result_references_are_refused() {
     send.in_reply_to = Some(Uuid::new_v4());
     assert!(f.db.accept_message(&f.who, &send, 20).is_err());
     send.in_reply_to = Some(item.card);
+    // A named Bot cannot redirect the work (2026-11-23): a mention is a
+    // reference, and the result's own Bot is still the one asked.
     let guest = Uuid::new_v4();
-    send.body = format!("[[koru://bot/{guest}]] act on this");
-    assert!(f.db.accept_message(&f.who, &send, 20).is_err());
+    let mut named = send.clone();
+    named.id = Uuid::new_v4();
+    named.body = format!("[[koru://bot/{guest}]] act on this");
+    f.db.accept_message(&f.who, &named, 20).unwrap();
+    let asked: String =
+        f.db.connection
+            .query_row(
+                "SELECT bot FROM obligations ORDER BY accepted_at_ms DESC, rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(asked, f.bot.to_string());
     send.body = "act on this".into();
     f.db.connection
         .execute(
@@ -157,13 +170,15 @@ fn forged_missing_foreign_and_redirected_result_references_are_refused() {
         f.db.routine_review(&f.who, f.bot, item.occurrence, 0)
             .is_err()
     );
-    assert!(
-        !f.db
-            .read_messages(&f.who, f.main, 0)
+    // Only the message naming a Bot was taken; nothing refused was.
+    let words: Vec<_> =
+        f.db.read_messages(&f.who, f.main, 0)
             .unwrap()
-            .iter()
-            .any(|m| m.kind == "words")
-    );
+            .into_iter()
+            .filter(|m| m.kind == "words")
+            .collect();
+    assert_eq!(words.len(), 1);
+    assert!(words[0].content.body.contains("koru://bot/"));
 }
 
 #[test]

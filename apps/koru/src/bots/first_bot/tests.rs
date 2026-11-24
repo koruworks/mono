@@ -176,7 +176,7 @@ fn the_dialogs_defaults_reach_the_creation_command() {
         fast: None,
     });
     // A face outside the table is not taken; one inside is.
-    assert!(!form.choose_avatar(Some(koru_draw::face::FACE_COUNT)));
+    assert!(!form.choose_avatar(Some(koru_draw::face::ALL_FACES)));
     assert!(form.choose_avatar(Some(9)));
     let Some(BotCommand::CreateBotWithRole {
         config,

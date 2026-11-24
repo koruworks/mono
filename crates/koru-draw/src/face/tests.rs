@@ -188,6 +188,7 @@ fn a_moving_pose_changes_two_transforms_and_no_size() {
         FacePose {
             tilt: 4.0,
             eyes_open: 0.12,
+            elapsed_ms: None,
         },
     );
     assert_eq!(still.tile, moving.tile);

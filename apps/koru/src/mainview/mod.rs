@@ -2806,10 +2806,18 @@ impl MainView {
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
         search.configure_modal(Self::command_bar_chips());
-        if koru_features::tasks()
-            && let Some(workspace) = self.current_workspace()
-        {
-            search.offer_queues(workspace);
+        if let Some(workspace) = self.current_workspace() {
+            let bots = crate::bots::shown()
+                .then(|| {
+                    self.explore
+                        .bots()
+                        .bots()
+                        .iter()
+                        .map(|bot| (bot.id.as_uuid(), bot.name.clone(), bot.avatar))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            search.offer_places(workspace, koru_features::tasks(), bots);
         }
         self.search = Some(search);
         // The observation, not the work: one channel send, a no-op under
@@ -2859,6 +2867,7 @@ impl MainView {
         while let Some(request) = View::take_pane_request(search) {
             requests.push(request);
         }
+        let bot = search.take_chosen_bot();
         let window_request = View::take_window_request(search);
         // Forwarded rather than replacing: the search panel's ask joins
         // whatever this view has already queued. A same-window target records
@@ -2875,6 +2884,16 @@ impl MainView {
                 self.record_jump();
             }
             self.pane_requests.push_back(request);
+        }
+        // A Bot chosen in search opens as its tab, as its link does.
+        if let Some(bot) = bot {
+            self.open_ai_document_link(
+                koru_link::KoruLink::Bot {
+                    bot,
+                    name: String::new(),
+                },
+                false,
+            );
         }
         if let Some(request) = window_request {
             if self.search_only {
@@ -8883,8 +8902,7 @@ impl MainView {
                 self.show_navigator(crate::panes::explore::NavigatorMode::Socials)
             }
             Outcome::NewAiChat => self.open_ai_chat_tab(),
-            // The Bots heading's `+`: the New bot dialog (O155). The full
-            // create form is its *Open the full form*.
+            // The Bots heading's `+`: the New bot dialog (O155).
             Outcome::CreateBot => self.open_new_bot_dialog(new_bot::Opener::Elsewhere),
             Outcome::DeleteAiChats(chats) => self.ask_delete_chats(chats),
             Outcome::AiChatMenu { chats, at } => self.open_chat_menu(chats, at),

@@ -52,6 +52,27 @@ use crate::{scene, theme};
 /// change faces people already know.
 pub const FACE_COUNT: u8 = 24;
 
+mod motion;
+pub mod styles;
+
+/// **Every face**: the [`FACE_COUNT`] Initial Faces, then
+/// [`styles::FACES_PER_STYLE`] faces of each of DiceBear's other styles in
+/// [`styles::STYLES`]' frozen order (2026-11-23). A stored choice is below
+/// this; the Initial Faces keep their numbers.
+pub const ALL_FACES: u8 = FACE_COUNT + styles::STYLED_FACES as u8;
+
+/// The style face `face` is drawn in, and its number within that style:
+/// `None` for an Initial Face.
+pub fn styled(face: u8) -> Option<(usize, u8)> {
+    face.checked_sub(FACE_COUNT)
+        .and_then(|styled| styles::split(u16::from(styled)))
+}
+
+/// The name of a face's style: *Initial Face*, or one of [`styles::STYLES`].
+pub fn style_label(face: u8) -> &'static str {
+    styled(face).map_or("Initial Face", |(style, _)| styles::STYLES[style].0)
+}
+
 /// The side of the box the design is drawn in.
 const BOX: f64 = 70.0;
 /// The tile's corner radius in the box: 28 percent of its side.
@@ -224,6 +245,9 @@ pub struct FacePose {
     pub tilt: f32,
     /// How open the eyes are: `1.0` open, towards `0.0` shut.
     pub eyes_open: f32,
+    /// How long the face has been moving, for the styles whose motion is
+    /// their own (2026-11-23, `styles`): `None` at rest.
+    pub elapsed_ms: Option<u64>,
 }
 
 impl FacePose {
@@ -231,6 +255,7 @@ impl FacePose {
     pub const STILL: Self = Self {
         tilt: 0.0,
         eyes_open: 1.0,
+        elapsed_ms: None,
     };
 
     /// **The pose of face `face`, `elapsed_ms` after its window's faces
@@ -256,7 +281,11 @@ impl FacePose {
         } else {
             1.0
         };
-        Self { tilt, eyes_open }
+        Self {
+            tilt,
+            eyes_open,
+            elapsed_ms: Some(step),
+        }
     }
 }
 
@@ -498,6 +527,34 @@ impl<'a> Face<'a> {
         let tone = &p.accents[usize::from(row.accent) % p.accents.len()];
         let g = geometry(self.face, size, self.pose);
         let here = root * Affine::translate((f64::from(at.x), f64::from(at.y)));
+        // Another style's face: its own picture on the same rounded tile,
+        // over its own background where it names one, else the face's tone.
+        // Still: the motion is the Initial Faces' own.
+        if let Some((style, nth)) = styled(self.face) {
+            let _inspection = crate::inspect::scope(
+                "face",
+                "part",
+                root,
+                scene::rect(at.x, at.y, size, size),
+                |r| {
+                    r.property("face", self.face, "koru_draw::face::ALL_FACES");
+                    r.property("style", styles::STYLES[style].0, "koru_draw::face::styles");
+                },
+            );
+            let ground = styles::background(style, nth).unwrap_or(tone.fill);
+            scene::fill(scene, here, ground, &g.tile);
+            scene.push_clip_layer(peniko::Fill::NonZero, here, &g.tile);
+            styles::draw(
+                scene,
+                here,
+                f64::from(size),
+                style,
+                nth,
+                self.pose.elapsed_ms,
+            );
+            scene.pop_layer();
+            return;
+        }
         let _inspection = crate::inspect::scope(
             "face",
             "part",

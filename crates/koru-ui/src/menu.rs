@@ -97,6 +97,14 @@ pub trait MenuItem {
     fn swatch(&self) -> Option<Option<&str>> {
         None
     }
+    /// **A square the host paints itself**, ahead of the label: its side in
+    /// pixels. The menu only keeps the room — the label starts past it — and
+    /// [`Menu::lead_rect`] says where it is; a preview of what the row
+    /// chooses (a face in a style list) goes there. `0` for none. A row with
+    /// a glyph, a brand mark or a swatch keeps that instead.
+    fn reserved_lead(&self) -> f32 {
+        0.0
+    }
     /// Levels a nested row is indented, so a list's tree shape reads in the
     /// flat rows of a menu. `0` for a top-level row.
     fn indent(&self) -> usize {
@@ -432,6 +440,8 @@ pub fn measure_width<T: MenuItem>(engine: &mut TextEngine, items: &[T]) -> f32 {
             w += engine.icon_layout(glyph, row_icon(item)).width() + icon_gap(item);
         } else if item.swatch().is_some() {
             w += SWATCH + 8.0;
+        } else if item.reserved_lead() > 0.0 {
+            w += item.reserved_lead() + 8.0;
         }
         w += trailing_width(engine, item);
         widest = widest.max(w);
@@ -791,6 +801,24 @@ impl<T: MenuItem> Menu<T> {
             y += self.row_height(earlier);
         }
         Rect::new(p.x, y, p.w, self.row_height(item))
+    }
+
+    /// **Where row `item`'s reserved square is** ([`MenuItem::reserved_lead`]),
+    /// for the host to paint into after [`Menu::draw`]. `None` for a row
+    /// that reserves none or leads with something of the menu's own.
+    pub fn lead_rect(&self, viewport: (f32, f32), item: usize) -> Option<Rect> {
+        let row = self.items.get(item)?;
+        let side = row.reserved_lead();
+        if side <= 0.0
+            || leading(row).is_some()
+            || row.brand_icon().is_some()
+            || row.swatch().is_some()
+        {
+            return None;
+        }
+        let r = self.item_rect(viewport, item);
+        let x = r.x + row_pad(row) + row.indent() as f32 * INDENT;
+        Some(Rect::new(x, r.y + (r.h - side) * 0.5, side, side))
     }
 
     /// Which row sits under `(x, y)`, or `None` if the point is outside the
@@ -1439,6 +1467,12 @@ impl<T: MenuItem> Menu<T> {
                     ),
                 );
                 text_x += SWATCH + 8.0;
+            } else if leading(item).is_none()
+                && item.brand_icon().is_none()
+                && item.reserved_lead() > 0.0
+            {
+                // The host paints this square (`Menu::lead_rect`).
+                text_x += item.reserved_lead() + 8.0;
             }
             if let Some(brand) = item.brand_icon() {
                 let side = row_icon(item);

@@ -1,72 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **A Bot's quick setup** (QUESTIONS O155): what the card over a Bot's
-//! empty main conversation is doing, and which Bots' cards are over.
+//! **A Bot's quick setup** (QUESTIONS O155, simplified 2026-11-23): under
+//! the Bot's greeting in its empty main conversation, a text area where
+//! the person says what the Bot is for, with *Save* and *Cancel*. That is
+//! all of it.
 //!
-//! The card is a **local presentation**. It is not a message, it is not
+//! The setup is a **local presentation**. It is not a message, it is not
 //! stored with the chat and nothing of it is sent to the model. What it
-//! *saves* is real and goes through what already exists:
+//! *saves* is real and goes through what already exists: *Save* replaces
+//! the text on the Bot's Role page, an ordinary page in the Bot's home
+//! workspace, as another writer over the Store ([`RoleWrite`], carried out
+//! by the window off its thread). No Bot command exists for it and none
+//! was added.
 //!
-//! - **Step 1** replaces the text on the Bot's Role page, an ordinary page
-//!   in the Bot's home workspace, as another writer over the Store
-//!   ([`RoleWrite`], carried out by the window off its thread). No Bot
-//!   command exists for it and none was added.
-//! - **Step 2** adds a page to the Bot's Knowledge through the Library's
-//!   own draft and `SetKnowledge` (`bots::library`).
-//!
-//! [`Setup`] is the card's state, a plain value with no I/O. [`SetupBook`]
-//! is the set of Bots whose card the person ended, **on this install**: one
-//! line of the session file (`Settings::bot_setup`), read at restore and
-//! written at capture, the way the chats' seen marks are
-//! (`mainview/chat_status.rs`). It is not in ai.db and not on the wire: the
-//! card is this install's furniture, not a fact about the Bot.
+//! [`Setup`] is its state, a plain value with no I/O. [`SetupBook`] is the
+//! set of Bots whose setup ended, **on this install**: one line of the
+//! session file (`Settings::bot_setup`), read at restore and written at
+//! capture, the way the chats' seen marks are (`mainview/chat_status.rs`).
+//! It is not in ai.db and not on the wire: the setup is this install's
+//! furniture, not a fact about the Bot.
 
 use std::sync::Mutex;
 
 use koru_ai_core::bots::{BotId, BotPage};
-use koru_i18n::Key as Words;
 
-/// Where the card is.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Stage {
-    /// Step 1: the Role.
-    #[default]
-    Role,
-    /// Step 2: Knowledge pages.
-    Context,
-    /// Ended here, by Done or by a skip: the card says so and offers the
-    /// way back.
-    Done,
-}
-
-/// The two steps, in order.
-pub(crate) const STEPS: [Stage; 2] = [Stage::Role, Stage::Context];
-
-/// How a step is drawn and named. **A tick means saved**, never merely
-/// passed: a skipped step keeps its number.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Mark {
-    Done,
-    Current,
-    Waiting,
-}
-
-/// Where step 1's write stands.
+/// Where the Role write stands.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RoleSave {
     #[default]
     Idle,
     /// With the window's worker: nothing else is sent until it answers.
     Saving,
-    Saved,
     /// The Store did not take it. Save reads *Retry*.
     Failed,
 }
 
-/// **What the card knows of the Bot's Role page.** The card is offered
-/// only for a Role page with nothing under its title: a Role a person
-/// already wrote is never the card's to replace, so until a read has said
-/// the page is empty the card does not show and nothing can be saved.
+/// **What the setup knows of the Bot's Role page.** It is offered only for
+/// a Role page with nothing under its title: a Role a person already wrote
+/// is never the setup's to replace, so until a read has said the page is
+/// empty the setup does not show and nothing can be saved.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RoleKnown {
     /// Not read yet.
@@ -74,9 +46,9 @@ pub(crate) enum RoleKnown {
     Unknown,
     /// A read is with the window's worker.
     Reading,
-    /// Nothing under the title: the card may write it.
+    /// Nothing under the title: the setup may write it.
     Empty,
-    /// It holds something: no card, and no write.
+    /// It holds something: no setup, and no write.
     Written,
     /// The read did not answer. Not treated as empty; asked again when the
     /// tab is next shown.
@@ -92,37 +64,6 @@ pub(crate) struct RoleRead {
     pub(crate) page: BotPage,
 }
 
-/// An example that fills step 1's text. Each is a job a Bot can be told to
-/// do; none names a schedule or a trigger, which need a Routine.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Example {
-    Digest,
-    Tasks,
-    Specs,
-}
-
-impl Example {
-    pub(crate) const ALL: [Example; 3] = [Example::Digest, Example::Tasks, Example::Specs];
-
-    /// The chip's words.
-    pub(crate) fn label(self) -> Words {
-        match self {
-            Self::Digest => Words::BotsSetupExampleDigest,
-            Self::Tasks => Words::BotsSetupExampleTasks,
-            Self::Specs => Words::BotsSetupExampleSpecs,
-        }
-    }
-
-    /// The words it fills in.
-    pub(crate) fn text(self) -> Words {
-        match self {
-            Self::Digest => Words::BotsSetupExampleDigestText,
-            Self::Tasks => Words::BotsSetupExampleTasksText,
-            Self::Specs => Words::BotsSetupExampleSpecsText,
-        }
-    }
-}
-
 /// **One write of a Bot's Role page**, for the window to carry out on a
 /// worker: what is under the page's title is replaced by `markdown`,
 /// between two History markers so the earlier text is kept.
@@ -136,10 +77,10 @@ pub(crate) struct RoleWrite {
     /// The page's title, unchanged by the write: the builder needs one.
     pub(crate) title: String,
     pub(crate) markdown: String,
-    /// **The card has written nothing to this page yet**: the worker writes
-    /// only if the page is still empty under its title, and answers
-    /// `role_not_empty` otherwise. `false` once the card's own text is what
-    /// the page holds.
+    /// **The worker writes only if the page is still empty** under its
+    /// title, and answers `role_not_empty` otherwise. Always `true` from
+    /// the setup: it ends with its one write, so it never writes over its
+    /// own text.
     pub(crate) only_if_blank: bool,
     /// The History labels either side of the write, localized.
     pub(crate) before: String,
@@ -157,37 +98,21 @@ impl std::fmt::Debug for RoleWrite {
     }
 }
 
-/// What the person just did to the card's standing, for the window's book.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum News {
-    /// Ended: Done, a skip, or a first message.
-    Dismissed,
-    /// Opened again from the finished card.
-    Reopened,
-}
-
-/// **The card's state.** No I/O: a save leaves a [`RoleWrite`] for the
-/// window to take, and a change of standing leaves [`News`].
+/// **The setup's state.** No I/O: a save leaves a [`RoleWrite`] for the
+/// window to take, and the setup's end is left for the window's book.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Setup {
-    /// Whether the card was ended on this install, as the window's book
-    /// says. `None` until the window has said: nothing shows before then,
-    /// so a card never flashes over a Bot whose setup is over.
+    /// Whether the setup ended on this install, as the window's book says.
+    /// `None` until the window has said: nothing shows before then, so a
+    /// setup never flashes over a Bot whose setup is over.
     told: Option<bool>,
-    /// Ended in this showing of the tab: the finished card stays until the
-    /// tab is made again or a message is sent.
-    here: bool,
-    stage: Stage,
-    /// Step 1's text, as typed.
+    /// The text, as typed.
     text: String,
     save: RoleSave,
-    /// The text the write on its way carries.
-    sending: Option<String>,
-    /// The text the Store last took.
-    saved: Option<String>,
     serial: u64,
     write: Option<RoleWrite>,
-    news: Option<News>,
+    /// Ended here, not yet in the window's book.
+    ended: bool,
     /// What a read said of the Role page.
     role: RoleKnown,
     read_serial: u64,
@@ -195,7 +120,7 @@ pub(crate) struct Setup {
 }
 
 impl Setup {
-    /// **The window's word on whether this Bot's card was ended.** `true`
+    /// **The window's word on whether this Bot's setup ended.** `true`
     /// when what shows may have changed.
     pub(crate) fn tell(&mut self, dismissed: bool) -> bool {
         if self.told == Some(dismissed) {
@@ -205,11 +130,10 @@ impl Setup {
         true
     }
 
-    /// Whether the card has anything to show: not ended on this install
-    /// **and the Role page read as empty**, or ended in this showing and
-    /// saying so.
+    /// Whether the setup shows: not ended on this install, and the Role
+    /// page read as empty.
     pub(crate) fn active(&self) -> bool {
-        (self.told == Some(false) && self.role == RoleKnown::Empty) || self.here
+        self.told == Some(false) && self.role == RoleKnown::Empty
     }
 
     /// What a read said of the Role page. Test only.
@@ -218,7 +142,7 @@ impl Setup {
         self.role
     }
 
-    /// **Ask whether the Role page is empty**, once: when the card is not
+    /// **Ask whether the Role page is empty**, once: when the setup has not
     /// ended on this install and nothing is known of the page yet. `true`
     /// when a read was left for the window.
     pub(crate) fn read_role(&mut self, bot: BotId, page: BotPage) -> bool {
@@ -235,7 +159,7 @@ impl Setup {
         true
     }
 
-    /// The read the card left, for the window. Taken once.
+    /// The read the setup left, for the window. Taken once.
     pub(crate) fn take_read(&mut self) -> Option<RoleRead> {
         self.read.take()
     }
@@ -272,34 +196,14 @@ impl Setup {
 
     /// **The worker found the page no longer empty** when it went to write
     /// `serial`: someone wrote a Role meanwhile. Nothing was written, and
-    /// the card is over.
+    /// the setup no longer shows.
     pub(crate) fn found_written(&mut self, serial: u64) -> bool {
         if self.save != RoleSave::Saving || serial != self.serial {
             return false;
         }
-        self.sending = None;
         self.save = RoleSave::Idle;
         self.role = RoleKnown::Written;
-        self.here = false;
         true
-    }
-
-    pub(crate) fn stage(&self) -> Stage {
-        self.stage
-    }
-
-    /// How `step` is drawn. `context_added` is whether the Bot has any
-    /// Knowledge page.
-    pub(crate) fn mark(&self, step: Stage, context_added: bool) -> Mark {
-        if self.stage == step {
-            return Mark::Current;
-        }
-        let saved = match step {
-            Stage::Role => self.saved.is_some(),
-            Stage::Context => context_added,
-            Stage::Done => false,
-        };
-        if saved { Mark::Done } else { Mark::Waiting }
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -310,16 +214,12 @@ impl Setup {
         self.save
     }
 
-    /// The person typed in step 1, or an example filled it.
+    /// The person typed.
     pub(crate) fn edit(&mut self, text: &str) -> bool {
         if self.text == text {
             return false;
         }
         self.text = text.to_owned();
-        // What was saved is no longer what is typed.
-        if self.save == RoleSave::Saved && self.saved.as_deref() != Some(text) {
-            self.save = RoleSave::Idle;
-        }
         true
     }
 
@@ -331,10 +231,9 @@ impl Setup {
             && self.save != RoleSave::Saving
     }
 
-    /// **Save step 1.** The typed text becomes one [`RoleWrite`] for the
-    /// window; text the Store already took is not written again, and the
-    /// card moves on. `false` when there is nothing to save or a write is
-    /// already on its way.
+    /// **Save.** The typed text becomes one [`RoleWrite`] for the window.
+    /// `false` when there is nothing to save or a write is already on its
+    /// way.
     pub(crate) fn save(
         &mut self,
         bot: BotId,
@@ -346,20 +245,14 @@ impl Setup {
         if !self.can_save() {
             return false;
         }
-        if self.saved.as_deref() == Some(self.text.as_str()) {
-            self.save = RoleSave::Saved;
-            self.stage = Stage::Context;
-            return true;
-        }
         self.serial = self.serial.wrapping_add(1);
-        self.sending = Some(self.text.clone());
         self.write = Some(RoleWrite {
             serial: self.serial,
             bot,
             page,
             title,
             markdown: self.text.clone(),
-            only_if_blank: self.saved.is_none(),
+            only_if_blank: true,
             before,
             after,
         });
@@ -373,85 +266,53 @@ impl Setup {
     }
 
     /// **The window's worker answered write `serial`.** Only the write on
-    /// its way is answered: saved, the card moves to step 2 when it is
-    /// still on step 1; failed, it says so and Save reads *Retry*.
+    /// its way is answered: saved, the setup is over; failed, it says so
+    /// and Save reads *Retry*.
     pub(crate) fn written(&mut self, serial: u64, ok: bool) -> bool {
         if self.save != RoleSave::Saving || serial != self.serial {
             return false;
         }
-        let sent = self.sending.take();
         if ok {
-            self.saved = sent;
-            self.save = if self.saved.as_deref() == Some(self.text.as_str()) {
-                RoleSave::Saved
-            } else {
-                RoleSave::Idle
-            };
-            if self.stage == Stage::Role {
-                self.stage = Stage::Context;
-            }
+            self.save = RoleSave::Idle;
+            self.end();
+            self.role = RoleKnown::Written;
         } else {
             self.save = RoleSave::Failed;
         }
         true
     }
 
-    /// Step 1's *Skip*: on to step 2, nothing written.
-    pub(crate) fn skip_role(&mut self) -> bool {
-        if self.stage != Stage::Role {
+    /// **Cancel**: the setup is over, nothing written. Not while a write
+    /// is on its way: its answer decides.
+    pub(crate) fn cancel(&mut self) -> bool {
+        if !self.active() || self.save == RoleSave::Saving {
             return false;
         }
-        self.stage = Stage::Context;
+        self.end();
         true
     }
 
-    /// **Go to `step`**: the stepper's press, and the finished card's way
-    /// back in, which opens the card again on this install.
-    pub(crate) fn go(&mut self, step: Stage) -> bool {
-        if step == Stage::Done || (self.stage == step && !self.here) {
-            return false;
-        }
-        self.stage = step;
-        if self.here || self.told == Some(true) {
-            self.here = false;
-            self.told = Some(false);
-            self.news = Some(News::Reopened);
-        }
-        true
-    }
-
-    /// **End the setup**: step 2's *Done* or *Skip*, or *Skip setup*. The
-    /// card says the Bot is ready, and is over on this install.
-    pub(crate) fn finish(&mut self) -> bool {
-        if self.stage == Stage::Done && self.here {
-            return false;
-        }
-        self.stage = Stage::Done;
-        self.here = true;
-        if self.told != Some(true) {
-            self.news = Some(News::Dismissed);
-        }
-        self.told = Some(true);
-        true
-    }
-
-    /// **A first message was sent**: the card gives way to the
+    /// **A first message was sent**: the setup gives way to the
     /// conversation, for good.
     pub(crate) fn sent(&mut self) -> bool {
         if !self.active() {
             return false;
         }
-        if self.told != Some(true) {
-            self.news = Some(News::Dismissed);
-        }
-        self.told = Some(true);
-        self.here = false;
+        self.end();
         true
     }
 
-    /// What the window's book owes, taken once.
-    pub(crate) fn take_news(&mut self) -> Option<News> {
-        self.news.take()
+    fn end(&mut self) {
+        if self.told != Some(true) {
+            self.ended = true;
+        }
+        self.told = Some(true);
+    }
+
+    /// Whether the setup ended here and the window's book does not know
+    /// yet. Taken once.
+    pub(crate) fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
     }
 }
 
@@ -461,7 +322,7 @@ impl Setup {
 /// that old with a conversation still empty offers its setup once more.
 pub(crate) const BOOK_LIMIT: usize = 512;
 
-/// **The Bots whose card was ended on this install**, oldest first.
+/// **The Bots whose setup ended on this install**, oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SetupBook {
     done: Vec<uuid::Uuid>,

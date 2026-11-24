@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::managed_surface::tests::surface;
+
+fn fail(view: &mut ChatSurface, state: &str) -> wire::ActiveTurn {
+    let managed = view.managed.as_mut().unwrap();
+    let turn = wire::ActiveTurn {
+        id: uuid::Uuid::new_v4(),
+        bot: managed.snapshot.conversation.label.bot_id.as_uuid(),
+        state: state.into(),
+        generation: 9,
+        session: Some(uuid::Uuid::new_v4()),
+        worker: Some(uuid::Uuid::new_v4()),
+        reply_message: None,
+        created_at_ms: 1,
+        details: serde_json::json!({"setup_failure": "provider"}),
+    };
+    managed.snapshot.turns = vec![turn.clone()];
+    managed.snapshot.waiting_messages = 1;
+    turn
+}
+
+/// **A turn that could not start says so above the composer, with Retry,
+/// Start new and Stop** (2026-11-23) — not *Waiting to start…* with no way
+/// on — and each sends what it names.
+#[test]
+fn a_failed_start_offers_retry_start_new_and_stop() {
+    let (mut view, commands, _) = surface();
+    assert!(view.failed_start().is_none());
+    let turn = fail(&mut view, "needs_you");
+    // Over a live gap too: the gap line would hide the only way on.
+    view.managed.as_mut().unwrap().gap = true;
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(
+            view.lang,
+            koru_i18n::Key::BotsEngineCouldNotStart
+        ))
+    );
+    assert_eq!(
+        view.footer_link_kinds(),
+        FailureAction::ALL.map(FooterLink::Failure).to_vec()
+    );
+    while commands.try_recv().is_ok() {}
+    for action in FailureAction::ALL {
+        assert!(view.run_failure_action(action));
+        let sent = commands.try_iter().last().expect("a command");
+        match (action, sent) {
+            (
+                FailureAction::Retry | FailureAction::StartNew,
+                Command::Engine {
+                    command:
+                        C::Retry {
+                            turn: retried,
+                            fresh,
+                            ..
+                        },
+                    ..
+                },
+            ) => {
+                assert_eq!(retried, turn.id);
+                assert_eq!(fresh, action == FailureAction::StartNew);
+            }
+            (
+                FailureAction::Stop,
+                Command::Engine {
+                    command: C::Stop { turn: stopped, .. },
+                    ..
+                },
+            ) => {
+                assert_eq!(stopped.id, turn.id);
+            }
+            (action, _) => panic!("{action:?} sent something else"),
+        }
+    }
+
+    // A turn that is running, or a setup that went fine, offers nothing.
+    let (mut running, _, _) = surface();
+    let mut turn = fail(&mut running, "running");
+    assert!(running.failed_start().is_none());
+    turn.state = "needs_you".into();
+    turn.details = serde_json::json!({});
+    running.managed.as_mut().unwrap().snapshot.turns = vec![turn];
+    assert!(running.failed_start().is_none());
+    assert!(!running.run_failure_action(FailureAction::Retry));
+}
+
+/// **An agent that cannot run as a Bot says so, with Stop alone**
+/// (2026-11-24: "Couldn't start agy … tried many times"). Antigravity's
+/// sub-agents cannot be switched off, so Koru refuses it a Bot's
+/// credentials before anything starts; Retry and Start new could never
+/// work, so they are not offered.
+#[test]
+fn an_unsupported_agent_offers_stop_alone() {
+    let (mut view, commands, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    view.managed.as_mut().unwrap().snapshot.turns[0].details =
+        serde_json::json!({"setup_failure": "unsupported"});
+    assert!(view.failed_start().is_none());
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(
+            view.lang,
+            koru_i18n::Key::BotsEngineAgentUnsupported
+        ))
+    );
+    assert_eq!(
+        view.footer_link_kinds(),
+        vec![FooterLink::Failure(FailureAction::Stop)]
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(!view.run_failure_action(FailureAction::Retry));
+    assert!(view.run_failure_action(FailureAction::Stop));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Stop { turn: stopped, .. }, .. }) if stopped.id == turn.id
+    ));
+}

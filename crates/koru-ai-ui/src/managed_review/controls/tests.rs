@@ -24,6 +24,8 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
             },
         ],
         tools: &TOOLS,
+        documents: &[],
+        open: "Open",
         actions,
         focused: None,
         busy,
@@ -139,6 +141,8 @@ fn a_card_without_actions_or_a_result_has_no_footer() {
     let (mut view, _, _) = crate::managed_surface::tests::surface();
     let bare = Spec {
         tools: &[],
+        documents: &[],
+        open: "Open",
         ..spec(&[], false, true)
     };
     let chrome = Chrome::new(&mut view.engine, &bare, 420.0);

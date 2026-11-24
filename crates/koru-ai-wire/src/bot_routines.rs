@@ -33,6 +33,10 @@ pub enum Command {
         id: Uuid,
         bot: BotId,
         occurrence: Uuid,
+        /// **OK** (2026-11-23): the person saw it and there is nothing to
+        /// do — it is handled, not skipped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     /// Save one Routine result as a document in the Bot's home workspace,
     /// as a chat reply is saved: `id` and `document` are chosen once and
@@ -173,6 +177,30 @@ pub struct ReviewItem {
     pub review: Option<String>,
     pub preview: String,
     pub truncated: bool,
+    /// The Routine's revision now, for the card's *Run again*; `0` from an
+    /// owner that does not say it.
+    #[serde(default)]
+    pub revision: u32,
+    /// The card the Bot showed with this result (2026-11-24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_card: Option<koru_ai_core::bots::ResultCard>,
+    /// A question the Bot asked during a Routine run, waiting on the
+    /// person (2026-11-24). Such an item's `occurrence` is the question's
+    /// id and `review` is `"question"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<WaitingQuestion>,
+}
+
+/// A Routine run's open question.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineWaitingQuestion")]
+pub struct WaitingQuestion {
+    pub id: Uuid,
+    /// The Routine's conversation, where it was asked.
+    pub thread: ChatId,
+    pub prompt: crate::bot_threads::Prompt,
+    /// The Bot's session still listens for the answer.
+    pub provider_available: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

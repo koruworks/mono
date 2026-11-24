@@ -17,7 +17,7 @@
 //!       col  New bot runs                the track: This device (selected), Cloud (not selectable);
 //!                                        where it runs in words; why Cloud cannot be chosen
 //!       col  New bot agents              runtime pills, readiness and Manage agent providers
-//!       col  New bot folder              one-line path and folder chooser; Open the full form
+//!       col  New bot folder              one-line path and folder chooser
 //!       New bot ended / stage / notice / problem   what a press came to, in the form's own words
 //!   row  New bot footer                  Creating…; Retry; Start over; Cancel; Create
 //! ```
@@ -52,7 +52,8 @@
 //! Close drop the draft and nothing was created. Once the owner may hold
 //! the creation, closing the dialog opens the same draft as the create tab,
 //! where Retry and Abandon are: a creation is never left with no surface.
-//! *Open the full form* does the same on purpose, before anything is sent.
+//! There is no other way to the full form from here (2026-11-23: the
+//! dialog is the one way to make a Bot).
 //!
 //! **Keys.** Tab and Shift+Tab walk the controls in the order they are
 //! drawn, the face grid as one stop; the arrows, Home and End move in the
@@ -73,7 +74,7 @@ use koru_draw::el::{
     Action, El, ElState, Frame, FrameCx, Interaction, Key, Leaf, Look, Ring, Role, SemNode,
     StateRecipe, TextCache, col, divider, icon, leaf, row, scroll_y, spacer, text,
 };
-use koru_draw::face::{FACE_COUNT, Face, FaceClock, FacePose};
+use koru_draw::face::{ALL_FACES, Face, FaceClock, FacePose, styles};
 use koru_draw::geometry::Rect;
 use koru_draw::icons;
 use koru_draw::scene;
@@ -111,7 +112,16 @@ const BODY: Key = Key::surface(SURFACE, "body");
 pub(crate) const PREVIEW: Key = Key::surface(SURFACE, "preview");
 pub(crate) const NAME: Key = Key::surface(SURFACE, "name");
 pub(crate) const GRID: Key = Key::surface(SURFACE, "faces");
+/// The arrow after the style's name: the next twelve faces.
 pub(crate) const OTHERS: Key = Key::surface(SURFACE, "others");
+/// The arrow before it: the twelve before.
+pub(crate) const PREVIOUS_FACES: Key = Key::surface(SURFACE, "previous-faces");
+/// The name of the style the grid shows.
+pub(crate) const STYLE: Key = Key::surface(SURFACE, "style");
+/// *DiceBear*, under the faces: where the avatar styles come from.
+pub(crate) const CREDIT: Key = Key::surface(SURFACE, "credit");
+/// DiceBear's own site, which the credit opens.
+pub(crate) const DICEBEAR_URL: &str = "https://www.dicebear.com/";
 pub(crate) const RUNS: Key = Key::surface(SURFACE, "runs");
 pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
@@ -124,7 +134,6 @@ pub(crate) const AGENT_READINESS: Key = Key::surface(SURFACE, "agent-readiness")
 pub(crate) const FOLDER: Key = Key::surface(SURFACE, "folder");
 pub(crate) const CHANGE_FOLDER: Key = Key::surface(SURFACE, "change-folder");
 pub(crate) const MANAGED_FOLDER: Key = Key::surface(SURFACE, "managed-folder");
-pub(crate) const FULL_FORM: Key = Key::surface(SURFACE, "full-form");
 pub(crate) const NOTICE: Key = Key::surface(SURFACE, "notice");
 pub(crate) const PROBLEM: Key = Key::surface(SURFACE, "problem");
 const FOOTER: Key = Key::surface(SURFACE, "footer");
@@ -134,13 +143,17 @@ pub(crate) const START_OVER: Key = Key::surface(SURFACE, "start-over");
 pub(crate) const CANCEL: Key = Key::surface(SURFACE, "cancel");
 pub(crate) const CREATE: Key = Key::surface(SURFACE, "create");
 
-/// The grid's tiles, one part per face of the table: a tile is its face,
-/// never its place in the grid.
-const FACE_PARTS: [&str; FACE_COUNT as usize] = [
-    "face-1", "face-2", "face-3", "face-4", "face-5", "face-6", "face-7", "face-8", "face-9",
-    "face-10", "face-11", "face-12", "face-13", "face-14", "face-15", "face-16", "face-17",
-    "face-18", "face-19", "face-20", "face-21", "face-22", "face-23", "face-24",
-];
+/// The part of each face's tile, `face-1` to `face-204`: a tile is its
+/// face, never its place in the grid. Made once; the names are what the
+/// accessibility tree addresses a tile by.
+fn face_part(face: u8) -> &'static str {
+    static PARTS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    PARTS.get_or_init(|| {
+        (1..=u16::from(ALL_FACES))
+            .map(|n| &*Box::leak(format!("face-{n}").into_boxed_str()))
+            .collect()
+    })[usize::from(face % ALL_FACES)]
+}
 /// The form's own sentences, as the dialog keys them: what a creation the
 /// owner ended left, then where one it holds stands.
 const ENDED_PARTS: [Key; 3] = [
@@ -156,6 +169,88 @@ const STAGE_PARTS: [Key; 2] = [
 /// How many faces the grid shows at once, and how many in a row.
 pub(crate) const SET: u8 = 12;
 const COLUMNS: u8 = 6;
+/// The grid's pages: the Initial Faces' two, then one per DiceBear style
+/// (2026-11-23). Every face's page is its number divided by [`SET`].
+pub(crate) const PAGES: u8 = ALL_FACES / SET;
+const _: () = assert!(ALL_FACES % SET == 0, "whole pages of faces");
+const _: () = assert!(styles::FACES_PER_STYLE == SET, "a style is one page");
+/// The slot the style's field sits in, so the arrows stay put as it changes.
+const STYLE_SLOT: Metric = Metric::new("NEW_BOT_STYLE_SLOT", 170.0);
+
+/// **Every style by name, and the page it starts on**: Initial Face, then
+/// DiceBear's in their frozen order. What the style list offers.
+fn style_pages() -> Vec<(&'static str, u8)> {
+    std::iter::once(("Initial Face", 0))
+        .chain(
+            styles::STYLES
+                .iter()
+                .enumerate()
+                .map(|(index, (label, _))| (*label, 2 + index as u8)),
+        )
+        .collect()
+}
+
+/// Which of [`style_pages`] page `set` belongs to.
+fn style_of_page(set: u8) -> usize {
+    usize::from(set.saturating_sub(1))
+}
+
+/// **One row of the style list**: the style's name, and room for a face of
+/// it ahead of the name, which the dialog paints (Steven, 2026-11-23: "add
+/// a preview to the dropdown row").
+#[derive(Clone, Debug)]
+pub(crate) struct StyleOption {
+    label: &'static str,
+    selected: bool,
+}
+
+/// The side of the face a style row leads with.
+const STYLE_ROW_FACE: f32 = 22.0;
+
+impl koru_ui::MenuItem for StyleOption {
+    fn label(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.label)
+    }
+    fn checked(&self) -> Option<bool> {
+        Some(self.selected)
+    }
+    fn reserved_lead(&self) -> f32 {
+        STYLE_ROW_FACE
+    }
+    fn height(&self) -> f32 {
+        STYLE_ROW_FACE + 10.0
+    }
+}
+
+/// **The style's field**: the shared dropdown showing the style the grid
+/// shows, a press away from the list of all of them (Steven, 2026-11-23:
+/// "a dropdown so I can quickly switch style").
+struct StyleField {
+    label: &'static str,
+    width: f32,
+    open: bool,
+    focused: bool,
+}
+
+impl Leaf for StyleField {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.width, koru_ui::Dropdown::H)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _cx: &FrameCx,
+        state: ElState,
+    ) {
+        koru_ui::Dropdown::new(self.label)
+            .open(self.open)
+            .draw_focused(scene, root, engine, at, state.hovered, self.focused, 1.0);
+    }
+}
 
 /// The dialog's width, as in the design; a narrower window gets what fits.
 const DIALOG_W: Metric = Metric::new("NEW_BOT_DIALOG_W", 440.0);
@@ -167,7 +262,7 @@ const MEASURE_H: f32 = 100_000.0;
 
 /// A tile's key.
 pub(crate) fn face_key(face: u8) -> Key {
-    Key::surface(SURFACE, FACE_PARTS[usize::from(face % FACE_COUNT)])
+    Key::surface(SURFACE, face_part(face))
 }
 
 /// The face a key names, when it is a tile's.
@@ -175,10 +270,10 @@ pub(crate) fn face_of(key: Key) -> Option<u8> {
     if key.object != koru_draw::el::Object::Surface(SURFACE) {
         return None;
     }
-    FACE_PARTS
-        .iter()
-        .position(|part| *part == key.part)
-        .map(|index| index as u8)
+    let face: u16 = key.part.strip_prefix("face-")?.parse().ok()?;
+    u8::try_from(face.checked_sub(1)?)
+        .ok()
+        .filter(|face| *face < ALL_FACES)
 }
 
 /// The close button: lit under the pointer, ringed under the keyboard.
@@ -287,8 +382,8 @@ pub(crate) enum Outcome {
     /// Take the dialog down. Nothing was sent, so nothing was created.
     Cancel,
     /// Take the dialog down and put its draft in the strip as the create
-    /// tab: the person asked for the full form, or closed the dialog while
-    /// the owner may hold the creation.
+    /// tab: the person closed the dialog while the owner may hold the
+    /// creation.
     OpenForm,
     /// Preserve the draft as a tab and open the existing runtime settings.
     ManageAgents,
@@ -306,8 +401,8 @@ pub(crate) struct Published {
 
 pub(crate) struct NewBotDialog {
     /// The create tab behind the dialog: the draft, its link and its agent
-    /// catalog. Not in the strip until the Bot is made or the full form is
-    /// asked for.
+    /// catalog. Not in the strip until the Bot is made, or the dialog is
+    /// closed while the owner may hold the creation.
     host: BotView,
     /// This window's channel root, read once when the dialog opened: what
     /// the folder it shows is worked out from. `None` when the environment
@@ -331,6 +426,8 @@ pub(crate) struct NewBotDialog {
     /// owns no clock and asks for no frame. Until the window hands one in
     /// it is a clock that never started, and every face is still.
     face_clock: FaceClock,
+    /// The style list, while it is open under the style's field.
+    style_menu: Option<koru_ui::menu::Menu<StyleOption>>,
 }
 
 impl NewBotDialog {
@@ -370,6 +467,7 @@ impl NewBotDialog {
             lang,
             passed: false,
             face_clock: FaceClock::new(),
+            style_menu: None,
         }
     }
 
@@ -425,9 +523,7 @@ impl NewBotDialog {
     /// only.
     #[cfg(test)]
     pub(crate) fn poses_at(&self, now: std::time::Instant) -> Vec<FacePose> {
-        (0..FACE_COUNT)
-            .map(|face| self.pose_of(face, now))
-            .collect()
+        (0..ALL_FACES).map(|face| self.pose_of(face, now)).collect()
     }
 
     /// Which twelve faces the grid shows.
@@ -618,10 +714,110 @@ impl NewBotDialog {
             .name_text(words)
     }
 
+    /// **The style row** (2026-11-23): the name of the style the grid shows,
+    /// between arrows to the twelve faces before and after — through the
+    /// Initial Faces' two pages and every DiceBear style, round again.
+    fn style_row(&self, engine: &mut TextEngine) -> El {
+        let label = koru_draw::face::style_label(self.shown_set() * SET);
+        let options: Vec<koru_ui::DropdownOption> = style_pages()
+            .into_iter()
+            .map(|(name, _)| koru_ui::DropdownOption::new(name, false))
+            .collect();
+        let width = koru_ui::Dropdown::width_for(engine, &options).max(STYLE_SLOT.value);
+        let arrow = |name: &'static str, key: Key, glyph: char, words: Words| {
+            leaf(
+                name,
+                IconLeaf {
+                    glyph,
+                    disabled: false,
+                },
+            )
+            .semantic()
+            .id(key)
+            .radius(Radius::M)
+            .states(&QUIET_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::Button)
+            .name(words)
+        };
+        row("New bot others row")
+            .gap(Space::S2)
+            .items_center()
+            .child(spacer())
+            .child(arrow(
+                "New bot previous faces",
+                PREVIOUS_FACES,
+                icons::CARET_LEFT,
+                Words::BotsNewBotPreviousStyle,
+            ))
+            .child(
+                leaf(
+                    "New bot style",
+                    StyleField {
+                        label,
+                        width,
+                        open: self.style_menu.is_some(),
+                        focused: self.focus == STYLE,
+                    },
+                )
+                .semantic()
+                .id(STYLE)
+                .hit()
+                .focusable()
+                .action(Action::Click)
+                .action(Action::Focus)
+                .semantics(Role::Button)
+                .name_text(label),
+            )
+            .child(arrow(
+                "New bot others",
+                OTHERS,
+                icons::CARET_RIGHT,
+                Words::BotsNewBotNextStyle,
+            ))
+            .child(spacer())
+    }
+
+    /// **Avatars by DiceBear** (Steven, 2026-11-23: "would be nice to give
+    /// them a mention"). Their styles are CC0 and owe no credit; this is a
+    /// thank-you, and *DiceBear* opens their site.
+    fn credit(&self) -> El {
+        row("New bot credit")
+            .items_center()
+            .child(spacer())
+            .child(
+                text(self.words(Words::BotsNewBotAvatarsBy))
+                    .named("New bot credit words")
+                    .role(roles::META)
+                    .ink(Ink::Hint),
+            )
+            .child(
+                text("DiceBear")
+                    .named("New bot credit link")
+                    .id(CREDIT)
+                    .role(roles::META)
+                    .ink(Ink::Accent)
+                    .pad_x(Space::S1)
+                    .pad_y(Space::S0_5)
+                    .radius(Radius::S)
+                    .states(&QUIET_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name_text("DiceBear"),
+            )
+            .child(spacer())
+    }
+
     fn grid(&self, locked: bool, now: std::time::Instant) -> El {
         let name = self.name();
         let picked = self.face();
-        let first = self.set * SET;
+        let first = self.shown_set() * SET;
         let mut grid = col("New bot faces")
             .id(GRID)
             .gap(Space::S1)
@@ -838,19 +1034,8 @@ impl NewBotDialog {
                 col("New bot faces block")
                     .gap(Space::S2)
                     .child(self.grid(locked, now))
-                    .child(
-                        row("New bot others row")
-                            .child(spacer())
-                            .child(self.button(
-                                engine,
-                                "New bot others",
-                                OTHERS,
-                                self.words(Words::BotsNewBotOthers),
-                                ActionStyle::Ghost,
-                                false,
-                            ))
-                            .child(spacer()),
-                    ),
+                    .child(self.style_row(engine))
+                    .child(self.credit()),
             )
             .child(divider(Line::Divider))
             .child(self.runs())
@@ -1057,7 +1242,100 @@ impl NewBotDialog {
                 &scene::Panel::popover(radius),
             );
             frame.paint(&tree, canvas, root, engine);
+            if let Some(menu) = &self.style_menu {
+                let enabled = vec![true; menu.items().len()];
+                menu.draw(canvas, root, engine, self.viewport, &enabled);
+                let name = self.name();
+                for (index, (_, page)) in style_pages().into_iter().enumerate() {
+                    if let Some(at) = menu.lead_rect(self.viewport, index) {
+                        Face::new(page * SET, &name).draw(canvas, root, engine, at);
+                    }
+                }
+            }
         });
+    }
+
+    /// Open the style list under the field, on the style shown.
+    fn open_style_menu(&mut self) {
+        let Some(field) = self.with_frame(|frame, _| frame.node(STYLE).map(|node| node.rect))
+        else {
+            return;
+        };
+        let current = style_of_page(self.set);
+        let options: Vec<StyleOption> = style_pages()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, _))| StyleOption {
+                label,
+                selected: index == current,
+            })
+            .collect();
+        let width =
+            crate::input_engine::with(|engine| koru_ui::menu::measure_width(engine, &options))
+                .max(field.w);
+        let mut menu = koru_ui::menu::Menu::at_width(
+            (field.x, field.y + field.h + 4.0),
+            options,
+            koru_ui::menu::Anchor::Cursor,
+            width,
+        );
+        menu.hover = Some(current);
+        self.style_menu = Some(menu);
+    }
+
+    /// **The page the grid shows**: while the style list is open, the style
+    /// under the pointer or the keyboard — a preview, kept only if it is
+    /// chosen (Steven, 2026-11-23: "change the style as I hover").
+    pub(crate) fn shown_set(&self) -> u8 {
+        let hovered = self
+            .style_menu
+            .as_ref()
+            .and_then(|menu| menu.hover)
+            .and_then(|index| style_pages().get(index).map(|(_, page)| *page));
+        match hovered {
+            // The style shown already: keep its page, the second of the
+            // Initial Faces included.
+            Some(page) if style_of_page(page) == style_of_page(self.set) => self.set,
+            Some(page) => page,
+            None => self.set,
+        }
+    }
+
+    /// The grid shows the style at `index` of [`style_pages`]; the pick
+    /// stays where it was until a face is pressed.
+    fn choose_style(&mut self, index: usize) {
+        if let Some((_, page)) = style_pages().get(index) {
+            self.set = *page;
+        }
+        self.set_focus(STYLE);
+    }
+
+    /// **A key while the style list is open**: the arrows walk it, Enter or
+    /// Space chooses, Escape and Tab close it. `None` while it is closed.
+    fn style_menu_key(&mut self, key: &WinitKey) -> Option<Outcome> {
+        let menu = self.style_menu.as_mut()?;
+        let enabled = vec![true; menu.items().len()];
+        match key {
+            WinitKey::Named(NamedKey::ArrowDown) => menu.step(&enabled, 1),
+            WinitKey::Named(NamedKey::ArrowUp) => menu.step(&enabled, -1),
+            WinitKey::Named(NamedKey::Enter | NamedKey::Space) => {
+                let chosen = menu.hover;
+                self.style_menu = None;
+                if let Some(index) = chosen {
+                    self.choose_style(index);
+                }
+            }
+            WinitKey::Character(text) if text == " " => {
+                let chosen = menu.hover;
+                self.style_menu = None;
+                if let Some(index) = chosen {
+                    self.choose_style(index);
+                }
+            }
+            WinitKey::Named(NamedKey::Escape | NamedKey::Tab) => self.style_menu = None,
+            _ => {}
+        }
+        Some(Outcome::Changed)
     }
 
     /// What an assistive technology is told.
@@ -1079,7 +1357,7 @@ impl NewBotDialog {
     pub(crate) fn tab_stops(&self) -> Vec<Key> {
         let order = self.with_frame(|frame, _| focus_order(frame));
         let picked = self.face();
-        let first = self.set * SET;
+        let first = self.shown_set() * SET;
         let face_stop = if (first..first + SET).contains(&picked) {
             picked
         } else {
@@ -1204,11 +1482,26 @@ impl NewBotDialog {
         }
         let outcome = match key {
             k if k == CLOSE || k == CANCEL => return self.dismiss(),
-            k if k == FULL_FORM => return Outcome::OpenForm,
             k if k == MANAGE_AGENTS || k == AGENT_SETTINGS => return Outcome::ManageAgents,
             k if k == OTHERS => {
-                self.set = 1 - self.set.min(1);
+                self.set = (self.set + 1) % PAGES;
                 true
+            }
+            k if k == PREVIOUS_FACES => {
+                self.set = (self.set + PAGES - 1) % PAGES;
+                true
+            }
+            k if k == CREDIT => {
+                if let Err(error) = koru_editor::browser::open(DICEBEAR_URL) {
+                    tracing::warn!(target: "koru::bots", "dicebear link: {error}");
+                }
+                return Outcome::Changed;
+            }
+            k if k == STYLE => {
+                if self.style_menu.take().is_none() {
+                    self.open_style_menu();
+                }
+                return Outcome::Changed;
             }
             k if k == CHANGE_FOLDER => self.host.perform_create(Act::ChooseFolder),
             k if k == MANAGED_FOLDER => self.host.perform_create(Act::UseManagedFolder),
@@ -1290,12 +1583,14 @@ impl NewBotDialog {
     fn enter_presses(key: Key) -> bool {
         [
             CLOSE,
+            PREVIOUS_FACES,
+            STYLE,
             OTHERS,
+            CREDIT,
             MANAGE_AGENTS,
             AGENT_SETTINGS,
             CHANGE_FOLDER,
             MANAGED_FOLDER,
-            FULL_FORM,
             RETRY,
             START_OVER,
             CANCEL,
@@ -1313,6 +1608,9 @@ impl NewBotDialog {
         mods: ModifiersState,
     ) -> Outcome {
         let chord = mods.control_key() || mods.alt_key() || mods.super_key();
+        if let Some(outcome) = self.style_menu_key(key) {
+            return outcome;
+        }
         match key {
             WinitKey::Named(NamedKey::Escape) => return self.dismiss(),
             WinitKey::Named(NamedKey::Tab) if !chord => {
@@ -1365,6 +1663,13 @@ impl NewBotDialog {
     /// included, dismisses nothing: a name somebody typed is not lost to a
     /// stray click.
     pub(crate) fn mouse_down(&mut self, x: f32, y: f32) -> Outcome {
+        // The open list takes the press: a style chosen, or the list closed.
+        if let Some(menu) = self.style_menu.take() {
+            if let Some(index) = menu.item_at(self.viewport, x, y) {
+                self.choose_style(index);
+            }
+            return Outcome::Changed;
+        }
         let hit = self.with_frame(|frame, _| {
             let key = frame.hit_at(x, y)?;
             let node = frame.node(key)?;
@@ -1395,6 +1700,14 @@ impl NewBotDialog {
     }
 
     pub(crate) fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(menu) = self.style_menu.as_mut() {
+            let hover = menu.item_at(self.viewport, x, y);
+            let changed = hover.is_some() && menu.hover != hover;
+            if hover.is_some() {
+                menu.hover = hover;
+            }
+            return changed;
+        }
         if self.pressed == Some(NAME) {
             let rect = self.with_frame(|frame, _| frame.node(NAME).map(|node| node.rect));
             if let Some(rect) = rect {

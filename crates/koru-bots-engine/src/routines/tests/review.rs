@@ -291,3 +291,27 @@ fn v2_migration_preserves_history_without_pending_backfill() {
     assert_eq!(f.history(&routine)[0].reply, Some(reply));
     assert!(koru_sqlite::prepare(&old, &mut f.db.connection).is_err());
 }
+
+/// **OK settles a waiting result as handled** (2026-11-23): out of the
+/// queue like Skip, but recorded as seen with nothing to do, and an OK
+/// resent with the same command replays.
+#[test]
+fn ok_settles_a_result_as_handled() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let (key, delivery) = start(&mut f, &routine);
+    let published = f.publish(&delivery, 14);
+    assert!(f.db.publish_reply(&published, 15).unwrap().replayed);
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 1);
+    let command = Uuid::new_v4();
+    let done =
+        f.db.settle_routine_review(&f.who, command, f.bot, key, true, 16)
+            .unwrap();
+    assert_eq!(done.answer.review.as_deref(), Some("handled"));
+    assert!(
+        f.db.settle_routine_review(&f.who, command, f.bot, key, true, 17)
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 0);
+}
