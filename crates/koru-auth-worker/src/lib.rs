@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The auth worker's state: who is a member of each shared workspace, as
-//! verified from that workspace's signed governance.
+//! verified from that workspace's signed governance, and which Profiles this
+//! device speaks for right now.
 //!
+//! - [`identity`]: the identity bridge's auth side ([`Identity`]). The Agent
+//!   publishes which Profiles this device speaks for; auth installs the list
+//!   and fences every local effect made under it. No Store is asked.
 //! - [`view`]: one workspace's verified governance ([`View`]), immutable once
 //!   built, and what a workspace is when it has none ([`Slot`], [`Closed`]).
 //! - [`worker`]: the owner ([`AuthWorker`]). It loads every live governance
@@ -27,16 +31,18 @@
 //! be mistaken for current, even where a revision number repeats.
 //!
 //! What is deliberately not here yet: the publication gate, consumer
-//! registration and invalidation (identity-access P4a), the identity bridge
-//! to the Agent, and the thread this state runs on. Admission policy per
+//! registration and invalidation (identity-access P4a), and the thread this
+//! state runs on. Admission policy per
 //! writer (who may add what now, the write watermark, the Owner's reserve)
 //! belongs to the command and ingress paths (P4b) that call
 //! [`AuthWorker::accept`]; `accept` itself enforces only what makes a set a
 //! valid history.
 
+pub mod identity;
 pub mod snapshot;
 pub mod view;
 pub mod worker;
 
+pub use identity::Identity;
 pub use view::{Closed, Incarnation, Slot, Standing, View};
 pub use worker::{AuthWorker, Committed, Refusal};

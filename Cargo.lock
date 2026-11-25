@@ -5982,6 +5982,7 @@ dependencies = [
  "koru-auth-sqlite",
  "koru-governance-codec",
  "koru-loro-unit",
+ "tracing",
  "uuid",
 ]
 
@@ -7779,6 +7780,7 @@ dependencies = [
  "koru-api-client",
  "koru-api-discovery",
  "koru-api-wire",
+ "koru-auth-worker",
  "koru-autostart",
  "koru-blob-sync",
  "koru-channel",

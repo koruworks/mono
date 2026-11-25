@@ -40,8 +40,9 @@ use koru_sync_control::{
     CONTROL_PROTOCOL_VERSION, ControlHello, ControlHost, ControlRequest, ControlResponse,
     LocalBinding,
 };
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// Liveness only: how long anything may take before the test calls it stuck.
@@ -153,11 +154,11 @@ impl CreationIssuer for Issuer {
             let call = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(local) = self.probe.get() {
                 assert!(
-                    local.barrier.try_write().is_ok(),
+                    local.state.barrier().try_write().is_ok(),
                     "the bridge fetch ran inside the fence"
                 );
                 assert!(
-                    local.inputs.try_lock().is_ok(),
+                    local.state.leaf().try_lock().is_ok(),
                     "the bridge fetch ran under the leaf lock"
                 );
             }
@@ -519,7 +520,7 @@ fn writer_queued<T>(
         if let Ok(early) = returned.try_recv() {
             return Err(early);
         }
-        match local.barrier.try_read() {
+        match local.state.barrier().try_read() {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
             Err(std::sync::TryLockError::Poisoned(_)) => panic!("the barrier is poisoned"),
             Ok(_) => {}
@@ -1536,7 +1537,7 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
         });
     }));
     assert!(
-        local.barrier.read().is_ok(),
+        local.state.barrier().read().is_ok(),
         "a read guard's unwind poisoned the barrier"
     );
     let revoker = Arc::clone(&control);
@@ -1545,13 +1546,13 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
     control.publish(VOUCHED);
     control.refetch();
     assert!(allowed(&local, &actor));
-    assert!(!local.poison_reported.load(Ordering::SeqCst));
+    assert!(!local.state.poison_reported());
 
     // A poisoned barrier refuses every effect, says so once, a revocation
     // still completes, and nothing is ever admitted again.
     let poisoner = Arc::clone(&local);
     assert!(panics(move || {
-        let _write = poisoner.barrier.write().unwrap();
+        let _write = poisoner.state.barrier().write().unwrap();
         panic!("a writer panicked holding the barrier");
     }));
     let mut ran = false;
@@ -1563,7 +1564,7 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
             })
             .is_err()
     );
-    assert!(local.poison_reported.load(Ordering::SeqCst));
+    assert!(local.state.poison_reported());
     assert!(
         local
             .with_batch(
@@ -1588,11 +1589,11 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
     let (control, _issuer, actor) = armed();
     let poisoner = Arc::clone(&control.local);
     assert!(panics(move || {
-        let _leaf = poisoner.inputs.lock().unwrap();
+        let _leaf = poisoner.state.leaf().lock().unwrap();
         panic!("a swap panicked holding the leaf");
     }));
     assert!(!allowed(&control.local, &actor));
-    assert!(control.local.poison_reported.load(Ordering::SeqCst));
+    assert!(control.local.state.poison_reported());
     assert!(
         control
             .local
@@ -2418,6 +2419,7 @@ fn a_fingerprint_change_rearms_the_previous_binding_list() {
     assert!(
         control
             .local
+            .state
             .load()
             .unwrap()
             .inputs

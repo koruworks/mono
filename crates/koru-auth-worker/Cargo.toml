@@ -13,11 +13,17 @@ description = "The auth worker's state: each shared workspace's verified governa
 # governance codec, to build and read the snapshot a joining device is sent;
 # nothing here keeps a Loro document. No Store, async runtime, device,
 # gateway or Chat crate belongs here.
+[features]
+# The identity fence's own locks, for a host's tests that assert nothing slow
+# runs under them. Turned on only by dev-dependencies.
+test-support = []
+
 [dependencies]
 blake3.workspace = true
 koru-auth-core = { path = "../koru-auth-core" }
 koru-governance-codec = { path = "../koru-governance-codec" }
 koru-loro-unit = { path = "../koru-loro-unit" }
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

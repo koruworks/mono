@@ -130,6 +130,13 @@ impl ControlSessionId {
     pub fn as_uuid(self) -> Uuid {
         self.0
     }
+
+    /// The session an id names again, for a holder that kept it as a plain
+    /// UUID (auth's identity state does). It mints nothing: a session exists
+    /// only where a control hello opened it.
+    pub fn from_uuid(uuid: Uuid) -> Self {
+        Self(uuid)
+    }
 }
 
 impl Default for ControlSessionId {
