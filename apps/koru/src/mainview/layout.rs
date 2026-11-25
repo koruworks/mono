@@ -263,6 +263,35 @@ impl MainView {
         Rect::new(edge - GRIP * 0.5, drawn.y, GRIP, drawn.h)
     }
 
+    /// The context column's grip, on its drawn left edge, as the AI pane's.
+    pub(super) fn context_grip(&self) -> Rect {
+        if !self.context.is_open() || self.ai_panel.is_open() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let drawn = self.context_rect();
+        Rect::new(drawn.x - GRIP * 0.5, drawn.y, GRIP, drawn.h)
+    }
+
+    /// Set the context column's width, clamped; chrome geometry only, as
+    /// [`set_sidebar_width`](Self::set_sidebar_width).
+    pub(super) fn set_context_width(&mut self, w: f32) -> bool {
+        let moved = self
+            .context
+            .set_full(w.clamp(koru_draw::theme::CONTEXT_W, koru_draw::theme::CONTEXT_MAX_W));
+        if moved {
+            self.resolve_regions();
+        }
+        moved
+    }
+
+    pub(super) fn commit_context_width(&mut self) -> bool {
+        if !self.context.commit_width() {
+            return false;
+        }
+        self.relayout();
+        true
+    }
+
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {

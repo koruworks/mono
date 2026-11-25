@@ -84,6 +84,14 @@ pub enum Command {
         revision: u32,
         enabled: bool,
     },
+    /// **Delete the Routine for good** (2026-11-24): it stops and leaves
+    /// the list; what it made stays.
+    Delete {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineOccurrenceCursor")]
@@ -174,6 +182,11 @@ pub enum Response {
         request: Uuid,
         control: BotRoutineControl,
         first_enabled: bool,
+        replayed: bool,
+    },
+    Deleted {
+        request: Uuid,
+        routine: Uuid,
         replayed: bool,
     },
 }

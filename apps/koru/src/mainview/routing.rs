@@ -206,6 +206,7 @@ impl MainView {
                 TabView::Session(_) => "session",
                 TabView::Run(_) => "run",
                 TabView::Result(_) => "result",
+                TabView::RoutineNote(_) => "routine-note",
                 TabView::Ocr(_) => "ocr",
                 TabView::Canvas(_) => "canvas",
                 TabView::Reminders(_) => "reminders",
@@ -329,7 +330,7 @@ impl MainView {
             // remark about how a run went rather than a dictation surface. A
             // result tab has no field at all: it reads a version.
             | TabView::Run(_)
-            | TabView::Result(_) | TabView::Ocr(_)
+            | TabView::Result(_) | TabView::RoutineNote(_) | TabView::Ocr(_)
             // The placeholder's one field is its name prompt, which is not a
             // dictation surface; the canvas surface decides for its cards.
             | TabView::Canvas(_) => EditableTarget::None,

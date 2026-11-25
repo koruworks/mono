@@ -161,3 +161,58 @@ fn window_conversation_lifecycle_uses_bot_revision_and_retries_after_thread_revi
         Some(Error::NotAllowed)
     );
 }
+
+/// **Delete forever** (Steven, 2026-11-24): only a Bot in Trash; once
+/// deleted it reads as gone, its Role page goes to the workspace's Trash,
+/// and the same request again answers as a replay.
+#[test]
+fn delete_forever_takes_a_trashed_bot_and_bins_its_role_page() {
+    let f = Fixture::new();
+    let created = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    let role = created.config.role.clone();
+    let request = BotRequestId::from_uuid(Uuid::new_v4());
+    let delete = BotCommand::DeleteBotForever {
+        request_id: request,
+        bot_id: created.id,
+        deleted_by: Some("Steven".into()),
+    };
+    assert!(
+        f.gateway.window_command(delete.clone()).is_err(),
+        "not while it is active"
+    );
+    assert!(f.store.binned.lock().unwrap().is_empty());
+    f.gateway
+        .window_command(BotCommand::Trash {
+            request_id: BotRequestId::from_uuid(Uuid::new_v4()),
+            bot_id: created.id,
+            expected_revision: 1,
+        })
+        .unwrap();
+    let BotResponse::DeletedForever {
+        bot_id,
+        chat_id,
+        replayed,
+    } = f.gateway.window_command(delete.clone()).unwrap()
+    else {
+        panic!("deleted")
+    };
+    assert_eq!((bot_id, chat_id, replayed), (created.id, None, false));
+    assert_eq!(
+        *f.store.binned.lock().unwrap(),
+        vec![(role.clone(), Some("Steven".to_owned()))],
+        "deleted by the person, as the Trash says of their own deletes"
+    );
+    assert!(
+        f.gateway
+            .window_command(BotCommand::Read { bot_id: created.id })
+            .is_err(),
+        "gone"
+    );
+    let BotResponse::DeletedForever { replayed, .. } = f.gateway.window_command(delete).unwrap()
+    else {
+        panic!("replayed")
+    };
+    assert!(replayed);
+}

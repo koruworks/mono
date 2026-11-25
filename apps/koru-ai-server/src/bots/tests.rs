@@ -249,3 +249,84 @@ fn a_saved_reply_is_its_own_scope_and_a_reimported_retry_finds_its_page() {
         count
     );
 }
+
+/// **A deleted Bot's own page goes to the workspace's Trash** (2026-11-24),
+/// where the person can restore it or delete it for good; a page already
+/// out of the live listing is left as it is.
+#[test]
+fn a_deleted_bots_page_goes_to_the_workspace_trash_once() {
+    use koru_ai_core::Timestamp;
+    use koru_store_core::Locale;
+    use koru_store_server::memory::MemoryStore;
+    let memory = MemoryStore::open("bot-page-trash-memory").unwrap();
+    let (profile, workspace) = memory
+        .with_store(|store| {
+            let at = Timestamp::from_millis(1);
+            let profile = store
+                .create_profile("First", None, None, Locale::default(), at)
+                .unwrap()
+                .id;
+            let workspace = store.create_workspace(profile, "Work", at).unwrap().id;
+            (profile, workspace)
+        })
+        .unwrap();
+    let adapter =
+        BotAuthorityAdapter::from_device(memory.client(), &uuid::Uuid::new_v4().to_string())
+            .unwrap();
+    let initial = koru_import_markdown::document_snapshot(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        "Research role",
+        "Find primary sources.",
+    )
+    .unwrap();
+    let seed = BotRoleSeed {
+        owner: adapter.owner().unwrap(),
+        workspace,
+        profile,
+        title: "Research role".into(),
+        candidate: koru_ai_core::DocumentId::new(),
+        request_key: uuid::Uuid::new_v4().to_string(),
+        request_hash: blake3::hash(&initial).to_hex().to_string(),
+        seed: initial,
+    };
+    adapter.create_role_page(&seed).unwrap();
+    let page = BotPage {
+        workspace,
+        document: seed.candidate,
+    };
+    let candidate = seed.candidate;
+    let placed = move |memory: &MemoryStore| {
+        memory
+            .with_store(move |store| {
+                (
+                    store
+                        .document_entry_live(workspace, candidate)
+                        .unwrap()
+                        .is_some(),
+                    store
+                        .document_entry(workspace, candidate)
+                        .unwrap()
+                        .is_some(),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(placed(&memory), (true, true));
+    adapter.trash_page(&page, Some("Steven")).unwrap();
+    assert_eq!(placed(&memory), (false, true), "in the workspace's Trash");
+    let by = memory
+        .with_store(move |store| {
+            store
+                .document_entry(workspace, candidate)
+                .unwrap()
+                .and_then(|entry| entry.trashed_by)
+        })
+        .unwrap();
+    assert_eq!(by.as_deref(), Some("Steven"), "deleted by the person");
+    adapter.trash_page(&page, Some("Steven")).unwrap();
+    assert_eq!(placed(&memory), (false, true), "nothing more");
+    assert_eq!(
+        adapter.create_role_page(&seed).unwrap().placement,
+        BotRolePlacement::Trashed
+    );
+}

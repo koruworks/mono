@@ -88,6 +88,10 @@ pub enum TabView {
     /// strip by its own name. It has no rows and no `Body`, so
     /// `Editing::parts` could only panic down in [`Leaf`].
     Result(crate::result_view::ResultView),
+    /// **A Routine's instructions, as a note** (2026-11-24): kept in the
+    /// Bot's own database, edited as a document, saved by itself. Boxed:
+    /// it holds a text engine and a page.
+    RoutineNote(Box<crate::bots::routine_note::RoutineNoteView>),
     Ocr(crate::ocr_view::OcrView),
     /// A running shell or agent session — an ordinary tab, mixing freely with
     /// document tabs (TERMINATAB Q-E4). The view wraps the extracted
@@ -213,6 +217,7 @@ impl TabView {
             // follows the pointer out of the band exactly as it does in the
             // library's own pages (ADR-372).
             Self::Result(r) => r.is_dragging(),
+            Self::RoutineNote(n) => n.is_dragging(),
             Self::Ocr(r) => r.is_dragging(),
             // A row held on a Tasks page follows the pointer out of the page:
             // it can be dropped on a list in the sidebar.
@@ -296,7 +301,7 @@ impl TabView {
             // A run view shows a run, which is its own document read
             // through the gateway; the open workspace document is not it.
             // A result is an artifact version, which is immutable.
-            Self::Run(_) | Self::Result(_) | Self::Ocr(_) => {}
+            Self::Run(_) | Self::Result(_) | Self::RoutineNote(_) | Self::Ocr(_) => {}
             // The Leaf arm's guard, for the Leaf arm's reason: a store swap
             // hands a background tab a stranger document, and a canvas must
             // not take in changes to a tree it is not rooted in.
@@ -348,6 +353,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas reads its document again when its version has moved —
@@ -396,6 +402,7 @@ impl TabView {
             Self::Session(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Run(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Result(r) => koru_workspace_host::View::reseat(r, ws),
+            Self::RoutineNote(n) => koru_workspace_host::View::reseat(n.as_mut(), ws),
             Self::Ocr(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Canvas(c) => koru_workspace_host::View::reseat(c, ws),
             Self::Leaf(l) => koru_workspace_host::View::reseat(l, ws),
@@ -509,6 +516,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => None,
             Self::Canvas(c) => Some(c.root()),
@@ -539,6 +547,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -564,6 +573,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -590,6 +600,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -617,6 +628,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => false,
@@ -642,6 +654,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // The canvas answers with the same name prompt, writing its root's
@@ -675,6 +688,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // The name prompt, the text dialog or the agent menu.
@@ -713,6 +727,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             Self::Canvas(c) => c.is_renaming(),
@@ -746,6 +761,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => None,
@@ -777,6 +793,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => false,
@@ -814,6 +831,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => None,
@@ -838,6 +856,7 @@ impl TabView {
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => 0.0,
@@ -886,6 +905,7 @@ impl TabView {
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Diff(_) => false,
             Self::AiChat(a) => View::animating(a),
             Self::Bot(b) => View::animating(b),
@@ -907,6 +927,7 @@ impl TabView {
             // deadline of its own — an idle run costs no wake.
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             // Home's panel is driven by the frame, as the Tasks page's is.
             | Self::Home(_) => None,
             // Only while typing in the note touched a task and the rows are
@@ -941,6 +962,7 @@ impl TabView {
             | Self::Diff(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Home(_) => false,
             Self::Tasks(t) => t.flush_task_touch(now),
             // The other half of the deadline above: without this the answer
@@ -1456,6 +1478,14 @@ impl Tab {
         tab
     }
 
+    /// A Routine's instructions, as their own tab, labelled by the Routine.
+    pub fn routine_note(view: crate::bots::routine_note::RoutineNoteView, label: &str) -> Self {
+        let mut tab = Self::welcome();
+        tab.view = TabView::RoutineNote(Box::new(view));
+        tab.label = label.to_owned();
+        tab
+    }
+
     pub fn session(view: crate::session_tab::SessionView, label: &str) -> Self {
         let mut tab = Self::welcome();
         tab.view = TabView::Session(view);
@@ -1951,6 +1981,7 @@ impl Tab {
             TabView::Session(s) => View::set_viewport(s, w, h),
             TabView::Run(r) => View::set_viewport(r, w, h),
             TabView::Result(r) => View::set_viewport(r, w, h),
+            TabView::RoutineNote(n) => View::set_viewport(n.as_mut(), w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::Canvas(c) => View::set_viewport(c, w, h),

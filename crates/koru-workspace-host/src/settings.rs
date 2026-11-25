@@ -1075,6 +1075,9 @@ pub struct Settings {
     pub ai_open: bool,
     /// Remembered logical width of the independent Koru AI pane.
     pub ai_w: f32,
+    /// Remembered logical width of the context column (2026-11-24: it
+    /// widens by its grip, 268 to 450).
+    pub context_w: f32,
     /// Which workspace this window had open. `None` on a first run, and on a
     /// settings file written before there was more than one.
     ///
@@ -1529,6 +1532,7 @@ impl Default for Settings {
             context_open: false,
             ai_open: false,
             ai_w: 480.0,
+            context_w: 268.0,
             profile_mru: Vec::new(),
             tabs: Vec::new(),
             tab: 0,
@@ -2407,6 +2411,13 @@ impl Settings {
                         s.ai_w = w;
                     }
                 }
+                "context_w" => {
+                    if let Ok(w) = value.parse::<f32>()
+                        && (268.0..=450.0).contains(&w)
+                    {
+                        s.context_w = w;
+                    }
+                }
                 // `welcome`, `workspace` or a uuid, each optionally `:<scroll>`.
                 // An entry that will not parse is skipped on its own — losing
                 // one tab is survivable, losing the session is not.
@@ -2658,7 +2669,7 @@ impl Settings {
              # geometry are elsewhere - see docs/contributing/operations/RUNBOOK.md.\n",
         );
         out.push_str(&format!(
-            "hide_completed={}\nsidebar={}\nnavigator_files={}\nnavigator_mode={}\ncontext={}\nai={}\nai_w={}\n",
+            "hide_completed={}\nsidebar={}\nnavigator_files={}\nnavigator_mode={}\ncontext={}\nai={}\nai_w={}\ncontext_w={}\n",
             u8::from(self.hide_completed),
             u8::from(self.sidebar_open),
             // **Both keys, deliberately.** The token is what this build reads;
@@ -2674,6 +2685,7 @@ impl Settings {
             u8::from(self.context_open),
             u8::from(self.ai_open),
             self.ai_w,
+            self.context_w,
         ));
         if !self.profile_mru.is_empty() {
             out.push_str("profile_mru=");
@@ -3278,6 +3290,7 @@ mod tests {
             context_open: false,
             ai_open: true,
             ai_w: 712.0,
+            context_w: 402.0,
             tabs: vec![
                 (TabRef::Welcome, 0.0),
                 (TabRef::Node(a), 120.0),

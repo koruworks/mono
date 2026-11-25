@@ -711,3 +711,54 @@ fn every_restore_receipt_is_one_template_with_the_name_alone() {
         }
     }
 }
+
+/// **Delete forever** (2026-11-24): the row's delete goes to the owner
+/// once, and its answer takes the row out and says so.
+#[test]
+fn delete_forever_sends_once_and_its_answer_takes_the_row_out() {
+    let (link, commands, answers) = BotsLink::test_pair();
+    let mut trash = BotTrash::with_link(link);
+    trash.set_workspace(Some(WorkspaceId::new()));
+    let bot = BotId::mint();
+    let chat = koru_ai_ui::ChatId::new();
+    trash.listed_for_test(
+        Vec::new(),
+        vec![crate::bots::tests::trashed_chat(
+            bot,
+            "Writer",
+            chat,
+            "Notes",
+            (BotRequestId::mint(), BotLifecycleKind::TrashChat),
+            koru_ai_core::bots::BotChatRestore::Conversation,
+        )],
+    );
+    let subject = BotSubject::Chat { bot, chat };
+    assert!(trash.delete_forever(subject, Some("Steven")));
+    assert!(!trash.delete_forever(subject, Some("Steven")), "once");
+    let request = match commands.try_recv().unwrap() {
+        Command::Write {
+            request, command, ..
+        } => {
+            assert!(matches!(*command, BotCommand::DeleteChatForever { .. }));
+            request
+        }
+        _ => panic!("a write"),
+    };
+    answers
+        .send(Answer::Wrote {
+            bot,
+            request,
+            result: Ok(BotResponse::DeletedForever {
+                bot_id: bot,
+                chat_id: Some(chat),
+                replayed: false,
+            }),
+        })
+        .unwrap();
+    trash.set_shown(true, None);
+    trash.maintain();
+    assert!(trash.rows().is_empty(), "the row is gone");
+    let said = trash.take_receipts();
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].words, "Deleted \u{201C}Notes\u{201D} for good.");
+}

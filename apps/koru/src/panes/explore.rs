@@ -6083,6 +6083,12 @@ impl ExploreView {
         // on the row; a right-click that opened a menu of one disabled item
         // would be a promise the column cannot keep. The press is still
         // ours, so it does not fall through to the view beside the column.
+        // A Bot's row raises its own ⋯ menu; the container builds it.
+        if self.mode == NavigatorMode::Bots && self.current.is_some() {
+            let top = self.rows_top(area);
+            self.bots.context_menu(self.above_footer(area), top, x, y);
+            return Outcome::Consumed;
+        }
         if matches!(
             self.mode,
             NavigatorMode::Artifacts | NavigatorMode::Socials | NavigatorMode::Bots

@@ -4796,6 +4796,64 @@
           },
           {
             "additionalProperties": false,
+            "description": "**Delete a Bot in Trash forever** (Steven, 2026-11-24): its\nconversations, Routines, runs and results, its Role and Memory pages\n(to the workspace's Trash) and its own folder go. The pages it made\nstay, and so does a conversation another Bot still takes part in.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "command": {
+                "enum": [
+                  "delete_bot_forever"
+                ],
+                "type": "string"
+              },
+              "deleted_by": {
+                "description": "Who the workspace's Trash says deleted its pages: the window's\nown label for its deletes, so they read as the person's.",
+                "maxLength": 256,
+                "nullable": true,
+                "type": "string"
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/BotRequestId"
+              }
+            },
+            "required": [
+              "command",
+              "request_id",
+              "bot_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Delete one conversation in Trash forever; the Bot stays.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "chat_id": {
+                "$ref": "#/components/schemas/ChatId"
+              },
+              "command": {
+                "enum": [
+                  "delete_chat_forever"
+                ],
+                "type": "string"
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/BotRequestId"
+              }
+            },
+            "required": [
+              "command",
+              "request_id",
+              "bot_id",
+              "chat_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "Settle one conversation's work and move only it to Trash.",
             "properties": {
               "bot_id": {
@@ -6534,6 +6592,42 @@
       "BotResponse": {
         "oneOf": [
           {
+            "description": "A Bot, or one of its conversations, deleted forever.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "chat_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChatId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "result": {
+                "enum": [
+                  "deleted_forever"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "bot_id",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
             "description": "A strict flattened envelope closes only this new BotResponse variant. The\nordinary response enum's historical decoding remains unchanged.",
             "properties": {
               "detail": {
@@ -7330,6 +7424,42 @@
               "routine",
               "revision",
               "enabled"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Delete the Routine for good** (2026-11-24): it stops and leaves\nthe list; what it made stays.",
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "delete"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "routine",
+              "revision"
             ],
             "type": "object"
           }
@@ -8354,6 +8484,34 @@
               "request",
               "control",
               "first_enabled",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "routine",
               "replayed"
             ],
             "type": "object"
@@ -9672,6 +9830,10 @@
           "bot": {
             "format": "uuid",
             "type": "string"
+          },
+          "deleted": {
+            "description": "**A Bot deleted for good** (2026-11-24) whose messages stay in this\nconversation: it is no participant any more, and has no name.",
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -11092,6 +11254,38 @@
               "revision"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Delete for good** (2026-11-24): off, no next run, and out of every\nlist; what it already made stays. No undo.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "delete"
+                ],
+                "type": "string"
+              },
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "bot",
+              "routine",
+              "revision"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -12436,6 +12630,63 @@
               "id",
               "bot",
               "through_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Delete a Bot in Trash forever** (2026-11-24): see `purge`.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "purge_bot"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Delete one of a Bot's conversations in Trash forever.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "purge_thread"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "thread"
             ],
             "type": "object"
           },

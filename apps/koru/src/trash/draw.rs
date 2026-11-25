@@ -230,15 +230,13 @@ impl TrashView {
                         false,
                     );
                 }
-                if entry.bot.is_none() {
-                    t.paint_trailing_dots(
-                        scene,
-                        root,
-                        &mut self.engine,
-                        c[1],
-                        self.hover == Some(Hit::Dots(i)),
-                    );
-                }
+                t.paint_trailing_dots(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    c[1],
+                    self.hover == Some(Hit::Dots(i)),
+                );
             }
         }
     }

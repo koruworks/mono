@@ -65,6 +65,13 @@ pub enum Change {
         routine: Uuid,
         revision: u32,
     },
+    /// **Delete for good** (2026-11-24): off, no next run, and out of every
+    /// list; what it already made stays. No undo.
+    Delete {
+        bot: Uuid,
+        routine: Uuid,
+        revision: u32,
+    },
 }
 impl Change {
     pub fn bot(&self) -> Uuid {
@@ -74,7 +81,8 @@ impl Change {
             | Self::Timing { bot, .. }
             | Self::Enable { bot, .. }
             | Self::Access { bot, .. }
-            | Self::RunNow { bot, .. } => *bot,
+            | Self::RunNow { bot, .. }
+            | Self::Delete { bot, .. } => *bot,
         }
     }
 }
@@ -160,8 +168,15 @@ fn authorize(c: &Connection, who: &Person, bot: Uuid) -> Result<(), Error> {
     )?;
     if yes { Ok(()) } else { Err(Error::NotAllowed) }
 }
+/// A Routine as it stands. A deleted one is not there (2026-11-24): every
+/// change, detail and grant refuses it as one that never existed.
 fn read(c: &Connection, bot: Uuid, key: Uuid) -> Result<Routine, Error> {
-    let row=c.query_row("SELECT thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,observed_through_ms,next_due_ms,created_at_ms,updated_at_ms FROM routines WHERE id=?1 AND bot=?2",params![key.to_string(),bot.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get::<_,Vec<u8>>(7)?,r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?))).optional()?.ok_or(Error::NotAllowed)?;
+    read_any(c, bot, key, false)
+}
+
+/// [`read`], or with `deleted` a deleted Routine too: the delete's own answer.
+fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routine, Error> {
+    let row=c.query_row("SELECT thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,observed_through_ms,next_due_ms,created_at_ms,updated_at_ms FROM routines WHERE id=?1 AND bot=?2 AND (?3 OR deleted_at_ms IS NULL)",params![key.to_string(),bot.to_string(),deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get::<_,Vec<u8>>(7)?,r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?))).optional()?.ok_or(Error::NotAllowed)?;
     Ok(Routine {
         id: key,
         bot,
@@ -266,7 +281,7 @@ impl Database {
         if !(1..=PAGE_LIMIT).contains(&limit) {
             return Err(Error::InvalidRequest);
         }
-        let keys=self.connection.prepare("SELECT id FROM routines WHERE bot=?1 AND (?2 IS NULL OR id>?2) ORDER BY id LIMIT ?3")?.query_map(params![bot.to_string(),after.map(|x|x.to_string()),limit+1],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let keys=self.connection.prepare("SELECT id FROM routines WHERE bot=?1 AND deleted_at_ms IS NULL AND (?2 IS NULL OR id>?2) ORDER BY id LIMIT ?3")?.query_map(params![bot.to_string(),after.map(|x|x.to_string()),limit+1],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         let mut more = keys.len() > limit as usize;
         let mut items = vec![];
         let mut bytes = 0;
@@ -336,7 +351,7 @@ pub(crate) fn grant(c: &Connection, bot: Uuid, thread: Uuid) -> Result<Vec<u8>, 
         return Ok(main);
     }
     c.query_row(
-        "SELECT access FROM routines WHERE bot=?1 AND thread=?2",
+        "SELECT access FROM routines WHERE bot=?1 AND thread=?2 AND deleted_at_ms IS NULL",
         params![bot.to_string(), thread.to_string()],
         |r| r.get(0),
     )

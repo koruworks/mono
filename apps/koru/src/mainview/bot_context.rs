@@ -155,7 +155,10 @@ impl MainView {
         let floating = self.regions.context.w < theme::CONTEXT_W;
         let area = if floating {
             let gutter = theme::NAV_PAD;
-            let width = theme::CONTEXT_W.min((self.viewport.0 - gutter * 2.0).max(0.0));
+            let width = self
+                .context
+                .full()
+                .min((self.viewport.0 - gutter * 2.0).max(0.0));
             Rect::new(
                 (self.viewport.0 - gutter - width).max(0.0),
                 self.regions.context.y + gutter,
@@ -205,6 +208,15 @@ impl MainView {
                 root,
                 theme::p().pane_bg,
                 &scene::rect(area.x, area.y, area.w, area.h),
+            );
+            // The hairline down its inside edge, the explore column's own
+            // (2026-11-24: "Add a border too ... match the style of the
+            // explore border").
+            scene::fill(
+                scene_out,
+                root,
+                theme::p().panel_border,
+                &scene::rect(area.x, area.y, 0.5, area.h),
             );
         }
         if let Some((tree, frame)) = self.bot_context.layout(&mut self.engine) {
@@ -306,6 +318,22 @@ impl MainView {
         };
         if let Some((seed, bot)) = timing {
             self.begin_routine_timing(bot, tab, seed);
+        }
+        // *Instructions* open as a note, in a tab of their own.
+        let note = match self.active_view() {
+            TabView::Bot(view) => view.take_routine_note_request().zip(view.bot()),
+            _ => None,
+        };
+        if let Some(((schedule, name), bot)) = note {
+            self.open_routine_note(bot, schedule, &name);
+        }
+        // *Delete* asks first, in the window's one confirm.
+        let delete = match self.active_view() {
+            TabView::Bot(view) => view.take_routine_delete_request().zip(view.bot()),
+            _ => None,
+        };
+        if let Some(((schedule, name), bot)) = delete {
+            self.ask_delete_routine(bot, tab, schedule, &name);
         }
         let create = match self.active_view() {
             TabView::Bot(view) => {

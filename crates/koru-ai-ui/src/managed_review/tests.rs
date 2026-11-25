@@ -1576,3 +1576,103 @@ fn escape_closes_the_menu_then_the_confirmation_then_the_card() {
     assert!(!view.review.open);
     assert!(commands.try_recv().is_err(), "nothing was cleared");
 }
+
+/// **The menu is the card where it lies** (Steven, 2026-11-24: "hovering
+/// over the entries shows the text cursor and clicking on them is not
+/// reliable"; "It can go out of the viewport"). Every row takes its press
+/// — over the card's words too, which would otherwise start a selection —
+/// the pointer is the arrow on it, and it stays inside the window.
+#[test]
+fn every_menu_row_takes_its_press_and_the_menu_stays_in_the_window() {
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let first = item();
+    let shares: Vec<_> = (0..8)
+        .map(|i| share(Uuid::new_v4(), &format!("Test card {i}"), 10, 0, 50))
+        .collect();
+    for height in [900.0, 520.0] {
+        // Choosing a row reads that Routine's cards: start from the whole
+        // queue again for each window.
+        queued(&mut view, &first, 80, shares.clone());
+        view.review.selected = Some(wire::ReviewDetail {
+            text: "Rates held steady this morning, and the long words of a result \
+                   run on under where the menu opens."
+                .into(),
+            ..detail(bot, &first)
+        });
+        view.review.filter = None;
+        view.review.menu = false;
+        let _ = commands.try_iter().count();
+        view.viewport = Rect::new(0.0, 0.0, 420.0, height);
+        view.composer_hit_rect = Rect::new(12.0, height - 100.0, 396.0, 80.0);
+        view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+        assert!(view.review_action(Part::Count));
+        view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+        let menu = view.review_menu_at().expect("drawn");
+        assert!(
+            menu.y >= view.viewport.y && menu.y + menu.h <= view.viewport.y + view.viewport.h,
+            "inside a window {height} tall: {menu:?}"
+        );
+        // Every row is the card's, with the arrow over it.
+        let rows: Vec<_> = view
+            .review
+            .targets
+            .iter()
+            .filter(|(part, _, _)| matches!(part, Part::Show(_)))
+            .map(|(part, rect, _)| (*part, *rect))
+            .collect();
+        assert_eq!(rows.len(), 9, "every Routine and All routines");
+        for (_, rect) in &rows {
+            let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+            assert!(view.review_covers(x, y));
+            view.pointer = (x, y);
+            assert_eq!(view.cursor_icon(), CursorIcon::Default);
+        }
+        // The last row, wherever it lies, takes the press.
+        let (part, rect) = *rows.last().unwrap();
+        assert_eq!(part, Part::Show(8));
+        assert_eq!(
+            view.review_press(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+            Some(true)
+        );
+        assert!(!view.review.menu, "chosen");
+        assert_eq!(view.review.filter, Some(shares[7].routine));
+        assert!(view.review.selection.is_none(), "no selection started");
+        view.review.pending = None;
+        let _ = commands.try_iter().count();
+    }
+}
+
+/// **A link in the card opens** (2026-11-24: "Make URLs in the card
+/// clickable"): a press and release on it follows it, as a reply's link is
+/// followed; a drag from it selects instead, and opens nothing.
+#[test]
+fn a_link_in_the_card_opens_and_a_drag_from_it_selects() {
+    let url = "https://example.com/status/2125";
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(wire::ReviewDetail {
+        text: format!("{url} Reply: the bracketed line answers it."),
+        ..detail(bot, &item())
+    });
+    view.viewport = Rect::new(0.0, 0.0, 420.0, 700.0);
+    view.composer_hit_rect = Rect::new(12.0, 600.0, 396.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let at = view.review.words_at.unwrap();
+    let on = (at.x + 4.0, at.y + 6.0);
+    assert_eq!(view.review_link_at(on.0, on.1).as_deref(), Some(url));
+    crate::tests::OPENED.with(|opened| opened.borrow_mut().clear());
+
+    assert_eq!(view.review_press(on.0, on.1), Some(true));
+    assert!(view.review_release());
+    crate::tests::OPENED.with(|opened| assert_eq!(*opened.borrow(), vec![url.to_owned()]));
+
+    crate::tests::OPENED.with(|opened| opened.borrow_mut().clear());
+    assert_eq!(view.review_press(on.0, on.1), Some(true));
+    assert!(view.review_pointer(on, on.0 + 120.0, on.1));
+    assert!(view.review_release());
+    assert!(view.review_selected_text().is_some(), "a drag selects");
+    crate::tests::OPENED.with(|opened| assert!(opened.borrow().is_empty(), "and opens nothing"));
+}

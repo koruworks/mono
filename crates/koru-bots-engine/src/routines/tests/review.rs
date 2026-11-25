@@ -259,6 +259,12 @@ fn v2_migration_preserves_history_without_pending_backfill() {
     let mut f = Fixture::with_db(Database {
         connection: koru_sqlite::open_in_memory(&old).unwrap(),
     });
+    // Today's code reads v4's `deleted_at_ms` (2026-11-24), which its
+    // migration adds only when missing: given here, as a database that
+    // received it early, so the v2 rows are written by the code that reads them.
+    f.db.connection
+        .execute("ALTER TABLE routines ADD COLUMN deleted_at_ms INTEGER", [])
+        .unwrap();
     let routine = f.create();
     let occurrence = Uuid::new_v4();
     let reply = Uuid::new_v4();

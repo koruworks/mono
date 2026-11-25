@@ -50,33 +50,64 @@ impl BotsRoster {
         self.navigation.menu.take()
     }
 
+    /// **A right-click on a Bot's row raises its ⋯ menu** where the pointer
+    /// is (2026-11-24: "right click on bot row should show the same context
+    /// menu"). `true` when it landed on a Bot, archived ones included.
+    pub(crate) fn context_menu(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
+        let Some(key) = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y)) else {
+            return false;
+        };
+        let bot = self
+            .bots
+            .iter()
+            .map(|bot| bot.id)
+            .chain(self.archived.iter().map(|bot| bot.id))
+            .find(|bot| key == row_key(*bot) || key == more_key(*bot) || key == archived_key(*bot));
+        let Some(bot) = bot else {
+            return false;
+        };
+        self.cancel_drag();
+        self.navigation.menu = Some((Some(bot), Some((x, y))));
+        true
+    }
+
+    /// **The Bot being carried**, once the drag has armed: out of the
+    /// column it opens where it is dropped (2026-11-24: "Allow me to drag
+    /// the bot into the view and open in a split view").
+    pub(crate) fn carried_bot(&self) -> Option<BotId> {
+        self.navigation
+            .drag
+            .as_ref()
+            .filter(|drag| drag.armed)
+            .map(|drag| drag.bot)
+    }
+
+    /// **The row's ⋯, for the keyboard only** (2026-11-24: "We can remove
+    /// the ... menu from the bots since we have right menu"). The pointer
+    /// raises the menu with a right-click, so the lane neither shows the ⋯
+    /// on hover nor takes a press; Tab still stops on it, and it shows
+    /// while it holds the focus, so the menu is reachable without a mouse.
+    /// The *Runs on this computer* mark is off for now (2026-11-24).
     pub(super) fn more_button(&self, bot: BotId) -> El {
-        let shown = self.hover == Some(bot)
-            || self.hover_archived == Some(archived_key(bot))
-            || self.hover_archived == Some(more_key(bot))
-            || self.focus == Some(row_key(bot))
-            || self.focus == Some(more_key(bot))
-            || self.focus == Some(archived_key(bot));
-        koru_draw::el::boxed("Bot actions")
+        let shown = self.focus == Some(more_key(bot));
+        let button = koru_draw::el::boxed("Bot actions")
             .id(more_key(bot))
             .w(metrics::TRAILING_LANE_W)
             .h(metrics::NAV_ROW_MIN)
-            .hit()
             .focusable()
             .action(Action::Click)
             .action(Action::Focus)
             .semantics(Role::Button)
             .name(Words::A11yMoreActions)
-            .radius(Radius::S)
-            .states(&BOT_ROW_STATES)
-            .child(if shown {
-                icon(icons::DOTS_THREE, IconSize::S).decorative()
-            } else {
-                icon(icons::DESKTOP, IconSize::S)
-                    .alt(Words::BotsRunsOnThisComputer)
-                    .id(runs_here_key(bot))
-                    .ink(Ink::Hint)
-            })
+            .radius(Radius::S);
+        if shown {
+            button
+                .hit()
+                .states(&BOT_ROW_STATES)
+                .child(icon(icons::DOTS_THREE, IconSize::S).decorative())
+        } else {
+            button
+        }
     }
 
     pub(super) fn unread_mark(&self) -> El {
@@ -122,6 +153,18 @@ impl BotsRoster {
         drag.armed = true;
         let bot = drag.bot;
         let grab = drag.grab;
+        // Out of the column the Bot is on its way to a pane, not to a new
+        // place in the list: the list stands as it was.
+        if x < area.x || x >= area.x + area.w {
+            let original = drag.original.clone();
+            self.bots.sort_by_key(|row| {
+                original
+                    .iter()
+                    .position(|id| *id == row.id)
+                    .unwrap_or(usize::MAX)
+            });
+            return true;
+        }
         let Some(from) = self.bots.iter().position(|row| row.id == bot) else {
             return self.cancel_drag();
         };

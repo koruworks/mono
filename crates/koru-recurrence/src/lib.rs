@@ -21,8 +21,8 @@ mod plan;
 pub use plan::{PlannedAction, SchedulePlan, plan_schedule};
 
 pub use dialect::{
-    CronExpression, CronParts, DialectError, MinutePattern, MinuteSet, RuleShape, Weekday,
-    WeekdaySet,
+    CronExpression, CronParts, DialectError, HOUR_STEPS, HourPattern, HourSet, MinutePattern,
+    MinuteSet, RuleShape, Weekday, WeekdaySet,
 };
 pub use evaluate::{
     CanonicalZone, EvaluationError, OCCURRENCE_PRECISION_MS, Occurrence, OccurrenceTiming,

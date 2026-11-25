@@ -193,10 +193,11 @@ fn archive_and_trash_dim_while_a_change_is_delivered() {
 }
 
 /// **The Trash's Bot rows**: a Bot conversation the owner lists in Trash
-/// is a row, restorable as the owner says; no
-/// row of them is deleted for good, and Empty Trash says it leaves them.
+/// is a row, restorable as the owner says. Deleting one for good asks
+/// first, by its name, and Empty Trash counts it and says what a Bot takes
+/// with it (2026-11-24).
 #[test]
-fn bot_rows_in_the_trash_restore_never_delete_and_the_empty_says_so() {
+fn bot_rows_in_the_trash_restore_delete_after_asking_and_the_empty_counts_them() {
     let (mut v, mut w) = container();
     let home = WorkspaceId::new();
     v.bot_trash.set_workspace(Some(home));
@@ -228,11 +229,18 @@ fn bot_rows_in_the_trash_restore_never_delete_and_the_empty_says_so() {
     tab.view = TabView::Trash(trash);
     v.tabs_mut().push(tab);
     window_publishable(&mut v, "the Trash with a Bot row");
-    // A permanent delete of a Bot row asks nothing and does nothing.
+    // A permanent delete of a Bot row asks first, by its name.
     v.pending_delete_forever = Some((vec![node], false));
     v.drain_trash_all(&mut w.ws);
-    assert!(v.confirm.is_none(), "no question about what is not built");
-    // Emptying the bin says what it leaves.
+    let (dialog, _) = v.confirm.take().expect("it asked");
+    assert!(
+        dialog
+            .body()
+            .starts_with("\u{201C}Notes\u{201D} will be removed"),
+        "{}",
+        dialog.body()
+    );
+    // Emptying the bin counts it, and says what a Bot takes with it.
     let doc = a_document(&mut w.ws, "A");
     v.pending_trash = Some((doc, false));
     v.drain_trash_all(&mut w.ws);
@@ -240,14 +248,12 @@ fn bot_rows_in_the_trash_restore_never_delete_and_the_empty_says_so() {
     v.drain_trash_all(&mut w.ws);
     let (dialog, _) = v.confirm.as_ref().expect("it asked");
     assert!(
-        dialog.body().contains("1 item will be removed"),
+        dialog.body().contains("2 items will be removed"),
         "{}",
         dialog.body()
     );
     assert!(
-        dialog
-            .body()
-            .contains("Bots and bot conversations in the Trash stay there"),
+        dialog.body().contains("Pages it made stay"),
         "{}",
         dialog.body()
     );
@@ -556,36 +562,29 @@ fn a_links_receipt_offers_restore_only_where_one_press_restores() {
     assert!(commands.try_recv().is_err(), "nothing more was read");
 }
 
-/// **Empty Trash with only Bot rows says a Bot cannot be deleted for good
-/// yet** — never a silent no-op — and over documents and Bot rows the
-/// question keeps the Bots' sentence a paragraph of its own, since the
-/// English-only body before it cannot carry another language's sentence.
+/// **Empty Trash deletes Bot rows too** (Steven, 2026-11-24): it asks
+/// first, saying in a paragraph of its own what a Bot takes with it and
+/// what stays — the English-only body before it cannot carry another
+/// language's sentence — then sends each row's delete to the Bot owner.
 #[test]
-fn empty_trash_with_only_bot_rows_says_bots_cannot_be_deleted_yet() {
+fn empty_trash_asks_then_deletes_bot_rows_through_the_owner() {
     let (mut v, mut w) = container();
+    let (link, commands, _answers) = BotsLink::test_pair();
+    v.bot_trash = crate::bots::trash::BotTrash::with_link(link);
     v.bot_trash.set_workspace(Some(WorkspaceId::new()));
+    let bot = BotId::mint();
+    let chat = koru_ai_ui::ChatId::new();
     v.bot_trash.listed_for_test(
         Vec::new(),
         vec![crate::bots::tests::trashed_chat(
-            BotId::mint(),
+            bot,
             "Writer",
-            koru_ai_ui::ChatId::new(),
+            chat,
             "Notes",
             (BotRequestId::mint(), BotLifecycleKind::TrashChat),
             koru_ai_core::bots::BotChatRestore::Conversation,
         )],
     );
-    v.pending_empty_trash = Some(false);
-    v.drain_trash_all(&mut w.ws);
-    assert!(v.confirm.is_none(), "nothing to ask about");
-    let (toast, _) = v.toast.as_ref().expect("said");
-    assert_eq!(
-        toast.message(),
-        koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::TrashEmptyOnlyBots)
-    );
-    let doc = a_document(&mut w.ws, "A");
-    v.pending_trash = Some((doc, false));
-    v.drain_trash_all(&mut w.ws);
     v.pending_empty_trash = Some(false);
     v.drain_trash_all(&mut w.ws);
     let (dialog, _) = v.confirm.as_ref().expect("it asked");
@@ -594,6 +593,19 @@ fn empty_trash_with_only_bot_rows_says_bots_cannot_be_deleted_yet() {
         dialog.body().ends_with(&format!("\n\n{note}")),
         "{}",
         dialog.body()
+    );
+    assert!(commands.try_recv().is_err(), "nothing before the answer");
+    assert!(v.settle_confirm(true));
+    v.drain_trash_all(&mut w.ws);
+    let sent: Vec<_> = commands.try_iter().collect();
+    assert!(
+        sent.iter().any(|command| matches!(
+            command,
+            crate::bots::link::Command::Write { command, .. }
+                if matches!(**command, BotCommand::DeleteChatForever { bot_id, chat_id, .. }
+                    if bot_id == bot && chat_id == chat)
+        )),
+        "the conversation's delete went to the owner"
     );
 }
 

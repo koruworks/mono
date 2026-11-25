@@ -334,3 +334,60 @@ fn native_work_history_follows_only_while_visible_and_current() {
     assert_eq!(pane.control_deadline(), None);
     assert!(!pane.control_tick(10_000));
 }
+
+/// **The Bot changed its Routines** (2026-11-24): the shown pane reads its
+/// list again and keeps the page that is open; a hidden pane does nothing.
+#[test]
+fn a_change_by_the_bot_reads_the_list_again_and_keeps_the_open_page() {
+    let row = item(true);
+    let schedule = row.schedule_id;
+    let (mut pane, bot) = shown(vec![row.clone()]);
+    assert!(pane.toggle(schedule), "its page is open");
+    let _ = pane.detail.read();
+    assert!(pane.read().is_none(), "nothing owed");
+    assert!(pane.bot_changed());
+    list(&mut pane, bot, vec![row]);
+    assert_eq!(pane.expanded, Some(schedule), "the open page stays");
+    pane.show(Some(bot), false);
+    assert!(!pane.bot_changed(), "hidden: shown again, it reads anyway");
+}
+
+/// **Delete, answered yes** (2026-11-24): one command at the confirmed
+/// revision; the owner's answer takes the row out and closes its page; a
+/// lost answer keeps the same request to send again.
+#[test]
+fn a_deleted_routine_leaves_the_list_and_its_page() {
+    let (on, off) = (item(true), item(false));
+    let (a, b) = (on.schedule_id, off.schedule_id);
+    let (mut pane, bot) = shown(vec![on, off]);
+    assert!(pane.deletable(a) && pane.deletable(b));
+    assert!(pane.name(a).is_some());
+    assert!(pane.toggle(a), "its page is open");
+    let (seq, command) = sent_native(pane.delete_routine(a));
+    let wire::Command::Delete { id, routine, .. } = command.clone() else {
+        panic!("Delete")
+    };
+    assert_eq!(routine, a.as_uuid());
+    assert_eq!(pane.controls_data().doing(a), Some(Doing::Deleting));
+    assert!(pane.delete_routine(b).is_none(), "one control at a time");
+
+    // Lost: the same request again, never a second one.
+    assert!(pane.native_control_answer(seq, bot, a, Err(Refusal::unanswered())));
+    let (seq, retry) = sent_native(pane.retry_native());
+    assert!(serde_json::to_value(&command).unwrap() == serde_json::to_value(&retry).unwrap());
+
+    assert!(pane.native_control_answer(
+        seq,
+        bot,
+        a,
+        Ok(wire::Response::Deleted {
+            request: id,
+            routine,
+            replayed: false,
+        })
+    ));
+    assert!(!pane.control_busy());
+    assert!(pane.confirmed(a).is_none(), "the row is gone");
+    assert!(pane.confirmed(b).is_some(), "the other stays");
+    assert_eq!(pane.expanded, None, "its page closed");
+}

@@ -12,6 +12,7 @@ fn a_bots_own_words_are_never_named_in_its_conversations_but_a_guests_are() {
     state.snapshot.participants = vec![wire::Participant {
         bot,
         name: "Scout".into(),
+        deleted: false,
     }];
     let mut message = crate::managed::tests::message(1, Uuid::new_v4());
     message.sender = bot.to_string();
@@ -37,6 +38,7 @@ fn a_bots_own_words_are_never_named_in_its_conversations_but_a_guests_are() {
     state.snapshot.participants.push(wire::Participant {
         bot: guest,
         name: "Guest".into(),
+        deleted: false,
     });
     let mut said = crate::managed::tests::message(2, Uuid::new_v4());
     said.sender = guest.to_string();

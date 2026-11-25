@@ -58,6 +58,9 @@ pub(crate) struct State {
     /// The words' selection, anchor then focus, in bytes.
     selection: Option<(usize, usize)>,
     selecting: bool,
+    /// The link a press in the words landed on: followed on release unless
+    /// the press became a selection, as a chat reply's link is.
+    pressed_link: Option<String>,
     /// The result whose card's draft the person moved into the composer
     /// to edit: a button pressed then sends the composer's text as it.
     draft_editing: Option<Uuid>,
@@ -1230,10 +1233,24 @@ impl ChatSurface {
     /// Whether `(x, y)` is on the open card: its header, body or footer.
     pub(crate) fn review_covers(&self, x: f32, y: f32) -> bool {
         self.review.open
-            && [self.review.header, self.review.body, self.review.footer]
-                .into_iter()
-                .flatten()
-                .any(|rect| rect.contains(x, y))
+            && [
+                self.review.header,
+                self.review.body,
+                self.review.footer,
+                self.review_menu_at(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|rect| rect.contains(x, y))
+    }
+    /// **Where the count's menu is drawn**, while it is open: it hangs
+    /// over the card's words and the composer, and is the card there
+    /// (Steven, 2026-11-24: "hovering over the entries shows the text
+    /// cursor and clicking on them is not reliable").
+    pub(crate) fn review_menu_at(&self) -> Option<Rect> {
+        self.review
+            .menu_at
+            .filter(|_| self.review.open && self.review.menu)
     }
 
     /// The card's Save icon, when the name prompt was opened from it.
@@ -1567,7 +1584,22 @@ impl ChatSurface {
             let w = controls::MENU_W.min(width);
             let h = menu.height(w);
             let x = count.x.min(panel.x + width - w).max(panel.x);
-            let at = Rect::new(x, count.y + count.h + Space::S1.px(Profile::Desktop), w, h);
+            // Inside the window (Steven, 2026-11-24: "It can go out of the
+            // viewport"): below the count when it fits, else above it,
+            // else as low as the window lets it sit.
+            let gap = Space::S1.px(Profile::Desktop);
+            let top = self.viewport.y + gap;
+            let bottom = self.viewport.y + self.viewport.h - gap;
+            let below = count.y + count.h + gap;
+            let above = count.y - gap - h;
+            let y = if below + h <= bottom {
+                below
+            } else if above >= top {
+                above
+            } else {
+                (bottom - h).max(top)
+            };
+            let at = Rect::new(x, y, w, h);
             menu.draw(canvas, root, &mut self.engine, at, self.pointer);
             // The menu lies over the card: its rows answer the pointer first.
             let mut targets = menu.targets(at);
@@ -1578,10 +1610,31 @@ impl ChatSurface {
     }
     pub(crate) fn review_press(&mut self, x: f32, y: f32) -> Option<bool> {
         let (_, thread, _) = self.review_subject()?;
-        // A press in the result's words starts a selection; any other
-        // press lets the old one go, as in a chat reply.
-        if self.review.open && self.review_text_press(x, y) {
+        // The open menu lies over everything else here: its rows take the
+        // press, and a press anywhere else only lets it go.
+        if self.review.open && self.review.menu {
+            self.focus = Focus::RoutineReview;
+            if let Some(at) = self.review_menu_at()
+                && at.contains(x, y)
+            {
+                if let Some(part) = self.review_menu(thread.as_uuid()).hit(at, x, y) {
+                    self.review.cursor = part;
+                    self.review_action(part);
+                }
+                return Some(true);
+            }
+            self.review.menu = false;
             return Some(true);
+        }
+        // A press in the result's words starts a selection; any other
+        // press lets the old one go, as in a chat reply. A press on a link
+        // follows it on release (2026-11-24: "Make URLs in the card
+        // clickable").
+        if self.review.open {
+            self.review.pressed_link = self.review_link_at(x, y);
+            if self.review_text_press(x, y) || self.review.pressed_link.is_some() {
+                return Some(true);
+            }
         }
         self.clear_review_selection();
         if self
@@ -1608,21 +1661,6 @@ impl ChatSurface {
         }
         if !self.review.open {
             return None;
-        }
-        if self.review.menu {
-            self.focus = Focus::RoutineReview;
-            if let Some(at) = self.review.menu_at
-                && at.contains(x, y)
-            {
-                if let Some(part) = self.review_menu(thread.as_uuid()).hit(at, x, y) {
-                    self.review.cursor = part;
-                    self.review_action(part);
-                }
-                return Some(true);
-            }
-            // A press anywhere else lets the menu go, and does nothing more.
-            self.review.menu = false;
-            return Some(true);
         }
         let header = self.review.header?;
         let footer = self.review.footer;

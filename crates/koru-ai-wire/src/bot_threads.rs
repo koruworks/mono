@@ -180,6 +180,10 @@ pub struct Origin {
 pub struct Participant {
     pub bot: Uuid,
     pub name: String,
+    /// **A Bot deleted for good** (2026-11-24) whose messages stay in this
+    /// conversation: it is no participant any more, and has no name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadCard")]

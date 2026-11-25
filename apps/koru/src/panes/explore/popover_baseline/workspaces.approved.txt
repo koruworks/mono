@@ -254,7 +254,7 @@ paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ a
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
-== workspaces width=600 theme=light lang=en names=normal state=rest
+== workspaces width=450 theme=light lang=en names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Manage workspaces" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -272,7 +272,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-== workspaces width=600 theme=light lang=en names=long state=rest
+== workspaces width=450 theme=light lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Manage workspaces" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -290,7 +290,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-== workspaces width=600 theme=light lang=de names=normal state=rest
+== workspaces width=450 theme=light lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Arbeitsbereiche verwalten" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -312,7 +312,7 @@ paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 basel
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
-== workspaces width=600 theme=light lang=de names=long state=rest
+== workspaces width=450 theme=light lang=de names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Arbeitsbereiche verwalten" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -334,7 +334,7 @@ paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 basel
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
-== workspaces width=600 theme=light lang=ar names=normal state=rest
+== workspaces width=450 theme=light lang=ar names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "مساحات العمل" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "مساحات العمل" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "إدارة مساحات العمل" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -358,7 +358,7 @@ paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ a
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
-== workspaces width=600 theme=light lang=ar names=long state=rest
+== workspaces width=450 theme=light lang=ar names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "مساحات العمل" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "مساحات العمل" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "إدارة مساحات العمل" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -382,7 +382,7 @@ paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ a
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
-== workspaces width=600 theme=dark lang=en names=normal state=rest
+== workspaces width=450 theme=dark lang=en names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Manage workspaces" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -400,7 +400,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-== workspaces width=600 theme=dark lang=en names=long state=rest
+== workspaces width=450 theme=dark lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Manage workspaces" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -418,7 +418,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-== workspaces width=600 theme=dark lang=de names=normal state=rest
+== workspaces width=450 theme=dark lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Arbeitsbereiche verwalten" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -440,7 +440,7 @@ paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 basel
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
-== workspaces width=600 theme=dark lang=de names=long state=rest
+== workspaces width=450 theme=dark lang=de names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "Arbeitsbereiche verwalten" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -462,7 +462,7 @@ paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 basel
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
-== workspaces width=600 theme=dark lang=ar names=normal state=rest
+== workspaces width=450 theme=dark lang=ar names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "مساحات العمل" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "مساحات العمل" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "إدارة مساحات العمل" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus
@@ -486,7 +486,7 @@ paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ a
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
 paint heading icon primitive 280.000 138.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=FADERS icon_codepoint=U+E228 icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
-== workspaces width=600 theme=dark lang=ar names=long state=rest
+== workspaces width=450 theme=dark lang=ar names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "مساحات العمل" 52.000 128.000 258.000 247.000 size=15
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "مساحات العمل" 60.000 134.000 208.000 26.000
 sem 1 MenuItem koru:w1/v1/s:explore-popover#manage-workspaces "إدارة مساحات العمل" 276.000 134.000 26.000 26.000 position=0 actions=Click,Focus

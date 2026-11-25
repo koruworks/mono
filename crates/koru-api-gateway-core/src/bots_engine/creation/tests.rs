@@ -33,6 +33,8 @@ struct Store {
     trashed: AtomicBool,
     moved: AtomicBool,
     writes: AtomicUsize,
+    /// Pages a delete forever sent to the workspace's Trash, and by whom.
+    binned: Mutex<Vec<(BotPage, Option<String>)>>,
 }
 impl BotAuthority for Store {
     fn owner(&self) -> Result<BotOwner, BotError> {
@@ -64,6 +66,13 @@ impl BotAuthority for Store {
     }
     fn create_reply_page(&self, seed: &BotRoleSeed) -> Result<BotRoleProof, BotError> {
         self.create(koru_ai_core::bots::BOT_REPLY_SCOPE, seed)
+    }
+    fn trash_page(&self, page: &BotPage, by: Option<&str>) -> Result<(), BotError> {
+        self.binned
+            .lock()
+            .unwrap()
+            .push((page.clone(), by.map(str::to_owned)));
+        Ok(())
     }
 }
 impl Store {
@@ -157,6 +166,7 @@ impl Fixture {
             trashed: AtomicBool::new(false),
             moved: AtomicBool::new(false),
             writes: AtomicUsize::new(0),
+            binned: Mutex::new(Vec::new()),
         });
         let fs = Arc::new(Fs {
             entries: Mutex::new(BTreeMap::from([(root.clone(), true)])),

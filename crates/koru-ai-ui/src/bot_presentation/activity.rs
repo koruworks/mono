@@ -43,6 +43,17 @@ pub(crate) struct Names<'a> {
     pub bots: Option<&'a HashMap<uuid::Uuid, String>>,
 }
 
+/// **A call that changed the Bot's Routines** (2026-11-24): one of its own
+/// routine tools, however the agent spelled it.
+pub(crate) fn changes_routines(call: &ToolActivity) -> bool {
+    koru_call(call).is_some_and(|(tool, _)| {
+        matches!(
+            tool.as_str(),
+            "create_routine" | "edit_routine" | "delete_routine" | "run_routine"
+        )
+    })
+}
+
 pub(crate) fn is_current(call: &ToolActivity) -> bool {
     !call.status.is_terminal()
         && !crate::tool_groups::is_card(call)
@@ -126,6 +137,7 @@ fn operation(tool: &str) -> Option<Key> {
         "create_routine" => Key::AiActivityCreateRoutine,
         "edit_routine" => Key::AiActivityEditRoutine,
         "run_routine" => Key::AiActivityRunRoutine,
+        "delete_routine" => Key::AiActivityDeleteRoutine,
         "list_bots" => Key::AiActivityListBots,
         "message_bot" => Key::AiActivityAskBot,
         "read_older_messages" => Key::AiStepReading,

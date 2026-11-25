@@ -8,6 +8,8 @@ pub(crate) mod change;
 mod lifecycle_ops;
 mod lists;
 pub use lists::{Artifact, ArtifactCursor, ArtifactPage};
+pub(crate) mod purge;
+pub use purge::Purged;
 mod read;
 mod summary;
 
@@ -61,6 +63,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
         through_ms: i64,
+    },
+    /// **Delete a Bot in Trash forever** (2026-11-24): see `purge`.
+    PurgeBot {
+        id: Uuid,
+        bot: Uuid,
+    },
+    /// Delete one of a Bot's conversations in Trash forever.
+    PurgeThread {
+        id: Uuid,
+        bot: Uuid,
+        thread: Uuid,
     },
     ClaimRoutineStartup {
         id: Uuid,
@@ -432,6 +445,10 @@ pub struct Origin {
 pub struct Participant {
     pub bot: Uuid,
     pub name: String,
+    /// **A Bot deleted for good** (2026-11-24) whose messages stay in this
+    /// conversation: it is no participant any more, and has no name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -555,6 +572,10 @@ pub fn handle(
         } => value(db.clear_routine_reviews(&who, id, bot, routine, through_ms, now)?),
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
+        }
+        Command::PurgeBot { id, bot } => value(purge::bot(db, &who, id, bot, now)?),
+        Command::PurgeThread { id, bot, thread } => {
+            value(purge::thread(db, &who, id, bot, thread, now)?)
         }
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)

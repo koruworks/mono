@@ -1,24 +1,24 @@
-panel [444.00 8.00 360.00 420.00] rail [444.00 8.00 0.00 0.00] search [448.00 16.00 352.00 32.00] field [448.00 16.00 322.00 32.00] refresh [772.00 18.00 26.00 28.00] list [448.00 52.00 352.00 240.00] footer None strip None context None fast None
+panel [480.00 8.00 360.00 420.00] rail [480.00 8.00 0.00 0.00] search [484.00 16.00 352.00 32.00] field [484.00 16.00 322.00 32.00] refresh [808.00 18.00 26.00 28.00] list [484.00 52.00 352.00 240.00] footer None strip None context None fast None
 records 52 truncated false
-0 ^- part "Popover surface" b[444.00 8.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z0
+0 ^- part "Popover surface" b[480.00 8.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z0
     radius = "10" (PopoverShell::radius; caller-owned field)
     recipe viewport inset = "8" (theme::overlay::popover().viewport_inset; anchored default, not measured padding)
     recipe anchor gap = "6" (theme::overlay::popover().anchor_gap; anchored default, not measured spacing)
     recipe radius = "10" (theme::overlay::popover().radius; anchored default, actual radius shown separately)
     coverage = "Shell paint and its content: what is drawn inside the panel nests under this record" (PopoverShell::draw_containing)
-1 ^0 part "FloatingPanel" b[444.00 8.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z1
+1 ^0 part "FloatingPanel" b[480.00 8.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z1
     fill = "#FFFFFF / alpha 1.000" (scene::Panel::fill)
     elevation = "Raised" (scene::Panel::elevation)
     radius = "10" (scene::Panel::radius)
-2 ^1 part "Shadow" b[424.00 -9.00 824.00 451.00] c[0.00 0.00 900.00 700.00] z2
+2 ^1 part "Shadow" b[460.00 -9.00 860.00 451.00] c[0.00 0.00 900.00 700.00] z2
     rings = "16" (one soft shadow drawn as expanding fills; vello has no blur)
     spread / dy = "20 / 3" (SHADOW_SPREAD / SHADOW_DY)
-3 ^1 primitive "fill" b[444.00 8.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z3
+3 ^1 primitive "fill" b[480.00 8.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z3
     color = "#FFFFFF / alpha 1.000" (resolved paint; token origin not exposed)
-4 ^1 primitive "stroke" b[444.00 8.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z4
+4 ^1 primitive "stroke" b[480.00 8.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z4
     color = "#E0E0E0 / alpha 1.000" (resolved paint; token origin not exposed)
     width = "1" (scene::stroke)
-5 ^0 element "Model picker and usage" b[444.00 8.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z5
+5 ^0 element "Model picker and usage" b[480.00 8.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z5
     element = "column" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -26,7 +26,7 @@ records 52 truncated false
     contrast = "standard" (FrameCx::contrast)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-6 ^5 element "Model picker" b[444.00 8.00 804.00 323.00] c[0.00 0.00 900.00 700.00] z6
+6 ^5 element "Model picker" b[480.00 8.00 840.00 323.00] c[0.00 0.00 900.00 700.00] z6
     element = "row" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -35,7 +35,7 @@ records 52 truncated false
     fill = "Fill(1)" (El::fill)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-7 ^6 element "Picker content" b[444.00 8.00 804.00 323.00] c[0.00 0.00 900.00 700.00] z7
+7 ^6 element "Picker content" b[480.00 8.00 840.00 323.00] c[0.00 0.00 900.00 700.00] z7
     element = "column" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -45,7 +45,7 @@ records 52 truncated false
     pad = "alias::PICKER_PAD = Space::S1 -> 4" (El::pad)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-8 ^7 element "Search row" b[448.00 12.00 800.00 52.00] c[0.00 0.00 900.00 700.00] z8
+8 ^7 element "Search row" b[484.00 12.00 836.00 52.00] c[0.00 0.00 900.00 700.00] z8
     element = "row" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -55,7 +55,7 @@ records 52 truncated false
     pad_y = "alias::PICKER_SEARCH_INSET = Space::S1 -> 4" (El::pad_y)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-9 ^8 element "Search box" b[448.00 16.00 800.00 48.00] c[0.00 0.00 900.00 700.00] z9
+9 ^8 element "Search box" b[484.00 16.00 836.00 48.00] c[0.00 0.00 900.00 700.00] z9
     element = "row" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -67,7 +67,7 @@ records 52 truncated false
     gap = "alias::PICKER_REFRESH_GAP = Space::S0_5 -> 2" (El::gap)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "presses surface model-picker/search" (El::hit / El::action)
-10 ^9 element "Search field" b[448.00 16.00 770.00 48.00] c[0.00 0.00 900.00 700.00] z10
+10 ^9 element "Search field" b[484.00 16.00 806.00 48.00] c[0.00 0.00 900.00 700.00] z10
     element = "leaf" (El constructor)
     key = "surface model-picker/search" (El::id)
     profile = "desktop" (FrameCx::profile)
@@ -79,22 +79,22 @@ records 52 truncated false
     semantics = "TextInput: delegated to the leaf's own node" (El::semantics)
     name = "Key::AiModelSearch" (El::name)
     input = "neutral" (El::hit / El::action)
-11 ^10 component "KoruTextInput" b[448.00 16.00 770.00 48.00] c[0.00 0.00 900.00 700.00] z11
+11 ^10 component "KoruTextInput" b[484.00 16.00 806.00 48.00] c[0.00 0.00 900.00 700.00] z11
     implementation = "koru_ui::text_input" (shared implementation)
     focused = "true" (caller state)
     masked = "false" (input state)
     docs = "docs/features/koruui/COMPONENTS.md" (catalog)
-12 ^11 primitive "fill" b[448.00 16.00 770.00 48.00] c[0.00 0.00 900.00 700.00] z12
+12 ^11 primitive "fill" b[484.00 16.00 806.00 48.00] c[0.00 0.00 900.00 700.00] z12
     color = "#EAEAEA / alpha 1.000" (resolved paint; token origin not exposed)
-13 ^11 part "text line" b[460.00 23.00 463.47 41.00] c[0.00 0.00 900.00 700.00] z13
+13 ^11 part "text line" b[496.00 23.00 499.47 41.00] c[0.00 0.00 900.00 700.00] z13
     line height = "18" (actual Parley line box)
     baseline = "36.729004" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-14 ^11 part "text line" b[460.00 23.00 564.29 41.00] c[0.00 0.00 900.00 700.00] z14
+14 ^11 part "text line" b[496.00 23.00 600.29 41.00] c[0.00 0.00 900.00 700.00] z14
     line height = "18" (actual Parley line box)
     baseline = "36.729004" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-15 ^14 primitive "text run" b[460.00 24.14 564.29 39.86] c[0.00 0.00 900.00 700.00] z15
+15 ^14 primitive "text run" b[496.00 24.14 600.29 39.86] c[0.00 0.00 900.00 700.00] z15
     font size = "13" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -107,9 +107,9 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-16 ^11 part "Cursor" b[460.00 25.00 460.80 39.00] c[0.00 0.00 900.00 700.00] z16
+16 ^11 part "Cursor" b[496.00 25.00 496.80 39.00] c[0.00 0.00 900.00 700.00] z16
     color = "#191919 / alpha 1.000" (resolved caret paint)
-17 ^9 element "Refresh models" b[772.00 18.00 798.00 46.00] c[0.00 0.00 900.00 700.00] z17
+17 ^9 element "Refresh models" b[808.00 18.00 834.00 46.00] c[0.00 0.00 900.00 700.00] z17
     element = "leaf" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -117,7 +117,7 @@ records 52 truncated false
     contrast = "standard" (FrameCx::contrast)
     semantics = "decorative" (El::semantics)
     input = "neutral" (El::hit / El::action)
-18 ^7 element "Model list" b[448.00 52.00 800.00 319.00] c[0.00 0.00 900.00 700.00] z18
+18 ^7 element "Model list" b[484.00 52.00 836.00 319.00] c[0.00 0.00 900.00 700.00] z18
     element = "scroll viewport" (El constructor)
     key = "surface model-picker/list" (El::id)
     profile = "desktop" (FrameCx::profile)
@@ -131,7 +131,7 @@ records 52 truncated false
     semantics = "List" (El::semantics)
     name = "model content" (El::name_text)
     input = "neutral" (El::hit / El::action)
-19 ^18 element "Model row" b[448.00 52.00 800.00 82.00] c[448.00 52.00 800.00 292.00] z19
+19 ^18 element "Model row" b[484.00 52.00 836.00 82.00] c[484.00 52.00 836.00 292.00] z19
     element = "row" (El constructor)
     key = "model 00000000-0000-0000-11a5-6ce19de6df1d/row" (El::id)
     occurrence = "1 of 2 named alike" (Frame)
@@ -149,9 +149,9 @@ records 52 truncated false
     name = "model content" (El::name_text)
     selected = "false" (El::selected)
     input = "pointer target; Click" (El::hit / El::action)
-20 ^19 primitive "fill" b[448.00 52.00 800.00 82.00] c[448.00 52.00 800.00 292.00] z20
+20 ^19 primitive "fill" b[484.00 52.00 836.00 82.00] c[484.00 52.00 836.00 292.00] z20
     color = "#191919 / alpha 0.078" (resolved paint; token origin not exposed)
-21 ^19 element "Model name" b[456.00 58.00 792.00 76.00] c[448.00 52.00 800.00 292.00] z21
+21 ^19 element "Model name" b[492.00 58.00 828.00 76.00] c[484.00 52.00 836.00 292.00] z21
     element = "text" (El constructor)
     within = "model 00000000-0000-0000-11a5-6ce19de6df1d/row" (ancestry)
     profile = "desktop" (FrameCx::profile)
@@ -165,11 +165,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-22 ^21 part "label line" b[456.00 58.27 498.21 76.27] c[448.00 52.00 800.00 292.00] z22
+22 ^21 part "label line" b[492.00 58.27 534.21 76.27] c[484.00 52.00 836.00 292.00] z22
     line height = "18" (actual Parley line box; first-line draw)
     baseline = "72" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-23 ^22 primitive "text run" b[456.00 59.41 498.21 75.14] c[448.00 52.00 800.00 292.00] z23
+23 ^22 primitive "text run" b[492.00 59.41 534.21 75.14] c[484.00 52.00 836.00 292.00] z23
     font size = "13" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -182,7 +182,7 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-24 ^18 element "Model row" b[448.00 82.00 800.00 112.00] c[448.00 52.00 800.00 292.00] z24
+24 ^18 element "Model row" b[484.00 82.00 836.00 112.00] c[484.00 52.00 836.00 292.00] z24
     element = "row" (El constructor)
     key = "model 00000000-0000-0000-ad82-5174a7808571/row" (El::id)
     occurrence = "2 of 2 named alike" (Frame)
@@ -200,9 +200,9 @@ records 52 truncated false
     name = "model content" (El::name_text)
     selected = "true" (El::selected)
     input = "pointer target; Click" (El::hit / El::action)
-25 ^24 primitive "fill" b[448.00 82.00 800.00 112.00] c[448.00 52.00 800.00 292.00] z25
+25 ^24 primitive "fill" b[484.00 82.00 836.00 112.00] c[484.00 52.00 836.00 292.00] z25
     color = "#F2F2F2 / alpha 1.000" (resolved paint; token origin not exposed)
-26 ^24 element "Model name" b[456.00 88.00 769.00 106.00] c[448.00 52.00 800.00 292.00] z26
+26 ^24 element "Model name" b[492.00 88.00 805.00 106.00] c[484.00 52.00 836.00 292.00] z26
     element = "text" (El constructor)
     within = "model 00000000-0000-0000-ad82-5174a7808571/row" (ancestry)
     profile = "desktop" (FrameCx::profile)
@@ -216,11 +216,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-27 ^26 part "label line" b[456.00 88.27 497.01 106.27] c[448.00 52.00 800.00 292.00] z27
+27 ^26 part "label line" b[492.00 88.27 533.01 106.27] c[484.00 52.00 836.00 292.00] z27
     line height = "18" (actual Parley line box; first-line draw)
     baseline = "102" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-28 ^27 primitive "text run" b[456.00 89.41 497.01 105.14] c[448.00 52.00 800.00 292.00] z28
+28 ^27 primitive "text run" b[492.00 89.41 533.01 105.14] c[484.00 52.00 836.00 292.00] z28
     font size = "13" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -233,7 +233,7 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-29 ^24 element "Current check" b[778.00 90.00 792.00 104.00] c[448.00 52.00 800.00 292.00] z29
+29 ^24 element "Current check" b[814.00 90.00 828.00 104.00] c[484.00 52.00 836.00 292.00] z29
     element = "icon" (El constructor)
     within = "model 00000000-0000-0000-ad82-5174a7808571/row" (ancestry)
     profile = "desktop" (FrameCx::profile)
@@ -244,11 +244,11 @@ records 52 truncated false
     ink = "Ink::Secondary -> #6B6B6B / alpha 1.000" (El::ink)
     semantics = "decorative" (El::semantics)
     input = "neutral" (El::hit / El::action)
-30 ^29 part "text line" b[778.00 90.00 792.00 104.00] c[448.00 52.00 800.00 292.00] z30
+30 ^29 part "text line" b[814.00 90.00 828.00 104.00] c[484.00 52.00 836.00 292.00] z30
     line height = "14" (actual Parley line box)
     baseline = "104" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-31 ^30 primitive "icon" b[778.00 90.00 792.00 104.00] c[448.00 52.00 800.00 292.00] z31
+31 ^30 primitive "icon" b[814.00 90.00 828.00 104.00] c[484.00 52.00 836.00 292.00] z31
     icon pack = "Tabler" (selected icon pack)
     icon source = "Tabler" (upstream or original Koru artwork)
     icon name = "CHECK" (icons::ALL canonical name)
@@ -256,7 +256,7 @@ records 52 truncated false
     icon variant = "regular" (requested state)
     icon size = "14" (layout slot)
     foreground = "#6B6B6B / alpha 1.000" (resolved paint)
-32 ^5 element "Model usage report" b[444.00 323.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z32
+32 ^5 element "Model usage report" b[480.00 323.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z32
     element = "column" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -264,7 +264,7 @@ records 52 truncated false
     contrast = "standard" (FrameCx::contrast)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-33 ^32 element "Divider" b[444.00 323.00 804.00 324.00] c[0.00 0.00 900.00 700.00] z33
+33 ^32 element "Divider" b[480.00 323.00 840.00 324.00] c[0.00 0.00 900.00 700.00] z33
     element = "divider" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -273,9 +273,9 @@ records 52 truncated false
     line = "Line::Divider -> #E0E0E0 / alpha 1.000" (divider)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-34 ^33 primitive "fill" b[444.00 323.00 804.00 324.00] c[0.00 0.00 900.00 700.00] z34
+34 ^33 primitive "fill" b[480.00 323.00 840.00 324.00] c[0.00 0.00 900.00 700.00] z34
     color = "#E0E0E0 / alpha 1.000" (resolved paint; token origin not exposed)
-35 ^32 element "Model usage content" b[444.00 324.00 804.00 428.00] c[0.00 0.00 900.00 700.00] z35
+35 ^32 element "Model usage content" b[480.00 324.00 840.00 428.00] c[0.00 0.00 900.00 700.00] z35
     element = "column" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -285,7 +285,7 @@ records 52 truncated false
     gap = "Space::S2 -> 8" (El::gap)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-36 ^35 element "Context summary" b[456.00 336.00 792.00 354.00] c[0.00 0.00 900.00 700.00] z36
+36 ^35 element "Context summary" b[492.00 336.00 828.00 354.00] c[0.00 0.00 900.00 700.00] z36
     element = "row" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -293,7 +293,7 @@ records 52 truncated false
     contrast = "standard" (FrameCx::contrast)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-37 ^36 element "Text" b[456.00 336.00 556.55 354.00] c[0.00 0.00 900.00 700.00] z37
+37 ^36 element "Text" b[492.00 336.00 592.55 354.00] c[0.00 0.00 900.00 700.00] z37
     element = "text" (El constructor)
     occurrence = "1 of 2 named alike" (Frame)
     profile = "desktop" (FrameCx::profile)
@@ -306,11 +306,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-38 ^37 part "label line" b[456.00 336.27 556.55 354.27] c[0.00 0.00 900.00 700.00] z38
+38 ^37 part "label line" b[492.00 336.27 592.55 354.27] c[0.00 0.00 900.00 700.00] z38
     line height = "18" (actual Parley line box; first-line draw)
     baseline = "350" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-39 ^38 primitive "text run" b[456.00 337.41 556.55 353.14] c[0.00 0.00 900.00 700.00] z39
+39 ^38 primitive "text run" b[492.00 337.41 592.55 353.14] c[0.00 0.00 900.00 700.00] z39
     font size = "13" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -323,7 +323,7 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-40 ^36 element "Spacer" b[556.55 336.00 780.00 354.00] c[0.00 0.00 900.00 700.00] z40
+40 ^36 element "Spacer" b[592.55 336.00 816.00 354.00] c[0.00 0.00 900.00 700.00] z40
     element = "row" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -332,7 +332,7 @@ records 52 truncated false
     fill = "Fill(1)" (El::fill)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-41 ^36 element "Text" b[780.00 336.00 792.00 354.00] c[0.00 0.00 900.00 700.00] z41
+41 ^36 element "Text" b[816.00 336.00 828.00 354.00] c[0.00 0.00 900.00 700.00] z41
     element = "text" (El constructor)
     occurrence = "2 of 2 named alike" (Frame)
     profile = "desktop" (FrameCx::profile)
@@ -345,11 +345,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-42 ^41 part "label line" b[780.00 336.63 792.00 352.63] c[0.00 0.00 900.00 700.00] z42
+42 ^41 part "label line" b[816.00 336.63 828.00 352.63] c[0.00 0.00 900.00 700.00] z42
     line height = "16" (actual Parley line box; first-line draw)
     baseline = "349" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-43 ^42 primitive "text run" b[780.00 337.38 792.00 351.89] c[0.00 0.00 900.00 700.00] z43
+43 ^42 primitive "text run" b[816.00 337.38 828.00 351.89] c[0.00 0.00 900.00 700.00] z43
     font size = "12" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -362,7 +362,7 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-44 ^35 element "Context progress" b[456.00 362.00 792.00 368.00] c[0.00 0.00 900.00 700.00] z44
+44 ^35 element "Context progress" b[492.00 362.00 828.00 368.00] c[0.00 0.00 900.00 700.00] z44
     element = "leaf" (El constructor)
     profile = "desktop" (FrameCx::profile)
     theme = "light" (FrameCx::theme)
@@ -371,9 +371,9 @@ records 52 truncated false
     h = "metrics::MODEL_USAGE_BAR_H -> 6" (El::h)
     semantics = "decorative" (El::semantics)
     input = "neutral" (El::hit / El::action)
-45 ^44 primitive "fill" b[456.00 362.00 792.00 368.00] c[0.00 0.00 900.00 700.00] z45
+45 ^44 primitive "fill" b[492.00 362.00 828.00 368.00] c[0.00 0.00 900.00 700.00] z45
     color = "#E0E0E0 / alpha 1.000" (resolved paint; token origin not exposed)
-46 ^35 element "Text" b[456.00 376.00 792.00 392.00] c[0.00 0.00 900.00 700.00] z46
+46 ^35 element "Text" b[492.00 376.00 828.00 392.00] c[0.00 0.00 900.00 700.00] z46
     element = "text" (El constructor)
     occurrence = "1 of 2 named alike" (Frame)
     profile = "desktop" (FrameCx::profile)
@@ -386,11 +386,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-47 ^46 part "text line" b[456.00 375.63 706.34 391.63] c[0.00 0.00 900.00 700.00] z47
+47 ^46 part "text line" b[492.00 375.63 742.34 391.63] c[0.00 0.00 900.00 700.00] z47
     line height = "16" (actual Parley line box)
     baseline = "388" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-48 ^47 primitive "text run" b[456.00 376.38 706.34 390.89] c[0.00 0.00 900.00 700.00] z48
+48 ^47 primitive "text run" b[492.00 376.38 742.34 390.89] c[0.00 0.00 900.00 700.00] z48
     font size = "12" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)
@@ -403,7 +403,7 @@ records 52 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-49 ^35 element "Text" b[456.00 400.00 792.00 416.00] c[0.00 0.00 900.00 700.00] z49
+49 ^35 element "Text" b[492.00 400.00 828.00 416.00] c[0.00 0.00 900.00 700.00] z49
     element = "text" (El constructor)
     occurrence = "2 of 2 named alike" (Frame)
     profile = "desktop" (FrameCx::profile)
@@ -416,11 +416,11 @@ records 52 truncated false
     lines = "1" (measured layout)
     semantics = "none: transparent to semantic parenting" (El::semantics)
     input = "neutral" (El::hit / El::action)
-50 ^49 part "text line" b[456.00 399.63 551.73 415.63] c[0.00 0.00 900.00 700.00] z50
+50 ^49 part "text line" b[492.00 399.63 587.73 415.63] c[0.00 0.00 900.00 700.00] z50
     line height = "16" (actual Parley line box)
     baseline = "412" (local layout coordinates)
     ink bounds = "Not exposed" (line box is not glyph ink)
-51 ^50 primitive "text run" b[456.00 400.38 551.73 414.89] c[0.00 0.00 900.00 700.00] z51
+51 ^50 primitive "text run" b[492.00 400.38 587.73 414.89] c[0.00 0.00 900.00 700.00] z51
     font size = "12" (rendered run)
     font weight = "500" (Parley run font attributes)
     font style = "Normal" (Parley run font attributes; synthetic italic reported separately)

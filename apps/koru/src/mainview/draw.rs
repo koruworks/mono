@@ -387,6 +387,15 @@ impl MainView {
                     TabView::Result(r) => {
                         View::draw(r, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::RoutineNote(n) => View::draw(
+                        n.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Ocr(r) => {
                         View::draw(r, scene, workspace, images, leaf_root, caret_on, local)
                     }

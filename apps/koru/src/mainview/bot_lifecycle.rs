@@ -37,9 +37,6 @@ use crate::bots::lifecycle::Ask;
 use crate::bots::stops::{self, Facts, Scope, WorkNow};
 
 impl MainView {
-
-
-
     /// **The tab that asked**, by its own identity (`Tab::id`), while it is
     /// still `bot`'s: a menu or a question is answered to the tab it came
     /// from, never to whichever of the Bot's tabs is in front. `None` when
@@ -263,6 +260,30 @@ impl MainView {
         true
     }
 
+    /// **Delete a Routine?** (2026-11-24): its name, what goes and what
+    /// stays, and a destructive *Delete*.
+    pub(super) fn ask_delete_routine(
+        &mut self,
+        bot: BotId,
+        tab: u64,
+        schedule: koru_delegate_core::ScheduleId,
+        name: &str,
+    ) -> bool {
+        let lang = crate::format::lang();
+        // Destructive, and Cancel by default: there is no undo (ADR-265).
+        let confirm = koru_ui::Confirm::localized(
+            koru_i18n::fill(t(lang, Words::BotsRoutineDeleteTitle), &[name]),
+            t(lang, Words::BotsRoutineDeleteBody).to_owned(),
+            t(lang, Words::BotsRoutineDelete).to_owned(),
+            t(lang, Words::BotsDialogCancel),
+        );
+        self.confirm = Some((
+            confirm,
+            ConfirmSubject::DeleteRoutine { bot, tab, schedule },
+        ));
+        true
+    }
+
     /// The person answered a Bot's question: a yes goes to its tab, which
     /// sends it; a no sends nothing.
     pub(super) fn settle_bot_confirm(&mut self, subject: &ConfirmSubject, confirmed: bool) {
@@ -284,6 +305,16 @@ impl MainView {
                 match self.asking_bot_tab_mut(*tab, *bot) {
                     Some(view) => {
                         view.trash_conversation(*chat);
+                    }
+                    None => {
+                        self.say_asking_tab_gone();
+                    }
+                }
+            }
+            ConfirmSubject::DeleteRoutine { bot, tab, schedule } => {
+                match self.asking_bot_tab_mut(*tab, *bot) {
+                    Some(view) => {
+                        view.delete_routine(*schedule);
                     }
                     None => {
                         self.say_asking_tab_gone();
@@ -380,6 +411,33 @@ impl MainView {
             sent |= self.bot_trash.restore(subject);
         }
         sent
+    }
+
+    /// **Delete Bot rows forever** (2026-11-24). `true` when any was sent.
+    pub(super) fn delete_trashed_bots(
+        &mut self,
+        subjects: Vec<crate::bots::trash::BotSubject>,
+    ) -> bool {
+        // Its pages are deleted by the person, as the Trash labels this
+        // window's own deletes.
+        let by = self.actor.clone();
+        let mut sent = false;
+        for subject in subjects {
+            sent |= self.bot_trash.delete_forever(subject, by.as_deref());
+        }
+        sent
+    }
+
+    /// Every Bot row the Trash shows.
+    pub(super) fn trashed_bot_subjects(&self) -> Vec<crate::bots::trash::BotSubject> {
+        if !crate::bots::shown() {
+            return Vec::new();
+        }
+        self.bot_trash
+            .rows()
+            .into_iter()
+            .map(|row| row.subject)
+            .collect()
     }
 
     /// The Bot rows among a Trash request's rows, and the rest: the

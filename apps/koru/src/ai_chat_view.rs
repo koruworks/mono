@@ -541,6 +541,11 @@ impl AiChatView {
     }
 
     /// A document chip in this chat was clicked; the container opens it.
+    /// Whether the Bot changed its Routines in this conversation, taken once.
+    pub fn take_routines_changed(&mut self) -> bool {
+        self.surface.take_routines_changed()
+    }
+
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.surface.take_open_document_request()
     }

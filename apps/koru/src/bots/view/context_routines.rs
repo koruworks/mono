@@ -38,6 +38,20 @@ pub(crate) fn details_key(schedule: ScheduleId) -> Key {
 pub(crate) fn toggle_key(schedule: ScheduleId) -> Key {
     Key::model(schedule.as_uuid().as_u128(), "routine-toggle")
 }
+/// What a Routine's page asked the window for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RoutineAsk {
+    Delete,
+    Note,
+}
+/// A Routine's *Instructions*, on its page: opens them as a note.
+pub(crate) fn instructions_key(schedule: ScheduleId) -> Key {
+    Key::model(schedule.as_uuid().as_u128(), "routine-instructions")
+}
+/// A Routine's *Delete*, on its page (2026-11-24).
+pub(crate) fn delete_key(schedule: ScheduleId) -> Key {
+    Key::model(schedule.as_uuid().as_u128(), "routine-delete")
+}
 pub(crate) fn test_key(schedule: ScheduleId) -> Key {
     Key::model(schedule.as_uuid().as_u128(), "routine-test")
 }
@@ -87,6 +101,10 @@ pub(crate) enum Action {
     /// The row's switch.
     Toggle(ScheduleId),
     Test(ScheduleId),
+    /// *Delete* on its page: the window asks first.
+    Delete(ScheduleId),
+    /// *Instructions* on its page: the window opens them as a note.
+    Instructions(ScheduleId),
     /// Open the conversation whose Run waits for a decision.
     Decide(ChatId),
     EditTiming,
@@ -172,6 +190,15 @@ impl Data {
             && (!enabled_only || self.test_enabled(item))
         {
             keys.push(test_key(id));
+        }
+        if self.expanded == Some(id) && switchable(item).is_some() {
+            keys.push(instructions_key(id));
+        }
+        if self.expanded == Some(id)
+            && switchable(item).is_some()
+            && (!enabled_only || self.controllable())
+        {
+            keys.push(delete_key(id));
         }
         if self.deciding(item).is_some() && (!enabled_only || (!self.loading && !self.stale)) {
             keys.push(decide_key(id));
@@ -294,6 +321,12 @@ impl Data {
             if key == test_key(id) {
                 return Some(Action::Test(id));
             }
+            if key == delete_key(id) {
+                return Some(Action::Delete(id));
+            }
+            if key == instructions_key(id) {
+                return Some(Action::Instructions(id));
+            }
             if key == decide_key(id) {
                 let chat = self.deciding(item)?;
                 return ChatId::parse(&chat.to_string()).map(Action::Decide);
@@ -334,6 +367,7 @@ impl Data {
             let count = self.page.as_ref().map_or(0, |page| page.items.len());
             row("Routine list heading")
                 .items_center()
+                .pad_start(Space::S2)
                 .child(
                     text(
                         if count == 1 {
@@ -439,6 +473,7 @@ impl Data {
         match self.controls.doing(id) {
             Some(control::Doing::TurningOn) => return Words::BotsRoutineTurningOn,
             Some(control::Doing::Pausing) => return Words::BotsRoutinePausing,
+            Some(control::Doing::Deleting) => return Words::BotsRoutineDeleting,
             _ => {}
         }
         if self.controls.checking == Some(id) {
@@ -477,7 +512,7 @@ impl Data {
     }
 
     /// The lines a Routine shows only when they matter: a state that is not
-    /// simply on, a control on its way, a decision, a conflict.
+    /// simply on or off, a control on its way, a decision, a conflict.
     fn status_lines(
         &self,
         item: &BotRoutineListItem,
@@ -488,7 +523,9 @@ impl Data {
         mut group: El,
     ) -> El {
         let id = item.schedule_id;
-        if switchable(item) != Some(true)
+        // A switch says on or off by itself (2026-11-24: "off is paused");
+        // only a Routine without one, or one on its way, says its state.
+        if switchable(item).is_none()
             || self.controls.doing(id).is_some()
             || self.controls.checking == Some(id)
         {
@@ -566,23 +603,15 @@ impl Data {
     ) -> El {
         let id = item.schedule_id;
         let name = self.name_of(item, lang);
-        let mut words = col("Routine words")
-            .fill()
-            .gap(Space::S0_5)
-            .pad_y(Space::S1)
-            .radius(koru_draw::theme::Radius::S)
-            .id(details_key(id))
-            .hit()
-            .focusable()
-            .states(&LINK_STATES)
-            .semantics(Role::Button)
-            .name_text(name.clone())
-            .child(
-                text(name.clone())
-                    .named("Routine name")
-                    .role(roles::ROW)
-                    .wrap(),
-            );
+        // One line, cut with an ellipsis (2026-11-24: "Don't let the routine
+        // title wrap"); its page says it whole.
+        let mut words = col("Routine words").fill().gap(Space::S0_5).child(
+            text(name.clone())
+                .named("Routine name")
+                .name_text(name.clone())
+                .role(roles::ROW)
+                .truncate(),
+        );
         if let Some(timing) = timing_words(item, lang) {
             words = words.child(
                 text(timing.clone())
@@ -593,10 +622,55 @@ impl Data {
                     .wrap(),
             );
         }
+        // **The whole row is lit**, its switch too, with room round its
+        // words (2026-11-24: "hover on the row should use the full
+        // background color", "add more padding"). The row opens the
+        // Routine; the switch inside it is its own target.
         let mut head = row("Routine heading")
             .gap(Space::S2)
+            .pad_x(Space::S2)
+            .pad_y(Space::S1_5)
+            .radius(koru_draw::theme::Radius::M)
             .items_center()
+            .id(details_key(id))
+            .hit()
+            .focusable()
+            .states(&LINK_STATES)
+            .activity([toggle_key(id)])
+            .semantics(Role::Button)
+            .name_text(name.clone())
             .child(words);
+        // **When it runs next, at a glance** (2026-11-24: "We should add
+        // next run"): "in 2h" by the switch, the exact time for assistive
+        // technology. Only where the owner gave one exact time.
+        if let Some(at) = next_at(item) {
+            let now = now_ms();
+            let soon = if at - now < 60_000 {
+                koru_i18n::t(lang, Words::TimeNow).to_owned()
+            } else {
+                fill(
+                    t(lang, Words::BotsRoutineNextIn),
+                    &[&koru_i18n::time::relative_narrow(lang, now, at)],
+                )
+            };
+            head = head.child(
+                row("Routine next run")
+                    .gap(Space::S1)
+                    .items_center()
+                    .name_text(fill(t(lang, Words::BotsRoutineNextAt), &[&date(lang, at)]))
+                    .child(
+                        koru_draw::el::icon(koru_draw::icons::CLOCK, koru_draw::theme::IconSize::S)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    )
+                    .child(
+                        text(soon)
+                            .named("Routine next")
+                            .role(roles::META)
+                            .ink(Ink::Secondary),
+                    ),
+            );
+        }
         if let Some(on) = switchable(item) {
             let pending = self.controls.doing(id).is_some() || self.controls.checking == Some(id);
             let disabled = !self.controllable();
@@ -676,25 +750,34 @@ impl Data {
                     .wrap(),
             );
         }
-        if let Some(objective) = self
-            .detail
-            .held
-            .as_ref()
-            .filter(|held| held.schedule_id == id)
-            .and_then(|held| held.objective.clone())
-            .filter(|objective| !objective.trim().is_empty())
-        {
-            page = page.child(
-                text(objective.clone())
-                    .name_text(objective)
-                    .named("Routine task")
-                    .role(roles::UI)
-                    .wrap()
-                    .pad_top(Space::S1),
-            );
+        // **The instructions are a note, not this page's text** (2026-11-24:
+        // "Don't display the context of the routine in the context pane").
+        // The link opens them in a tab, to read and edit.
+        if switchable(item).is_some() {
+            let label = t(lang, Words::BotsRoutineInstructions);
+            page = page.child(row("Routine instructions").pad_top(Space::S1).child(
+                link(instructions_key(id), label, false).name_text(format!("{label}: {name}")),
+            ));
         }
         page = self.status_lines(item, surface, engine, lang, &name, page);
-        let mut actions = row("Routine actions").gap(Space::S2).child(spacer());
+        let mut actions = row("Routine actions").gap(Space::S2);
+        // *Delete* stands apart, at the start, in the destructive ink
+        // (2026-11-24: "Add support for deleting routines").
+        if switchable(item).is_some() {
+            let label = t(lang, Words::BotsRoutineDelete).to_owned();
+            actions = actions.child(
+                surface
+                    .button_styled(
+                        engine,
+                        delete_key(id),
+                        label.clone(),
+                        !self.controllable(),
+                        Some(koru_ui::button::ActionStyle::Destructive),
+                    )
+                    .name_text(format!("{label}: {name}")),
+            );
+        }
+        actions = actions.child(spacer());
         actions = actions.child(surface.button(
             engine,
             detail::EDIT_TIMING,
@@ -796,6 +879,17 @@ pub(crate) fn date(lang: Lang, ms: i64) -> String {
         value
     }
 }
+/// The exact next run the owner confirmed for a Routine that is on.
+fn next_at(item: &BotRoutineListItem) -> Option<i64> {
+    match &item.live {
+        BotRoutineLiveObservation::Current {
+            state: ScheduleState::Active { .. },
+            next: RoutineNextObservation::Exact { at_ms },
+            ..
+        } => Some(*at_ms),
+        _ => None,
+    }
+}
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -890,6 +984,24 @@ impl BotView {
                 let command = self.routines.test_routine(schedule);
                 self.send_routine_control(command)
             }
+            Action::Instructions(schedule) => {
+                let Some(name) = self.routines.name(schedule) else {
+                    return false;
+                };
+                self.routine_request = Some(Box::new((RoutineAsk::Note, schedule, name)));
+                true
+            }
+            Action::Delete(schedule) => {
+                let Some(name) = self
+                    .routines
+                    .name(schedule)
+                    .filter(|_| self.routines.deletable(schedule))
+                else {
+                    return false;
+                };
+                self.routine_request = Some(Box::new((RoutineAsk::Delete, schedule, name)));
+                true
+            }
             Action::ChangeAccess => self.routines.open_access(),
             Action::ChooseAccess(access) => self.routines.choose_access(access),
             Action::CancelAccess => self.routines.cancel_access(),
@@ -929,6 +1041,34 @@ impl BotView {
     }
     pub(crate) fn take_routine_startup_offer(&mut self) -> bool {
         std::mem::take(&mut self.routines.startup_offer)
+    }
+    fn take_routine_request(&mut self, ask: RoutineAsk) -> Option<(ScheduleId, String)> {
+        if self
+            .routine_request
+            .as_ref()
+            .is_some_and(|request| request.0 == ask)
+        {
+            self.routine_request
+                .take()
+                .map(|request| (request.1, request.2))
+        } else {
+            None
+        }
+    }
+    /// The Routine whose *Instructions* were asked for, and its name, taken
+    /// once: the window opens them as a note.
+    pub(crate) fn take_routine_note_request(&mut self) -> Option<(ScheduleId, String)> {
+        self.take_routine_request(RoutineAsk::Note)
+    }
+    /// The Routine whose *Delete* was pressed, and its name, taken once:
+    /// the window asks first.
+    pub(crate) fn take_routine_delete_request(&mut self) -> Option<(ScheduleId, String)> {
+        self.take_routine_request(RoutineAsk::Delete)
+    }
+    /// **Delete, answered yes**: the command goes, or nothing could be sent.
+    pub(crate) fn delete_routine(&mut self, schedule: ScheduleId) -> bool {
+        let command = self.routines.delete_routine(schedule);
+        self.send_routine_control(command)
     }
     /// The Routine whose timing dialog was asked for, taken once: the window
     /// opens it.

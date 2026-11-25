@@ -158,7 +158,7 @@ pub(super) fn serve(
             };
             let changes = matches!(&request.command,
                 crate::carrier::Command::OwnTool { tool, .. }
-                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "set_routine_attention" | "show_card"))
+                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card"))
                 || !matches!(
                     request.command,
                     crate::carrier::Command::Poll
@@ -231,6 +231,14 @@ pub(super) fn serve(
             }
             ActorCommand::Person(request, reply) => {
                 let changes = request.command.changes();
+                // A Bot deleted forever runs nothing first: its worker's
+                // credentials are revoked and the process is asked to end
+                // before its rows go (2026-11-24).
+                if let crate::person::Command::PurgeBot { bot, .. } = &request.command {
+                    let _ = stop_bot(&mut database, launcher.incarnation(*bot), || {
+                        launcher.stop(*bot)
+                    });
+                }
                 let result = crate::person::handle(
                     &mut database,
                     &observations,

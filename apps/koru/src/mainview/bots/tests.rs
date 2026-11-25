@@ -125,6 +125,53 @@ fn a_split_moves_the_bot_tab_rather_than_doubling_it() {
     );
 }
 
+/// **A Bot dragged out of the roster opens where it is dropped** (2026-11-24:
+/// "Allow me to drag the bot into the view and open in a split view"): at a
+/// view's edge, in a pane of its own beside it; dropped again, its one tab
+/// moves rather than doubling.
+#[test]
+fn a_bot_dropped_at_a_views_edge_opens_beside_it() {
+    let (mut v, mut w) = container();
+    let bot = scout();
+    let chat = bot.main_chat;
+    v.explore.bots_mut().listed_for_test(vec![bot.clone()]);
+    let page = a_document(&mut w.ws, "Beside it");
+    v.open_node(&w.ws, page);
+    let groups = v.panes.iter_groups().count();
+    let target = v.panes.focused_path().clone();
+    let intent = |target| crate::mainview::panes::SplitIntent {
+        target,
+        dir: crate::mainview::panes::SplitDir::Right,
+        since: std::time::Instant::now(),
+    };
+    let content = v.content();
+    let (x, y) = (content.x + content.w - 4.0, content.y + content.h * 0.5);
+    assert!(v.drop_bot_into_pane(bot.id, x, y, None, Some(intent(target))));
+    assert_eq!(
+        v.panes.iter_groups().count(),
+        groups + 1,
+        "a pane of its own"
+    );
+    assert!(
+        matches!(&v.tabs().active_tab().view, TabView::Bot(view) if view.bot() == Some(bot.id))
+    );
+    assert_eq!(on_chat(&v, chat), ["bot"]);
+    // Dropped again, beside the page: the one Bot tab moves.
+    let page_pane = v
+        .panes
+        .iter_groups()
+        .find(|(_, group)| {
+            group
+                .iter_tabs()
+                .any(|tab| !matches!(tab.view, TabView::Bot(_)))
+        })
+        .map(|(path, _)| path)
+        .expect("the page's pane");
+    assert!(v.drop_bot_into_pane(bot.id, x, y, None, Some(intent(page_pane))));
+    assert_eq!(on_chat(&v, chat), ["bot"], "moved, not doubled");
+    assert_eq!(v.panes.iter_groups().count(), groups + 1);
+}
+
 /// **A Bot tab survives a restart as a Bot tab**: saved as its Bot and its
 /// conversation, back on the same conversation before anything is read,
 /// with no conversation started for it — and never as an ordinary chat.

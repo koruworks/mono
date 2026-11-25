@@ -1,9 +1,9 @@
-grid over [444.00 8.00 360.00 420.00] margin 12.00 step 6.00
+grid over [480.00 8.00 360.00 420.00] margin 12.00 step 6.00
 0: outside | hit None | cursor None | tooltip None
 1: panel | hit None | cursor Some(Default) | tooltip None
 2: search | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Text) | tooltip None
-3: refresh | hit Some(Key { object: Surface("model-picker"), part: "refresh" }) | cursor Some(Default) | tooltip Some("0x50491000 \"Refresh models\" [772.00 18.00 26.00 28.00]")
-4: refresh | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Default) | tooltip Some("0x50491000 \"Refresh models\" [772.00 18.00 26.00 28.00]")
+3: refresh | hit Some(Key { object: Surface("model-picker"), part: "refresh" }) | cursor Some(Default) | tooltip Some("0x50491000 \"Refresh models\" [808.00 18.00 26.00 28.00]")
+4: refresh | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Default) | tooltip Some("0x50491000 \"Refresh models\" [808.00 18.00 26.00 28.00]")
 5: list | hit Some(Key { object: Model(18258063737002285624), part: "row" }) | cursor Some(Default) | tooltip None
 6: list | hit Some(Key { object: Model(16078951908229023662), part: "row" }) | cursor Some(Default) | tooltip None
 7: list | hit Some(Key { object: Model(16078951908229023662), part: "star" }) | cursor Some(Default) | tooltip None
@@ -11,13 +11,13 @@ grid over [444.00 8.00 360.00 420.00] margin 12.00 step 6.00
 9: list | hit Some(Key { object: Model(9637789238725182330), part: "star" }) | cursor Some(Default) | tooltip None
 10: list | hit Some(Key { object: Model(5228821451785091208), part: "row" }) | cursor Some(Default) | tooltip None
 11: list | hit None | cursor Some(Default) | tooltip None
-12: strip | hit None | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [456.00 243.00 336.00 32.00]")
-13: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-off" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [456.00 243.00 336.00 32.00]")
-14: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-low" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [456.00 243.00 336.00 32.00]")
-15: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-medium" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [456.00 243.00 336.00 32.00]")
-16: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-high" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [456.00 243.00 336.00 32.00]")
+12: strip | hit None | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [492.00 243.00 336.00 32.00]")
+13: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-off" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [492.00 243.00 336.00 32.00]")
+14: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-low" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [492.00 243.00 336.00 32.00]")
+15: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-medium" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [492.00 243.00 336.00 32.00]")
+16: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-high" }) | cursor Some(Default) | tooltip Some("0x50491002 \"The agent started at this level; it can be changed in a new chat\" [492.00 243.00 336.00 32.00]")
 17: fast | hit Some(Key { object: Surface("model-picker"), part: "fast" }) | cursor Some(Default) | tooltip None
-18: context | hit Some(Key { object: Surface("model-picker"), part: "context" }) | cursor Some(Default) | tooltip Some("0x50491003 \"The agent started with this context; it can be changed in a new chat\" [522.17 283.00 82.26 28.00]")
+18: context | hit Some(Key { object: Surface("model-picker"), part: "context" }) | cursor Some(Default) | tooltip Some("0x50491003 \"The agent started with this context; it can be changed in a new chat\" [558.17 283.00 82.26 28.00]")
 y-4.00 0x65
 y2.00 0x65
 y8.00 0x2 1x61 0x2

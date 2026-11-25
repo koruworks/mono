@@ -230,7 +230,8 @@ enum FooterLink {
     /// One of a failed start's three ways on.
     Failure(managed_failure::FailureAction),
 }
-const CONTENT_MAX_W: f32 = 800.0;
+/// The chat column's widest (2026-11-24: "let's try 900px", from 800).
+const CONTENT_MAX_W: f32 = 900.0;
 const USER_MESSAGE_MAX_FRACTION: f32 = 0.70;
 /// The composer's toolbar row — the private mark, the spaces, the mode, the
 /// model chip and the send button: one control tall.
@@ -534,6 +535,8 @@ pub struct ChatSurface {
     root: Option<PathBuf>,
     reader: Option<Reader>,
     waiting: bool,
+    /// A routine tool completed since the host last asked (2026-11-24).
+    routines_changed: bool,
     settings: Option<ProviderSettingsResponse>,
     chats: Vec<Chat>,
     /// A chat was created, renamed, deleted, re-pointed or answered since the
@@ -1005,6 +1008,12 @@ impl ChatSurface {
 
     /// A document chip, or a document link in the conversation, was clicked.
     /// The host opens the document in a new tab.
+    /// **Whether the Bot changed its Routines** since this was last asked:
+    /// one of its routine tools completed in this conversation. Taken once.
+    pub fn take_routines_changed(&mut self) -> bool {
+        std::mem::take(&mut self.routines_changed)
+    }
+
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.composer
             .take_open_request()
@@ -1109,6 +1118,7 @@ impl ChatSurface {
             root,
             reader: None,
             waiting: false,
+            routines_changed: false,
             settings: None,
             chats: Vec::new(),
             chat_list_changed: false,
@@ -1925,6 +1935,19 @@ impl ChatSurface {
             return CursorIcon::Default;
         }
         let p = self.pointer;
+        // The Routine card's menu lies over the card's words and the
+        // composer: the arrow on its rows (2026-11-24).
+        if self
+            .review_menu_at()
+            .is_some_and(|menu| menu.contains(p.0, p.1))
+        {
+            return CursorIcon::Default;
+        }
+        // A link in the card's words: the arrow, as a reply's link has
+        // (ADR-215).
+        if self.review_link_at(p.0, p.1).is_some() {
+            return CursorIcon::Default;
+        }
         // The open model picker lies over the conversation, whose text
         // would otherwise give its I-beam to the rows (D44).
         if let Some(cursor) = self.picker_cursor(p.0, p.1) {
@@ -5254,6 +5277,18 @@ impl ChatSurface {
             .tool_activities
             .iter()
             .any(|existing| existing.id == activity.id);
+        // **A routine tool that just finished** (2026-11-24: "they should
+        // update realtime as they are changed by the bot"): the host reads
+        // its Routines again. Once per call, when it completes.
+        let was_complete = transcript.tool_activities.iter().any(|existing| {
+            existing.id == activity.id && existing.status == ToolActivityStatus::Complete
+        });
+        if activity.status == ToolActivityStatus::Complete
+            && !was_complete
+            && bot_presentation::changes_routines(&activity)
+        {
+            self.routines_changed = true;
+        }
         let (reply, unplaced) = (
             activity.assistant_message_id,
             activity.text_offset.is_none() && arrived_new,
@@ -15245,6 +15280,59 @@ mod tests {
         let detail = tool_activity_detail(&completed);
         assert!(detail.contains("Document: Launch plan"));
         assert!(detail.contains("Failed: The requested node no longer exists."));
+    }
+
+    /// **A routine tool that completes tells the host once** (2026-11-24:
+    /// "they should update realtime as they are changed by the bot"): not
+    /// while it runs, not for another tool, not again when the same call is
+    /// told again.
+    #[test]
+    fn a_completed_routine_tool_tells_the_host_once() {
+        let mut surface = ChatSurface::new();
+        let transcript = transcript();
+        let call = |tool: &str, status| ToolActivity {
+            id: ToolInvocationId::new(),
+            attempt_id: InferenceAttemptId::new(),
+            chat_id: transcript.chat.id,
+            assistant_message_id: MessageId::new(),
+            tool_name: tool.into(),
+            read_only: false,
+            status,
+            approval: ToolApproval::NotRequired,
+            proposed_at: koru_ai_core::Timestamp::from_millis(1),
+            started_at: None,
+            completed_at: None,
+            result_bytes: None,
+            error_code: None,
+            target_workspace_id: None,
+            target_document_id: None,
+            error_message: None,
+            agent_label: None,
+            agent_summary: None,
+            agent_input: None,
+            agent_output: None,
+            text_offset: None,
+            display_target: None,
+            live: None,
+        };
+        surface.transcript = Some(transcript.clone());
+        let mut delete = call("mcp__koru_run__delete_routine", ToolActivityStatus::Running);
+        surface.upsert_tool_activity(delete.clone());
+        assert!(!surface.take_routines_changed(), "not while it runs");
+        delete.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(delete.clone());
+        assert!(surface.take_routines_changed());
+        assert!(!surface.take_routines_changed(), "taken once");
+        surface.upsert_tool_activity(delete);
+        assert!(
+            !surface.take_routines_changed(),
+            "told again, the same call"
+        );
+        surface.upsert_tool_activity(call("create_routine", ToolActivityStatus::Complete));
+        assert!(surface.take_routines_changed());
+        surface.upsert_tool_activity(call("list_routines", ToolActivityStatus::Complete));
+        surface.upsert_tool_activity(call("edit_document", ToolActivityStatus::Complete));
+        assert!(!surface.take_routines_changed(), "reading or another tool");
     }
 
     #[test]

@@ -180,14 +180,6 @@ pub(crate) fn row_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), ROW_PART)
 }
 
-/// A row's *Runs on this computer* mark (QUESTIONS O155), under the Bot's
-/// own id.
-pub(crate) const RUNS_HERE_PART: &str = "bot-runs-here";
-
-pub(crate) fn runs_here_key(bot: BotId) -> Key {
-    Key::model(bot.as_uuid().as_u128(), RUNS_HERE_PART)
-}
-
 /// A Bot row's treatments, the library's: the open Bot on the card, the
 /// pointer's row tinted, the keyboard's ringed.
 static BOT_ROW_STATES: StateRecipe = StateRecipe {

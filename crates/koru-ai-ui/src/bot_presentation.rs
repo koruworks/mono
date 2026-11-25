@@ -14,6 +14,7 @@ mod activity;
 mod progress;
 pub(crate) use activity::Names as ActivityNames;
 pub(crate) use activity::Progress;
+pub(crate) use activity::changes_routines;
 pub(crate) use activity::is_current as current_activity;
 
 pub(crate) const STATUS_H: f32 = Space::S8.px(Profile::Desktop);
@@ -189,6 +190,19 @@ impl Leaf for Label {
     }
 }
 
+/// **A participant's name**: a Bot deleted for good is said to be one
+/// (2026-11-24), since its own name went with it.
+pub(crate) fn participant_name(
+    participant: &koru_ai_wire::bot_threads::Participant,
+    lang: koru_i18n::Lang,
+) -> &str {
+    if participant.deleted {
+        koru_i18n::t(lang, koru_i18n::Key::BotsDeletedBot)
+    } else {
+        participant.name.as_str()
+    }
+}
+
 impl ChatSurface {
     /// A native thread can have several responders. The tab supplies only the
     /// animation pose; the exact reply identifies whose cached face to paint.
@@ -208,6 +222,20 @@ impl ChatSurface {
                     .values()
                     .find(|live| live.reply == message)
                     .map(|live| live.bot)
+            })
+            .or_else(|| {
+                // A Bot deleted for good keeps its words, not its turns.
+                let sender = &state
+                    .messages
+                    .values()
+                    .find(|m| m.id == message.as_uuid())?
+                    .sender;
+                state
+                    .snapshot
+                    .participants
+                    .iter()
+                    .find(|p| p.deleted && p.bot.to_string() == *sender)
+                    .map(|p| p.bot)
             })?;
         let host = (bot == state.snapshot.conversation.label.bot_id.as_uuid())
             .then_some(self.working_bot.as_ref())
@@ -217,7 +245,7 @@ impl ChatSurface {
             .participants
             .iter()
             .find(|participant| participant.bot == bot)
-            .map(|participant| participant.name.as_str())
+            .map(|participant| participant_name(participant, self.lang))
             .or_else(|| host.map(|host| host.name.as_str()))
             .or_else(|| {
                 (bot == state.snapshot.conversation.label.bot_id.as_uuid())
@@ -230,7 +258,7 @@ impl ChatSurface {
                 .copied()
                 .or_else(|| host.map(|host| host.face))
                 .unwrap_or(0),
-            name: name.to_owned(),
+            name: name.into(),
             pose: self
                 .working_bot
                 .as_ref()

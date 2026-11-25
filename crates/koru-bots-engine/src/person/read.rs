@@ -187,7 +187,15 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                     Ok::<_,Error>(Origin{thread:origin.id,bot:bot.id,name:bot.definition.name,title:origin.title,main:origin.kind=="main"})
                 }).transpose()?,
                 joined: c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE thread=?1 AND participant=?2 AND kind='person')",params![key.to_string(),who.sender],|r|r.get(0))?,
-                participants: c.prepare("SELECT b.id,b.name FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=?1 AND p.kind='bot' ORDER BY b.id")?.query_map([key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.map(|row|{let (bot,name)=row?;Ok(Participant{bot:id(bot)?,name})}).collect::<Result<_,Error>>()?,
+                // The Bots in it, then any Bot deleted for good whose words
+                // stay here (2026-11-24): a sender that is a Bot's id and no
+                // Bot now. A person's or the engine's sender is no Bot id.
+                participants: c.prepare("SELECT b.id,b.name,0 FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=?1 AND p.kind='bot'
+                    UNION SELECT DISTINCT m.sender,'',1 FROM messages m WHERE m.thread=?1 AND m.kind='words'
+                        AND m.sender NOT IN (SELECT id FROM bots) AND m.sender NOT IN (SELECT participant FROM participants WHERE thread=?1)
+                    ORDER BY 1")?.query_map([key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?)))?
+                    .filter_map(|row|match row{Ok((bot,name,deleted))=>Uuid::parse_str(&bot).ok().map(|bot|Ok(Participant{bot,name,deleted})),Err(e)=>Some(Err(e.into()))})
+                    .collect::<Result<_,Error>>()?,
                 thread,
                 turns,
                 waiting_messages: waiting,

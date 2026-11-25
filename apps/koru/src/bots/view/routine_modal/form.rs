@@ -46,36 +46,6 @@ impl Host {
         }
     }
 }
-/// How many suggestions the New routine form offers.
-pub(crate) const SUGGESTIONS: u8 = 3;
-
-/// **One suggestion** (Steven's design, 2026-11-24): its name, its task and
-/// its timing as cron.
-pub(crate) fn suggestion(
-    lang: koru_i18n::Lang,
-    index: u8,
-) -> Option<(String, String, &'static str)> {
-    let (name, task, cron) = match index {
-        0 => (
-            Words::BotsRoutineSuggestRecapName,
-            Words::BotsRoutineSuggestRecapTask,
-            "0 17 * * FRI",
-        ),
-        1 => (
-            Words::BotsRoutineSuggestWatchName,
-            Words::BotsRoutineSuggestWatchTask,
-            "0 9 * * *",
-        ),
-        2 => (
-            Words::BotsRoutineSuggestReadingName,
-            Words::BotsRoutineSuggestReadingTask,
-            "0 8 * * *",
-        ),
-        _ => return None,
-    };
-    Some((t(lang, name).to_owned(), t(lang, task).to_owned(), cron))
-}
-
 /// How a line of the form's own words reads.
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
@@ -136,7 +106,7 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::Submit => 14,
         Hit::Close => 15,
         Hit::Retry => 16,
-        Hit::Suggestion(index) => 40 + u128::from(index),
+        Hit::ScheduleCustom => 17,
         _ => unreachable!("only routine form controls"),
     };
     Key::model(id, "routine-form-control")
@@ -217,7 +187,11 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
             .semantics(
                 if matches!(
                     hit,
-                    Hit::Objective | Hit::ScheduleName | Hit::ScheduleTime | Hit::ScheduleDay
+                    Hit::Objective
+                        | Hit::ScheduleName
+                        | Hit::ScheduleTime
+                        | Hit::ScheduleDay
+                        | Hit::ScheduleAdvanced
                 ) {
                     Role::TextInput
                 } else {
@@ -286,20 +260,12 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     {
         tree = tree.child(words(&mut paint, t(lang, problem).into(), Style::Label));
     }
-    if !host.editing && !host.uncertain {
-        tree = tree.child(words(
-            &mut paint,
-            t(lang, Words::BotsRoutineSuggestionsLabel).into(),
-            Style::Hint,
-        ));
-        let items = (0..SUGGESTIONS)
-            .filter_map(|i| suggestion(lang, i).map(|(name, ..)| (Hit::Suggestion(i), name, false)))
-            .collect();
-        tree = tree.child(chips(engine, items, &mut paint));
-    }
     // The schedule editor's own pieces, relabelled as the design reads, and
-    // without its advanced cron and time basis (this form keeps to the
-    // device's time).
+    // without its time basis (this form keeps to the device's time). Its
+    // cron field is this form's *Advanced*, after Monthly: chosen, it stands
+    // in for the days and the time (2026-11-24: "allow the user to enter the
+    // cron string, say advanced").
+    let advanced = modal.repeat.advanced_shown();
     let mut recurrence = Vec::new();
     schedule_pieces(engine, modal, lang, 0.0, width, &mut 0.0, &mut recurrence);
     let summary = match recurrence.last() {
@@ -312,6 +278,9 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
         .unwrap_or(recurrence.len());
     recurrence.truncate(cut);
     let mut pending_chips: Vec<(Hit, String, bool)> = Vec::new();
+    // Past the frequencies, with *Advanced* chosen, the picker's days and
+    // time give way to the cron field.
+    let mut past_frequencies = false;
     let flush = |tree: El,
                  pending: &mut Vec<(Hit, String, bool)>,
                  paint: &mut Vec<(Key, Paint)>,
@@ -323,13 +292,33 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
         }
     };
     for piece in recurrence {
+        if advanced && past_frequencies {
+            continue;
+        }
         match piece {
             Piece::Chip {
                 hit,
                 label,
                 selected,
                 ..
-            } => pending_chips.push((hit, label, selected)),
+            } => {
+                let frequency = matches!(
+                    hit,
+                    Hit::ScheduleHourly
+                        | Hit::ScheduleDaily
+                        | Hit::ScheduleWeekly
+                        | Hit::ScheduleMonthly
+                );
+                pending_chips.push((hit, label, selected && !(frequency && advanced)));
+                if hit == Hit::ScheduleMonthly {
+                    pending_chips.push((
+                        Hit::ScheduleCustom,
+                        t(lang, Words::BotsRoutineAdvanced).to_owned(),
+                        advanced,
+                    ));
+                    past_frequencies = true;
+                }
+            }
             other => {
                 tree = flush(tree, &mut pending_chips, &mut paint, engine);
                 match other {
@@ -382,7 +371,36 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
         }
     }
     tree = flush(tree, &mut pending_chips, &mut paint, engine);
-    if let Some(summary) = summary {
+    if advanced {
+        let invalid = !modal.repeat.advanced_valid;
+        tree = tree.child(control(
+            Hit::ScheduleAdvanced,
+            el::col("Routine cron").h(metrics::BUTTON_MIN),
+            t(lang, Words::DelegateScheduleAdvanced).to_owned(),
+        ));
+        paint.push((
+            control_key(Hit::ScheduleAdvanced),
+            Paint::Field(
+                Hit::ScheduleAdvanced,
+                Words::DelegateScheduleAdvancedPlaceholder,
+                invalid,
+            ),
+        ));
+        tree = tree.child(words(
+            &mut paint,
+            t(lang, Words::BotsRoutineCronFields).into(),
+            Style::Hint,
+        ));
+        if invalid {
+            tree = tree.child(words(
+                &mut paint,
+                t(lang, Words::DelegateScheduleAdvancedInvalid).into(),
+                Style::Label,
+            ));
+        }
+    }
+    // What the rule says, unless the cron being written says nothing yet.
+    if let Some(summary) = summary.filter(|_| modal.repeat.advanced_valid) {
         tree = tree.child(words(&mut paint, summary, Style::Hint));
     }
     // The footer: the queue's promise, then Cancel and the primary action.

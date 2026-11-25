@@ -103,6 +103,7 @@ pub(super) fn apply(
 ) -> Result<Changed, Error> {
     let mut fired = None;
     let mut first_enabled = false;
+    let mut deleted = false;
     let key = match action {
         Change::Create {
             bot,
@@ -244,9 +245,23 @@ pub(super) fn apply(
             fired = Some(occurrence(&tx, at)?);
             *routine
         }
+        Change::Delete {
+            bot,
+            routine,
+            revision: rev,
+        } => {
+            active(&tx, *bot, false)?;
+            revision(&tx, *bot, *routine, *rev)?;
+            // What waits to start does not; a run under way finishes, and
+            // what it and earlier runs made stays (2026-11-24).
+            schedule::cancel_queued(&tx, *routine, "deleted", now)?;
+            tx.execute("UPDATE routines SET revision=revision+1,enabled=0,next_due_ms=NULL,deleted_at_ms=?2,updated_at_ms=?2 WHERE id=?1",params![routine.to_string(),now])?;
+            deleted = true;
+            *routine
+        }
     };
     Ok(Changed {
-        routine: read(&tx, action.bot(), key)?,
+        routine: read_any(&tx, action.bot(), key, deleted)?,
         occurrence: fired,
         first_enabled,
     })

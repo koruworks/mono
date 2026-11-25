@@ -263,7 +263,8 @@ impl Leaf for IconLeaf {
 }
 
 /// The access choice: the shared `Segmented` track over the two approved
-/// choices. Its segments are found from the same layout the paint uses
+/// choices, as wide as it is laid (its words centred in equal segments).
+/// Its segments are found from the same layout the paint uses
 /// ([`segment_at`]).
 pub(crate) struct ChoiceLeaf {
     pub(crate) labels: [String; 2],
@@ -307,7 +308,7 @@ impl Leaf for ChoiceLeaf {
         _state: ElState,
     ) {
         let labels = [self.labels[0].as_str(), self.labels[1].as_str()];
-        let track = Segmented::layout(engine, &labels, at.x, at.y);
+        let track = Segmented::layout_in(engine, &labels, at);
         // A choice that cannot change while a change is on its way is the
         // same track, dimmed: nothing moves.
         let alpha = if self.disabled { 0.5 } else { 1.0 };
@@ -332,22 +333,10 @@ pub(crate) fn segment_at(
     x: f32,
     y: f32,
 ) -> Option<usize> {
-    Segmented::layout(
-        engine,
-        &[labels[0].as_str(), labels[1].as_str()],
-        at.x,
-        at.y,
-    )
-    .segment_at(x, y)
+    Segmented::layout_in(engine, &[labels[0].as_str(), labels[1].as_str()], at).segment_at(x, y)
 }
 
 /// Each segment's rect, for the accessibility tree.
 pub(crate) fn segments(engine: &mut TextEngine, labels: &[String; 2], at: Rect) -> Vec<Rect> {
-    Segmented::layout(
-        engine,
-        &[labels[0].as_str(), labels[1].as_str()],
-        at.x,
-        at.y,
-    )
-    .segments
+    Segmented::layout_in(engine, &[labels[0].as_str(), labels[1].as_str()], at).segments
 }

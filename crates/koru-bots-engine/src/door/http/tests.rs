@@ -134,3 +134,33 @@ async fn http_requires_exact_host_bearer_and_no_browser_origin() {
             .is_err()
     );
 }
+
+/// **A refused schedule says why** (the Bot's report, 2026-11-24): the
+/// dialect's own words beside `invalid_schedule`, and nothing beside any
+/// other refusal.
+#[test]
+fn a_refused_schedule_says_why() {
+    let call = |cron: &str| {
+        serde_json::json!({"name":"edit_routine","arguments":{
+            "recurrence":{"type":"floating","cron":cron}
+        }})
+    };
+    assert_eq!(
+        schedule_reason(Error::InvalidSchedule, &call("0 */5 * * *")).as_deref(),
+        Some(
+            "hour must be one value, `*/N` with N one of 2, 3, 4, 6, 8 or 12, or a comma-separated list of distinct hours"
+        )
+    );
+    assert_eq!(
+        schedule_reason(Error::InvalidSchedule, &call("*/180 * * * *")).as_deref(),
+        Some("minute step must be between 1 and 59")
+    );
+    let zoned = serde_json::json!({"name":"create_routine","arguments":{
+        "recurrence":{"type":"zoned","cron":"0 9 * * *","zone":"Mars/Olympus"}
+    }});
+    assert!(schedule_reason(Error::InvalidSchedule, &zoned).is_some());
+    assert_eq!(
+        schedule_reason(Error::InvalidRequest, &call("*/180 * * * *")),
+        None
+    );
+}

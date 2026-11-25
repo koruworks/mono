@@ -66,6 +66,51 @@ impl MinuteSet {
     }
 }
 
+/// The hours of a daily rule (2026-11-24: a Bot could not say "every three
+/// hours"). Weekly and monthly rules keep one literal hour.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HourPattern {
+    At(u8),
+    /// Every `n`th hour from midnight; `n` divides the day, so the gap is
+    /// the same across midnight too.
+    Every(u8),
+    List(HourSet),
+}
+
+impl HourPattern {
+    /// The first selected hour of the day.
+    pub const fn first(self) -> u8 {
+        match self {
+            Self::At(hour) => hour,
+            Self::Every(_) => 0,
+            Self::List(hours) => hours.first(),
+        }
+    }
+}
+
+/// A set of two or more hours of the day, in ascending order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HourSet(u32);
+
+impl HourSet {
+    const VALID_BITS: u32 = (1_u32 << 24) - 1;
+
+    pub const fn contains(self, hour: u8) -> bool {
+        hour < 24 && self.0 & (1_u32 << hour) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = u8> {
+        (0..24).filter(move |hour| self.contains(*hour))
+    }
+
+    const fn first(self) -> u8 {
+        self.0.trailing_zeros() as u8
+    }
+}
+
+/// The steps an every-N-hours rule may take: those that divide the day.
+pub const HOUR_STEPS: [u8; 6] = [2, 3, 4, 6, 8, 12];
+
 /// One semantic weekday, independent of cron's storage spelling.
 ///
 /// The order is canonical and deliberate: every set iterates Monday through
@@ -162,7 +207,7 @@ pub struct CronParts {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 enum Pattern {
     Hourly,
-    Daily { hour: u8 },
+    Daily { hours: HourPattern },
     Weekly { hour: u8, weekdays: WeekdaySet },
     Monthly { hour: u8, day_of_month: u8 },
 }
@@ -216,7 +261,53 @@ impl CronParts {
         checked_number(hour, 0, 23, "hour")?;
         Ok(Self {
             minutes: MinutePattern::At(minute),
-            pattern: Pattern::Daily { hour },
+            pattern: Pattern::Daily {
+                hours: HourPattern::At(hour),
+            },
+        })
+    }
+
+    /// Every day, every `step`th hour from midnight, at `minute`. The step
+    /// is one of [`HOUR_STEPS`], which divide the day.
+    pub fn every_hours(step: u8, minute: u8) -> Result<Self, DialectError> {
+        checked_number(minute, 0, 59, "minute")?;
+        if !HOUR_STEPS.contains(&step) {
+            return Err(DialectError::InvalidHourPattern);
+        }
+        Ok(Self {
+            minutes: MinutePattern::At(minute),
+            pattern: Pattern::Daily {
+                hours: HourPattern::Every(step),
+            },
+        })
+    }
+
+    /// Every day, at `minute` past each named hour: two or more distinct
+    /// hours (one is [`Self::daily`]).
+    pub fn daily_hours(
+        hours: impl IntoIterator<Item = u8>,
+        minute: u8,
+    ) -> Result<Self, DialectError> {
+        checked_number(minute, 0, 59, "minute")?;
+        let mut bits = 0_u32;
+        let mut count = 0_u8;
+        for hour in hours {
+            checked_number(hour, 0, 23, "hour")?;
+            let bit = 1_u32 << hour;
+            if bits & bit != 0 {
+                return Err(DialectError::InvalidHourPattern);
+            }
+            bits |= bit;
+            count += 1;
+        }
+        if count < 2 || bits & !HourSet::VALID_BITS != 0 {
+            return Err(DialectError::InvalidHourPattern);
+        }
+        Ok(Self {
+            minutes: MinutePattern::At(minute),
+            pattern: Pattern::Daily {
+                hours: HourPattern::List(HourSet(bits)),
+            },
         })
     }
 
@@ -261,14 +352,29 @@ impl CronParts {
 
     pub const fn picker_compatible(self) -> bool {
         matches!(self.minutes, MinutePattern::At(_))
+            && !matches!(
+                self.pattern,
+                Pattern::Daily {
+                    hours: HourPattern::Every(_) | HourPattern::List(_)
+                }
+            )
     }
 
+    /// The hour, or for a daily rule of several hours the first of them —
+    /// the picker's hidden reset value, as [`Self::minute`] is.
     pub const fn hour(self) -> Option<u8> {
         match self.pattern {
             Pattern::Hourly => None,
-            Pattern::Daily { hour }
-            | Pattern::Weekly { hour, .. }
-            | Pattern::Monthly { hour, .. } => Some(hour),
+            Pattern::Daily { hours } => Some(hours.first()),
+            Pattern::Weekly { hour, .. } | Pattern::Monthly { hour, .. } => Some(hour),
+        }
+    }
+
+    /// The hours a daily rule runs at; `None` for any other shape.
+    pub const fn hour_pattern(self) -> Option<HourPattern> {
+        match self.pattern {
+            Pattern::Daily { hours } => Some(hours),
+            _ => None,
         }
     }
 
@@ -298,7 +404,18 @@ impl CronParts {
         };
         match self.pattern {
             Pattern::Hourly => format!("{minutes} * * * *"),
-            Pattern::Daily { hour } => format!("{minutes} {hour} * * *"),
+            Pattern::Daily { hours } => {
+                let hours = match hours {
+                    HourPattern::At(hour) => hour.to_string(),
+                    HourPattern::Every(step) => format!("*/{step}"),
+                    HourPattern::List(hours) => hours
+                        .iter()
+                        .map(|hour| hour.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                };
+                format!("{minutes} {hours} * * *")
+            }
             Pattern::Weekly { hour, weekdays } => {
                 let weekdays = weekdays
                     .iter()
@@ -344,7 +461,9 @@ impl CronExpression {
     /// Supported shapes are:
     ///
     /// - hourly: `M * * * *`, `*/N * * * *`, or `M1,M2,... * * * *`;
-    /// - daily: `M H * * *`;
+    /// - daily: `M H * * *`, and several hours a day: `M */N * * *` with
+    ///   `N` one of 2, 3, 4, 6, 8 or 12, or `M H1,H2,... * * *`
+    ///   (2026-11-24);
     /// - weekly: `M H * * WEEKDAYS`, where `WEEKDAYS` is one or more
     ///   weekdays joined by commas, or one inclusive range — each a
     ///   three-letter name (`MON`..`SUN`, a range such as `MON-FRI`) or
@@ -367,6 +486,27 @@ impl CronExpression {
         }
 
         let minutes = minute_pattern(fields[0])?;
+        // Several hours a day, every day, at one minute (2026-11-24).
+        if let Some(hours) = hour_pattern(fields[1])? {
+            let MinutePattern::At(minute) = minutes else {
+                return Err(DialectError::Unsupported(
+                    "minute steps and lists require wildcard hour, day-of-month, month, and day-of-week",
+                ));
+            };
+            if fields[2] != "*" || fields[3] != "*" || fields[4] != "*" {
+                return Err(DialectError::Unsupported(
+                    "several hours a day are for a rule that runs every day: a day of the month or of the week takes one literal hour",
+                ));
+            }
+            let parts = match hours {
+                HourPattern::Every(step) => CronParts::every_hours(step, minute)?,
+                HourPattern::List(hours) => CronParts::daily_hours(hours.iter(), minute)?,
+                HourPattern::At(hour) => CronParts::daily(hour, minute)?,
+            };
+            let canonical = parts.canonical();
+            dependency_schedule(&canonical)?;
+            return Ok(Self { canonical, parts });
+        }
         let hour = optional_number(fields[1], 0, 23, "hour")?;
         let day = optional_number(fields[2], 1, 31, "day-of-month")?;
         if fields[3] != "*" {
@@ -493,6 +633,7 @@ pub enum DialectError {
     },
     InvalidWeekday,
     InvalidMinutePattern,
+    InvalidHourPattern,
     Unsupported(&'static str),
     DependencyRejected,
 }
@@ -512,6 +653,9 @@ impl fmt::Display for DialectError {
             ),
             Self::InvalidMinutePattern => formatter.write_str(
                 "minute must be one value, `*/N`, or a comma-separated list of distinct values",
+            ),
+            Self::InvalidHourPattern => formatter.write_str(
+                "hour must be one value, `*/N` with N one of 2, 3, 4, 6, 8 or 12, or a comma-separated list of distinct hours",
             ),
             Self::Unsupported(reason) => formatter.write_str(reason),
             Self::DependencyRejected => formatter.write_str("the cron explorer rejected this rule"),
@@ -557,6 +701,38 @@ fn minute_pattern(value: &str) -> Result<MinutePattern, DialectError> {
         return CronParts::hourly_list(minutes).map(|parts| parts.minute_pattern());
     }
     number(value, 0, 59, "minute").map(MinutePattern::At)
+}
+
+/// An hour field of several hours: `*/N` or a list. `None` for `*` or one
+/// literal hour, which the caller reads as before.
+fn hour_pattern(value: &str) -> Result<Option<HourPattern>, DialectError> {
+    if let Some(step) = value.strip_prefix("*/") {
+        if step.contains('/') || step.contains(',') {
+            return Err(DialectError::InvalidHourPattern);
+        }
+        let step = number(step, 1, 23, "hour step")?;
+        if step == 1 {
+            return Err(DialectError::Unsupported(
+                "every hour is an hourly rule: `M * * * *`",
+            ));
+        }
+        if !HOUR_STEPS.contains(&step) {
+            return Err(DialectError::InvalidHourPattern);
+        }
+        return Ok(Some(HourPattern::Every(step)));
+    }
+    if value.contains(',') {
+        let values = value.split(',').collect::<Vec<_>>();
+        if values.len() < 2 || values.len() > 24 || values.iter().any(|part| part.is_empty()) {
+            return Err(DialectError::InvalidHourPattern);
+        }
+        let hours = values
+            .into_iter()
+            .map(|part| number(part, 0, 23, "hour"))
+            .collect::<Result<Vec<_>, _>>()?;
+        return CronParts::daily_hours(hours, 0).map(|parts| parts.hour_pattern());
+    }
+    Ok(None)
 }
 
 fn checked_number(

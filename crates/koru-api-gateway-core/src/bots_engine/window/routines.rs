@@ -375,6 +375,27 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::Delete {
+                id,
+                bot,
+                routine,
+                revision,
+            } => {
+                let result = self.routine_change(
+                    owner,
+                    id,
+                    native::Change::Delete {
+                        bot: bot.as_uuid(),
+                        routine,
+                        revision,
+                    },
+                )?;
+                Ok(wire::Response::Deleted {
+                    request: id,
+                    routine: result.answer.routine.id,
+                    replayed: result.replayed,
+                })
+            }
             wire::Command::Enable {
                 id,
                 bot,

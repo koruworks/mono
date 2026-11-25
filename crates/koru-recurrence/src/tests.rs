@@ -636,3 +636,99 @@ fn standard_cron_weekday_numbers_read_as_the_named_days() {
         assert_eq!(read.as_str(), named.as_str());
     }
 }
+
+/// **Several hours a day** (2026-11-24: a Bot could not say "every three
+/// hours"): an every-day rule may name a step that divides the day or a list
+/// of hours, at one minute, and runs at exactly those hours. A weekday, a day
+/// of the month, a minute step or a step that does not divide the day is
+/// still refused, and says why.
+#[test]
+fn a_daily_rule_runs_at_several_hours() {
+    let zone = utc();
+    let every_three = CronExpression::parse("0 */03 * * *").unwrap();
+    assert_eq!(every_three.as_str(), "0 */3 * * *");
+    assert_eq!(every_three.shape(), RuleShape::Daily);
+    assert_eq!(
+        every_three.parts().hour_pattern(),
+        Some(HourPattern::Every(3))
+    );
+    assert!(!every_three.parts().picker_compatible());
+    let listed = CronExpression::parse("30 17,9,13 * * *").unwrap();
+    assert_eq!(listed.as_str(), "30 9,13,17 * * *");
+    assert!(matches!(
+        listed.parts().hour_pattern(),
+        Some(HourPattern::List(hours)) if hours.iter().collect::<Vec<_>>() == vec![9, 13, 17]
+    ));
+    assert_eq!(listed.parts().hour(), Some(9), "the picker's reset value");
+    assert!(
+        CronExpression::parse("0 9 * * *")
+            .unwrap()
+            .parts()
+            .picker_compatible()
+    );
+    // The constructors spell the same rules.
+    assert_eq!(
+        CronExpression::from_parts(CronParts::every_hours(3, 0).unwrap()).unwrap(),
+        every_three
+    );
+    assert_eq!(
+        CronExpression::from_parts(CronParts::daily_hours([17, 9, 13], 30).unwrap()).unwrap(),
+        listed
+    );
+
+    for (rule, after, expected) in [
+        (
+            "0 */3 * * *",
+            "2027-01-01T00:00:00Z",
+            "2027-01-01T03:00:00Z",
+        ),
+        (
+            "0 */3 * * *",
+            "2027-01-01T22:00:00Z",
+            "2027-01-02T00:00:00Z",
+        ),
+        (
+            "30 9,13,17 * * *",
+            "2027-01-01T09:30:00Z",
+            "2027-01-01T13:30:00Z",
+        ),
+        (
+            "30 9,13,17 * * *",
+            "2027-01-01T17:30:00Z",
+            "2027-01-02T09:30:00Z",
+        ),
+    ] {
+        assert_eq!(
+            floating(rule)
+                .next_after(epoch(after), &zone)
+                .unwrap()
+                .unwrap()
+                .instant_ms(),
+            epoch(expected),
+            "{rule} after {after}"
+        );
+    }
+
+    for (invalid, why) in [
+        ("0 */5 * * *", "hour must be one value"),
+        ("0 */1 * * *", "every hour is an hourly rule"),
+        ("0 */0 * * *", "hour step must be between 1 and 23"),
+        ("0 9,9 * * *", "hour must be one value"),
+        ("0 9,24 * * *", "hour must be between 0 and 23"),
+        (
+            "0 9,13 * * MON",
+            "several hours a day are for a rule that runs every day",
+        ),
+        (
+            "0 */3 1 * *",
+            "several hours a day are for a rule that runs every day",
+        ),
+        ("*/5 */3 * * *", "minute steps and lists require"),
+        ("0,30 9,13 * * *", "minute steps and lists require"),
+    ] {
+        let error = CronExpression::parse(invalid)
+            .expect_err(invalid)
+            .to_string();
+        assert!(error.starts_with(why), "{invalid}: {error}");
+    }
+}

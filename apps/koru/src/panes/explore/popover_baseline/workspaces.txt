@@ -1706,7 +1706,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=light lang=en names=normal state=rest
+== workspaces width=450 theme=light lang=en names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -1846,7 +1846,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=light lang=en names=long state=rest
+== workspaces width=450 theme=light lang=en names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -1986,7 +1986,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=light lang=de names=normal state=rest
+== workspaces width=450 theme=light lang=de names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2126,7 +2126,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=light lang=de names=long state=rest
+== workspaces width=450 theme=light lang=de names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2266,7 +2266,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=light lang=ar names=normal state=rest
+== workspaces width=450 theme=light lang=ar names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2413,7 +2413,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=light lang=ar names=long state=rest
+== workspaces width=450 theme=light lang=ar names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2560,7 +2560,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
 
-== workspaces width=600 theme=dark lang=en names=normal state=rest
+== workspaces width=450 theme=dark lang=en names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2700,7 +2700,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=dark lang=en names=long state=rest
+== workspaces width=450 theme=dark lang=en names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2840,7 +2840,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=dark lang=de names=normal state=rest
+== workspaces width=450 theme=dark lang=de names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -2980,7 +2980,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=dark lang=de names=long state=rest
+== workspaces width=450 theme=dark lang=de names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -3120,7 +3120,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=dark lang=ar names=normal state=rest
+== workspaces width=450 theme=dark lang=ar names=normal state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover
@@ -3267,7 +3267,7 @@ paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_e
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
 
-== workspaces width=600 theme=dark lang=ar names=long state=rest
+== workspaces width=450 theme=dark lang=ar names=long state=rest
 panel 52.000 128.000 258.000 247.000
 band 52.000 169.000 258.000 132.000
 focus koru:w1/v1/s:explore-popover#popover

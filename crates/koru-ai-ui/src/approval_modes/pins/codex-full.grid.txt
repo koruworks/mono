@@ -1,4 +1,4 @@
-grid over [498.00 399.00 340.00 184.00] margin 12.00 step 6.00
+grid over [534.00 399.00 340.00 184.00] margin 12.00 step 6.00
 0: outside | hit None | hover None
 1: chip | hit None | hover Some((5, 13))
 2: panel | hit None | hover None

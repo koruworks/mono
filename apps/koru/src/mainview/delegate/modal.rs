@@ -60,6 +60,9 @@ pub(crate) enum Hit {
     ScheduleDaily,
     ScheduleWeekly,
     ScheduleMonthly,
+    /// **The Routine form's *Advanced***: the person writes the cron rule
+    /// (2026-11-24).
+    ScheduleCustom,
     ScheduleWeekday(koru_recurrence::Weekday),
     ScheduleTime,
     ScheduleDay,
@@ -80,9 +83,6 @@ pub(crate) enum Hit {
     /// at. The window opens the tab (`MainView::open_run_tab`); a modal
     /// opens nothing.
     ViewRun,
-    /// **One of the New routine form's suggestions** (Steven's design,
-    /// 2026-11-24): it fills the name, the task and the timing.
-    Suggestion(u8),
 }
 
 /// Where the modal is.
@@ -676,25 +676,22 @@ impl Delegation {
                 let mut controls = Vec::new();
                 let host = self.routine_creation.as_ref().unwrap();
                 if !host.uncertain {
-                    if !host.editing {
-                        controls.extend(
-                            (0..crate::bots::view::routine_modal::form::SUGGESTIONS)
-                                .map(Hit::Suggestion),
-                        );
-                    }
                     controls.extend([Hit::ScheduleName, Hit::Objective]);
                     self.schedule_controls(&mut controls);
-                    // The design's form keeps to the device's own time:
-                    // no advanced cron, no time basis (2026-11-24).
-                    controls.retain(|hit| {
-                        !matches!(
-                            hit,
-                            Hit::ScheduleAdvanced
-                                | Hit::ScheduleFloating
-                                | Hit::ScheduleZoned
-                                | Hit::ScheduleZone
-                        )
+                    // The design's form keeps to the device's own time (no
+                    // time basis), and its cron field stands in for the
+                    // picker's days and time once *Advanced* is chosen
+                    // (2026-11-24).
+                    let advanced = self.repeat.advanced_shown();
+                    controls.retain(|hit| match hit {
+                        Hit::ScheduleFloating | Hit::ScheduleZoned | Hit::ScheduleZone => false,
+                        Hit::ScheduleAdvanced => advanced,
+                        Hit::ScheduleWeekday(_) | Hit::ScheduleTime | Hit::ScheduleDay => !advanced,
+                        _ => true,
                     });
+                    if let Some(at) = controls.iter().position(|hit| *hit == Hit::ScheduleMonthly) {
+                        controls.insert(at + 1, Hit::ScheduleCustom);
+                    }
                 }
                 if self.ready() {
                     controls.push(Hit::Submit);
@@ -1129,20 +1126,11 @@ impl Delegation {
                 _ => Outcome::Ignored,
             },
             Hit::Cancel | Hit::Close => Outcome::Close,
-            Hit::Suggestion(index) => {
-                let lang = crate::format::lang();
-                if let Some((name, objective, cron)) =
-                    crate::bots::view::routine_modal::form::suggestion(lang, index)
-                {
-                    self.schedule_name.set_text(engine, &name);
-                    self.schedule_name_seeded = true;
-                    self.objective.set_text(engine, &objective);
-                    if let Ok(cron) = koru_recurrence::CronExpression::parse(cron) {
-                        self.repeat
-                            .set_rule(engine, &koru_recurrence::RecurrenceRule::floating(cron));
-                    }
-                    self.focus_on(Hit::Objective);
-                }
+            Hit::ScheduleCustom => {
+                // The cron field takes over, holding the rule the picker
+                // said; the caret goes to it.
+                self.repeat.custom = true;
+                self.focus_on(Hit::ScheduleAdvanced);
                 Outcome::Keep
             }
         }

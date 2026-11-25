@@ -649,6 +649,45 @@ fn dragging_reorders_without_opening_and_escape_restores_the_order() {
     );
 }
 
+/// **A right-click on a Bot's row raises its ⋯ menu where the pointer is**
+/// (2026-11-24); beneath the rows it raises nothing and opens nothing.
+#[test]
+fn a_right_click_on_a_row_raises_its_menu_there() {
+    let mut f = fixture();
+    let (a, b) = (f.bot("A"), f.bot("B"));
+    f.shown_with(vec![a.clone(), b.clone()]);
+    let frame = frame_of(&f.roster);
+    let (x, y) = frame.node(row_key(b.id)).expect("B's row").rect.centre();
+    assert!(f.roster.context_menu(area(), top(), x, y));
+    assert_eq!(f.roster.take_menu(), Some((Some(b.id), Some((x, y)))));
+    assert!(f.roster.take_wants_open().is_none());
+    let below = area().y + area().h - 1.0;
+    assert!(!f.roster.context_menu(area(), top(), x, below));
+    assert_eq!(f.roster.take_menu(), None);
+}
+
+/// **A Bot carried out of the column is on its way to a pane**: it is the
+/// carried Bot, and the list stands as it was (2026-11-24).
+#[test]
+fn a_bot_carried_out_of_the_column_leaves_the_order_alone() {
+    let mut f = fixture();
+    let (a, b, c) = (f.bot("A"), f.bot("B"), f.bot("C"));
+    f.shown_with(vec![a.clone(), b.clone(), c.clone()]);
+    let frame = frame_of(&f.roster);
+    let (x, y) = frame.node(row_key(a.id)).unwrap().rect.centre();
+    let (_, bottom) = frame.node(row_key(c.id)).unwrap().rect.centre();
+    f.roster.mouse_down(area(), top(), x, y);
+    assert_eq!(f.roster.carried_bot(), None, "not yet a drag");
+    f.roster.mouse_move(area(), top(), x, bottom);
+    assert_eq!(f.ids(), vec![b.id, c.id, a.id]);
+    let outside = area().x + area().w + 40.0;
+    f.roster.mouse_move(area(), top(), outside, bottom);
+    assert_eq!(f.ids(), vec![a.id, b.id, c.id], "as it was");
+    assert_eq!(f.roster.carried_bot(), Some(a.id));
+    assert!(f.roster.cancel_drag());
+    assert_eq!(f.roster.carried_bot(), None);
+}
+
 #[test]
 fn a_row_menu_does_not_open_the_bot_and_unread_is_independent_of_activity() {
     let mut f = fixture();

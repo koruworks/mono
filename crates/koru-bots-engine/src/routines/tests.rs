@@ -931,3 +931,85 @@ fn a_person_waiting_in_the_routine_thread_keeps_the_retry() {
     );
     assert_eq!(turn_state(&f, parked.turn.id), "needs_you");
 }
+
+/// **A deleted Routine is gone** (2026-11-24: "Add support for deleting
+/// routines"): out of the list, refused by every change and by its detail,
+/// never due again; what waited to start is cancelled, a run under way
+/// still finishes, and a retry of the delete answers as it did.
+#[test]
+fn a_deleted_routine_leaves_the_list_and_never_runs_again() {
+    let mut f = Fixture::new();
+    let a = f.create();
+    let b = f.create();
+    f.tick(60_000);
+    let running = f.claim(&a, 60_001);
+    let delete = |row: &Routine| Change::Delete {
+        bot: f.bot,
+        routine: row.id,
+        revision: row.revision,
+    };
+    let command = Uuid::new_v4();
+    let gone = change(&mut f.db, &f.who, command, &delete(&a), 60_002).unwrap();
+    assert!(!gone.replayed);
+    assert!(!gone.answer.routine.enabled);
+    assert_eq!(gone.answer.routine.next_due_ms, None);
+    let again = change(&mut f.db, &f.who, command, &delete(&a), 60_003).unwrap();
+    assert!(again.replayed, "a retry finds its first answer");
+
+    let listed: Vec<Uuid> =
+        f.db.routines(&f.who, f.bot, None, 16)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+    assert_eq!(listed, vec![b.id], "out of the list");
+    assert!(
+        f.db.routine(&f.who, f.bot, a.id, None, 16).is_err(),
+        "no detail"
+    );
+    for refused in [
+        Change::Enable {
+            bot: f.bot,
+            routine: a.id,
+            revision: gone.answer.routine.revision,
+            enabled: true,
+        },
+        Change::RunNow {
+            bot: f.bot,
+            routine: a.id,
+            revision: gone.answer.routine.revision,
+        },
+        delete(&gone.answer.routine),
+    ] {
+        assert!(
+            change(&mut f.db, &f.who, Uuid::new_v4(), &refused, 60_004).is_err(),
+            "a deleted Routine takes no change"
+        );
+    }
+
+    // The run under way finishes, and keeps its reply.
+    f.publish(&running, 60_005);
+    let state: String = f
+        .db
+        .connection
+        .query_row(
+            "SELECT state FROM routine_occurrences WHERE routine=?1 ORDER BY occurrence_ms DESC LIMIT 1",
+            [a.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "answered");
+    // Never due again; the other Routine still is.
+    f.tick(10 * 60_000);
+    let later: i64 =
+        f.db.connection
+            .query_row(
+                "SELECT COUNT(*) FROM routine_occurrences WHERE routine=?1",
+                [a.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(later, 1, "no run after the delete");
+    assert!(f.history(&b).len() > 1);
+}

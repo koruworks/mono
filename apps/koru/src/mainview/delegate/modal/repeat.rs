@@ -37,6 +37,10 @@ pub(crate) struct RepeatEditor {
     pub(crate) zone: TextField,
     pub(crate) parts: CronParts,
     pub(crate) advanced_valid: bool,
+    /// **The Routine form's *Advanced* was chosen** (2026-11-24: "allow
+    /// the user to enter the cron string, say advanced"): the cron field
+    /// stands in for the picker until a frequency is chosen again.
+    pub(crate) custom: bool,
     locale: LocaleFormat,
 }
 
@@ -55,6 +59,7 @@ impl RepeatEditor {
             zone: TextField::new(engine, koru_draw::theme::role::ui()),
             parts,
             advanced_valid: true,
+            custom: false,
             locale,
         };
         editor.zone.set_text(engine, current_zone);
@@ -80,6 +85,7 @@ impl RepeatEditor {
     pub(crate) fn set_frequency(&mut self, engine: &mut TextEngine, frequency: RuleShape) {
         self.frequency = frequency;
         self.picker_active = true;
+        self.custom = false;
         self.parts = self.parts_for_picker().unwrap_or_else(|| match frequency {
             RuleShape::Hourly => CronParts::hourly(0).expect("default hourly rule"),
             RuleShape::Daily => CronParts::daily(9, 0).expect("default daily rule"),
@@ -127,6 +133,13 @@ impl RepeatEditor {
             let cron = CronExpression::from_parts(self.parts).expect("validated advanced parts");
             self.advanced.set_text(engine, cron.as_str());
         }
+    }
+
+    /// Whether the Routine form shows its cron field: *Advanced* was
+    /// chosen, or the rule is one no frequency chip can say (every ten
+    /// minutes).
+    pub(crate) fn advanced_shown(&self) -> bool {
+        self.custom || !self.picker_active
     }
 
     pub(crate) fn rule(&self) -> Option<RecurrenceRule> {

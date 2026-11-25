@@ -197,6 +197,29 @@ impl ChatSurface {
         Some((at.x + caret.x0 as f32, top, at.y + caret.y1 as f32))
     }
 
+    /// **The link in the result's words under `(x, y)`**, on the card's
+    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
+    /// reply's links are.
+    ///
+    /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
+    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+        let at = self.review.words_at?;
+        let body = self.review.body?;
+        if !at.contains(x, y) || !body.contains(x, y) {
+            return None;
+        }
+        let words = self.review.words.as_ref()?;
+        let local = y - at.y;
+        let block = words
+            .blocks
+            .iter()
+            .find(|block| local >= block.top && local < block.top + block.block.height())?;
+        block
+            .block
+            .link_at(x - at.x, local - block.top)
+            .map(|hit| hit.url.to_owned())
+    }
+
     /// A press in the result's words starts a selection there.
     pub(super) fn review_text_press(&mut self, x: f32, y: f32) -> bool {
         let Some(index) = self.review_text_index(x, y, false) else {
@@ -249,8 +272,15 @@ impl ChatSurface {
     /// selected, as over a reply's selection.
     pub(crate) fn review_release(&mut self) -> bool {
         let released = std::mem::take(&mut self.review.selecting);
+        let link = self.review.pressed_link.take();
         if released && self.review_selected_text().is_some() {
             self.show_add_pill();
+            return true;
+        }
+        // A press on a link that did not become a selection follows it.
+        if let Some(url) = link {
+            self.review.selection = None;
+            return self.follow_link(&url);
         }
         released
     }

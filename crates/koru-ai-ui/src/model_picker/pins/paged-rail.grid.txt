@@ -1,41 +1,41 @@
-grid over [444.00 46.00 360.00 315.00] margin 12.00 step 6.00
+grid over [480.00 46.00 360.00 315.00] margin 12.00 step 6.00
 0: outside | hit None | cursor None | tooltip None
 1: panel | hit None | cursor Some(Default) | tooltip None
-2: rail | hit Some(Key { object: Surface("model-picker"), part: "previous-agents" }) | cursor Some(Default) | tooltip Some("0x50490000 \"Favorites\" [450.00 54.00 32.00 32.00]")
+2: rail | hit Some(Key { object: Surface("model-picker"), part: "previous-agents" }) | cursor Some(Default) | tooltip Some("0x50490000 \"Favorites\" [486.00 54.00 32.00 32.00]")
 3: search | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Text) | tooltip None
 4: refresh | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Default) | tooltip None
 5: rail | hit Some(Key { object: Model(12506213292130186839), part: "agent" }) | cursor Some(Default) | tooltip None
 6: list | hit Some(Key { object: Model(896047065542412961), part: "row" }) | cursor Some(Default) | tooltip None
 7: list | hit Some(Key { object: Model(896047065542412961), part: "star" }) | cursor Some(Default) | tooltip None
-8: rail | hit Some(Key { object: Model(12506213292130186839), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [450.00 101.00 32.00 32.00]")
-9: panel | hit None | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [450.00 101.00 32.00 32.00]")
+8: rail | hit Some(Key { object: Model(12506213292130186839), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [486.00 101.00 32.00 32.00]")
+9: panel | hit None | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [486.00 101.00 32.00 32.00]")
 10: list | hit None | cursor Some(Default) | tooltip None
-11: rail | hit Some(Key { object: Model(6286238932028813050), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [450.00 101.00 32.00 32.00]")
+11: rail | hit Some(Key { object: Model(6286238932028813050), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [486.00 101.00 32.00 32.00]")
 12: rail | hit Some(Key { object: Model(6286238932028813050), part: "agent" }) | cursor Some(Default) | tooltip None
-13: rail | hit Some(Key { object: Model(6286238932028813050), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [450.00 139.00 32.00 32.00]")
-14: panel | hit None | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [450.00 139.00 32.00 32.00]")
+13: rail | hit Some(Key { object: Model(6286238932028813050), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [486.00 139.00 32.00 32.00]")
+14: panel | hit None | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [486.00 139.00 32.00 32.00]")
 15: rail | hit Some(Key { object: Model(9854078268321476137), part: "agent" }) | cursor Some(Default) | tooltip None
-16: rail | hit Some(Key { object: Model(9854078268321476137), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [450.00 177.00 32.00 32.00]")
-17: panel | hit None | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [450.00 177.00 32.00 32.00]")
-18: rail | hit Some(Key { object: Model(7624799680433389823), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [450.00 177.00 32.00 32.00]")
+16: rail | hit Some(Key { object: Model(9854078268321476137), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [486.00 177.00 32.00 32.00]")
+17: panel | hit None | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [486.00 177.00 32.00 32.00]")
+18: rail | hit Some(Key { object: Model(7624799680433389823), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490003 \"Grok\" [486.00 177.00 32.00 32.00]")
 19: rail | hit Some(Key { object: Model(7624799680433389823), part: "agent" }) | cursor Some(Default) | tooltip None
-20: rail | hit Some(Key { object: Model(7624799680433389823), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [450.00 215.00 32.00 32.00]")
-21: panel | hit None | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [450.00 215.00 32.00 32.00]")
-22: rail | hit Some(Key { object: Model(397366458103374327), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [450.00 215.00 32.00 32.00]")
+20: rail | hit Some(Key { object: Model(7624799680433389823), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [486.00 215.00 32.00 32.00]")
+21: panel | hit None | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [486.00 215.00 32.00 32.00]")
+22: rail | hit Some(Key { object: Model(397366458103374327), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490004 \"Kimi — Not installed\" [486.00 215.00 32.00 32.00]")
 23: rail | hit Some(Key { object: Model(397366458103374327), part: "agent" }) | cursor Some(Default) | tooltip None
-24: rail | hit Some(Key { object: Model(397366458103374327), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490005 \"Codex\" [450.00 253.00 32.00 32.00]")
-25: panel | hit None | cursor Some(Default) | tooltip Some("0x50490005 \"Codex\" [450.00 253.00 32.00 32.00]")
+24: rail | hit Some(Key { object: Model(397366458103374327), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490005 \"Codex\" [486.00 253.00 32.00 32.00]")
+25: panel | hit None | cursor Some(Default) | tooltip Some("0x50490005 \"Codex\" [486.00 253.00 32.00 32.00]")
 26: rail | hit Some(Key { object: Surface("model-picker"), part: "manage-agents" }) | cursor Some(Default) | tooltip None
 27: strip | hit None | cursor Some(Default) | tooltip None
 28: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-off" }) | cursor Some(Default) | tooltip None
 29: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-low" }) | cursor Some(Default) | tooltip None
 30: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-medium" }) | cursor Some(Default) | tooltip None
 31: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-high" }) | cursor Some(Default) | tooltip None
-32: rail | hit Some(Key { object: Surface("model-picker"), part: "manage-agents" }) | cursor Some(Default) | tooltip Some("0x50490006 \"Copilot\" [450.00 291.00 32.00 32.00]")
-33: panel | hit None | cursor Some(Default) | tooltip Some("0x50490006 \"Copilot\" [450.00 291.00 32.00 32.00]")
+32: rail | hit Some(Key { object: Surface("model-picker"), part: "manage-agents" }) | cursor Some(Default) | tooltip Some("0x50490006 \"Copilot\" [486.00 291.00 32.00 32.00]")
+33: panel | hit None | cursor Some(Default) | tooltip Some("0x50490006 \"Copilot\" [486.00 291.00 32.00 32.00]")
 34: fast | hit Some(Key { object: Surface("model-picker"), part: "fast" }) | cursor Some(Default) | tooltip None
 35: context | hit Some(Key { object: Surface("model-picker"), part: "context" }) | cursor Some(Default) | tooltip None
-36: panel | hit None | cursor Some(Default) | tooltip Some("0x50490007 \"Qwen\" [450.00 329.00 32.00 32.00]")
+36: panel | hit None | cursor Some(Default) | tooltip Some("0x50490007 \"Qwen\" [486.00 329.00 32.00 32.00]")
 37: chip | hit None | cursor None | tooltip None
 y34.00 0x65
 y40.00 0x65

@@ -6,7 +6,7 @@ use koru_i18n::Key as Words;
 use koru_store_core::ids::WorkspaceId;
 
 use super::*;
-use crate::bots::roster::{BotsRoster, RosterBot, row_key, runs_here_key};
+use crate::bots::roster::{BotsRoster, RosterBot, more_key, row_key};
 use crate::bots::tests::bot;
 use crate::bots::view::BotFacts;
 
@@ -85,10 +85,17 @@ fn a_row_shows_the_stored_face_and_the_default_one() {
                 .find(|name| name.y >= plate.y && name.y < plate.y + plate.h)
                 .expect("the name");
             assert!(face.x + face.w <= name.x, "the face, then the name");
-            // Where it runs: a mark after the name, named in words.
-            let mark = frame.node(runs_here_key(row.id)).expect("the device mark");
-            assert_eq!(mark.label, Some(Name::Key(Words::BotsRunsOnThisComputer)));
-            assert!(mark.rect.x >= name.x, "after the name");
+            // No device mark after the name, for now (2026-11-24): the
+            // trailing lane stands empty until the row is pointed at.
+            let lane = frame.node(more_key(row.id)).expect("the trailing lane");
+            assert!(lane.rect.x >= name.x, "after the name");
+            assert!(
+                !frame
+                    .nodes
+                    .iter()
+                    .any(|node| node.label == Some(Name::Key(Words::BotsRunsOnThisComputer))),
+                "no device mark"
+            );
         }
         // No status line under the name: nothing records one.
         assert_eq!(frame.named("Bot name").count(), 2);

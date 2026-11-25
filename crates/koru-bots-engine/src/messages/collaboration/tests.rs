@@ -367,3 +367,199 @@ fn twenty_bot_messages_survive_new_threads_and_person_intervention_resets() {
     );
     assert_eq!(f.ask(&first, a, b.0).1["status"], "accepted");
 }
+
+/// **Delete forever** (Steven, 2026-11-24): a Bot in Trash goes with every
+/// row the engine kept for it. A conversation another Bot still takes part
+/// in stays, held by that Bot, with the deleted Bot's messages in it; once
+/// no Bot is left in it, it goes too. Nothing dangles.
+#[test]
+fn delete_forever_keeps_a_shared_conversation_until_its_last_bot_goes() {
+    let mut f = Fixture::new(2);
+    f.send("begin".into());
+    let a = f.bots[0];
+    let b = f.bots[1];
+    let first = f.claim(a.0, a.1);
+    let (_, sent) = f.ask(&first, a, b.0);
+    let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
+    f.publish(&first);
+    let second = f.claim(b.0, side);
+    f.publish(&second);
+    let continuation = f.claim(a.0, a.1);
+    f.publish(&continuation);
+    let dangling = |f: &Fixture| {
+        f.db.connection
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count()
+    };
+    let purge = |f: &mut Fixture, bot: Uuid, command: Uuid| {
+        person::purge::bot(&mut f.db, &f.person, command, bot, 7)
+    };
+
+    // Only from Trash.
+    assert_eq!(
+        purge(&mut f, a.0, Uuid::new_v4()).err(),
+        Some(Error::NotAllowed)
+    );
+    f.db.connection
+        .execute(
+            "UPDATE bots SET lifecycle='trashed' WHERE id=?1",
+            [a.0.to_string()],
+        )
+        .unwrap();
+    // Not another owner's.
+    let stranger = Person {
+        owner: "other".into(),
+        sender: "other".into(),
+    };
+    assert_eq!(
+        person::purge::bot(&mut f.db, &stranger, Uuid::new_v4(), a.0, 7).err(),
+        Some(Error::NotAllowed)
+    );
+
+    let command = Uuid::new_v4();
+    let purged = purge(&mut f, a.0, command).unwrap();
+    assert!(!purged.replayed);
+    assert!(purged.answer.whole);
+    assert_eq!(purged.answer.threads, vec![a.1], "its own conversation");
+    assert_eq!(dangling(&f), 0);
+    assert_eq!(
+        f.count(&format!("SELECT count(*) FROM bots WHERE id='{}'", a.0)),
+        0
+    );
+    assert_eq!(
+        f.count(&format!("SELECT count(*) FROM threads WHERE bot='{}'", a.0)),
+        0
+    );
+    for table in [
+        "turns",
+        "obligations",
+        "inbox",
+        "credentials",
+        "participants",
+    ] {
+        let column = if table == "participants" {
+            "participant"
+        } else {
+            "bot"
+        };
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM {table} WHERE {column}='{}'",
+                a.0
+            )),
+            0,
+            "{table}"
+        );
+    }
+    // The shared conversation stays, now the other Bot's, with what the
+    // deleted Bot said in it.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM threads WHERE id='{side}' AND bot='{}'",
+            b.0
+        )),
+        1
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM messages WHERE thread='{side}' AND sender='{}'",
+            a.0
+        )),
+        1
+    );
+    // Read, it names the deleted Bot as deleted, beside the Bot in it.
+    let reply = person::handle(
+        &mut f.db,
+        &Default::default(),
+        &mut Default::default(),
+        person::Request {
+            owner: f.person.owner.clone(),
+            sender: f.person.sender.clone(),
+            command: person::Command::Read {
+                query: person::Query::Thread { thread: side },
+            },
+        },
+        8,
+    )
+    .unwrap();
+    let person::Reply(view) = reply;
+    let named: Vec<(String, bool)> = view["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["bot"].as_str().unwrap().to_owned(),
+                p["deleted"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert!(named.contains(&(a.0.to_string(), true)), "{named:?}");
+    assert!(named.contains(&(b.0.to_string(), false)), "{named:?}");
+    // A replay answers as before, though the Bot is gone.
+    let again = purge(&mut f, a.0, command).unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.answer, purged.answer);
+
+    // The last Bot in it goes: so does the conversation.
+    f.db.connection
+        .execute(
+            "UPDATE bots SET lifecycle='trashed' WHERE id=?1",
+            [b.0.to_string()],
+        )
+        .unwrap();
+    let last = purge(&mut f, b.0, Uuid::new_v4()).unwrap().answer;
+    let mut expected = vec![b.1, side];
+    expected.sort();
+    assert_eq!(last.threads, expected);
+    assert_eq!(dangling(&f), 0);
+    for table in ["bots", "threads", "messages", "turns", "bot_dispatches"] {
+        assert_eq!(
+            f.count(&format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+}
+
+/// One conversation in Trash goes on its own; the main conversation never
+/// does, and the Bot stays.
+#[test]
+fn delete_forever_of_one_conversation_leaves_the_bot() {
+    let mut f = Fixture::new(2);
+    f.send("begin".into());
+    let a = f.bots[0];
+    let b = f.bots[1];
+    let first = f.claim(a.0, a.1);
+    let (_, sent) = f.ask(&first, a, b.0);
+    let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
+    f.publish(&first);
+    let main = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, a.1, 7);
+    assert_eq!(main.err(), Some(Error::NotAllowed), "never the main one");
+    let active = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7);
+    assert_eq!(active.err(), Some(Error::NotAllowed), "only from Trash");
+    f.db.connection
+        .execute(
+            "UPDATE threads SET lifecycle='trashed' WHERE id=?1",
+            [side.to_string()],
+        )
+        .unwrap();
+    let purged = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7)
+        .unwrap()
+        .answer;
+    assert!(!purged.whole);
+    assert_eq!(purged.threads, vec![side]);
+    assert_eq!(
+        f.count(&format!("SELECT count(*) FROM threads WHERE id='{side}'")),
+        0
+    );
+    assert_eq!(f.count("SELECT count(*) FROM bots"), 2);
+    assert_eq!(
+        f.count(&format!("SELECT count(*) FROM threads WHERE id='{}'", a.1)),
+        1
+    );
+    assert_eq!(f.count("SELECT count(*) FROM bot_dispatches"), 0);
+}

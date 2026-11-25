@@ -143,6 +143,34 @@ impl BotAuthority for BotAuthorityAdapter {
     fn create_reply_page(&self, seed: &BotRoleSeed) -> Result<BotRoleProof, BotError> {
         self.create_seeded_page(BOT_REPLY_SCOPE, seed)
     }
+    /// A deleted Bot's Role or Memory page to the workspace's Trash, told
+    /// to a window that has the workspace open, as the page's creation is.
+    /// A page no longer live is left as it is.
+    fn trash_page(&self, page: &BotPage, by: Option<&str>) -> Result<(), BotError> {
+        let page = page.clone();
+        let by = by.map(str::to_owned);
+        self.client
+            .with_store_announcing(move |store, announcements| {
+                if store
+                    .document_entry_live(page.workspace, page.document)
+                    .map_err(|_| BotError::Unavailable)?
+                    .is_none()
+                {
+                    return Ok(());
+                }
+                let delta = store
+                    .trash_document_entry(
+                        page.workspace,
+                        page.document,
+                        koru_store_core::model::Timestamp::now(),
+                        by.as_deref(),
+                    )
+                    .map_err(|_| BotError::Unavailable)?;
+                announcements.manifest(page.workspace, delta);
+                Ok(())
+            })
+            .map_err(|_| BotError::Unavailable)?
+    }
 }
 
 impl BotAuthorityAdapter {

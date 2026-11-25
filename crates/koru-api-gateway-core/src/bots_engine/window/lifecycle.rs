@@ -137,6 +137,18 @@ impl Gateway {
                 )?;
                 (bot_id, request_id)
             }
+            BotCommand::DeleteBotForever {
+                request_id,
+                bot_id,
+                deleted_by,
+            } => {
+                return self.delete_forever(owner, request_id, bot_id, None, deleted_by);
+            }
+            BotCommand::DeleteChatForever {
+                request_id,
+                bot_id,
+                chat_id,
+            } => return self.delete_forever(owner, request_id, bot_id, Some(chat_id), None),
             BotCommand::ReadLifecycleOperation { request_id, bot_id } => (bot_id, request_id),
             command => return self.window_lists(owner, command),
         };
@@ -148,4 +160,91 @@ impl Gateway {
             },
         )?)
     }
+
+    /// **Delete forever** (Steven, 2026-11-24). The engine removes its rows
+    /// in one transaction; then the Bot's Role and Memory pages go to the
+    /// workspace's Trash, and its own folders are removed: the Bot's
+    /// `<root>/bots/<id>` and each removed conversation's attachments. A
+    /// folder the person chose for it is never touched. A worker still
+    /// closing may hold a file open a moment, so the folders are retried
+    /// for a while off this thread.
+    fn delete_forever(
+        &self,
+        owner: BotOwner,
+        request_id: BotRequestId,
+        bot_id: BotId,
+        chat_id: Option<ChatId>,
+        deleted_by: Option<String>,
+    ) -> Result<BotResponse, Error> {
+        // A label, not an identity; bounded as the schema says.
+        let deleted_by = deleted_by.filter(|by| !by.trim().is_empty() && by.chars().count() <= 256);
+        let id = request_id.as_uuid();
+        let bot = bot_id.as_uuid();
+        let command = match chat_id {
+            None => Command::PurgeBot { id, bot },
+            Some(chat) => Command::PurgeThread {
+                id,
+                bot,
+                thread: chat.as_uuid(),
+            },
+        };
+        let result: koru_bots_engine::messages::Receipt<person::Purged> =
+            serde_json::from_value(self.execute_owner(owner, command)?)
+                .map_err(|_| Error::EngineUnavailable)?;
+        let purged = result.answer;
+        if let Some(workspace) = purged.workspace {
+            for page in &purged.pages {
+                // Already in Trash, or deleted by the person: nothing to do.
+                let _ = self.authority.trash_page(
+                    &BotPage {
+                        workspace: WorkspaceId::from_uuid(workspace),
+                        document: DocumentId::from_uuid(*page),
+                    },
+                    deleted_by.as_deref(),
+                );
+            }
+        }
+        let bots = self.root.join("bots");
+        let mut folders: Vec<std::path::PathBuf> = purged
+            .threads
+            .iter()
+            .map(|thread| bots.join("attachments").join(thread.to_string()))
+            .collect();
+        if purged.whole {
+            folders.push(bots.join(purged.bot.to_string()));
+        }
+        remove_folders(folders);
+        Ok(BotResponse::DeletedForever {
+            bot_id,
+            chat_id,
+            replayed: result.replayed,
+        })
+    }
+}
+
+/// Remove each folder and what is in it, retrying for up to ten seconds
+/// while a closing worker still holds a file. `remove_dir_all` removes a
+/// link inside it, never what the link points to.
+fn remove_folders(mut folders: Vec<std::path::PathBuf>) {
+    let mut sweep = move || {
+        folders.retain(|folder| match std::fs::remove_dir_all(folder) {
+            Ok(()) => false,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        });
+        folders.is_empty()
+    };
+    if sweep() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("bot-delete-folders".into())
+        .spawn(move || {
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if sweep() {
+                    return;
+                }
+            }
+            tracing::warn!(target: "koru_bots::delete", "a deleted Bot's folder is still in use and was left");
+        });
 }

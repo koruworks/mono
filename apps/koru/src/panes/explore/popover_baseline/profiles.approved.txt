@@ -554,7 +554,7 @@ paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_
 paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=light lang=en names=normal state=rest
+== profiles width=450 theme=light lang=en names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Switch profile" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Open profile in a new window" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -600,7 +600,7 @@ paint label_line part 94.000 662.271 117.006 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 117.006 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#191919@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=light lang=en names=long state=rest
+== profiles width=450 theme=light lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Switch profile" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Open profile in a new window" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -646,7 +646,7 @@ paint label_line part 94.000 662.271 117.006 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 117.006 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#191919@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=light lang=de names=normal state=rest
+== profiles width=450 theme=light lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Profil wechseln" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Profil in einem neuen Fenster öffnen" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -692,7 +692,7 @@ paint label_line part 94.000 662.271 119.875 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 119.875 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#191919@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=light lang=de names=long state=rest
+== profiles width=450 theme=light lang=de names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Profil wechseln" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Profil in einem neuen Fenster öffnen" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -738,7 +738,7 @@ paint label_line part 94.000 662.271 119.875 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 119.875 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#191919@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=light lang=ar names=normal state=rest
+== profiles width=450 theme=light lang=ar names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "تبديل الملف" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "فتح ملف التعريف في نافذة جديدة" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -785,7 +785,7 @@ paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_
 paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#191919@1.000 rendered_family=~
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=light lang=ar names=long state=rest
+== profiles width=450 theme=light lang=ar names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "تبديل الملف" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "فتح ملف التعريف في نافذة جديدة" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -832,7 +832,7 @@ paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_
 paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#191919@1.000 rendered_family=~
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#6B6B6B@1.000
-== profiles width=600 theme=dark lang=en names=normal state=rest
+== profiles width=450 theme=dark lang=en names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Switch profile" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Open profile in a new window" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -878,7 +878,7 @@ paint label_line part 94.000 662.271 117.006 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 117.006 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=dark lang=en names=long state=rest
+== profiles width=450 theme=dark lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Switch profile" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Open profile in a new window" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -924,7 +924,7 @@ paint label_line part 94.000 662.271 117.006 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 117.006 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=dark lang=de names=normal state=rest
+== profiles width=450 theme=dark lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Profil wechseln" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Profil in einem neuen Fenster öffnen" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -970,7 +970,7 @@ paint label_line part 94.000 662.271 119.875 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 119.875 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=dark lang=de names=long state=rest
+== profiles width=450 theme=dark lang=de names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Profil wechseln" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "Profil in einem neuen Fenster öffnen" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -1016,7 +1016,7 @@ paint label_line part 94.000 662.271 119.875 18.000 line_height=18 baseline=676 
 paint text_run primitive 94.000 663.406 119.875 15.729 font_size=13 font_weight=500 baseline=676 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=dark lang=ar names=normal state=rest
+== profiles width=450 theme=dark lang=ar names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "تبديل الملف" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "koru" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "فتح ملف التعريف في نافذة جديدة" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus
@@ -1063,7 +1063,7 @@ paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_
 paint text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint text_line part 322.000 663.000 16.000 16.000 line_height=16 baseline=679 ink_bounds=Not_exposed
 paint icon primitive 322.000 663.000 16.000 16.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=16 foreground=#8A8A8A@1.000
-== profiles width=600 theme=dark lang=ar names=long state=rest
+== profiles width=450 theme=dark lang=ar names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "تبديل الملف" 52.000 359.000 300.000 335.000 size=9
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#root "Alexandra Konstantinopoulou-Whitfield" 66.000 365.000 238.000 52.000 position=0 selected=false actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000065#manage "فتح ملف التعريف في نافذة جديدة" 312.000 378.000 26.000 26.000 position=1 actions=Click,Focus

@@ -3180,17 +3180,21 @@ pub const SIDEBAR_W: f32 = 256.0;
 /// How far the sidebar may be dragged, both ends. **One owner.** These were
 /// written twice — once in `koru-app-shell`'s panel and once in the
 /// workspace window's layout, both 190/500 — and a clamp applied in two
-/// places is two clamps. The canvas's range is 256–600: past 600 the pane
-/// competes with the document rather than serving it, and `regions::solve`
-/// would start eating into `CONTENT_MIN_W` on an ordinary laptop screen.
+/// places is two clamps. The range is 256–450 (2026-11-24: the explore
+/// pane and the context pane both widen to 450; it was 600): past that the
+/// pane competes with the document rather than serving it.
 pub const SIDEBAR_MIN_W: f32 = 256.0;
-pub const SIDEBAR_MAX_W: f32 = 600.0;
+pub const SIDEBAR_MAX_W: f32 = 450.0;
 /// The rail at the sidebar's left edge — the apps, and at its foot Settings,
 /// Help and the profile (the review's artboard 11). The pane and its widths
 /// above are what sits after it; the sidebar as a whole is the two together.
 /// A 36 px square keeps six pixels of air either side.
 pub const RAIL_W: f32 = 48.0;
 pub const CONTEXT_W: f32 = 268.0;
+/// The widest the context column may be dragged (2026-11-24: "Allow the
+/// user to expand the context pane up to 450px"); [`CONTEXT_W`] is both its
+/// starting width and its narrowest.
+pub const CONTEXT_MAX_W: f32 = 450.0;
 /// The narrowest the active view may become before a side column is dropped.
 /// Content is what the window is for; the panels give way first.
 pub const CONTENT_MIN_W: f32 = 320.0;

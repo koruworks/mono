@@ -462,6 +462,7 @@ pub enum Key {
     AiActivityCreateRoutine,
     AiActivityEditRoutine,
     AiActivityRunRoutine,
+    AiActivityDeleteRoutine,
     AiReplyCopy,
     AiReplyBranch,
     AiReplySave,
@@ -2746,6 +2747,7 @@ pub enum Key {
     ScheduleRuleEveryMinutes,
     ScheduleRuleHourlyMinutes,
     ScheduleRuleDaily,
+    ScheduleRuleEveryHours,
     ScheduleRuleWeekdays,
     ScheduleRuleWeekend,
     ScheduleRuleWeekly,
@@ -4029,8 +4031,6 @@ pub enum Key {
     BotsLinkRestoreBotFirst,
     /// A link led to a Bot conversation in the Trash whose Bot is archived: Unarchive the Bot first, then restore the conversation.
     BotsLinkUnarchiveFirst,
-    /// Empty Trash when the Trash holds only Bots and Bot conversations, which this version cannot delete permanently.
-    TrashEmptyOnlyBots,
     /// Under the roster's Unfinished group when the owner holds more unfinished creations than one listing reads.
     BotsUnfinishedMore,
     /// The Trash's subtitle when the owner holds more Bot conversations in the Trash than one listing reads: the subtitle's own sentence, then that not all are listed.
@@ -4055,6 +4055,14 @@ pub enum Key {
     TrashBotRestoreUnarchiveFirst,
     /// A Restore from the Trash the owner turned away for now (busy, or what the Bot needs not reachable). `{}` is the row's name.
     TrashBotRestoreLater,
+    /// A Bot, or a Bot conversation, in the Trash was deleted for good; {} is its name. Non-English columns machine-written, awaiting a native read.
+    TrashBotDeleted,
+    /// Deleting a Bot row for good got no answer; {} is its name. Non-English columns machine-written, awaiting a native read.
+    TrashBotDeleteUnconfirmed,
+    /// Deleting a Bot row for good failed for now; {} is its name. Non-English columns machine-written, awaiting a native read.
+    TrashBotDeleteLater,
+    /// Deleting a Bot row for good was refused; {} is its name. Non-English columns machine-written, awaiting a native read.
+    TrashBotDeleteRefused,
     /// A Restore from the Trash refused because another operation of the Bot is moving or parked (`bot_lifecycle_pending`). `{}` is the row's name.
     TrashBotRestoreBusy,
     /// A Restore from the Trash that was never sent: the link would not take it, or the read its revision needed did not answer. `{}` is the row's name.
@@ -4163,6 +4171,18 @@ pub enum Key {
     BotsRoutineTest,
     /// Runs one native Routine occurrence without changing its on/off setting.
     BotsRoutineRunNow,
+    BotsRoutineDelete,
+    BotsRoutineDeleteTitle,
+    BotsRoutineDeleteBody,
+    BotsRoutineDeleting,
+    BotsRoutineNextIn,
+    BotsRoutineInstructions,
+    BotsRoutineNoteLoading,
+    BotsRoutineNoteSaved,
+    BotsRoutineNoteSaving,
+    BotsRoutineNoteUnsaved,
+    BotsRoutineNoteChangedByBot,
+    BotsRoutineNoteGone,
     /// Creation entry point in the native Routine pane.
     BotsRoutineAdd,
     BotsRoutineCreateTitle,
@@ -4190,8 +4210,6 @@ pub enum Key {
     BotsRoutineCreateSubtitle,
     /// Title of the dialog that edits one Routine: its name. Non-English columns machine-written, awaiting a native read.
     BotsRoutineEditTitle,
-    /// Over the New routine form's three suggestions. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestionsLabel,
     /// Under the New routine form's task: how to write it. {} is the Bot's name. Non-English columns machine-written, awaiting a native read.
     BotsRoutineTaskHint,
     /// Label over the New routine form's timing. Non-English columns machine-written, awaiting a native read.
@@ -4200,18 +4218,10 @@ pub enum Key {
     BotsRoutineAt,
     /// Footer of the New routine form, beside Cancel and Create routine. Non-English columns machine-written, awaiting a native read.
     BotsRoutineQueueNote,
-    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestRecapName,
-    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestRecapTask,
-    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestWatchName,
-    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestWatchTask,
-    /// A New routine suggestion's name. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestReadingName,
-    /// A New routine suggestion's task. Non-English columns machine-written, awaiting a native read.
-    BotsRoutineSuggestReadingTask,
+    /// The Routine form's last timing choice, after Monthly: the person writes the cron rule. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineAdvanced,
+    /// Under the Routine form's cron field: what its five fields are. Non-English columns machine-written, awaiting a native read.
+    BotsRoutineCronFields,
     /// Kind of a Bot's artifact: a document page. Non-English columns machine-written, awaiting a native read.
     BotsArtifactDoc,
     /// Kind of a Bot's artifact: a table. Non-English columns machine-written, awaiting a native read.
@@ -4422,6 +4432,8 @@ pub enum Key {
     BotsReviewClearCancel,
     /// Confirmation's button that clears the Routine's cards and pauses it. Non-English columns machine-written, awaiting a native read.
     BotsReviewClearAndPause,
+    /// The name shown for a Bot deleted for good whose messages stay in a conversation. Non-English columns machine-written, awaiting a native read.
+    BotsDeletedBot,
     // ------------------------------------- a Bot's quick setup (QUESTIONS O155)
     // Drawn in a Bot's empty main conversation: a greeting in the Bot's
     // voice and a text area for its role. A presentation, never a stored
@@ -5766,7 +5778,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4141] = [
+    pub const ALL: [Key; 4154] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6111,6 +6123,7 @@ impl Key {
         Key::AiActivityCreateRoutine,
         Key::AiActivityEditRoutine,
         Key::AiActivityRunRoutine,
+        Key::AiActivityDeleteRoutine,
         Key::AiReplyCopy,
         Key::AiReplyBranch,
         Key::AiReplySave,
@@ -7660,6 +7673,7 @@ impl Key {
         Key::ScheduleRuleEveryMinutes,
         Key::ScheduleRuleHourlyMinutes,
         Key::ScheduleRuleDaily,
+        Key::ScheduleRuleEveryHours,
         Key::ScheduleRuleWeekdays,
         Key::ScheduleRuleWeekend,
         Key::ScheduleRuleWeekly,
@@ -8539,7 +8553,6 @@ impl Key {
         Key::BotsLinkInTrashWithBot,
         Key::BotsLinkRestoreBotFirst,
         Key::BotsLinkUnarchiveFirst,
-        Key::TrashEmptyOnlyBots,
         Key::BotsUnfinishedMore,
         Key::TrashSubtitleMore,
         Key::BotsErrFolderReserved,
@@ -8552,6 +8565,10 @@ impl Key {
         Key::TrashBotRestoreBotFirst,
         Key::TrashBotRestoreUnarchiveFirst,
         Key::TrashBotRestoreLater,
+        Key::TrashBotDeleted,
+        Key::TrashBotDeleteUnconfirmed,
+        Key::TrashBotDeleteLater,
+        Key::TrashBotDeleteRefused,
         Key::TrashBotRestoreBusy,
         Key::TrashBotRestoreNotSent,
         Key::BotsUnfinishedRejected,
@@ -8606,6 +8623,18 @@ impl Key {
         Key::BotsRoutineRunWillFinish,
         Key::BotsRoutineTest,
         Key::BotsRoutineRunNow,
+        Key::BotsRoutineDelete,
+        Key::BotsRoutineDeleteTitle,
+        Key::BotsRoutineDeleteBody,
+        Key::BotsRoutineDeleting,
+        Key::BotsRoutineNextIn,
+        Key::BotsRoutineInstructions,
+        Key::BotsRoutineNoteLoading,
+        Key::BotsRoutineNoteSaved,
+        Key::BotsRoutineNoteSaving,
+        Key::BotsRoutineNoteUnsaved,
+        Key::BotsRoutineNoteChangedByBot,
+        Key::BotsRoutineNoteGone,
         Key::BotsRoutineAdd,
         Key::BotsRoutineCreateTitle,
         Key::BotsRoutineCreateTask,
@@ -8622,17 +8651,12 @@ impl Key {
         Key::BotsRoutineSkippedBusyShort,
         Key::BotsRoutineCreateSubtitle,
         Key::BotsRoutineEditTitle,
-        Key::BotsRoutineSuggestionsLabel,
         Key::BotsRoutineTaskHint,
         Key::BotsRoutineWhen,
         Key::BotsRoutineAt,
         Key::BotsRoutineQueueNote,
-        Key::BotsRoutineSuggestRecapName,
-        Key::BotsRoutineSuggestRecapTask,
-        Key::BotsRoutineSuggestWatchName,
-        Key::BotsRoutineSuggestWatchTask,
-        Key::BotsRoutineSuggestReadingName,
-        Key::BotsRoutineSuggestReadingTask,
+        Key::BotsRoutineAdvanced,
+        Key::BotsRoutineCronFields,
         Key::BotsArtifactDoc,
         Key::BotsArtifactTable,
         Key::BotsArtifactTask,
@@ -8738,6 +8762,7 @@ impl Key {
         Key::BotsReviewClearConfirm,
         Key::BotsReviewClearCancel,
         Key::BotsReviewClearAndPause,
+        Key::BotsDeletedBot,
         Key::BotsSetupGreeting,
         Key::BotsSetupTitle,
         Key::BotsSetupRoleLabel,
@@ -13477,6 +13502,7 @@ pub const ROWS: &[Row] = &[
         zh_hans: "正在请求运行例行任务…",
         ja: "ルーティンの実行をリクエスト中…",
     },
+    Row { key: Key::AiActivityDeleteRoutine, en: "Deleting a routine…", es: "Eliminando una rutina…", pt_br: "Excluindo uma rotina…", de: "Löscht eine Routine…", fr: "Suppression d’une routine…", ar: "يحذف مهمة دورية…", zh_hans: "正在删除例行任务…", ja: "ルーティンを削除中…" },
     Row {
         key: Key::AiReplyCopy,
         en: "Copy reply", es: "Copiar respuesta", pt_br: "Copiar resposta", de: "Antwort kopieren", fr: "Copier la réponse", ar: "نسخ الرد", zh_hans: "复制回复", ja: "返信をコピー",
@@ -21442,14 +21468,14 @@ pub const ROWS: &[Row] = &[
     },
     Row {
         key: Key::TrashEmptyBotsNote,
-        en: "Bots and bot conversations in the Trash stay there: this version doesn't delete them permanently.",
-        es: "Los bots y las conversaciones de bots de la papelera se quedan ahí: esta versión no los elimina de forma permanente.",
-        pt_br: "Bots e conversas de bots na lixeira continuam lá: esta versão não os exclui permanentemente.",
-        de: "Bots und Bot-Unterhaltungen im Papierkorb bleiben dort: Diese Version löscht sie nicht endgültig.",
-        fr: "Les bots et les conversations de bots de la corbeille y restent : cette version ne les supprime pas définitivement.",
-        ar: "تبقى البوتات ومحادثات البوتات في سلة المهملات: هذا الإصدار لا يحذفها نهائيًا.",
-        zh_hans: "回收站中的 Bot 和 Bot 对话会留在那里：此版本不会永久删除它们。",
-        ja: "ごみ箱内の Bot と Bot の会話はそのまま残ります。このバージョンではそれらを完全に削除しません。",
+        en: "A Bot deleted for good takes its conversations, Routines, results and its own folder with it, and its Role and Memory pages move to this workspace's Trash. Pages it made stay, and so does a conversation another Bot still takes part in.",
+        es: "Un bot eliminado definitivamente se lleva sus conversaciones, rutinas, resultados y su propia carpeta, y sus páginas de rol y memoria pasan a la papelera de este espacio de trabajo. Las páginas que creó se quedan, igual que una conversación en la que aún participa otro bot.",
+        pt_br: "Um bot excluído permanentemente leva junto suas conversas, rotinas, resultados e sua própria pasta, e as páginas de papel e memória vão para a lixeira deste espaço de trabalho. As páginas que ele criou ficam, assim como uma conversa da qual outro bot ainda participa.",
+        de: "Ein endgültig gelöschter Bot nimmt seine Unterhaltungen, Routinen, Ergebnisse und seinen eigenen Ordner mit; seine Rollen- und Gedächtnisseiten kommen in den Papierkorb dieses Arbeitsbereichs. Von ihm erstellte Seiten bleiben, ebenso eine Unterhaltung, an der noch ein anderer Bot teilnimmt.",
+        fr: "Un bot supprimé définitivement emporte ses conversations, routines, résultats et son propre dossier, et ses pages de rôle et de mémoire passent dans la corbeille de cet espace de travail. Les pages qu'il a créées restent, tout comme une conversation à laquelle un autre bot participe encore.",
+        ar: "البوت المحذوف نهائيًا يأخذ معه محادثاته ومهامه الدورية ونتائجه ومجلده الخاص، وتنتقل صفحتا الدور والذاكرة إلى سلة مهملات مساحة العمل هذه. تبقى الصفحات التي أنشأها، وكذلك أي محادثة لا يزال بوت آخر يشارك فيها.",
+        zh_hans: "永久删除的 Bot 会带走它的对话、例行任务、结果和它自己的文件夹，它的角色和记忆页面会移到此工作区的回收站。它创建的页面会保留，仍有其他 Bot 参与的对话也会保留。",
+        ja: "完全に削除した Bot は、会話、ルーティン、結果、専用フォルダーをすべて削除し、ロールとメモリーのページはこのワークスペースのごみ箱に移ります。Bot が作成したページは残り、別の Bot がまだ参加している会話も残ります。",
     },
     Row {
         key: Key::TrashBotRestored,
@@ -22761,6 +22787,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ScheduleRuleEveryMinutes, en: "Every {} minutes", es: "Cada {} minutos", pt_br: "A cada {} minutos", de: "Alle {} Minuten", fr: "Toutes les {} minutes", ar: "كل \u{2068}{}\u{2069} دقائق", zh_hans: "每 {} 分钟", ja: "{} 分ごと" },
     Row { key: Key::ScheduleRuleHourlyMinutes, en: "Every hour at minutes {}", es: "Cada hora, en los minutos {}", pt_br: "A cada hora, nos minutos {}", de: "Stündlich zu den Minuten {}", fr: "Toutes les heures, aux minutes {}", ar: "كل ساعة عند الدقائق \u{2068}{}\u{2069}", zh_hans: "每小时第 {} 分钟", ja: "毎時 {} 分" },
     Row { key: Key::ScheduleRuleDaily, en: "Every day at {}", es: "Todos los días a las {}", pt_br: "Todos os dias às {}", de: "Jeden Tag um {}", fr: "Tous les jours à {}", ar: "كل يوم في \u{2068}{}\u{2069}", zh_hans: "每天 {}", ja: "毎日 {}" },
+    Row { key: Key::ScheduleRuleEveryHours, en: "Every {} hours from {}", es: "Cada {} horas desde las {}", pt_br: "A cada {} horas a partir das {}", de: "Alle {} Stunden ab {}", fr: "Toutes les {} heures à partir de {}", ar: "كل \u{2068}{}\u{2069} ساعات بدءًا من \u{2068}{}\u{2069}", zh_hans: "每 {} 小时，从 {} 开始", ja: "{} 時間ごと（{} から）" },
     Row { key: Key::ScheduleRuleWeekdays, en: "Every weekday at {}", es: "Todos los días laborables a las {}", pt_br: "Todos os dias úteis às {}", de: "Jeden Wochentag um {}", fr: "Chaque jour de semaine à {}", ar: "كل يوم عمل في \u{2068}{}\u{2069}", zh_hans: "每个工作日 {}", ja: "平日毎日 {}" },
     Row { key: Key::ScheduleRuleWeekend, en: "Every weekend day at {}", es: "Todos los sábados y domingos a las {}", pt_br: "Todos os sábados e domingos às {}", de: "Jeden Samstag und Sonntag um {}", fr: "Tous les samedis et dimanches à {}", ar: "كل سبت وأحد في \u{2068}{}\u{2069}", zh_hans: "每周六和周日 {}", ja: "毎週土曜日と日曜日の {}" },
     Row { key: Key::ScheduleRuleWeekly, en: "Every {} at {}", es: "Cada {} a las {}", pt_br: "Toda semana, {} às {}", de: "Jeden {} um {}", fr: "Chaque {} à {}", ar: "كل \u{2068}{}\u{2069} في \u{2068}{}\u{2069}", zh_hans: "每逢{} {}", ja: "毎週{}の {}" },
@@ -24091,7 +24118,6 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsLinkInTrashWithBot, en: "That conversation went to the Trash with its bot. Restoring the bot brings it back.", es: "Esa conversación fue a la papelera con su bot. Restaurar el bot la recupera.", pt_br: "Essa conversa foi para a lixeira com o bot. Restaurar o bot a traz de volta.", de: "Diese Unterhaltung kam mit ihrem Bot in den Papierkorb. Wenn Sie den Bot wiederherstellen, kommt sie zurück.", fr: "Cette conversation est partie dans la corbeille avec son bot. Restaurer le bot la ramène.", ar: "ذهبت تلك المحادثة إلى سلة المهملات مع البوت الخاص بها. استعادة البوت تعيدها.", zh_hans: "该对话与它的 Bot 一起进入了回收站。恢复 Bot 即可将其找回。", ja: "その会話は Bot と一緒にごみ箱に移動しました。Bot を復元すると会話も戻ります。" },
     Row { key: Key::BotsLinkRestoreBotFirst, en: "That conversation is in the Trash, and so is its bot. Restore the bot from the Trash first, then the conversation.", es: "Esa conversación está en la papelera, y su bot también. Restaura primero el bot desde la papelera y después la conversación.", pt_br: "Essa conversa está na lixeira, e o bot também. Restaure primeiro o bot da lixeira e depois a conversa.", de: "Diese Unterhaltung liegt im Papierkorb, ihr Bot ebenfalls. Stellen Sie zuerst den Bot aus dem Papierkorb wieder her, dann die Unterhaltung.", fr: "Cette conversation est dans la corbeille, tout comme son bot. Restaurez d'abord le bot depuis la corbeille, puis la conversation.", ar: "تلك المحادثة في سلة المهملات، وكذلك البوت الخاص بها. استعِد البوت من سلة المهملات أولًا، ثم المحادثة.", zh_hans: "该对话在回收站中，它的 Bot 也在。请先从回收站恢复 Bot，再恢复该对话。", ja: "その会話はごみ箱にあり、Bot もごみ箱にあります。先にごみ箱から Bot を復元してから、会話を復元してください。" },
     Row { key: Key::BotsLinkUnarchiveFirst, en: "That conversation is in the Trash, and its bot is archived. Unarchive the bot first, then restore the conversation.", es: "Esa conversación está en la papelera y su bot está archivado. Desarchiva primero el bot y después restaura la conversación.", pt_br: "Essa conversa está na lixeira e o bot está arquivado. Desarquive primeiro o bot e depois restaure a conversa.", de: "Diese Unterhaltung liegt im Papierkorb, und ihr Bot ist archiviert. Holen Sie zuerst den Bot aus dem Archiv, dann stellen Sie die Unterhaltung wieder her.", fr: "Cette conversation est dans la corbeille et son bot est archivé. Désarchivez d'abord le bot, puis restaurez la conversation.", ar: "تلك المحادثة في سلة المهملات، والبوت الخاص بها مؤرشف. ألغِ أرشفة البوت أولًا، ثم استعِد المحادثة.", zh_hans: "该对话在回收站中，而它的 Bot 已归档。请先取消归档 Bot，再恢复该对话。", ja: "その会話はごみ箱にあり、Bot はアーカイブされています。先に Bot のアーカイブを解除してから、会話を復元してください。" },
-    Row { key: Key::TrashEmptyOnlyBots, en: "Bots can't be permanently deleted yet. They stay in the Trash until you restore them.", es: "Los bots aún no se pueden eliminar de forma permanente. Se quedan en la papelera hasta que los restaures.", pt_br: "Bots ainda não podem ser excluídos permanentemente. Eles ficam na lixeira até você restaurá-los.", de: "Bots können noch nicht endgültig gelöscht werden. Sie bleiben im Papierkorb, bis Sie sie wiederherstellen.", fr: "Les bots ne peuvent pas encore être supprimés définitivement. Ils restent dans la corbeille jusqu'à ce que vous les restauriez.", ar: "لا يمكن حذف البوتات نهائيًا بعد. تبقى في سلة المهملات حتى تستعيدها.", zh_hans: "暂时还不能永久删除 Bot。它们会留在回收站中，直到你恢复它们。", ja: "Bot はまだ完全に削除できません。復元するまでごみ箱に残ります。" },
     Row { key: Key::BotsUnfinishedMore, en: "There are more unfinished bots than can be listed here. Retry or abandon some to see the rest.", es: "Hay más bots sin terminar de los que se pueden mostrar aquí. Reintenta o abandona algunos para ver el resto.", pt_br: "Há mais bots inacabados do que é possível listar aqui. Tente de novo ou abandone alguns para ver o restante.", de: "Es gibt mehr unfertige Bots, als hier aufgeführt werden können. Wiederholen oder verwerfen Sie einige, um den Rest zu sehen.", fr: "Il y a plus de bots inachevés qu'il n'est possible d'en afficher ici. Réessayez ou abandonnez-en quelques-uns pour voir les autres.", ar: "هناك بوتات غير مكتملة أكثر مما يمكن عرضه هنا. أعد محاولة بعضها أو تخلَّ عنه لرؤية البقية.", zh_hans: "未完成的 Bot 多于这里能列出的数量。重试或放弃其中一些即可看到其余的。", ja: "ここに表示できる数より多くの未完成の Bot があります。いくつかを再試行するか破棄すると、残りが表示されます。" },
     Row { key: Key::TrashSubtitleMore, en: "Items remain here until they are permanently deleted. Not every bot conversation in the Trash is listed.", es: "Los elementos permanecen aquí hasta que se eliminan de forma permanente. No se muestran todas las conversaciones de bots de la papelera.", pt_br: "Os itens ficam aqui até serem excluídos permanentemente. Nem todas as conversas de bots na lixeira estão listadas.", de: "Elemente bleiben hier, bis sie endgültig gelöscht werden. Nicht alle Bot-Unterhaltungen im Papierkorb sind aufgeführt.", fr: "Les éléments restent ici jusqu'à leur suppression définitive. Toutes les conversations de bots de la corbeille ne sont pas affichées.", ar: "تبقى العناصر هنا إلى أن تُحذف نهائيًا. لا تظهر كل محادثات البوتات الموجودة في سلة المهملات.", zh_hans: "项目会保留在这里，直到被永久删除。并未列出回收站中的所有 Bot 对话。", ja: "完全に削除されるまで、項目はここに残ります。ごみ箱内の Bot の会話がすべて表示されているわけではありません。" },
     Row { key: Key::BotsErrFolderReserved, en: "That folder is part of Koru's own data. Choose another folder.", es: "Esa carpeta forma parte de los datos propios de Koru. Elige otra carpeta.", pt_br: "Essa pasta faz parte dos dados do próprio Koru. Escolha outra pasta.", de: "Dieser Ordner gehört zu Korus eigenen Daten. Wählen Sie einen anderen Ordner.", fr: "Ce dossier fait partie des données propres à Koru. Choisissez un autre dossier.", ar: "هذا المجلد جزء من بيانات Koru الخاصة. اختر مجلدًا آخر.", zh_hans: "该文件夹属于 Koru 自身的数据。请选择其他文件夹。", ja: "このフォルダーは Koru 自身のデータの一部です。別のフォルダーを選んでください。" },
@@ -24105,6 +24131,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::TrashBotRestoreBotFirst, en: "“{}” can be restored once its bot is restored from the Trash.", es: "«{}» se podrá restaurar cuando su bot se restaure de la papelera.", pt_br: "“{}” poderá ser restaurado quando o bot dele for restaurado da Lixeira.", de: "„{}“ kann wiederhergestellt werden, sobald sein Bot aus dem Papierkorb wiederhergestellt ist.", fr: "« {} » pourra être restauré une fois son bot restauré depuis la corbeille.", ar: "يمكن استعادة «{}» بعد استعادة البوت الخاص به من سلة المهملات.", zh_hans: "从回收站恢复其 Bot 后，才能恢复“{}”。", ja: "「{}」は、その Bot をゴミ箱から復元した後に復元できます。" },
     Row { key: Key::TrashBotRestoreUnarchiveFirst, en: "“{}” can be restored once its bot is unarchived.", es: "«{}» se podrá restaurar cuando su bot se desarchive.", pt_br: "“{}” poderá ser restaurado quando o bot dele for desarquivado.", de: "„{}“ kann wiederhergestellt werden, sobald sein Bot nicht mehr archiviert ist.", fr: "« {} » pourra être restauré une fois son bot désarchivé.", ar: "يمكن استعادة «{}» بعد إلغاء أرشفة البوت الخاص به.", zh_hans: "取消归档其 Bot 后，才能恢复“{}”。", ja: "「{}」は、その Bot のアーカイブを解除した後に復元できます。" },
     Row { key: Key::TrashBotRestoreLater, en: "“{}” wasn't restored this time. Try again in a moment.", es: "«{}» no se restauró esta vez. Inténtalo de nuevo en un momento.", pt_br: "“{}” não foi restaurado desta vez. Tente de novo em instantes.", de: "„{}“ wurde diesmal nicht wiederhergestellt. Versuchen Sie es gleich noch einmal.", fr: "« {} » n'a pas été restauré cette fois. Réessayez dans un instant.", ar: "لم تتم استعادة «{}» هذه المرة. حاول مجددًا بعد لحظة.", zh_hans: "这次未能恢复“{}”。请稍后再试。", ja: "今回は「{}」を復元できませんでした。少し待ってからもう一度お試しください。" },
+    Row { key: Key::TrashBotDeleted, en: "Deleted “{}” for good.", es: "«{}» se eliminó definitivamente.", pt_br: "“{}” foi excluído permanentemente.", de: "„{}“ wurde endgültig gelöscht.", fr: "« {} » a été supprimé définitivement.", ar: "تم حذف «{}» نهائيًا.", zh_hans: "已永久删除“{}”。", ja: "「{}」を完全に削除しました。" },
+    Row { key: Key::TrashBotDeleteUnconfirmed, en: "Koru AI didn't answer, so deleting “{}” isn't confirmed. The Trash shows whether it's gone.", es: "Koru AI no respondió, así que la eliminación de «{}» no está confirmada. La papelera muestra si ya no está.", pt_br: "O Koru AI não respondeu, então a exclusão de “{}” não está confirmada. A Lixeira mostra se ele sumiu.", de: "Koru AI hat nicht geantwortet, daher ist das Löschen von „{}“ nicht bestätigt. Der Papierkorb zeigt, ob es weg ist.", fr: "Koru AI n'a pas répondu : la suppression de « {} » n'est pas confirmée. La corbeille indique s'il a disparu.", ar: "لم يرد Koru AI، لذا لم يتأكد حذف «{}». تُظهر سلة المهملات ما إذا كان قد حُذف.", zh_hans: "Koru AI 没有响应，因此无法确认已删除“{}”。回收站会显示它是否已不在。", ja: "Koru AI が応答しなかったため、「{}」の削除は確認できていません。ごみ箱で消えたかどうかを確認できます。" },
+    Row { key: Key::TrashBotDeleteLater, en: "“{}” wasn't deleted this time. Try again in a moment.", es: "«{}» no se eliminó esta vez. Inténtalo de nuevo en un momento.", pt_br: "“{}” não foi excluído desta vez. Tente de novo em instantes.", de: "„{}“ wurde diesmal nicht gelöscht. Versuchen Sie es gleich noch einmal.", fr: "« {} » n'a pas été supprimé cette fois. Réessayez dans un instant.", ar: "لم يُحذف «{}» هذه المرة. حاول مرة أخرى بعد قليل.", zh_hans: "这次未能删除“{}”。请稍后再试。", ja: "今回は「{}」を削除できませんでした。少ししてからもう一度お試しください。" },
+    Row { key: Key::TrashBotDeleteRefused, en: "“{}” wasn't deleted. Nothing changed.", es: "«{}» no se eliminó. Nada cambió.", pt_br: "“{}” não foi excluído. Nada mudou.", de: "„{}“ wurde nicht gelöscht. Nichts wurde geändert.", fr: "« {} » n'a pas été supprimé. Rien n'a changé.", ar: "لم يُحذف «{}». لم يتغيّر شيء.", zh_hans: "未删除“{}”。没有任何更改。", ja: "「{}」は削除されませんでした。何も変更されていません。" },
     Row { key: Key::TrashBotRestoreBusy, en: "“{}” wasn't restored: another change to its bot is still finishing or waiting for you.", es: "«{}» no se restauró: otro cambio en su bot aún está terminando o esperándote.", pt_br: "“{}” não foi restaurado: outra alteração no bot dele ainda está terminando ou esperando por você.", de: "„{}“ wurde nicht wiederhergestellt: Eine andere Änderung an seinem Bot wird noch abgeschlossen oder wartet auf Sie.", fr: "« {} » n'a pas été restauré : une autre modification de son bot est encore en cours ou vous attend.", ar: "لم تتم استعادة «{}»: لا يزال تغيير آخر على البوت الخاص به قيد الإنهاء أو في انتظارك.", zh_hans: "“{}”未恢复：其 Bot 的另一项更改仍在完成中或正在等待你处理。", ja: "「{}」は復元されませんでした。その Bot への別の変更がまだ完了していないか、操作を待っています。" },
     Row { key: Key::TrashBotRestoreNotSent, en: "“{}” wasn't restored: Koru AI isn't answering. Try again.", es: "«{}» no se restauró: Koru AI no responde. Inténtalo de nuevo.", pt_br: "“{}” não foi restaurado: o Koru AI não está respondendo. Tente de novo.", de: "„{}“ wurde nicht wiederhergestellt: Koru AI antwortet nicht. Versuchen Sie es noch einmal.", fr: "« {} » n'a pas été restauré : Koru AI ne répond pas. Réessayez.", ar: "لم تتم استعادة «{}»: لا يستجيب Koru AI. حاول مجددًا.", zh_hans: "“{}”未恢复：Koru AI 没有响应。请再试一次。", ja: "「{}」は復元されませんでした。Koru AI が応答していません。もう一度お試しください。" },
     Row { key: Key::BotsUnfinishedRejected, en: "Nothing was made for that bot. Create it again to try once more.", es: "No se creó nada para ese bot. Créalo de nuevo para volver a intentarlo.", pt_br: "Nada foi criado para esse bot. Crie-o de novo para tentar outra vez.", de: "Für diesen Bot wurde nichts erstellt. Erstellen Sie ihn erneut, um es noch einmal zu versuchen.", fr: "Rien n'a été créé pour ce bot. Créez-le à nouveau pour réessayer.", ar: "لم يُنشأ شيء لهذا البوت. أنشئه مجددًا للمحاولة مرة أخرى.", zh_hans: "该 Bot 没有创建任何内容。请重新创建以再试一次。", ja: "その Bot には何も作成されませんでした。もう一度作成して再試行してください。" },
@@ -24164,6 +24194,18 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineRunWillFinish, en: "A run in progress will finish.", es: "La ejecución en curso terminará.", pt_br: "A execução em andamento será concluída.", de: "Ein laufender Durchlauf wird beendet.", fr: "L'exécution en cours se terminera.", ar: "سيكتمل التشغيل الجاري.", zh_hans: "正在进行的运行会完成。", ja: "実行中の処理は最後まで行われます。" },
     Row { key: Key::BotsRoutineTest, en: "Test", es: "Probar", pt_br: "Testar", de: "Testen", fr: "Tester", ar: "اختبار", zh_hans: "测试", ja: "テスト" },
     Row { key: Key::BotsRoutineRunNow, en: "Run now", es: "Ejecutar ahora", pt_br: "Executar agora", de: "Jetzt ausführen", fr: "Exécuter maintenant", ar: "تشغيل الآن", zh_hans: "立即运行", ja: "今すぐ実行" },
+    Row { key: Key::BotsRoutineDelete, en: "Delete", es: "Eliminar", pt_br: "Excluir", de: "Löschen", fr: "Supprimer", ar: "حذف", zh_hans: "删除", ja: "削除" },
+    Row { key: Key::BotsRoutineDeleteTitle, en: "Delete “{}”?", es: "¿Eliminar «{}»?", pt_br: "Excluir “{}”?", de: "„{}“ löschen?", fr: "Supprimer « {} » ?", ar: "هل تريد حذف \u{2068}{}\u{2069}؟", zh_hans: "删除“{}”？", ja: "「{}」を削除しますか？" },
+    Row { key: Key::BotsRoutineDeleteBody, en: "It stops for good and leaves the list. A run already under way finishes, and the results and cards it made stay. This can’t be undone.", es: "Se detiene para siempre y sale de la lista. Una ejecución en curso termina, y los resultados y tarjetas que creó se conservan. No se puede deshacer.", pt_br: "Ela para de vez e sai da lista. Uma execução em andamento termina, e os resultados e cartões que ela criou continuam. Isso não pode ser desfeito.", de: "Sie stoppt endgültig und verschwindet aus der Liste. Ein laufender Durchlauf wird beendet; ihre Ergebnisse und Karten bleiben erhalten. Das lässt sich nicht rückgängig machen.", fr: "Elle s’arrête définitivement et quitte la liste. Une exécution en cours se termine, et les résultats et cartes qu’elle a créés restent. Cette action est irréversible.", ar: "تتوقف نهائيًا وتُزال من القائمة. يكتمل التشغيل الجاري، وتبقى النتائج والبطاقات التي أنشأتها. لا يمكن التراجع عن ذلك.", zh_hans: "它将永久停止并从列表中移除。正在进行的运行会完成，它生成的结果和卡片会保留。此操作无法撤销。", ja: "完全に停止し、一覧から消えます。実行中の処理は最後まで続き、作成済みの結果とカードは残ります。元に戻すことはできません。" },
+    Row { key: Key::BotsRoutineDeleting, en: "Deleting…", es: "Eliminando…", pt_br: "Excluindo…", de: "Wird gelöscht…", fr: "Suppression…", ar: "جارٍ الحذف…", zh_hans: "正在删除…", ja: "削除中…" },
+    Row { key: Key::BotsRoutineNextIn, en: "in {}", es: "en {}", pt_br: "em {}", de: "in {}", fr: "dans {}", ar: "خلال \u{2068}{}\u{2069}", zh_hans: "{}后", ja: "{}後" },
+    Row { key: Key::BotsRoutineInstructions, en: "Instructions", es: "Instrucciones", pt_br: "Instruções", de: "Anweisungen", fr: "Instructions", ar: "التعليمات", zh_hans: "说明", ja: "指示" },
+    Row { key: Key::BotsRoutineNoteLoading, en: "Loading…", es: "Cargando…", pt_br: "Carregando…", de: "Wird geladen…", fr: "Chargement…", ar: "جارٍ التحميل…", zh_hans: "正在加载…", ja: "読み込み中…" },
+    Row { key: Key::BotsRoutineNoteSaved, en: "Saved", es: "Guardado", pt_br: "Salvo", de: "Gespeichert", fr: "Enregistré", ar: "تم الحفظ", zh_hans: "已保存", ja: "保存済み" },
+    Row { key: Key::BotsRoutineNoteSaving, en: "Saving…", es: "Guardando…", pt_br: "Salvando…", de: "Wird gespeichert…", fr: "Enregistrement…", ar: "جارٍ الحفظ…", zh_hans: "正在保存…", ja: "保存中…" },
+    Row { key: Key::BotsRoutineNoteUnsaved, en: "Not saved yet. Trying again…", es: "Aún no se ha guardado. Reintentando…", pt_br: "Ainda não foi salvo. Tentando de novo…", de: "Noch nicht gespeichert. Neuer Versuch…", fr: "Pas encore enregistré. Nouvelle tentative…", ar: "لم يُحفظ بعد. تجري إعادة المحاولة…", zh_hans: "尚未保存。正在重试…", ja: "まだ保存されていません。再試行中…" },
+    Row { key: Key::BotsRoutineNoteChangedByBot, en: "The Bot changed these instructions. This is its version.", es: "El bot cambió estas instrucciones. Esta es su versión.", pt_br: "O bot alterou estas instruções. Esta é a versão dele.", de: "Der Bot hat diese Anweisungen geändert. Das ist seine Fassung.", fr: "Le bot a modifié ces instructions. Voici sa version.", ar: "غيّر البوت هذه التعليمات. هذه نسخته.", zh_hans: "机器人修改了这些说明。这是它的版本。", ja: "ボットがこの指示を変更しました。これはボットの版です。" },
+    Row { key: Key::BotsRoutineNoteGone, en: "This routine can’t be read. It may have been deleted.", es: "No se puede leer esta rutina. Puede que se haya eliminado.", pt_br: "Não é possível ler esta rotina. Ela pode ter sido excluída.", de: "Diese Routine kann nicht gelesen werden. Vielleicht wurde sie gelöscht.", fr: "Impossible de lire cette routine. Elle a peut-être été supprimée.", ar: "تتعذّر قراءة هذه المهمة الدورية. ربما حُذفت.", zh_hans: "无法读取此例行任务。它可能已被删除。", ja: "このルーティンを読み込めません。削除された可能性があります。" },
     // Machine-written translations; awaiting native review.
     Row { key: Key::BotsRoutineAdd, en: "Add routine", es: "Añadir rutina", pt_br: "Adicionar rotina", de: "Routine hinzufügen", fr: "Ajouter une routine", ar: "إضافة مهمة دورية", zh_hans: "添加例行任务", ja: "ルーティンを追加" },
     Row { key: Key::BotsRoutineCreateTitle, en: "New routine for {}", es: "Nueva rutina para {}", pt_br: "Nova rotina para {}", de: "Neue Routine für {}", fr: "Nouvelle routine pour {}", ar: "مهمة دورية جديدة لـ {}", zh_hans: "为 {} 创建例行任务", ja: "{} の新しいルーティン" },
@@ -24181,17 +24223,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineSkippedBusyShort, en: "Skipped: still busy", es: "Omitida: aún ocupada", pt_br: "Ignorada: ainda ocupada", de: "Übersprungen: noch beschäftigt", fr: "Ignorée : encore occupée", ar: "تم التخطي: ما زال مشغولًا", zh_hans: "已跳过：仍在忙", ja: "スキップ: まだ実行中" },
     Row { key: Key::BotsRoutineCreateSubtitle, en: "Something {} does on its own, on a schedule.", es: "Algo que {} hace por su cuenta, según un horario.", pt_br: "Algo que {} faz sozinho, em horários definidos.", de: "Etwas, das {} selbstständig nach Zeitplan erledigt.", fr: "Une tâche que {} accomplit seul, selon un horaire.", ar: "شيء يفعله {} بمفرده وفق جدول.", zh_hans: "{} 按计划自行完成的事。", ja: "{} がスケジュールに沿って自分で行う作業です。" },
     Row { key: Key::BotsRoutineEditTitle, en: "Edit {}", es: "Editar {}", pt_br: "Editar {}", de: "{} bearbeiten", fr: "Modifier {}", ar: "تعديل {}", zh_hans: "编辑 {}", ja: "{} を編集" },
-    Row { key: Key::BotsRoutineSuggestionsLabel, en: "Start from one of these, or write your own", es: "Empieza con una de estas o escribe la tuya", pt_br: "Comece por uma destas ou escreva a sua", de: "Beginne mit einer davon oder schreibe deine eigene", fr: "Partez de l'une d'elles ou écrivez la vôtre", ar: "ابدأ بواحدة من هذه أو اكتب ما تريد", zh_hans: "从以下示例开始，或自己填写", ja: "次のいずれかから始めるか、自分で書いてください" },
     Row { key: Key::BotsRoutineTaskHint, en: "Say what to look at and what you want back. {} uses its skills and the folders it can read.", es: "Di qué revisar y qué quieres recibir. {} usa sus habilidades y las carpetas que puede leer.", pt_br: "Diga o que verificar e o que você quer de volta. {} usa suas habilidades e as pastas que pode ler.", de: "Sag, was angesehen werden soll und was du zurückbekommen willst. {} nutzt seine Fähigkeiten und die Ordner, die es lesen kann.", fr: "Dites quoi examiner et ce que vous voulez en retour. {} utilise ses compétences et les dossiers qu'il peut lire.", ar: "قل ما الذي يجب النظر فيه وما تريده في المقابل. يستخدم {} مهاراته والمجلدات التي يمكنه قراءتها.", zh_hans: "说明要查看什么、希望得到什么。{} 会使用它的技能和可读取的文件夹。", ja: "何を確認し、何を返してほしいかを書いてください。{} は自分のスキルと読めるフォルダーを使います。" },
     Row { key: Key::BotsRoutineWhen, en: "When it runs", es: "Cuándo se ejecuta", pt_br: "Quando é executada", de: "Wann sie läuft", fr: "Quand elle s'exécute", ar: "متى تعمل", zh_hans: "运行时间", ja: "実行タイミング" },
     Row { key: Key::BotsRoutineAt, en: "at", es: "a las", pt_br: "às", de: "um", fr: "à", ar: "في", zh_hans: "时间", ja: "時刻" },
     Row { key: Key::BotsRoutineQueueNote, en: "Anything that needs you goes to your queue.", es: "Lo que necesite tu atención irá a tu cola.", pt_br: "O que precisar de você vai para a sua fila.", de: "Was dich braucht, kommt in deine Warteschlange.", fr: "Ce qui nécessite votre attention rejoint votre file.", ar: "ما يحتاج إليك ينتقل إلى قائمتك.", zh_hans: "需要你处理的内容会进入你的队列。", ja: "あなたの対応が必要なものはキューに入ります。" },
-    Row { key: Key::BotsRoutineSuggestRecapName, en: "Weekly competitor recap", es: "Resumen semanal de la competencia", pt_br: "Resumo semanal da concorrência", de: "Wöchentlicher Wettbewerbsüberblick", fr: "Récap hebdo de la concurrence", ar: "ملخص أسبوعي للمنافسين", zh_hans: "每周竞品回顾", ja: "週次の競合まとめ" },
-    Row { key: Key::BotsRoutineSuggestRecapTask, en: "Every Friday, sum up what changed for our competitors this week: pricing, launches and news, with links.", es: "Cada viernes, resume qué cambió esta semana en la competencia: precios, lanzamientos y noticias, con enlaces.", pt_br: "Toda sexta-feira, resuma o que mudou na concorrência nesta semana: preços, lançamentos e notícias, com links.", de: "Fasse jeden Freitag zusammen, was sich diese Woche bei der Konkurrenz geändert hat: Preise, Neuerscheinungen und News, mit Links.", fr: "Chaque vendredi, résumez ce qui a changé chez nos concurrents cette semaine : prix, lancements et actualités, avec les liens.", ar: "كل يوم جمعة، لخّص ما تغيّر لدى منافسينا هذا الأسبوع: الأسعار والإطلاقات والأخبار، مع الروابط.", zh_hans: "每周五总结竞争对手本周的变化：价格、新品发布和新闻，并附上链接。", ja: "毎週金曜日、今週の競合の変化（価格、新製品、ニュース）をリンク付きでまとめてください。" },
-    Row { key: Key::BotsRoutineSuggestWatchName, en: "Watch a page for changes", es: "Vigilar cambios en una página", pt_br: "Acompanhar mudanças em uma página", de: "Eine Seite auf Änderungen prüfen", fr: "Surveiller les changements d'une page", ar: "مراقبة صفحة لرصد التغييرات", zh_hans: "监控页面变化", ja: "ページの変更を見守る" },
-    Row { key: Key::BotsRoutineSuggestWatchTask, en: "Check this page for changes and tell me what changed since last time: (paste the address here)", es: "Revisa esta página y dime qué cambió desde la última vez: (pega la dirección aquí)", pt_br: "Verifique esta página e diga o que mudou desde a última vez: (cole o endereço aqui)", de: "Prüfe diese Seite auf Änderungen und sag mir, was sich seit dem letzten Mal geändert hat: (Adresse hier einfügen)", fr: "Vérifiez cette page et dites-moi ce qui a changé depuis la dernière fois : (collez l'adresse ici)", ar: "تحقّق من هذه الصفحة وأخبرني بما تغيّر منذ المرة الأخيرة: (الصق العنوان هنا)", zh_hans: "检查此页面的变化，告诉我自上次以来有什么改变：（在此粘贴网址）", ja: "このページの変更を確認し、前回から変わった点を教えてください:（ここにアドレスを貼り付け）" },
-    Row { key: Key::BotsRoutineSuggestReadingName, en: "Morning reading list", es: "Lista de lectura matutina", pt_br: "Lista de leitura matinal", de: "Morgendliche Leseliste", fr: "Liste de lecture du matin", ar: "قائمة قراءة صباحية", zh_hans: "晨间阅读清单", ja: "朝の読書リスト" },
-    Row { key: Key::BotsRoutineSuggestReadingTask, en: "Each morning, pick three articles worth my time on the topics I follow, with one line on why.", es: "Cada mañana, elige tres artículos que valgan la pena sobre los temas que sigo, con una línea sobre por qué.", pt_br: "Toda manhã, escolha três artigos que valham meu tempo sobre os temas que acompanho, com uma linha explicando por quê.", de: "Wähle jeden Morgen drei lesenswerte Artikel zu meinen Themen aus, mit einer Zeile, warum.", fr: "Chaque matin, choisissez trois articles qui valent mon temps sur les sujets que je suis, avec une ligne expliquant pourquoi.", ar: "كل صباح، اختر ثلاث مقالات تستحق وقتي في الموضوعات التي أتابعها، مع سطر يوضح السبب.", zh_hans: "每天早上，从我关注的主题中挑选三篇值得读的文章，并各用一句话说明理由。", ja: "毎朝、私がフォローしているテーマから読む価値のある記事を3本選び、理由を一言添えてください。" },
+    Row { key: Key::BotsRoutineAdvanced, en: "Advanced", es: "Avanzado", pt_br: "Avançado", de: "Erweitert", fr: "Avancé", ar: "متقدم", zh_hans: "高级", ja: "詳細設定" },
+    Row { key: Key::BotsRoutineCronFields, en: "minute · hour · day of the month · month · day of the week, in your local time", es: "minuto · hora · día del mes · mes · día de la semana, en tu hora local", pt_br: "minuto · hora · dia do mês · mês · dia da semana, no seu horário local", de: "Minute · Stunde · Tag des Monats · Monat · Wochentag, in deiner Ortszeit", fr: "minute · heure · jour du mois · mois · jour de la semaine, à votre heure locale", ar: "الدقيقة · الساعة · يوم الشهر · الشهر · يوم الأسبوع، بتوقيتك المحلي", zh_hans: "分钟 · 小时 · 日期 · 月份 · 星期，按你的本地时间", ja: "分 · 時 · 日 · 月 · 曜日（現地時刻）" },
     Row { key: Key::BotsArtifactDoc, en: "Doc", es: "Doc", pt_br: "Doc", de: "Dok", fr: "Doc", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
     Row { key: Key::BotsArtifactTable, en: "Table", es: "Tabla", pt_br: "Tabela", de: "Tabelle", fr: "Tableau", ar: "جدول", zh_hans: "表格", ja: "表" },
     Row { key: Key::BotsArtifactTask, en: "Task", es: "Tarea", pt_br: "Tarefa", de: "Aufgabe", fr: "Tâche", ar: "مهمة", zh_hans: "任务", ja: "タスク" },
@@ -24298,6 +24335,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsReviewClearConfirm, en: "Clear {}", es: "Borrar {}", pt_br: "Limpar {}", de: "{} entfernen", fr: "Effacer {}", ar: "مسح \u{2068}{}\u{2069}", zh_hans: "清除 {} 个", ja: "{} 件をクリア" },
     Row { key: Key::BotsReviewClearCancel, en: "Cancel", es: "Cancelar", pt_br: "Cancelar", de: "Abbrechen", fr: "Annuler", ar: "إلغاء", zh_hans: "取消", ja: "キャンセル" },
     Row { key: Key::BotsReviewClearAndPause, en: "Clear and pause the routine", es: "Borrar y pausar la rutina", pt_br: "Limpar e pausar a rotina", de: "Entfernen und Routine pausieren", fr: "Effacer et mettre la routine en pause", ar: "مسح وإيقاف المهمة الدورية مؤقتًا", zh_hans: "清除并暂停例行任务", ja: "クリアしてルーティンを一時停止" },
+    Row { key: Key::BotsDeletedBot, en: "Deleted bot", es: "Bot eliminado", pt_br: "Bot excluído", de: "Gelöschter Bot", fr: "Bot supprimé", ar: "بوت محذوف", zh_hans: "已删除的 Bot", ja: "削除された Bot" },
     // ------------------------------------- a Bot's quick setup (QUESTIONS O155)
     Row { key: Key::BotsSetupGreeting, en: "Hi, I'm {}. What would you like me to do?", es: "Hola, soy {}. ¿Qué quieres que haga?", pt_br: "Oi, eu sou {}. O que você gostaria que eu fizesse?", de: "Hallo, ich bin {}. Was soll ich für dich tun?", fr: "Bonjour, je suis {}. Que voulez-vous que je fasse ?", ar: "مرحبًا، أنا \u{2068}{}\u{2069}. ماذا تريد أن أفعل؟", zh_hans: "你好，我是 {}。你想让我做什么？", ja: "こんにちは、{} です。何をしましょうか？" },
     Row { key: Key::BotsSetupTitle, en: "Set up {}", es: "Configurar {}", pt_br: "Configurar {}", de: "{} einrichten", fr: "Configurer {}", ar: "إعداد \u{2068}{}\u{2069}", zh_hans: "设置 {}", ja: "{} を設定" },

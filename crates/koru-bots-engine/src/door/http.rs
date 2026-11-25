@@ -175,6 +175,24 @@ async fn handle_request(State(state): State<Arc<HttpState>>, request: Request) -
     }
 }
 
+/// **Why a schedule was refused**, in the dialect's own fixed words (the
+/// Bot's report, 2026-11-24: "It never says why a form is rejected"). The
+/// failure that crosses the worker stays a content-free code; the reason is
+/// found again here, from the Bot's own arguments, and goes back only to it.
+fn schedule_reason(error: Error, params: &Value) -> Option<String> {
+    if error != Error::InvalidSchedule {
+        return None;
+    }
+    let rule = params.get("arguments")?.get("recurrence")?;
+    let cron = rule.get("cron").and_then(Value::as_str);
+    if let Some(Err(reason)) = cron.map(koru_recurrence::CronExpression::parse) {
+        return Some(reason.to_string());
+    }
+    serde_json::from_value::<koru_recurrence::RecurrenceRule>(rule.clone())
+        .err()
+        .map(|error| error.to_string())
+}
+
 fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
     if bytes.len() > crate::limits::MAX_PAYLOAD_BYTES {
         return Err(Error::InvalidRequest);
@@ -232,7 +250,19 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
                     serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }
                 Err(error) => {
-                    serde_json::json!({"content":[{"type":"text","text":error.to_string()}],"structuredContent":{"code":error.to_string()},"isError":true})
+                    let code = error.to_string();
+                    match schedule_reason(error, &params) {
+                        Some(reason) => serde_json::json!({
+                            "content":[{"type":"text","text":format!("{code}: {reason}")}],
+                            "structuredContent":{"code":code,"reason":reason},
+                            "isError":true
+                        }),
+                        None => serde_json::json!({
+                            "content":[{"type":"text","text":code}],
+                            "structuredContent":{"code":code},
+                            "isError":true
+                        }),
+                    }
                 }
             }
         }

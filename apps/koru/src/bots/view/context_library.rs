@@ -340,6 +340,17 @@ impl Surface {
         label: String,
         disabled: bool,
     ) -> El {
+        self.button_styled(engine, key, label, disabled, None)
+    }
+    /// [`Self::button`] in a style of its own: a destructive *Delete*.
+    pub(super) fn button_styled(
+        &self,
+        engine: &mut TextEngine,
+        key: Key,
+        label: String,
+        disabled: bool,
+        style: Option<ActionStyle>,
+    ) -> El {
         let selected = self.data.as_ref().is_some_and(|data| match key {
             ARTIFACTS_SECTION => data.section == Section::Artifacts,
             ROUTINES_SECTION => data.section == Section::Routines,
@@ -350,11 +361,11 @@ impl Surface {
             ButtonLeaf::new(
                 engine,
                 label.clone(),
-                if selected {
+                style.unwrap_or(if selected {
                     ActionStyle::Secondary
                 } else {
                     ActionStyle::Ghost
-                },
+                }),
                 disabled,
                 self.focus == Some(key),
             ),
@@ -489,7 +500,20 @@ impl Surface {
             } else {
                 Words::ArtifactsTitle
             })
-            .child(col("Bot context content").child(selector).child(content));
+            .child(
+                col("Bot context content")
+                    // The Bots list's air above its heading (S2_5), and the
+                    // content's own sides, so the tabs line up with it
+                    // (2026-11-24: "spacing to top should be the same as
+                    // the bots gap").
+                    .child(
+                        col("Bot context sections row")
+                            .pad_x(Space::S3)
+                            .pad_top(Space::S2_5)
+                            .child(selector),
+                    )
+                    .child(content),
+            );
         let mut frame = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),

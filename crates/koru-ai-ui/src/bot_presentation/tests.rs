@@ -397,10 +397,12 @@ fn two_responders() -> (ChatSurface, MessageId, MessageId, uuid::Uuid) {
         wire::Participant {
             bot: host,
             name: "CFO".into(),
+            deleted: false,
         },
         wire::Participant {
             bot: scout,
             name: "Scout".into(),
+            deleted: false,
         },
     ];
     let mut state = crate::managed::State::new(&mut opened, Instant::now());

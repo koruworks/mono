@@ -1,4 +1,4 @@
-grid over [444.00 8.00 360.00 420.00] margin 12.00 step 6.00
+grid over [480.00 8.00 360.00 420.00] margin 12.00 step 6.00
 0: outside | hit None | cursor None | tooltip None
 1: panel | hit None | cursor Some(Default) | tooltip None
 2: search | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Text) | tooltip None

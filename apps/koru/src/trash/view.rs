@@ -433,7 +433,7 @@ impl TrashView {
     }
 
     /// The Bot rows among `nodes`, and the rest. Read by the container,
-    /// which restores a Bot row through the Bot owner and never deletes one.
+    /// which restores or deletes a Bot row through the Bot owner.
     pub(crate) fn split_bots(
         &self,
         nodes: Vec<NodeId>,
@@ -630,12 +630,12 @@ impl TrashView {
         // Inside-out: the controls sit *in* the row, so they outrank it.
         let c = self.controls(r);
         let entry = self.entries.get(i);
-        // A Bot row has no ⋯ — its only answer is Restore, when it can be
-        // asked for here — and no Delete permanently, which is not built.
+        // A Bot row's ⋯ is the same menu: Restore, when it can be asked for
+        // here, and Delete permanently, through the Bot owner (2026-11-24).
         if c[0].contains(x, y) && entry.is_some_and(|e| e.restorable) {
             return Some(Hit::Restore(i));
         }
-        if c[1].contains(x, y) && entry.is_some_and(|e| e.bot.is_none()) {
+        if c[1].contains(x, y) && entry.is_some() {
             return Some(Hit::Dots(i));
         }
         Some(Hit::Row(i))

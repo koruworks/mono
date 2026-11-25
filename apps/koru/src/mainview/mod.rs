@@ -1071,6 +1071,8 @@ pub struct MainView {
     sidebar_drag: Option<f32>,
     /// Pointer-to-right-edge offset while the AI pane is being resized.
     ai_drag: Option<f32>,
+    /// The context column's grip, held: where in the column it was taken.
+    context_drag: Option<f32>,
     /// A split-pane divider being dragged: which split, and where on the
     /// hairline it was grabbed.
     divider_drag: Option<panes::DividerDrag>,
@@ -2169,6 +2171,7 @@ impl MainView {
             workspace_rename: None,
             sidebar_drag: None,
             ai_drag: None,
+            context_drag: None,
             divider_drag: None,
             workspace_icon: None,
             link_device: None,
@@ -7715,13 +7718,19 @@ impl MainView {
         items: Vec<MenuAction>,
         at: (f32, f32),
     ) -> bool {
-        let mut m = ContextMenu::aligned(
-            &mut self.engine,
-            subject,
-            at,
-            items,
-            MenuAnchor::ButtonRight,
-        );
+        self.open_subject_menu_hung(subject, items, at, MenuAnchor::ButtonRight)
+    }
+
+    /// [`Self::open_subject_menu`] with the corner pinned at `at` chosen:
+    /// the Bots roster sits at the window's left, so its menus hang right.
+    pub(super) fn open_subject_menu_hung(
+        &mut self,
+        subject: MenuSubject,
+        items: Vec<MenuAction>,
+        at: (f32, f32),
+        anchor: MenuAnchor,
+    ) -> bool {
+        let mut m = ContextMenu::aligned(&mut self.engine, subject, at, items, anchor);
         let enabled = self.enabled_items(&m);
         m.step(&enabled, 1);
         self.menu = Some(m);
@@ -11660,6 +11669,14 @@ impl MainView {
             self.ai_drag = Some(x - self.ai_rect().x);
             return true;
         }
+        if self.workspace_rename.is_none()
+            && self.menu.is_none()
+            && !self.popover_hit(x, y)
+            && self.context_grip().contains(x, y)
+        {
+            self.context_drag = Some(x - self.context_rect().x);
+            return true;
+        }
         // A divider's grip, on the same footing as the two pane edges above: it
         // straddles the hairline, so half of it is over content a pane hit
         // would answer for.
@@ -11910,6 +11927,7 @@ impl MainView {
             TabView::Session(s) => View::mouse_down(s, doc, lx, ly, ctrl),
             TabView::Run(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Result(r) => View::mouse_down(r, doc, lx, ly, ctrl),
+            TabView::RoutineNote(n) => View::mouse_down(n.as_mut(), doc, lx, ly, ctrl),
             TabView::Ocr(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Canvas(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::Leaf(l) => Leaf::mouse_down(l, doc, lx, ly, ctrl),
@@ -12045,6 +12063,10 @@ impl MainView {
             self.commit_ai_width();
             return true;
         }
+        if self.context_drag.take().is_some() {
+            self.commit_context_width();
+            return true;
+        }
         if let Some(drag) = self.divider_drag.take() {
             // One reflow for the whole drag, like the pane's own width. The
             // ratio reaches disk on its own through the session capture.
@@ -12114,6 +12136,20 @@ impl MainView {
         // It returns `MoveNodes` (the container is the one that can mutate the
         // document) or `OpenNode` for a click that never armed.
         if self.explore.pointer_active() {
+            // A Bot carried out of the roster and released over a pane opens
+            // there: the slot, the split, or the group (2026-11-24).
+            if let Some(bot) = self.explore.bots().carried_bot() {
+                let (x, y) = self.pointer;
+                if self.pane_at(x, y).is_some()
+                    && (self.content().contains(x, y) || self.drop_slot.is_some())
+                {
+                    let slot = self.drop_slot.take();
+                    let intent = self.split_intent.take();
+                    self.explore.bots_mut().cancel_drag();
+                    self.drop_bot_into_pane(bot, x, y, slot, intent);
+                    return true;
+                }
+            }
             let row_drag = self.explore.drag_active();
             let drag_armed = self.explore.drag_armed();
             // A document carried out of the column and released over a pane
@@ -12185,6 +12221,7 @@ impl MainView {
             TabView::Session(s) => View::mouse_up(s, doc),
             TabView::Run(r) => View::mouse_up(r, doc),
             TabView::Result(r) => View::mouse_up(r, doc),
+            TabView::RoutineNote(n) => View::mouse_up(n.as_mut(), doc),
             TabView::Ocr(r) => View::mouse_up(r, doc),
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
@@ -12872,7 +12909,10 @@ impl View for MainView {
                     // Every verb a run has is a control on its own surface,
                     // with the sentence saying what it would do beside it, and
                     // a result tab reads a version it cannot change.
-                    TabView::Run(_) | TabView::Result(_) | TabView::Ocr(_) => false,
+                    TabView::Run(_)
+                    | TabView::Result(_)
+                    | TabView::RoutineNote(_)
+                    | TabView::Ocr(_) => false,
                     // The canvas's own menu (Add card, Insert image…) is the
                     // surface's; the placeholder offers none.
                     TabView::Canvas(c) => View::context_menu(c, doc, lx, ly),
@@ -13184,6 +13224,7 @@ impl View for MainView {
             TabView::Session(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Run(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Result(r) => View::mouse_double_click(r, doc, lx, ly),
+            TabView::RoutineNote(n) => View::mouse_double_click(n.as_mut(), doc, lx, ly),
             TabView::Ocr(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Canvas(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
@@ -13443,6 +13484,7 @@ impl View for MainView {
             TabView::Session(s) => View::scroll_by(s, delta),
             TabView::Run(r) => View::scroll_by(r, delta),
             TabView::Result(r) => View::scroll_by(r, delta),
+            TabView::RoutineNote(n) => View::scroll_by(n.as_mut(), delta),
             TabView::Ocr(r) => View::scroll_by(r, delta),
             TabView::Canvas(c) => c.wheel(delta, local.0, local.1),
             TabView::Leaf(l) => Leaf::scroll_by(l, delta),
@@ -13739,6 +13781,11 @@ impl View for MainView {
         if self.ai_drag.is_some() || self.ai_grip().contains(self.pointer.0, self.pointer.1) {
             return CursorIcon::ColResize;
         }
+        if self.context_drag.is_some()
+            || self.context_grip().contains(self.pointer.0, self.pointer.1)
+        {
+            return CursorIcon::ColResize;
+        }
         let divider_axis = match self.divider_drag.as_ref() {
             Some(d) => Some(d.axis),
             // A tab drag owns the pointer wherever it goes; the resize cursor
@@ -13789,6 +13836,7 @@ impl View for MainView {
                 TabView::Session(s) => View::cursor_icon(s),
                 TabView::Run(r) => View::cursor_icon(r),
                 TabView::Result(r) => View::cursor_icon(r),
+                TabView::RoutineNote(n) => View::cursor_icon(n.as_ref()),
                 TabView::Ocr(r) => View::cursor_icon(r),
                 TabView::Canvas(c) => View::cursor_icon(c),
                 TabView::Leaf(l) => View::cursor_icon(l),
@@ -14053,6 +14101,7 @@ impl View for MainView {
                     TabView::Session(s) => View::invalidate(s),
                     TabView::Run(r) => View::invalidate(r),
                     TabView::Result(r) => View::invalidate(r),
+                    TabView::RoutineNote(n) => View::invalidate(n.as_mut()),
                     TabView::Ocr(r) => View::invalidate(r),
                     TabView::Canvas(c) => View::invalidate(c),
                     TabView::Leaf(l) => View::invalidate(l),
@@ -17262,6 +17311,15 @@ impl View for MainView {
                 .iter_groups()
                 .filter_map(|(_, group)| group.tabs().active_tab().view.maintenance_deadline())
                 .min(),
+            // A Routine's note saves by itself, in front or not.
+            self.panes
+                .iter_groups()
+                .flat_map(|(_, group)| group.iter_tabs())
+                .filter_map(|tab| match &tab.view {
+                    TabView::RoutineNote(note) => note.deadline(),
+                    _ => None,
+                })
+                .min(),
             // An open font picker waiting for the scan looks again soon.
             self.font_picker_waiting()
                 .then(|| Instant::now() + std::time::Duration::from_millis(100)),
@@ -17815,6 +17873,15 @@ impl View for MainView {
         for (_, group) in self.panes.iter_groups_mut() {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
             view_changed |= view.maintain(doc, now);
+        }
+        // A Routine's note saves by itself, in front or not: one left right
+        // after typing still saves (2026-11-24).
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::RoutineNote(note) = &mut tab.view {
+                    view_changed |= note.background(now);
+                }
+            }
         }
         view_changed |= self.maintain_routine_startup();
         if reminder_submitted || reminder_cancelled {
@@ -18448,6 +18515,7 @@ impl MainView {
             TabView::Session(s) => View::key(s, doc, key, text, mods),
             TabView::Run(r) => View::key(r, doc, key, text, mods),
             TabView::Result(r) => View::key(r, doc, key, text, mods),
+            TabView::RoutineNote(n) => View::key(n.as_mut(), doc, key, text, mods),
             TabView::Ocr(r) => View::key(r, doc, key, text, mods),
             TabView::Canvas(c) => View::key(c, doc, key, text, mods),
             TabView::Leaf(l) => Leaf::key(l, doc, key, text, mods),
@@ -20555,6 +20623,9 @@ impl MainView {
         if let Some(grab) = self.ai_drag {
             return self.set_ai_width(self.regions.edge.x - (x - grab));
         }
+        if let Some(grab) = self.context_drag {
+            return self.set_context_width(self.regions.edge.x - (x - grab));
+        }
         // The same contract as the two pane edges above: the ratio is cheap
         // geometry, so the hairline and the strips follow the pointer live;
         // the views keep their layout until mouse-up pays one reflow.
@@ -21005,6 +21076,7 @@ impl MainView {
             TabView::Session(s) => View::mouse_move(s, lx, ly),
             TabView::Run(r) => View::mouse_move(r, lx, ly),
             TabView::Result(r) => View::mouse_move(r, lx, ly),
+            TabView::RoutineNote(n) => View::mouse_move(n.as_mut(), lx, ly),
             TabView::Ocr(r) => View::mouse_move(r, lx, ly),
             TabView::Canvas(c) => View::mouse_move(c, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_move(l, lx, ly),

@@ -514,6 +514,112 @@ impl MainView {
         true
     }
 
+    /// **A Routine's instructions, opened as a note** (2026-11-24): the tab
+    /// already open on them comes forward, or a new one opens beside the
+    /// Bot's.
+    pub(super) fn open_routine_note(
+        &mut self,
+        bot: koru_ai_core::bots::BotId,
+        schedule: koru_delegate_core::ScheduleId,
+        name: &str,
+    ) -> bool {
+        let open = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .iter_tabs()
+                .position(|tab| {
+                    matches!(&tab.view, TabView::RoutineNote(note)
+                        if note.bot == bot && note.schedule == schedule)
+                })
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = open {
+            self.panes.set_focus(path);
+            let _ = self.select(index);
+            return true;
+        }
+        let view = crate::bots::routine_note::RoutineNoteView::new(
+            bot,
+            schedule,
+            name,
+            crate::search::gateway_root(),
+        );
+        self.tabs_mut()
+            .push(super::tab::Tab::routine_note(view, name));
+        self.mark_tab_widths_stale();
+        let index = self.tabs().len() - 1;
+        let _ = self.select(index);
+        true
+    }
+
+    /// **A Bot carried out of the roster, landed in a pane** (2026-11-24:
+    /// "Allow me to drag the bot into the view and open in a split view"):
+    /// as the split the preview showed, at the strip slot the marker
+    /// showed, or as the group's tab. One Bot, one tab: a tab already on it
+    /// moves there rather than being doubled, as a chat's does.
+    pub(super) fn drop_bot_into_pane(
+        &mut self,
+        bot: koru_ai_core::bots::BotId,
+        x: f32,
+        y: f32,
+        slot: Option<(super::panes::PanePath, usize)>,
+        intent: Option<super::panes::SplitIntent>,
+    ) -> bool {
+        if !crate::bots::shown() {
+            return false;
+        }
+        let Some(row) = self.explore.bots().menu_row(bot) else {
+            return false;
+        };
+        let target = intent
+            .as_ref()
+            .map(|i| i.target.clone())
+            .or_else(|| slot.as_ref().map(|(p, _)| p.clone()))
+            .or_else(|| self.pane_at(x, y))
+            .filter(|t| self.panes.contains_group(t));
+        let Some(target) = target else {
+            return false;
+        };
+        self.record_jump();
+        let chat = row.main_chat;
+        let showing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .find(|tab| {
+                    tab.view.chat_id() == Some(chat)
+                        || matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot))
+                })
+                .map(|tab| (path, tab.id))
+        });
+        let tab = showing
+            .and_then(|(path, id)| self.take_tab_from_group(&path, id))
+            .unwrap_or_else(|| self.bot_tab(&row));
+        let landed = tab.id;
+        if let Some(intent) = intent {
+            self.panes.split(&target, intent.dir, tab);
+        } else if let Some((path, index)) = slot {
+            self.panes.insert_tab_at(&path, tab, index);
+        } else {
+            self.panes.insert_into_group(&target, tab);
+        }
+        // The group it left may be empty now; collapsing it can renumber
+        // the panes, so the landed tab is found again by its id.
+        self.settle_pane_drop(None);
+        let found = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .iter_tabs()
+                .position(|t| t.id == landed)
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            let _ = self.select(index);
+        }
+        self.mark_tab_widths_stale();
+        self.size_visible_groups();
+        true
+    }
+
     /// **A running or Needs-you conversation the roster offered** (S10):
     /// the tab already on it, else the Bot's tab — brought forward and
     /// moved to that conversation — else a new Bot tab on it.

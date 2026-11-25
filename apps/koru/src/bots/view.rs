@@ -330,6 +330,17 @@ pub(crate) struct BotView {
     pub(crate) routines: Box<super::routines::Routines>,
     /// The Routine whose timing dialog was asked for: the window opens it.
     routine_timing_request: Option<super::routines::control::TimingSeed>,
+    /// A Routine's *Delete* or *Instructions* pressed, with its name: the
+    /// window asks, or opens the note. One field, boxed: a tab is moved by
+    /// value and stays under its size (see
+    /// `a_tab_stays_small_enough_to_move_on_the_window_thread`).
+    routine_request: Option<
+        Box<(
+            context_routines::RoutineAsk,
+            koru_delegate_core::ScheduleId,
+            String,
+        )>,
+    >,
     pub(crate) routine_creation: routine_modal::Creation,
     routine_create_request: bool,
     settings_open: bool,
@@ -528,6 +539,7 @@ impl BotView {
             library: Box::default(),
             routines: Box::default(),
             routine_timing_request: None,
+            routine_request: None,
             routine_creation: Default::default(),
             routine_create_request: false,
             settings_open: false,
@@ -1114,7 +1126,14 @@ impl BotView {
         let catalog = self.settings_open && self.catalog.pass(root);
         self.settle_agent_refreshes();
         let library = self.library_pass();
-        let routines = self.routines_pass();
+        // The Bot changed a Routine in this conversation: the pane reads
+        // its list again, without a switch of tabs (2026-11-24).
+        let bot_changed = self
+            .conversation
+            .as_mut()
+            .is_some_and(AiChatView::take_routines_changed)
+            && self.routines.bot_changed();
+        let routines = self.routines_pass() || bot_changed;
         // The Artifacts list reads while the panel shows it.
         let artifacts = self.context_library_visible
             && match self.artifacts.read() {

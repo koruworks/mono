@@ -132,6 +132,15 @@ pub(super) enum ConfirmSubject {
         tab: u64,
         chat: koru_ai_ui::ChatId,
     },
+    /// **Delete a Routine for good** (2026-11-24). A yes goes to the Bot's
+    /// tab that asked, which sends it at the revision it last confirmed; a
+    /// no sends nothing.
+    DeleteRoutine {
+        bot: koru_ai_core::bots::BotId,
+        /// The tab that asked, by its identity (`Tab::id`).
+        tab: u64,
+        schedule: koru_delegate_core::ScheduleId,
+    },
     /// **Abandon an unfinished creation** (Bots P1.8 S8). A yes is sent by
     /// whoever asked — the create tab, by its draft, or the roster's
     /// Unfinished row, by the creation's request — and deletes nothing; a
@@ -350,16 +359,26 @@ impl MainView {
         let Some((nodes, asked)) = self.pending_delete_forever.take() else {
             return false;
         };
-        // **A Bot row is never deleted for good**: that is not built (S14).
-        // It leaves the question rather than being counted in it.
-        let (_, nodes) = self.split_trash_bots(nodes);
-        if nodes.is_empty() {
+        // **A Bot row goes to the Bot owner** (2026-11-24): it is no
+        // document, and the owner removes what it kept for it.
+        let all = nodes.clone();
+        let (bots, nodes) = self.split_trash_bots(nodes);
+        if nodes.is_empty() && bots.is_empty() {
             return false;
         }
         if !asked {
-            let count = nodes.len();
+            let count = nodes.len() + bots.len();
             let lang = crate::format::lang();
-            let (title, body) = if count == 1 {
+            let (title, mut body) = if let ([bot], true) = (bots.as_slice(), nodes.is_empty()) {
+                let name = self.bot_trash.name_of(*bot).unwrap_or_default();
+                (
+                    koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverTitle).to_owned(),
+                    koru_i18n::fill(
+                        koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverBody),
+                        &[&name],
+                    ),
+                )
+            } else if count == 1 {
                 // **A run is named by the two words a person knows it by.**
                 // `name_of` reads the open document, which holds no run: a
                 // run's row here is a manifest entry whose title is the
@@ -384,22 +403,29 @@ impl MainView {
                     ),
                 )
             };
+            // What a Bot takes with it, and what stays: its own paragraph,
+            // as the empty's note is.
+            if !bots.is_empty() {
+                body.push_str("\n\n");
+                body.push_str(koru_i18n::t(lang, koru_i18n::Key::TrashEmptyBotsNote));
+            }
             self.confirm = Some((
                 Confirm::new(
                     title,
                     body,
                     koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverConfirm),
                 ),
-                ConfirmSubject::DeleteForever(nodes),
+                ConfirmSubject::DeleteForever(all),
             ));
             return true;
         }
+        let deleted_bots = self.delete_trashed_bots(bots);
         // **A run's permanent delete is the worker's first.** Everything
         // device-local it left behind goes there — the ledger's rows, its
         // authority record and its working folder when Koru made it — and
         // the Run document only follows once that has answered.
         let (runs, nodes) = self.split_runs(nodes);
-        let mut acted = self.purge_runs(runs);
+        let mut acted = self.purge_runs(runs) || deleted_bots;
         // **Documents go to the shell, which owns the manifest** — the split
         // `drain_restore` and `queue_trash` make. A Trash row's `NodeId` is a
         // `DocumentId`'s bytes, so `ws.delete_permanently` found no such node
@@ -434,27 +460,15 @@ impl MainView {
         // plus the runs, which are in the same bin and on their own road.
         let documents = self.trashed_documents.as_ref().map_or(0, Vec::len);
         let runs = self.trashed_runs();
+        // **Bots and Bot conversations go too** (2026-11-24), by the owner.
+        let bots = self.trashed_bot_subjects();
         let n = if self.trashed_documents.is_some() {
             documents
         } else {
             ws.trash_len()
-        } + runs.len();
+        } + runs.len()
+            + bots.len();
         if n == 0 {
-            // **Only Bot rows in the Trash** (S14): there is nothing this
-            // version can delete for good, and it says so rather than
-            // doing nothing in silence.
-            if !asked && self.trashed_bot_rows() > 0 {
-                self.toast = Some((
-                    koru_ui::Toast::new(
-                        koru_i18n::t(crate::format::lang(), koru_i18n::Key::TrashEmptyOnlyBots)
-                            .to_owned(),
-                        None,
-                        std::time::Instant::now(),
-                    ),
-                    super::ToastPayload::None,
-                ));
-                return true;
-            }
             return false;
         }
         if !asked {
@@ -475,15 +489,13 @@ impl MainView {
                     &[&koru_i18n::number::decimal(lang, runs.len() as u64)],
                 ));
             }
-            // **What the empty leaves** (S14): Bots and Bot conversations are
-            // not counted and not deleted — permanent deletion of a Bot is
-            // not built — and the question says so rather than claiming them.
+            // **What a Bot takes with it, and what stays** (2026-11-24).
             // Its own paragraph: the body above is still English-only (it
             // predates the string table), and a sentence of another
             // language joined onto it mid-paragraph would read as one
             // garbled sentence; a paragraph break is the same in every
             // language.
-            if self.trashed_bot_rows() > 0 {
+            if !bots.is_empty() {
                 body.push_str("\n\n");
                 body.push_str(koru_i18n::t(
                     crate::format::lang(),
@@ -496,7 +508,8 @@ impl MainView {
             ));
             return true;
         }
-        let emptied_runs = self.purge_runs(runs);
+        let emptied_bots = self.delete_trashed_bots(bots);
+        let emptied_runs = self.purge_runs(runs) || emptied_bots;
         if self.trashed_documents.is_some() {
             if documents > 0 {
                 self.ask_pane(koru_workspace_host::PaneRequest::EmptyDocumentTrash);
@@ -862,7 +875,8 @@ impl MainView {
             return true;
         }
         if let ConfirmSubject::BotLifecycle { bot, tab, .. }
-        | ConfirmSubject::TrashBotConversation { bot, tab, .. } = &subject
+        | ConfirmSubject::TrashBotConversation { bot, tab, .. }
+        | ConfirmSubject::DeleteRoutine { bot, tab, .. } = &subject
         {
             let (bot, tab) = (*bot, *tab);
             self.settle_bot_confirm(&subject, confirmed);
@@ -971,6 +985,7 @@ impl MainView {
             // Answered above, by the Bot's tab.
             ConfirmSubject::BotLifecycle { .. }
             | ConfirmSubject::TrashBotConversation { .. }
+            | ConfirmSubject::DeleteRoutine { .. }
             | ConfirmSubject::PauseAllBots
             | ConfirmSubject::AbandonBotCreation(_) => {}
         }

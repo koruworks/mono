@@ -194,6 +194,13 @@ pub trait BotAuthority: Send + Sync {
     fn create_reply_page(&self, _seed: &BotRoleSeed) -> Result<BotRoleProof, BotError> {
         Err(BotError::Unavailable)
     }
+    /// **Move one of a deleted Bot's own pages to the workspace's Trash**
+    /// (2026-11-24): its Role and Memory leave with it. From there the
+    /// person can restore one, or delete it for good. `by` is who the Trash
+    /// says deleted it, as a window labels its own deletes.
+    fn trash_page(&self, _page: &BotPage, _by: Option<&str>) -> Result<(), BotError> {
+        Err(BotError::Unavailable)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +399,25 @@ pub enum BotCommand {
         expected_revision: u64,
         source_request_id: BotRequestId,
     },
+    /// **Delete a Bot in Trash forever** (Steven, 2026-11-24): its
+    /// conversations, Routines, runs and results, its Role and Memory pages
+    /// (to the workspace's Trash) and its own folder go. The pages it made
+    /// stay, and so does a conversation another Bot still takes part in.
+    DeleteBotForever {
+        request_id: BotRequestId,
+        bot_id: BotId,
+        /// Who the workspace's Trash says deleted its pages: the window's
+        /// own label for its deletes, so they read as the person's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(length(max = 256)))]
+        deleted_by: Option<String>,
+    },
+    /// Delete one conversation in Trash forever; the Bot stays.
+    DeleteChatForever {
+        request_id: BotRequestId,
+        bot_id: BotId,
+        chat_id: ChatId,
+    },
     /// Settle one conversation's work and move only it to Trash.
     TrashChat {
         request_id: BotRequestId,
@@ -529,6 +555,13 @@ impl BotCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum BotResponse {
+    /// A Bot, or one of its conversations, deleted forever.
+    DeletedForever {
+        bot_id: BotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<ChatId>,
+        replayed: bool,
+    },
     RoutineDetail {
         #[serde(flatten)]
         reply: BotRoutineDetailEnvelope,

@@ -166,6 +166,9 @@ pub(crate) struct BotTrash {
     /// Restores by their request, and the Bot reads a conversation's
     /// Restore waits on, by their sequence.
     restoring: HashMap<BotRequestId, Restoring>,
+    /// **Deletes forever on their way** (2026-11-24), by their request: the
+    /// row and its name.
+    deleting: HashMap<BotRequestId, (BotSubject, String)>,
     reading: HashMap<u64, Restoring>,
     read_seq: u64,
     finished: Vec<Finished>,
@@ -277,6 +280,9 @@ impl BotTrash {
     /// A Restore the person asked for is on its way — from the Trash, or a
     /// link's receipt — and its answer is folded wherever the Trash is.
     fn restoring_any(&self) -> bool {
+        if !self.deleting.is_empty() {
+            return true;
+        }
         !self.restoring.is_empty() || !self.reading.is_empty() || self.wanted.is_some()
     }
 
@@ -421,6 +427,9 @@ impl BotTrash {
                 } => {
                     if let Some(restoring) = self.restoring.remove(&request) {
                         self.restored(request, restoring, result);
+                        changed = true;
+                    } else if let Some((subject, name)) = self.deleting.remove(&request) {
+                        self.deleted(subject, &name, result);
                         changed = true;
                     }
                 }
@@ -785,6 +794,83 @@ impl BotTrash {
                 self.say(&restoring.name, Words::TrashBotRestoreChanged);
             }
             Err(Failure::Refused(code)) => self.fail(&restoring.name, &code),
+        }
+    }
+
+    /// The row named `subject`'s name, as the Trash shows it.
+    pub(crate) fn name_of(&self, subject: BotSubject) -> Option<String> {
+        self.rows()
+            .into_iter()
+            .find(|row| row.subject == subject)
+            .map(|row| row.name)
+    }
+
+    /// **Delete `subject` forever** (Steven, 2026-11-24): a Bot in Trash, or
+    /// a conversation trashed on its own. The owner removes it; its row
+    /// leaves when it answers. `false` when nothing was sent.
+    pub(crate) fn delete_forever(&mut self, subject: BotSubject, by: Option<&str>) -> bool {
+        if self.link.is_none()
+            || self.restoring_subject(subject)
+            || self.deleting.values().any(|(s, _)| *s == subject)
+        {
+            return false;
+        }
+        let Some(name) = self.name_of(subject) else {
+            return false;
+        };
+        let request = BotRequestId::mint();
+        let (bot, command) = match subject {
+            BotSubject::Bot(bot) => (
+                bot,
+                BotCommand::DeleteBotForever {
+                    request_id: request,
+                    bot_id: bot,
+                    deleted_by: by.map(str::to_owned),
+                },
+            ),
+            BotSubject::Chat { bot, chat } => (
+                bot,
+                BotCommand::DeleteChatForever {
+                    request_id: request,
+                    bot_id: bot,
+                    chat_id: chat,
+                },
+            ),
+        };
+        let Some(link) = &self.link else {
+            return false;
+        };
+        if !link.send(Command::Write {
+            bot,
+            request,
+            command: Box::new(command),
+        }) {
+            return false;
+        }
+        self.work.commands += 1;
+        self.deleting.insert(request, (subject, name));
+        true
+    }
+
+    /// What a delete forever answered, said in one sentence.
+    fn deleted(&mut self, subject: BotSubject, name: &str, result: Result<BotResponse, Failure>) {
+        match result {
+            Ok(BotResponse::DeletedForever { .. }) => {
+                match subject {
+                    BotSubject::Bot(bot) => {
+                        self.listed.retain(|listed| listed.id != bot);
+                        self.chats
+                            .retain(|entry| entry.conversation.label.bot_id != bot);
+                    }
+                    BotSubject::Chat { chat, .. } => self
+                        .chats
+                        .retain(|entry| entry.conversation.chat.id != chat),
+                }
+                self.say(name, Words::TrashBotDeleted);
+            }
+            Ok(_) | Err(Failure::Unanswered) => self.say(name, Words::TrashBotDeleteUnconfirmed),
+            Err(failure) if failure.again() => self.say(name, Words::TrashBotDeleteLater),
+            Err(_) => self.say(name, Words::TrashBotDeleteRefused),
         }
     }
 

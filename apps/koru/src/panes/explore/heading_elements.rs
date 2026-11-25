@@ -31,7 +31,10 @@ impl ExploreView {
                 )
             })
             .unwrap_or_else(|| self.heading_part_rect(area, BOTS_MORE));
-        (rect.x + rect.w, rect.y + rect.h)
+        // The menu hangs right from the button's left edge, out over the
+        // view rather than back over the list (2026-11-24: "start the menu
+        // on the right, not left").
+        (rect.x, rect.y + rect.h)
     }
 
     fn heading_tree(&self, width: f32) -> El {

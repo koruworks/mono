@@ -433,7 +433,7 @@ impl ChatSurface {
             {
                 push(
                     message.id,
-                    bot.name.clone(),
+                    crate::bot_presentation::participant_name(bot, self.lang).to_owned(),
                     String::new(),
                     String::new(),
                     None,
@@ -514,9 +514,10 @@ impl ChatSurface {
                 let bot = koru_ai_core::bots::BotId::from_uuid(speaker.bot);
                 row.targets.push(exchange::Target {
                     bot,
-                    name: speaker.name.clone(),
+                    name: crate::bot_presentation::participant_name(speaker, self.lang).to_owned(),
                     owner: bot,
-                    owner_name: speaker.name.clone(),
+                    owner_name: crate::bot_presentation::participant_name(speaker, self.lang)
+                        .to_owned(),
                     chat: state.thread(),
                 });
             }

@@ -96,7 +96,12 @@ impl MainView {
                 items
             };
             let at = at.unwrap_or_else(|| self.explore.bots_menu_anchor(self.explore_area(), bot));
-            changed |= self.open_subject_menu(MenuSubject::BotRoster { bot }, items, at);
+            changed |= self.open_subject_menu_hung(
+                MenuSubject::BotRoster { bot },
+                items,
+                at,
+                MenuAnchor::Cursor,
+            );
         }
         changed
     }

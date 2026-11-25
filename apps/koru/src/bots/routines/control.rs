@@ -59,6 +59,8 @@ pub(crate) enum Doing {
     Testing,
     SavingTiming,
     SavingAccess,
+    /// Deleting for good (2026-11-24).
+    Deleting,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +360,57 @@ impl Routines {
             enabled,
         };
         self.send_native(schedule, doing, command)
+    }
+
+    /// **The Bot changed its Routines** (2026-11-24: "they should update
+    /// realtime as they are changed by the bot"): the list is read again,
+    /// as after a control of the pane's own — an open page stays open while
+    /// its Routine is still listed, and its detail is read again too. Hidden,
+    /// nothing: shown again, the list is read anyway.
+    pub(crate) fn bot_changed(&mut self) -> bool {
+        if !self.visible {
+            return false;
+        }
+        self.reread();
+        if self.expanded.is_some() {
+            self.detail.refresh(false);
+        }
+        self.changed();
+        true
+    }
+
+    /// The Routine's name, as the list last confirmed it.
+    pub(crate) fn name(&self, schedule: ScheduleId) -> Option<String> {
+        match &self.row(schedule)?.live {
+            BotRoutineLiveObservation::Current { name, .. } => Some(name.as_str().to_owned()),
+            _ => None,
+        }
+    }
+
+    /// Whether the Routine may be deleted: on or paused, as last confirmed.
+    pub(crate) fn deletable(&self, schedule: ScheduleId) -> bool {
+        self.confirmed(schedule).is_some_and(|(_, state)| {
+            matches!(
+                state,
+                ScheduleState::Active { .. } | ScheduleState::Paused { .. }
+            )
+        })
+    }
+
+    /// **Delete, answered yes** (2026-11-24): one command at the revision
+    /// last confirmed. `None` when nothing may be sent now.
+    pub(crate) fn delete_routine(&mut self, schedule: ScheduleId) -> Option<Command> {
+        if !self.may_control() || !self.deletable(schedule) {
+            return None;
+        }
+        let (revision, _) = self.confirmed(schedule)?;
+        let command = koru_api_client::bot_routines::Command::Delete {
+            id: uuid::Uuid::new_v4(),
+            bot: self.bot?,
+            routine: schedule.as_uuid(),
+            revision,
+        };
+        self.send_native(schedule, Doing::Deleting, command)
     }
 
     /// Whether Run now supports the observed lifecycle: on or paused by a
@@ -685,13 +738,16 @@ impl Routines {
             return false;
         };
         let request = match command {
-            wire::Command::Enable { id, .. } | wire::Command::RunNow { id, .. } => *id,
+            wire::Command::Enable { id, .. }
+            | wire::Command::RunNow { id, .. }
+            | wire::Command::Delete { id, .. } => *id,
             _ => return false,
         };
         let valid = matches!((&result,command),(Ok(wire::Response::Enabled {request:id,control,..}),wire::Command::Enable {enabled,..}) if *id==request && control.schedule_id==schedule
             && control.action==if *enabled {BotRoutineControlAction::Enable}else{BotRoutineControlAction::Pause}
             && matches!((*enabled,&control.state),(true,ScheduleState::Active {..})|(false,ScheduleState::Paused {..})))
-            || matches!((&result,command),(Ok(wire::Response::Started {request:id,occurrence,..}),wire::Command::RunNow {..}) if *id==request && occurrence.routine==schedule.as_uuid() && occurrence.manual);
+            || matches!((&result,command),(Ok(wire::Response::Started {request:id,occurrence,..}),wire::Command::RunNow {..}) if *id==request && occurrence.routine==schedule.as_uuid() && occurrence.manual)
+            || matches!((&result,command),(Ok(wire::Response::Deleted {request:id,routine,..}),wire::Command::Delete {..}) if *id==request && *routine==schedule.as_uuid());
         if result
             .as_ref()
             .err()
@@ -733,6 +789,24 @@ impl Routines {
                     self.expanded = Some(schedule);
                     self.detail.select(self.bot, self.expanded, self.visible);
                 }
+                self.changed();
+                true
+            }
+            Ok(wire::Response::Deleted { .. }) => {
+                self.controls.pending = None;
+                // Gone: its row leaves now, its page closes, and the list
+                // is read again for the rest.
+                if let Some(page) = self.held.as_mut() {
+                    Rc::make_mut(page)
+                        .items
+                        .retain(|item| item.schedule_id != schedule);
+                }
+                if self.expanded == Some(schedule) {
+                    self.expanded = None;
+                    self.detail = self.detail.retired();
+                    self.controls.close_forms();
+                }
+                self.reread();
                 self.changed();
                 true
             }

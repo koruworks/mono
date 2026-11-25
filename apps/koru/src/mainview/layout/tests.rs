@@ -900,6 +900,51 @@ fn the_ai_pane_uses_the_right_slot_and_clamps_its_drag_width() {
     assert!(v.commit_ai_width());
 }
 
+/// **The context column widens by its left edge, to 450** (2026-11-24:
+/// "Allow the user to expand the context pane up to 450px"), never below
+/// where it starts; the view gives the room, and the width is remembered.
+#[test]
+fn the_context_column_widens_by_its_grip_and_is_remembered() {
+    let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
+    let full = v.content().w;
+    assert_eq!(v.context_grip().w, 0.0, "no grip while it is shut");
+    v.toggle_context();
+    v.context
+        .advance(Instant::now() + std::time::Duration::from_secs(1));
+    let grip = v.context_grip();
+    let edge = v.context_rect().x;
+    assert!(grip.w > 0.0 && grip.x < edge && grip.x + grip.w > edge);
+
+    // Pressed on its edge and pulled left, past the most it takes.
+    let y = grip.y + grip.h * 0.5;
+    assert!(v.mouse_down(&mut workspace.ws, edge, y, false));
+    assert!(v.mouse_move(edge - 1_000.0, y));
+    assert_eq!(v.context.full(), theme::CONTEXT_MAX_W);
+    v.mouse_up(&mut workspace.ws);
+    assert_eq!(v.regions.context.w, theme::CONTEXT_MAX_W);
+    assert_eq!(
+        v.content().w,
+        full - theme::CONTEXT_MAX_W,
+        "the view made room"
+    );
+
+    assert!(v.set_context_width(20.0));
+    assert_eq!(
+        v.context.full(),
+        theme::CONTEXT_W,
+        "never narrower than it starts"
+    );
+
+    v.set_context_width(400.0);
+    v.commit_context_width();
+    let mut settings = koru_workspace_host::Settings::default();
+    v.capture_session(&mut settings);
+    assert_eq!(settings.context_w, 400.0);
+}
+
 #[test]
 fn ai_and_context_replace_each_other_in_the_right_slot() {
     let (mut v, _) = on_document();
