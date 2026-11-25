@@ -4,6 +4,10 @@
 //! verified from that workspace's signed governance, and which Profiles this
 //! device speaks for right now.
 //!
+//! - [`gate`]: the publication gate ([`Gate`]): a generation per workspace,
+//!   closed before a change is written and opened for the committed view,
+//!   which each consumer checks under its own fence and acknowledges after
+//!   it drained. What "enforced" means.
 //! - [`identity`]: the identity bridge's auth side ([`Identity`]). The Agent
 //!   publishes which Profiles this device speaks for; auth installs the list
 //!   and fences every local effect made under it. No Store is asked.
@@ -30,19 +34,20 @@
 //! and the revision it was built at, so nothing held from an earlier run can
 //! be mistaken for current, even where a revision number repeats.
 //!
-//! What is deliberately not here yet: the publication gate, consumer
-//! registration and invalidation (identity-access P4a), and the thread this
-//! state runs on. Admission policy per
+//! What is deliberately not here yet: the thread this state runs on, and
+//! the worker closing and opening the gate as it commits. Admission policy per
 //! writer (who may add what now, the write watermark, the Owner's reserve)
 //! belongs to the command and ingress paths (P4b) that call
 //! [`AuthWorker::accept`]; `accept` itself enforces only what makes a set a
 //! valid history.
 
+pub mod gate;
 pub mod identity;
 pub mod snapshot;
 pub mod view;
 pub mod worker;
 
+pub use gate::Gate;
 pub use identity::Identity;
 pub use view::{Closed, Incarnation, Slot, Standing, View};
 pub use worker::{AuthWorker, Committed, Refusal};
