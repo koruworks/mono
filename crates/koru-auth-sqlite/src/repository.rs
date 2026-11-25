@@ -428,6 +428,48 @@ impl FactRepository for Repository {
         Ok(accepted)
     }
 
+    fn replace(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Accepted> {
+        let tx = self.transaction()?;
+        let row = scope_row(&tx, key)?.ok_or(RepositoryError::UnknownScope)?;
+        if row.state == ScopeState::Retired {
+            return Err(RepositoryError::Retired);
+        }
+        let next = row
+            .revision
+            .checked_add(1)
+            .ok_or(RepositoryError::Corrupt)?;
+        tx.execute("DELETE FROM fact WHERE scope = ?1", params![row.scope])
+            .map_err(sql("replace the facts in"))?;
+        tx.execute("DELETE FROM reference WHERE scope = ?1", params![row.scope])
+            .map_err(sql("replace the references in"))?;
+        write_rows(&tx, key, row.scope, batch, next)?;
+        tx.execute(
+            "UPDATE workspace SET revision = ?2 WHERE scope = ?1",
+            params![row.scope, next],
+        )
+        .map_err(sql("advance a revision in"))?;
+        tx.commit().map_err(sql("commit a write to"))?;
+        Ok(Accepted {
+            revision: revision_of(next)?,
+            advanced: true,
+        })
+    }
+
+    fn remove(&mut self, key: &ScopeKey) -> Result<()> {
+        let tx = self.transaction()?;
+        let Some(row) = scope_row(&tx, key)? else {
+            return Ok(());
+        };
+        for table in ["command", "fact", "reference", "workspace"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE scope = ?1"),
+                params![row.scope],
+            )
+            .map_err(sql("remove a governance from"))?;
+        }
+        tx.commit().map_err(sql("commit a write to"))
+    }
+
     fn set_state(&mut self, key: &ScopeKey, state: ScopeState) -> Result<Accepted> {
         let tx = self.transaction()?;
         let row = scope_row(&tx, key)?.ok_or(RepositoryError::UnknownScope)?;

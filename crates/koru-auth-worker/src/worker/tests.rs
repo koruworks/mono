@@ -446,6 +446,16 @@ impl FactRepository for Faulty {
             None => self.inner.accept(key, batch, command),
         }
     }
+    fn replace(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Accepted, RepositoryError> {
+        match self.fail_write.take() {
+            Some(false) => Err(storage()),
+            Some(true) => self.inner.replace(key, batch).and(Err(storage())),
+            None => self.inner.replace(key, batch),
+        }
+    }
+    fn remove(&mut self, key: &ScopeKey) -> Result<(), RepositoryError> {
+        self.inner.remove(key)
+    }
     fn set_state(
         &mut self,
         key: &ScopeKey,

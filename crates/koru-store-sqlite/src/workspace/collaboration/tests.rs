@@ -1023,20 +1023,25 @@ fn a_rejoin_rebuilds_the_membership_record_from_one_snapshot_and_nothing_else() 
     let mut wrong = receipt.clone();
     wrong.genesis_id = FactId([9; 32]);
     assert_eq!(
-        repo.rebuild_governance(&wrong, &batch, &expected)
+        repo.rebuild_governance(&wrong, &batch, &expected, &mut || Ok(()))
             .unwrap_err()
             .code(),
         Code::Forbidden
     );
     // The record moved since it was read: refused, nothing changed.
     assert_eq!(
-        repo.rebuild_governance(&receipt, &batch, &loro::VersionVector::default())
-            .unwrap_err()
-            .code(),
+        repo.rebuild_governance(
+            &receipt,
+            &batch,
+            &loro::VersionVector::default(),
+            &mut || Ok(())
+        )
+        .unwrap_err()
+        .code(),
         Code::IdempotencyConflict
     );
     assert_eq!(rows_of(governance), before);
-    repo.rebuild_governance(&receipt, &batch, &expected)
+    repo.rebuild_governance(&receipt, &batch, &expected, &mut || Ok(()))
         .unwrap();
     assert_eq!(rows_of(governance), 1, "one row: the incoming record");
     let seq: i64 = connection

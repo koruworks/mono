@@ -223,3 +223,26 @@ fn the_artifacts_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_roo
     let bare = std::path::Path::new("bare-temp-root");
     assert_eq!(artifacts_root_beside(bare), bare.join("artifacts"));
 }
+
+/// Auth's directory follows the same rule, so two roots never share one and
+/// a bare test root keeps it inside its own tree.
+#[test]
+fn the_auth_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_root() {
+    let channel = std::path::Path::new("R");
+    assert_eq!(
+        auth_root_beside(&channel.join("store")),
+        channel.join("auth")
+    );
+    assert_eq!(
+        auth_root_beside(&channel.join("store")).parent(),
+        events_root_beside(&channel.join("store")).parent(),
+        "auth/, events/ and store/ are siblings"
+    );
+    let other = std::path::Path::new("S");
+    assert_ne!(
+        auth_root_beside(&channel.join("store")),
+        auth_root_beside(&other.join("store"))
+    );
+    let bare = std::path::Path::new("bare-temp-root");
+    assert_eq!(auth_root_beside(bare), bare.join("auth"));
+}

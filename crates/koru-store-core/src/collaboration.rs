@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod history;
+mod ledger;
 mod members;
 mod pins;
 mod projection;
@@ -18,6 +19,8 @@ pub use history::{
     MEMBER_PROFILE_WATERMARK, NAMES_PER_MEMBER, OWNER_RESERVE, RESERVE_LIMIT, bounded_dependencies,
     names_fit, names_full, reserve_allows,
 };
+pub(crate) use ledger::{Decision, Kind as DecisionKind};
+pub use ledger::{GovernanceLedger, Held, Missing};
 pub use members::{APPEARANCE_LIMIT, AppearanceChange, MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};

@@ -104,6 +104,11 @@ impl<R: FactRepository> AuthWorker<R> {
         self.slots.get(key)
     }
 
+    /// Everything held, by key.
+    pub fn slots(&self) -> impl Iterator<Item = (&ScopeKey, &Slot)> {
+        self.slots.iter()
+    }
+
     /// The workspace's live governance: at most one.
     pub fn live(&self, workspace: WorkspaceId) -> Option<(&ScopeKey, &Slot)> {
         self.slots
@@ -214,6 +219,63 @@ impl<R: FactRepository> AuthWorker<R> {
             view,
             advanced: true,
         })
+    }
+
+    /// Replace the governance under `key` with exactly `batch`: verified as
+    /// a whole history, then stored in place of what was held, then shown.
+    /// For a rejoin, which rebuilds this device's record from the sharer's
+    /// and so may drop what only this device held.
+    pub fn rebuild(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Committed, Refusal> {
+        let held = self.open(key)?;
+        let mut history = StoredHistory {
+            key: *key,
+            state: held.state,
+            revision: held.revision,
+            genesis: held.genesis.clone(),
+            references: BTreeMap::new(),
+            facts: BTreeMap::new(),
+        };
+        merge(&mut history, batch)?;
+        if history.references == held.references && history.facts == held.facts {
+            return Ok(Committed {
+                view: held,
+                advanced: false,
+            });
+        }
+        let mut view = View::verified(self.incarnation, history).map_err(Refusal::Invalid)?;
+        let accepted = match self.repository.replace(key, batch) {
+            Ok(accepted) => accepted,
+            Err(error) => return Err(self.failed(key, error)),
+        };
+        view.revision = accepted.revision;
+        let view = Arc::new(view);
+        self.slots.insert(*key, Slot::Open(view.clone()));
+        Ok(Committed {
+            view,
+            advanced: true,
+        })
+    }
+
+    /// Forget every governance stored for `workspace`, live or retired:
+    /// this device no longer holds any copy of it. Deleted from the
+    /// repository first; whatever was deleted is no longer held, even when a
+    /// later one fails.
+    pub fn forget(&mut self, workspace: WorkspaceId) -> Result<(), Refusal> {
+        let keys: Vec<ScopeKey> = self
+            .slots
+            .keys()
+            .filter(|key| key.workspace == workspace)
+            .copied()
+            .collect();
+        for key in keys {
+            match self.repository.remove(&key) {
+                Ok(()) => {
+                    self.slots.remove(&key);
+                }
+                Err(error) => return Err(self.failed(&key, error)),
+            }
+        }
+        Ok(())
     }
 
     /// Record that `command` was refused, so its retry is answered the same

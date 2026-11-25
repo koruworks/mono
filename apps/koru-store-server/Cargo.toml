@@ -38,6 +38,8 @@ koru-device = { path = "../../crates/koru-device" }
 # Auth's identity state and fence: which Profiles this device speaks for.
 # `local_authority` is the Store's adapter over it.
 koru-auth-worker = { path = "../../crates/koru-auth-worker" }
+# `auth.db`: the repository auth's worker runs over.
+koru-auth-sqlite = { path = "../../crates/koru-auth-sqlite" }
 koru-ipc = { path = "../../crates/koru-ipc" }
 koru-api-discovery = { path = "../../crates/koru-api-discovery", features = ["server"] }
 koru-api-wire = { path = "../../crates/koru-api-wire" }

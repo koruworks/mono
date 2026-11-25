@@ -1622,6 +1622,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             tracing::info!(workspace = %workspace, "personal unit retired for purge");
         }
         // (4) Bytes, then (5) the row. The unit row stays.
+        if matches!(removable, Removable::FormerCopy(_)) {
+            // The ledger first: a copy that is gone must not leave its
+            // governance behind for a later join to inherit. A refusal
+            // leaves the copy for the next purge pass. A private workspace
+            // never asks.
+            if let Some(ledger) = &self.ledger {
+                ledger.forget(workspace)?;
+            }
+        }
         if !missing {
             self.backend.delete_workspace(workspace)?;
         }

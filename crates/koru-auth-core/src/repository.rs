@@ -242,6 +242,23 @@ pub trait FactRepository {
         command: Option<&NewCommand>,
     ) -> Result<Accepted, RepositoryError>;
 
+    /// Replace every reference and fact stored under `key` with `batch`, in
+    /// one transaction, and advance the revision by one. Everything or
+    /// nothing.
+    ///
+    /// The one write that removes a signed value. A rejoin rebuilds this
+    /// device's record from the sharer's: what this device held that no
+    /// other member ever accepted must not stay among the facts later ones
+    /// depend on. The caller has verified `batch` as a whole history.
+    fn replace(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Accepted, RepositoryError>;
+
+    /// Delete everything stored under `key`: the governance row, its
+    /// references, facts and commands, in one transaction. Nothing stored
+    /// under `key` is a repeat. For a device that no longer holds any copy of
+    /// the workspace: a later join then starts from the sharer's record
+    /// alone.
+    fn remove(&mut self, key: &ScopeKey) -> Result<(), RepositoryError>;
+
     /// `Pending` to `Active` or `Retired`, `Active` to `Retired`; the state
     /// it already has is a repeat. A change advances the revision by one.
     fn set_state(&mut self, key: &ScopeKey, state: ScopeState)

@@ -252,6 +252,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// Install the owner of shared workspaces' governance
+    /// ([`crate::collaboration::GovernanceLedger`]). From here on every
+    /// governance write asks it first and every load reconciles with it, so
+    /// every cached governance projection is dropped.
+    pub fn set_governance_ledger(
+        &mut self,
+        ledger: std::sync::Arc<dyn crate::collaboration::GovernanceLedger>,
+    ) {
+        self.ledger = Some(ledger);
+        self.local_epoch = self.local_epoch.wrapping_add(1);
+        for open in self.open.values_mut() {
+            open.local.cut = None;
+        }
+    }
+
     /// Whether the local member may write `workspace`, for a room to answer
     /// its join with the right permission. A private workspace answers `true`
     /// without any further read; so does a workspace that is not open.

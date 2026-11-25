@@ -690,8 +690,16 @@ fn retain_now(state: &AppState, pending: &[BindingReference]) -> Vec<BindingEvid
 /// `None` when another collaboration authority was already installed: then
 /// that one governs, no refresher runs, and no fence is handed to sync
 /// control to revoke pointlessly.
-pub(crate) fn install(state: &Arc<AppState>) -> Option<Arc<LocalAuthority>> {
-    let local = Arc::new(LocalAuthority::new(Arc::new(Published)));
+pub(crate) fn install(
+    state: &Arc<AppState>,
+    auth: Option<&crate::auth::RootAuth>,
+) -> Option<Arc<LocalAuthority>> {
+    // Over auth's identity state when auth is there, so every worker of this
+    // root reads one; a fence of its own otherwise.
+    let local = Arc::new(match auth {
+        Some(auth) => LocalAuthority::over(Arc::clone(auth.identity()), Arc::new(Published)),
+        None => LocalAuthority::new(Arc::new(Published)),
+    });
     if !state.set_collaboration_authority(Arc::new(koru_device::collaboration::Verified(
         Arc::clone(&local),
     ))) {

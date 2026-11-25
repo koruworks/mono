@@ -368,10 +368,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         let actor = job.intent.actor.clone();
         let mut result = Ok(());
+        let decision = crate::collaboration::Decision::of(
+            self.ledger.as_ref(),
+            &merged,
+            crate::collaboration::DecisionKind::Rebuild,
+        )?;
         let open = self.open.get_mut(&workspace).expect("opened above");
         local.authority.with_current(workspace, &actor, &mut || {
             local.authority.check_current(workspace, &actor)?;
-            result = open.repo.rebuild_governance(&receipt, &batch, &version);
+            result = open
+                .repo
+                .rebuild_governance(&receipt, &batch, &version, &mut || decision.run());
             Ok(())
         })?;
         // Nothing cached of the old record survives: admission, the open

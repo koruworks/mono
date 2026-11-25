@@ -111,6 +111,7 @@ impl SqliteWorkspace {
         &mut self,
         commit: &ActivationCommit,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<ActivationReceipt> {
         #[cfg(test)]
         BEFORE_ACTIVATION_LOCK.with(|slot| {
@@ -306,6 +307,8 @@ impl SqliteWorkspace {
             [encoded],
         )
         .map_err(sql_failed)?;
+        // The ledger's decision, last: everything above has passed.
+        decide()?;
         tx.commit().map_err(sql_failed)?;
         #[cfg(test)]
         LAST_ACTIVATION_TRANSACTION.set(transaction_started.elapsed());
@@ -316,8 +319,9 @@ impl SqliteWorkspace {
         &mut self,
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
-        self.commit_governance_checked(batch, expected, &mut |_| Ok(()))
+        self.commit_governance_checked(batch, expected, &mut |_| Ok(()), decide)
     }
 
     pub(super) fn commit_invitation_fact_atomic(
@@ -328,6 +332,7 @@ impl SqliteWorkspace {
         expires_at_ms: Option<i64>,
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         self.commit_admission_fenced_governance(
             batch,
@@ -336,6 +341,7 @@ impl SqliteWorkspace {
             expires_at_ms,
             now,
             recheck_lifecycle,
+            decide,
         )
     }
     pub(super) fn commit_admission_fenced_governance(
@@ -346,22 +352,28 @@ impl SqliteWorkspace {
         expires_at_ms: Option<i64>,
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
-        self.commit_governance_checked(batch, expected, &mut |tx| {
-            let receipt = activation(tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
-            if super::admission::fence(tx)?.as_ref()
-                != Some(&(expected_admission.clone(), receipt.genesis_id))
-            {
-                return Err(Error::bare(Code::Forbidden));
-            }
-            recheck_lifecycle()?;
-            if let Some(expiry) = expires_at_ms {
-                if now()? >= expiry {
+        self.commit_governance_checked(
+            batch,
+            expected,
+            &mut |tx| {
+                let receipt = activation(tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
+                if super::admission::fence(tx)?.as_ref()
+                    != Some(&(expected_admission.clone(), receipt.genesis_id))
+                {
                     return Err(Error::bare(Code::Forbidden));
                 }
-            }
-            Ok(())
-        })
+                recheck_lifecycle()?;
+                if let Some(expiry) = expires_at_ms {
+                    if now()? >= expiry {
+                        return Err(Error::bare(Code::Forbidden));
+                    }
+                }
+                Ok(())
+            },
+            decide,
+        )
     }
 
     pub(super) fn commit_governance_checked(
@@ -369,6 +381,7 @@ impl SqliteWorkspace {
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
         recheck: &mut dyn FnMut(&Connection) -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         let tx = self
             .connection
@@ -386,6 +399,8 @@ impl SqliteWorkspace {
         same_position(&tx, batch.document, expected)?;
         recheck(&tx)?;
         let seq = append(&tx, batch)?;
+        // The ledger's decision, last: everything above has passed.
+        decide()?;
         tx.commit().map_err(sql_failed)?;
         Ok(seq)
     }
@@ -402,6 +417,7 @@ impl SqliteWorkspace {
         receipt: &koru_store_core::collaboration::ActivationReceipt,
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         if batch.updates.len() != 1 || batch.origins.len() != 1 {
             return Err(Error::bare(Code::InvalidRequest));
@@ -457,6 +473,8 @@ impl SqliteWorkspace {
         if changed != 1 {
             return Err(Error::bare(Code::DocumentNotFound));
         }
+        // The ledger's decision, last: everything above has passed.
+        decide()?;
         tx.commit().map_err(sql_failed)
     }
 }

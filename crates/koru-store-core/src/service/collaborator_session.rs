@@ -350,13 +350,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         );
         self.refresh_local_read_publication(&read.identity.manifest)?;
         let manifest = read.identity.manifest.clone();
-        authority.with_current(read.identity.workspace, &read.actor, &mut || {
+        let decision = crate::collaboration::Decision::of(
+            self.ledger.as_ref(),
+            &candidate.unit,
+            crate::collaboration::DecisionKind::Addition,
+        )?;
+        let committed = authority.with_current(read.identity.workspace, &read.actor, &mut || {
             authority.check_current(read.identity.workspace, &read.actor)?;
             self.with_original_local_read(&manifest, |repo, _, _, _| {
-                repo.commit_governance(&batch, &candidate.expected)
+                repo.commit_governance(&batch, &candidate.expected, &mut || decision.run())
                     .map(|_| ())
             })
-        })?;
+        });
+        if committed.is_err() && decision.accepted() {
+            // The ledger holds the facts and the copy does not: nothing
+            // cached of the copy may stand; the next load reconciles them.
+            self.open.remove(&read.identity.workspace);
+        }
+        committed?;
         // What the local apply path does after its commit: the catalog's
         // name, icon and colour follow the governance appearance.
         self.shared_governance_projection(read.identity.workspace, authority)

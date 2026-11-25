@@ -7780,6 +7780,7 @@ dependencies = [
  "koru-api-client",
  "koru-api-discovery",
  "koru-api-wire",
+ "koru-auth-sqlite",
  "koru-auth-worker",
  "koru-autostart",
  "koru-blob-sync",

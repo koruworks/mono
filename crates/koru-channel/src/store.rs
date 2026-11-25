@@ -279,5 +279,25 @@ pub fn artifacts_root_beside(store_root: &std::path::Path) -> PathBuf {
     }
 }
 
+/// Where auth's database lives, given a store root: the one rule, so the
+/// gateway that opens `auth.db` for its workers and a Store worker that opens
+/// it for itself cannot name two places.
+///
+/// The sibling `auth/` beside a conventional `store/` directory
+/// (`Koru\<segment>\auth` next to `Koru\<segment>\store`, and likewise for a
+/// `--root R` stack's `R/store`); *inside* the root otherwise, for
+/// [`events_root_beside`]'s reason: a test harness that passes a bare
+/// temporary directory never grows a sibling outside its own tree. Auth holds
+/// who is a member of each shared workspace, which is not the Store's to
+/// repair: clearing the store must not decide membership, and clearing this
+/// directory must not touch a document. The directory is created by whoever
+/// opens the database, never by resolving the path.
+pub fn auth_root_beside(store_root: &std::path::Path) -> PathBuf {
+    match (store_root.file_name(), store_root.parent()) {
+        (Some(name), Some(parent)) if name == "store" => parent.join("auth"),
+        _ => store_root.join("auth"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

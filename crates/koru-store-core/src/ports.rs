@@ -1554,17 +1554,27 @@ pub trait WorkspaceRepo {
     /// recheck against fresh catalog/root state before any receipt shortcut or
     /// mutation. Lock order is workspace then catalog. The callback must not
     /// reenter Store or acquire a conflicting catalog writer.
+    /// `decide` is the governance ledger's decision
+    /// ([`crate::collaboration::GovernanceLedger`]): invoked last, after every
+    /// check of this transaction has passed and immediately before it
+    /// commits. Its refusal writes nothing.
     fn activate_shared(
         &mut self,
         _commit: &crate::collaboration::ActivationCommit,
         _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        _decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::collaboration::ActivationReceipt> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// `decide` is the governance ledger's decision
+    /// ([`crate::collaboration::GovernanceLedger`]): invoked last, after every
+    /// check of this transaction has passed and immediately before it
+    /// commits. Its refusal writes nothing.
     fn commit_governance(
         &mut self,
         _batch: &UpdateBatch,
         _expected: &loro::VersionVector,
+        _decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
@@ -1577,11 +1587,14 @@ pub trait WorkspaceRepo {
     /// the other members would refuse those facts. Refused unless the stored
     /// activation is exactly `receipt` and the record is still at
     /// `expected`. Nothing else in the repository changes.
+    /// `decide` is the ledger's decision, as for
+    /// [`Self::commit_governance`].
     fn rebuild_governance(
         &mut self,
         _receipt: &crate::collaboration::ActivationReceipt,
         _batch: &UpdateBatch,
         _expected: &loro::VersionVector,
+        _decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
@@ -1595,6 +1608,7 @@ pub trait WorkspaceRepo {
         _expires_at_ms: Option<i64>,
         _now: &mut dyn FnMut() -> Result<i64>,
         _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        _decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
@@ -1607,6 +1621,7 @@ pub trait WorkspaceRepo {
         _expected: &loro::VersionVector,
         _admission: &crate::admission::Coordinator,
         _recheck: &mut dyn FnMut() -> Result<()>,
+        _decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
@@ -1712,11 +1727,14 @@ pub trait WorkspaceRepo {
     /// After acquiring the writer, invoke `recheck_lifecycle` against fresh
     /// catalog state before any write (workspace then catalog, as activation;
     /// it must not reenter Store or take a catalog writer).
+    /// `decide_grant` is the governance ledger's decision on the Grant,
+    /// invoked last and only when this transaction admits (appends one).
     fn commit_admission(
         &mut self,
         _commit: &crate::admission::workspace::AdmissionCommit,
         _now: &mut dyn FnMut() -> Result<i64>,
         _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        _decide_grant: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::admission::workspace::Committed> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }

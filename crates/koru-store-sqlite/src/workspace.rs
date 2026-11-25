@@ -824,23 +824,26 @@ impl WorkspaceRepo for SqliteWorkspace {
         &mut self,
         commit: &koru_store_core::collaboration::ActivationCommit,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<koru_store_core::collaboration::ActivationReceipt> {
-        self.activate_shared_atomic(commit, recheck_lifecycle)
+        self.activate_shared_atomic(commit, recheck_lifecycle, decide)
     }
     fn commit_governance(
         &mut self,
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
-        self.commit_governance_atomic(batch, expected)
+        self.commit_governance_atomic(batch, expected, decide)
     }
     fn rebuild_governance(
         &mut self,
         receipt: &koru_store_core::collaboration::ActivationReceipt,
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        self.rebuild_governance_atomic(receipt, batch, expected)
+        self.rebuild_governance_atomic(receipt, batch, expected, decide)
     }
     fn commit_invitation_fact(
         &mut self,
@@ -850,6 +853,7 @@ impl WorkspaceRepo for SqliteWorkspace {
         expires_at_ms: Option<i64>,
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         self.commit_invitation_fact_atomic(
             batch,
@@ -858,6 +862,7 @@ impl WorkspaceRepo for SqliteWorkspace {
             expires_at_ms,
             now,
             recheck_lifecycle,
+            decide,
         )
     }
     fn commit_member_profile(
@@ -866,6 +871,7 @@ impl WorkspaceRepo for SqliteWorkspace {
         expected: &loro::VersionVector,
         admission: &koru_store_core::admission::Coordinator,
         recheck: &mut dyn FnMut() -> Result<()>,
+        decide: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         self.commit_admission_fenced_governance(
             batch,
@@ -874,6 +880,7 @@ impl WorkspaceRepo for SqliteWorkspace {
             None,
             &mut || Ok(0),
             recheck,
+            decide,
         )
     }
     fn commit_shared_checkpoint(&mut self, id: DocumentId, checkpoint: &Checkpoint) -> Result<()> {
@@ -936,8 +943,9 @@ impl WorkspaceRepo for SqliteWorkspace {
         commit: &koru_store_core::admission::workspace::AdmissionCommit,
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide_grant: &mut dyn FnMut() -> Result<()>,
     ) -> Result<koru_store_core::admission::workspace::Committed> {
-        self.commit_admission_atomic(commit, now, recheck_lifecycle)
+        self.commit_admission_atomic(commit, now, recheck_lifecycle, decide_grant)
     }
     fn admission_designation(
         &self,

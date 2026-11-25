@@ -383,6 +383,33 @@ impl Governance {
         Ok(candidate)
     }
 
+    /// This unit plus what the governance ledger holds that it lacks
+    /// ([`super::ledger`]). The ledger verified its own whole set; the
+    /// candidate is verified again here, as one history, before it is
+    /// returned. No write-path watermark applies: these are facts the ledger
+    /// already accepted, not ones this device is adding.
+    pub(crate) fn with_missing(
+        &self,
+        missing: &super::ledger::Missing,
+        authority: &dyn Authority,
+    ) -> Result<Self> {
+        let receipt = ActivationReceipt {
+            genesis: self.genesis()?,
+            genesis_id: self.inner.scope().genesis,
+        };
+        let candidate = Self::from_snapshot(&self.snapshot()?, &receipt, authority)?;
+        candidate.set_peer_id(self.inner.peer_id())?;
+        for reference in &missing.references {
+            candidate.inner.insert_reference(reference)?;
+        }
+        for fact in &missing.facts {
+            candidate.inner.insert_fact(fact)?;
+        }
+        candidate.inner.commit();
+        candidate.verify(authority)?;
+        Ok(candidate)
+    }
+
     /// Cryptographic/shape staging only, not fresh foreign-fact admission.
     /// A retained historical key can verify bytes minted after revocation;
     /// P02b needs a separate reviewed ingress policy before exposing this port.

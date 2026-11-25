@@ -183,6 +183,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Action::Cancel { .. } => None,
             _ => return Err(admission::refused()),
         };
+        let decision = crate::collaboration::Decision::of(
+            self.ledger.as_ref(),
+            &candidate,
+            crate::collaboration::DecisionKind::Addition,
+        )?;
         let catalog = &self.catalog;
         let peer = self.peer_id;
         let repo = &mut self
@@ -209,6 +214,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     }
                     Ok(())
                 },
+                &mut || decision.run(),
             )?;
             Ok(())
         })
@@ -733,6 +739,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let signer = signed.map(|fact| &fact.body.actor);
         let now = evidence.now_ms()?;
         let assessment = self.assess(request, signer, now, authority)?;
+        // The ledger's decision on the Grant, when this commit admits.
+        let mut grant_decision = None;
         let plan = match (
             Self::grant_body(&assessment, request, claimant, signer.unwrap_or(claimant))?,
             signed,
@@ -764,6 +772,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 {
                     return Err(admission::refused());
                 }
+                grant_decision = Some(crate::collaboration::Decision::of(
+                    self.ledger.as_ref(),
+                    &candidate,
+                    crate::collaboration::DecisionKind::Addition,
+                )?);
                 Plan::Admit {
                     fact: fact.clone(),
                     batch: super::collaboration::authority_batch(
@@ -819,6 +832,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                         return Err(admission::refused());
                     }
                     Ok(())
+                },
+                &mut || {
+                    grant_decision
+                        .as_ref()
+                        .map_or(Ok(()), |decision| decision.run())
                 },
             )?);
             Ok(())

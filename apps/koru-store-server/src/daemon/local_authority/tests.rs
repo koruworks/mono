@@ -1277,13 +1277,13 @@ fn the_production_composition_installs_the_published_policy() {
     let f = served(staging, false);
     let local = f
         .runtime
-        .run(async { install(&f.state) })
+        .run(async { install(&f.state, None) })
         .expect("installed on a fresh state");
     assert!(f.state.collaboration_authority().is_some());
     assert!(f.state.workspace_admission().is_none());
     assert!(f.state.admission_authority().is_none());
     assert!(
-        f.runtime.run(async { install(&f.state) }).is_none(),
+        f.runtime.run(async { install(&f.state, None) }).is_none(),
         "a fence that was not installed was handed out"
     );
     let device = f.control.device;
@@ -1371,6 +1371,7 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
     let issuer = Issuer::answering(Err(Code::CreationUnavailable));
     let (state, local) = runtime.run(async {
         super::super::compose_state(
+            Some(crate::auth::in_memory()),
             memory_store(),
             "<memory>".into(),
             "test".into(),

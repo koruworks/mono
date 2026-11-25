@@ -651,6 +651,29 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .repo
                 .validate_attachment_seal(&existing, commit.sealed.as_ref())?;
         }
+        // The governance this activation creates, for the ledger: stored
+        // there as a first share until the committed copy is reconciled.
+        let decision = match (
+            self.ledger.as_ref(),
+            commit.governance_update.updates.as_slice(),
+        ) {
+            (Some(_), [fresh]) if commit.receipt.genesis.body.issues_invitations() => {
+                let unit = crate::collaboration::Governance::from_snapshot(
+                    fresh,
+                    &commit.receipt,
+                    authority,
+                )?;
+                crate::collaboration::Decision::of(
+                    self.ledger.as_ref(),
+                    &unit,
+                    crate::collaboration::DecisionKind::FirstShare,
+                )?
+            }
+            (Some(_), _) if commit.receipt.genesis.body.issues_invitations() => {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
+            _ => crate::collaboration::Decision::none(),
+        };
         let mut result = None;
         authority.with_current(workspace, &basis.actor, &mut || {
             // Read again inside the fence: a move since the begin refuses.
@@ -683,20 +706,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     .get_mut(&workspace)
                     .expect("opened")
                     .repo
-                    .activate_shared(commit, &mut || {
-                        if activation_lifecycle(catalog, workspace, peer)? != prepared.lifecycle {
-                            return Err(Error::bare(Code::IdempotencyConflict));
-                        }
-                        for seed in sealed.reading_seeds() {
-                            if catalog
-                                .locate(seed.batch().document)?
-                                .is_some_and(|owner| owner != workspace)
+                    .activate_shared(
+                        commit,
+                        &mut || {
+                            if activation_lifecycle(catalog, workspace, peer)? != prepared.lifecycle
                             {
-                                return Err(Error::bare(Code::DocumentExists));
+                                return Err(Error::bare(Code::IdempotencyConflict));
                             }
-                        }
-                        Ok(())
-                    })?,
+                            for seed in sealed.reading_seeds() {
+                                if catalog
+                                    .locate(seed.batch().document)?
+                                    .is_some_and(|owner| owner != workspace)
+                                {
+                                    return Err(Error::bare(Code::DocumentExists));
+                                }
+                            }
+                            Ok(())
+                        },
+                        &mut || decision.run(),
+                    )?,
             );
             Ok(())
         })?;

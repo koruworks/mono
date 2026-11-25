@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const BOUND: Duration = Duration::from_secs(15);
+mod auth_ledger;
 mod invitation_admin;
 mod invitation_network;
 mod invitation_runtime;
@@ -1306,6 +1307,9 @@ fn sealed_with(
 
 struct Fixture {
     state: Arc<AppState>,
+    /// This root's auth: the Store's governance ledger and the identity
+    /// state the local authority reads, composed as the daemon composes them.
+    auth: Arc<crate::auth::RootAuth>,
     local: Arc<LocalAuthority>,
     signer: Arc<Signer>,
     admission: Arc<LocalAdmission>,
@@ -1357,20 +1361,23 @@ impl Fixture {
     /// [`Self::start`] with `signer` installed as the record signer instead of
     /// the in-process one (whose key is [`key`]); `signer` still exists, unused.
     async fn start_with(
-        store: crate::WorkerStore,
+        mut store: crate::WorkerStore,
         device: DeviceId,
         identity: DeviceIdentity,
         profile: ProfileId,
         workspace: WorkspaceId,
         record_signer: Option<Arc<dyn RecordSigner>>,
     ) -> Self {
+        let auth = crate::auth::in_memory();
+        store.set_governance_ledger(Arc::new(crate::auth::Ledger::new(auth.clone())));
         let state = Arc::new(
             AppState::new(store, "<memory>".into(), "sharing-test".into(), 1000)
                 .with_creation(Composition::required(Some(Arc::new(Issuer(identity))))),
         );
-        let local = Arc::new(LocalAuthority::new(Arc::new(
-            super::super::local_authority::Published,
-        )));
+        let local = Arc::new(LocalAuthority::over(
+            Arc::clone(auth.identity()),
+            Arc::new(super::super::local_authority::Published),
+        ));
         assert!(
             state.set_collaboration_authority(Arc::new(koru_device::collaboration::Verified(
                 local.clone()
@@ -1420,6 +1427,7 @@ impl Fixture {
             client,
             admission,
             state,
+            auth,
             local,
             signer,
             worker,
@@ -1604,6 +1612,26 @@ async fn first_share_commits_pinned_genesis_name_and_both_fences_and_retries_exa
         .0;
     assert!(store.local_client().snapshot(f.workspace, id).is_ok());
     drop(store);
+    // Auth holds the same governance, finalized, and answers for it without
+    // the Store: the Owner is a member there, acting from this device.
+    let members = f
+        .auth
+        .members(f.workspace)
+        .expect("auth holds the workspace");
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].view.profile, f.profile);
+    assert_eq!(members[0].view.name.as_deref(), Some("Work"));
+    assert!(matches!(
+        f.auth.local_standing(f.workspace, f.profile),
+        koru_auth_worker::LocalStanding::Member {
+            role: koru_store_core::collaboration::Role::Owner,
+            ..
+        }
+    ));
+    assert_eq!(
+        f.auth.view(f.workspace).unwrap().key.genesis,
+        receipt.genesis_id
+    );
     f.stop().await;
 }
 

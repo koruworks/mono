@@ -150,6 +150,8 @@ pub const WORKER_COMMAND_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub struct WorkerConfig {
+    /// Where this root's auth comes from ([`crate::auth::Source`]).
+    auth: crate::auth::Source,
     creation: koru_store_api::creation::Composition,
     root: PathBuf,
     channel: String,
@@ -226,6 +228,7 @@ impl WorkerConfig {
         standalone_ready: Option<PathBuf>,
     ) -> Self {
         Self {
+            auth: crate::auth::Source::Own,
             creation: koru_store_api::creation::Composition::legacy_unsealed(),
             root,
             channel: channel.into(),
@@ -249,6 +252,7 @@ impl WorkerConfig {
     /// legacy Store rendezvous nor process-owned logging/tray UI.
     pub fn embedded(root: PathBuf, channel: impl Into<String>) -> Self {
         Self {
+            auth: crate::auth::Source::Own,
             creation: koru_store_api::creation::Composition::legacy_unsealed(),
             root,
             channel: channel.into(),
@@ -271,6 +275,14 @@ impl WorkerConfig {
     /// Fix creation mode/provider before opening or serving the worker.
     pub fn with_creation(mut self, creation: koru_store_api::creation::Composition) -> Self {
         self.creation = creation;
+        self
+    }
+
+    /// The root's auth as the host opened it, shared with the host's other
+    /// workers; or that the host could not open it. Without this the worker
+    /// opens auth beside its own root.
+    pub fn with_auth(mut self, auth: crate::auth::Source) -> Self {
+        self.auth = auth;
         self
     }
 
@@ -1069,6 +1081,7 @@ async fn run(
         }
     };
     let WorkerConfig {
+        auth: auth_source,
         creation,
         root,
         gate_transport_modes,
@@ -1192,7 +1205,24 @@ async fn run(
     // control session can begin. It authorizes no actor (Q37); every
     // collaboration command runs under it and is revoked by the Agent's
     // control publications below, through this same value.
+    let auth = match auth_source {
+        crate::auth::Source::Given(auth) => Some(auth),
+        crate::auth::Source::Unavailable => None,
+        crate::auth::Source::Own => {
+            match crate::auth::open(&koru_channel::auth_root_beside(&root)) {
+                Ok(auth) => Some(auth),
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "auth did not start; shared workspaces are unavailable until it does"
+                    );
+                    None
+                }
+            }
+        }
+    };
     let (state, local_authority) = compose_state(
+        auth,
         store,
         root.display().to_string(),
         channel_name.clone(),
@@ -1687,6 +1717,7 @@ impl koru_store_core::service::DuplicatePlacement for BackupPlacement {
 /// first; then no fence reaches sync control. Spawns the identity refresher,
 /// so it runs inside the Store's runtime.
 fn compose_state(
+    auth: Option<Arc<crate::auth::RootAuth>>,
     mut store: crate::WorkerStore,
     root: String,
     channel: String,
@@ -1697,11 +1728,18 @@ fn compose_state(
     allow_attachment_receives: bool,
 ) -> (Arc<AppState>, Option<Arc<local_authority::LocalAuthority>>) {
     store.set_duplicate_placement(Arc::new(BackupPlacement));
+    // Auth owns shared workspaces' governance and this device's identity
+    // state. Without it the ledger is installed closed: shared workspaces
+    // refuse, and nothing falls back to the Store deciding alone.
+    store.set_governance_ledger(Arc::new(match &auth {
+        Some(auth) => crate::auth::Ledger::new(Arc::clone(auth)),
+        None => crate::auth::Ledger::closed(),
+    }));
     let state = Arc::new(
         AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
             .with_creation(creation),
     );
-    let local = local_authority::install(&state);
+    let local = local_authority::install(&state, auth.as_deref());
     assert!(state.set_scoped_blob_service(Arc::new(client.clone())));
     if let Some(local) = &local {
         let admission = first_share::install(&state, client.clone(), local.clone());

@@ -32,6 +32,12 @@
 //! returned, no signature for what it removed can follow. The slow trust-view
 //! read happens before the guard, never under it.
 //!
+//! **Who acknowledges.** "The Store" in this module is the gateway process
+//! the control link reaches. Since identity-access P3.3 what installs the
+//! list there, before the acknowledgement is written, is auth's identity
+//! state (`koru_auth_worker::identity::Identity`); the Store reads it through
+//! an adapter. The rules on this side are unchanged.
+//!
 //! **A list belongs to the Link it was applied for.** A gateway registering a
 //! new bridge Link is a new Store: [`Published::link_registered`] empties the
 //! set and starts a new generation, and a control session can install a list

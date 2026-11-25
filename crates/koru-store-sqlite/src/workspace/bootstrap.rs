@@ -293,12 +293,19 @@ impl SqliteWorkspace {
         recheck: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         if let Some(batch) = commit.batch() {
-            self.commit_governance_checked(batch, commit.expected(), &mut |connection| {
-                if collaboration::activation(connection)?.as_ref() != Some(commit.receipt()) {
-                    return Err(Error::bare(Code::Forbidden));
-                }
-                recheck()
-            })?;
+            // A stage is not a workspace yet: the ledger takes this
+            // governance when the joined workspace is first loaded.
+            self.commit_governance_checked(
+                batch,
+                commit.expected(),
+                &mut |connection| {
+                    if collaboration::activation(connection)?.as_ref() != Some(commit.receipt()) {
+                        return Err(Error::bare(Code::Forbidden));
+                    }
+                    recheck()
+                },
+                &mut || Ok(()),
+            )?;
             Ok(())
         } else {
             let tx = self

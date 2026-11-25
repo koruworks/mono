@@ -70,6 +70,21 @@ pub(crate) fn open(
     // and `events/`, and under `--root` with everything else.
     let artifacts_root = koru_channel::artifacts_root_beside(store_root);
     let legacy_events_root = store_root.join("events");
+    // Auth first: it owns who is a member of each shared workspace and which
+    // Profiles this device speaks for, and the workers below read it. One
+    // value per root, opened here so they all hold the same one. A database
+    // that will not open is said once and handed down as unavailable: shared
+    // workspaces refuse, private ones never ask.
+    let auth = match koru_store_server::auth::open(&koru_channel::auth_root_beside(store_root)) {
+        Ok(auth) => koru_store_server::auth::Source::Given(auth),
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "auth did not start; shared workspaces are unavailable until it does"
+            );
+            koru_store_server::auth::Source::Unavailable
+        }
+    };
     // Configuration selects the mode before looking at live bridge state.
     // A configured but absent/disconnected issuer can never become legacy.
     let creation = creation::composition(config.bootstrap.is_some(), bridge.clone());
@@ -130,9 +145,10 @@ pub(crate) fn open(
         Some(events) => worker_config.with_events(events),
         None => worker_config,
     };
-    let worker = koru_store_server::StoreWorker::new(worker_config.with_creation(creation))
-        .spawn()
-        .map_err(|error| error.to_string())?;
+    let worker =
+        koru_store_server::StoreWorker::new(worker_config.with_creation(creation).with_auth(auth))
+            .spawn()
+            .map_err(|error| error.to_string())?;
     let store_client = worker.client();
     let store_context = Arc::new(koru_ai_server::StoreContextAdapter::new(
         store_client.clone(),

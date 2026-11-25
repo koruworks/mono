@@ -7,6 +7,7 @@
 //! future separate deployment. Embedders use [`StoreWorker`] directly.
 
 mod attributes;
+pub mod auth;
 mod cli;
 pub mod cloud_inspection;
 pub mod cloud_inspection_host;

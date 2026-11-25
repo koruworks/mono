@@ -173,6 +173,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 candidate.frontiers(),
                 Timestamp::now(),
             );
+            let decision = crate::collaboration::Decision::of(
+                self.ledger.as_ref(),
+                &candidate,
+                crate::collaboration::DecisionKind::Addition,
+            )?;
             let catalog = &self.catalog;
             let peer = self.peer_id;
             let repo = &mut self
@@ -181,27 +186,33 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .ok_or_else(refusal)?
                 .repo;
             authority.with_current(token.workspace, &token.custodian, &mut || {
-                repo.commit_member_profile(&batch, &held.version(), &token.admission, &mut || {
-                    check_session()?;
-                    authority.check_current(token.workspace, &token.custodian)?;
-                    if activation_lifecycle(catalog, token.workspace, peer)? != token.lifecycle
-                        || catalog
-                            .admission_coordinator(token.admission.target)?
-                            .as_ref()
-                            != Some(&token.admission)
-                    {
-                        return Err(refusal());
-                    }
-                    let placement = super::workspace_admission::custodian_placement(
-                        catalog,
-                        token.workspace,
-                        peer,
-                    )?;
-                    if host.custodian.acting(token.workspace, placement)? != token.custodian {
-                        return Err(refusal());
-                    }
-                    Ok(())
-                })?;
+                repo.commit_member_profile(
+                    &batch,
+                    &held.version(),
+                    &token.admission,
+                    &mut || {
+                        check_session()?;
+                        authority.check_current(token.workspace, &token.custodian)?;
+                        if activation_lifecycle(catalog, token.workspace, peer)? != token.lifecycle
+                            || catalog
+                                .admission_coordinator(token.admission.target)?
+                                .as_ref()
+                                != Some(&token.admission)
+                        {
+                            return Err(refusal());
+                        }
+                        let placement = super::workspace_admission::custodian_placement(
+                            catalog,
+                            token.workspace,
+                            peer,
+                        )?;
+                        if host.custodian.acting(token.workspace, placement)? != token.custodian {
+                            return Err(refusal());
+                        }
+                        Ok(())
+                    },
+                    &mut || decision.run(),
+                )?;
                 Ok(())
             })?;
             candidate
@@ -676,15 +687,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     .get_mut(&workspace)
                     .expect("opened")
                     .repo
-                    .activate_shared(&commit, &mut || {
-                        // Fresh catalog reads after SQLite owns the workspace
-                        // write reservation. No Store mutex re-entry or catalog
-                        // writer. Cosmetic placement is not authority input.
-                        if activation_lifecycle(catalog, workspace, peer)? != lifecycle {
-                            return Err(Error::bare(Code::IdempotencyConflict));
-                        }
-                        Ok(())
-                    })?,
+                    .activate_shared(
+                        &commit,
+                        &mut || {
+                            // Fresh catalog reads after SQLite owns the workspace
+                            // write reservation. No Store mutex re-entry or catalog
+                            // writer. Cosmetic placement is not authority input.
+                            if activation_lifecycle(catalog, workspace, peer)? != lifecycle {
+                                return Err(Error::bare(Code::IdempotencyConflict));
+                            }
+                            Ok(())
+                        },
+                        &mut || Ok(()),
+                    )?,
             );
             Ok(())
         })?;
@@ -736,7 +751,38 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         let governance = Governance::from_snapshot(&live.export_snapshot()?, receipt, authority)?;
         governance.set_peer_id(self.peer_id)?;
-        Ok(governance)
+        // The ledger owns format 3 governance: offer it this copy, and take
+        // what it holds beyond it (see `collaboration::ledger`).
+        let Some(ledger) = self.ledger.clone().filter(|_| governance.is_pinned()) else {
+            return Ok(governance);
+        };
+        let genesis = receipt.genesis.clone();
+        let document = genesis.body.governance;
+        let missing = ledger.reconcile(&genesis, &governance.held()?)?;
+        if missing.is_empty() {
+            return Ok(governance);
+        }
+        let expected = governance.version();
+        let candidate = governance.with_missing(&missing, authority)?;
+        let batch = authority_batch(
+            document,
+            candidate.updates_since(&expected)?,
+            candidate.version().encode(),
+            candidate.frontiers(),
+            Timestamp::now(),
+        );
+        // Already decided by the ledger: this installs it in the copy.
+        self.open
+            .get_mut(&workspace)
+            .expect("opened above")
+            .repo
+            .commit_governance(&batch, &expected, &mut || Ok(()))?;
+        tracing::info!(
+            workspace = %workspace,
+            facts = missing.facts.len(),
+            "governance: the Store's copy took what the ledger held beyond it"
+        );
+        Ok(candidate)
     }
 
     /// Trusted internal projection. This is not a scoped reader API: P02b must
@@ -968,26 +1014,43 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if !candidate.project(authority)?.applied_all([fact.id()?]) {
                 return Err(Error::bare(Code::Forbidden));
             }
-            Some(authority_batch(
-                fact.body.governance,
-                candidate.updates_since(&expected)?,
-                candidate.version().encode(),
-                candidate.frontiers(),
-                at,
+            Some((
+                authority_batch(
+                    fact.body.governance,
+                    candidate.updates_since(&expected)?,
+                    candidate.version().encode(),
+                    candidate.frontiers(),
+                    at,
+                ),
+                crate::collaboration::Decision::of(
+                    self.ledger.as_ref(),
+                    &candidate,
+                    crate::collaboration::DecisionKind::Addition,
+                )?,
             ))
         };
-        authority.with_current(workspace, &fact.body.actor, &mut || {
+        let committed = authority.with_current(workspace, &fact.body.actor, &mut || {
             authority.check_current(workspace, &fact.body.actor)?;
             self.workspace(workspace)?;
-            if let Some(batch) = &batch {
+            if let Some((batch, decision)) = &batch {
                 self.open
                     .get_mut(&workspace)
                     .expect("opened")
                     .repo
-                    .commit_governance(batch, &expected)?;
+                    .commit_governance(batch, &expected, &mut || decision.run())?;
             }
             Ok(())
-        })?;
+        });
+        if committed.is_err()
+            && batch
+                .as_ref()
+                .is_some_and(|(_, decision)| decision.accepted())
+        {
+            // The ledger holds the fact and the copy does not: nothing cached
+            // of the copy may stand, and the next load reconciles them.
+            self.open.remove(&workspace);
+        }
+        committed?;
         self.shared_governance_projection(workspace, authority)
     }
 }

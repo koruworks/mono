@@ -320,6 +320,7 @@ impl SqliteWorkspace {
         commit: &AdmissionCommit,
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        decide_grant: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Committed> {
         #[cfg(test)]
         BEFORE_ADMISSION_LOCK.with(|slot| {
@@ -398,12 +399,15 @@ impl SqliteWorkspace {
             Decided::Result(result) => result,
             Decided::Deferred(reason) => return Ok(Committed::Deferred(reason)),
         };
-        if let Some(batch) = commit.grant_batch(&decided) {
+        let granted = if let Some(batch) = commit.grant_batch(&decided) {
             if batch.document != commit.governance {
                 return Err(Error::bare(Code::InvalidRequest));
             }
             super::collaboration::append(&tx, batch)?;
-        }
+            true
+        } else {
+            false
+        };
         let payload = decided.canonical()?;
         let outcome = decided.outcome()?;
         tx.execute(
@@ -446,6 +450,11 @@ impl SqliteWorkspace {
             let hook = slot.borrow_mut().take();
             hook.map_or(Ok(()), |hook| hook(&tx))
         })?;
+        // The ledger's decision on the Grant, last: everything above has
+        // passed. A closing result adds nothing to the governance.
+        if granted {
+            decide_grant()?;
+        }
         tx.commit().map_err(sql_failed)?;
         Ok(Committed::New(decided))
     }

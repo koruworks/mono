@@ -338,6 +338,7 @@ fn invitation_fact_rechecks_custody_and_expiry_after_acquiring_the_writer() {
             now.set(2000);
             Ok(())
         },
+        &mut || panic!("the ledger was asked although a check refused"),
     );
     assert!(checked.get());
     assert_eq!(result.unwrap_err().code(), Code::Forbidden);
@@ -356,7 +357,8 @@ fn invitation_fact_rechecks_custody_and_expiry_after_acquiring_the_writer() {
             &fence,
             Some(2000),
             &mut || Ok(now.get()),
-            &mut || Err(Error::bare(Code::Forbidden))
+            &mut || Err(Error::bare(Code::Forbidden)),
+            &mut || panic!("the ledger was asked although a check refused"),
         )
         .is_err()
     );
@@ -367,6 +369,29 @@ fn invitation_fact_rechecks_custody_and_expiry_after_acquiring_the_writer() {
             .version_vector,
         version
     );
+    // The governance ledger decides last: its refusal writes nothing.
+    assert_eq!(
+        repo.commit_invitation_fact(
+            &batch,
+            &expected,
+            &fence,
+            Some(2000),
+            &mut || Ok(now.get()),
+            &mut || Ok(()),
+            &mut || Err(Error::bare(Code::StorageFailed)),
+        )
+        .unwrap_err()
+        .code(),
+        Code::StorageFailed
+    );
+    assert_eq!(
+        repo.document(batch.document)
+            .unwrap()
+            .unwrap()
+            .version_vector,
+        version
+    );
+    let decided = std::cell::Cell::new(false);
     repo.commit_invitation_fact(
         &batch,
         &expected,
@@ -374,8 +399,13 @@ fn invitation_fact_rechecks_custody_and_expiry_after_acquiring_the_writer() {
         Some(2000),
         &mut || Ok(now.get()),
         &mut || Ok(()),
+        &mut || {
+            decided.set(true);
+            Ok(())
+        },
     )
     .unwrap();
+    assert!(decided.get());
     assert_ne!(
         repo.document(batch.document)
             .unwrap()
