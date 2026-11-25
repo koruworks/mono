@@ -1,0 +1,19 @@
+[package]
+rust-version.workspace = true
+name = "koru-auth-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Sole owner of auth.db: each shared workspace's signed governance, stored as exact canonical bytes behind the koru-auth-core repository port."
+
+# The adapter only: opening the file, the schema, and the port's SQLite
+# implementation. Verification and projection are koru-auth-core's; no Store,
+# Loro, async runtime, device, gateway or Chat crate belongs here.
+[dependencies]
+koru-auth-core = { path = "../koru-auth-core" }
+# Opening and versioning the file: the one policy every Koru database shares.
+koru-sqlite = { path = "../koru-sqlite" }
+rusqlite.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

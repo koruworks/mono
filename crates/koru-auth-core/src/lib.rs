@@ -5,7 +5,9 @@
 //! evaluation: canonical hashing and ids, format 3's pins and the zero-edge
 //! origin check, history verification over facts, projection through the
 //! `koru_collab_governance` reducer, and member planning; and the local API
-//! session table with its scope rules, over a catalog the host hands in.
+//! session table with its scope rules, over a catalog the host hands in; and
+//! the port auth's durable governance sits behind ([`repository`]), which is a
+//! trait and its values only.
 //!
 //! These values describe claims. Device adapters still verify device chains
 //! and account statements against their trust views and keys, the
@@ -16,8 +18,9 @@
 //! its Profile units, and the host's `Authority` still answers formats 1 and
 //! 2 and current authority.
 //!
-//! No Store, Loro, persistence, transport, async runtime or host dependency
-//! belongs here: the codec depends on this crate, never the reverse.
+//! No Store, Loro, SQLite, transport, async runtime or host dependency
+//! belongs here: the codec and the SQLite adapter (`koru-auth-sqlite`) depend
+//! on this crate, never the reverse.
 
 pub mod admission;
 pub mod binding;
@@ -25,6 +28,7 @@ pub mod governance;
 pub mod ids;
 pub mod name;
 pub mod origin;
+pub mod repository;
 pub mod session;
 pub mod vouch;
 
