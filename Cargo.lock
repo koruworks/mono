@@ -5977,8 +5977,11 @@ dependencies = [
 name = "koru-auth-worker"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "koru-auth-core",
  "koru-auth-sqlite",
+ "koru-governance-codec",
+ "koru-loro-unit",
  "uuid",
 ]
 

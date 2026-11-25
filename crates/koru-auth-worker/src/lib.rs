@@ -9,6 +9,9 @@
 //!   from the repository at start, verifies and projects each before opening
 //!   it, and afterwards replaces a view only with a candidate that verified
 //!   and was committed.
+//! - [`snapshot`]: governance as the snapshot a joining device is sent, built
+//!   from a view and read back into signed values, through the permanent
+//!   codec.
 //!
 //! **The order is always verify, then store, then show.** A candidate that
 //! does not verify is never written. A candidate that verified is on the disk
@@ -31,6 +34,7 @@
 //! [`AuthWorker::accept`]; `accept` itself enforces only what makes a set a
 //! valid history.
 
+pub mod snapshot;
 pub mod view;
 pub mod worker;
 

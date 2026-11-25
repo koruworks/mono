@@ -9,10 +9,15 @@ description = "The auth worker's state: each shared workspace's verified governa
 
 # Sync and Store-free. It owns a repository behind koru-auth-core's port and
 # the verified views built from it; the thread, the mailbox and the gateway
-# composition are its host's. No Store, Loro, async runtime, device, gateway
-# or Chat crate belongs here.
+# composition are its host's. Loro is reached only through the permanent
+# governance codec, to build and read the snapshot a joining device is sent;
+# nothing here keeps a Loro document. No Store, async runtime, device,
+# gateway or Chat crate belongs here.
 [dependencies]
+blake3.workspace = true
 koru-auth-core = { path = "../koru-auth-core" }
+koru-governance-codec = { path = "../koru-governance-codec" }
+koru-loro-unit = { path = "../koru-loro-unit" }
 uuid.workspace = true
 
 [dev-dependencies]
