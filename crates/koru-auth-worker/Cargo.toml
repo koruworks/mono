@@ -1,0 +1,21 @@
+[package]
+rust-version.workspace = true
+name = "koru-auth-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The auth worker's state: each shared workspace's verified governance view, loaded from the fact repository, replaced only by a committed verified candidate."
+
+# Sync and Store-free. It owns a repository behind koru-auth-core's port and
+# the verified views built from it; the thread, the mailbox and the gateway
+# composition are its host's. No Store, Loro, async runtime, device, gateway
+# or Chat crate belongs here.
+[dependencies]
+koru-auth-core = { path = "../koru-auth-core" }
+uuid.workspace = true
+
+[dev-dependencies]
+koru-auth-core = { path = "../koru-auth-core", features = ["test-fixtures"] }
+# The real repository over in-memory SQLite: a restart is a second open.
+koru-auth-sqlite = { path = "../koru-auth-sqlite" }

@@ -5974,6 +5974,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-auth-worker"
+version = "0.0.3"
+dependencies = [
+ "koru-auth-core",
+ "koru-auth-sqlite",
+ "uuid",
+]
+
+[[package]]
 name = "koru-autostart"
 version = "0.0.3"
 dependencies = [

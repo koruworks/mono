@@ -5,8 +5,9 @@
 //! The immutable signed genesis and facts, their canonical bytes and full
 //! content-derived ids, the role rules (each a view of the
 //! `koru_collab_governance` reducer, never a second policy), format 3's pins
-//! ([`pins`]), the causal history and its bounds ([`history`]), the
-//! projection ([`projection`]) and member planning ([`members`]).
+//! ([`pins`]), the causal history and its bounds ([`history`]), the whole
+//! check of a governance held as values ([`set`]), the projection
+//! ([`projection`]) and member planning ([`members`]).
 //!
 //! **Values describe claims; evaluating them reads nothing else.** Storage —
 //! Store's Loro governance unit, its hostile-input snapshot gate, activation
@@ -27,10 +28,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures;
 pub mod history;
 pub mod members;
 pub mod pins;
 pub mod projection;
+pub mod set;
 
 use pins::PinError;
 

@@ -36,7 +36,8 @@ use koru_auth_core::governance::history::{
     MAX_DEPENDENCIES, MAX_FACTS, MAX_MEMBER_PROFILES, MAX_UNIT_BYTES, verify_pinned_history,
 };
 use koru_auth_core::governance::pins::{PinError, check_pin_reference};
-use koru_auth_core::governance::{Action, FactId, GovernanceError, SignedFact, SignedGenesis};
+use koru_auth_core::governance::set;
+use koru_auth_core::governance::{FactId, GovernanceError, SignedFact, SignedGenesis};
 use koru_auth_core::{BindingEvidenceId, DocumentId, WorkspaceId};
 use koru_loro_unit::gate::{self, GateError};
 use koru_loro_unit::unit_doc::{
@@ -291,32 +292,22 @@ impl Scope {
 
     /// Whether one fact fits this unit and its format, before its signature.
     pub fn check_fact(&self, fact: &SignedFact) -> Result<(), CodecError> {
-        if fact.body.workspace != self.workspace
-            || fact.body.governance != self.governance
-            || fact.body.genesis != self.genesis
-            || fact.signature.len() != 64
-        {
-            return Err(refusal());
-        }
+        // The rule is the neutral core's, shared with holders that keep the
+        // values without a document (`koru_auth_core::governance::set`).
         // Formats 1 and 2 stay readable but can never carry invitation
-        // policy, the Admin role, a pin or a member profile: those exist only
-        // in format 3, the invitation-capable genesis.
-        if (fact.body.action.is_invitation_policy() || fact.body.action.needs_format_three())
-            && !self.invitations
-        {
-            return Err(refusal());
-        }
-        // Format 3: every Grant pins the member it admits.
-        if self.invitations && matches!(fact.body.action, Action::Grant { pin: None, .. }) {
-            return Err(PinError::PinRequired.into());
-        }
-        match &fact.body.action {
-            Action::SetAppearance(appearance) => appearance.validate()?,
-            Action::Issue(policy) => policy.validate()?,
-            Action::SetMemberProfile(profile) => profile.validate()?,
-            _ => {}
-        }
-        Ok(())
+        // policy, the Admin role, a pin or a member profile; in format 3
+        // every Grant pins the member it admits.
+        set::check_fact(
+            self.workspace,
+            self.governance,
+            self.genesis,
+            self.invitations,
+            fact,
+        )
+        .map_err(|error| match error {
+            GovernanceError::Refused => refusal(),
+            other => other.into(),
+        })
     }
 }
 

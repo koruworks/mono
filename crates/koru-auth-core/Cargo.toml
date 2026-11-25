@@ -9,6 +9,9 @@ description = "Neutral identity values, binding evidence codecs and governance f
 
 [features]
 default = []
+# Signed format 3 governance for other crates' tests (`governance::fixtures`).
+# Turned on only by dev-dependencies; nothing in a normal build reads it.
+test-fixtures = []
 schema = ["dep:schemars"]
 
 [dependencies]

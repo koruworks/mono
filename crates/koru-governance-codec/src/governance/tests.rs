@@ -13,8 +13,8 @@ use ed25519_dalek::Signer as _;
 use koru_auth_core::admission::{Digest, Mode};
 use koru_auth_core::binding::DeviceIdentity;
 use koru_auth_core::governance::{
-    ActivationBasis, Appearance, Commitment, CutMode, Designation, Disclosure, Expected, FactBody,
-    Generation, GenesisBody, InvitationPolicy, InvitationRules, MemberProfile, Role,
+    Action, ActivationBasis, Appearance, Commitment, CutMode, Designation, Disclosure, Expected,
+    FactBody, Generation, GenesisBody, InvitationPolicy, InvitationRules, MemberProfile, Role,
 };
 use koru_auth_core::{AdmissionInvitationId, AdmissionTransferId, ProfileId};
 use koru_loro_unit::gate::{self, GateError};

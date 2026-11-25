@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! The auth worker's state: who is a member of each shared workspace, as
+//! verified from that workspace's signed governance.
+//!
+//! - [`view`]: one workspace's verified governance ([`View`]), immutable once
+//!   built, and what a workspace is when it has none ([`Slot`], [`Closed`]).
+//! - [`worker`]: the owner ([`AuthWorker`]). It loads every live governance
+//!   from the repository at start, verifies and projects each before opening
+//!   it, and afterwards replaces a view only with a candidate that verified
+//!   and was committed.
+//!
+//! **The order is always verify, then store, then show.** A candidate that
+//! does not verify is never written. A candidate that verified is on the disk
+//! before its view replaces the old one. A write whose outcome is uncertain
+//! closes that workspace until it is read back; nothing here restores an
+//! earlier view on a timeout.
+//!
+//! **One workspace never closes another.** A governance whose rows are
+//! damaged, or do not verify, is closed and reported; the others open.
+//!
+//! **Every start is a new [`Incarnation`].** A view carries the incarnation
+//! and the revision it was built at, so nothing held from an earlier run can
+//! be mistaken for current, even where a revision number repeats.
+//!
+//! What is deliberately not here yet: the publication gate, consumer
+//! registration and invalidation (identity-access P4a), the identity bridge
+//! to the Agent, and the thread this state runs on. Admission policy per
+//! writer (who may add what now, the write watermark, the Owner's reserve)
+//! belongs to the command and ingress paths (P4b) that call
+//! [`AuthWorker::accept`]; `accept` itself enforces only what makes a set a
+//! valid history.
+
+pub mod view;
+pub mod worker;
+
+pub use view::{Closed, Incarnation, Slot, Standing, View};
+pub use worker::{AuthWorker, Committed, Refusal};
