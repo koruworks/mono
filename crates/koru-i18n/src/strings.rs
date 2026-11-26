@@ -382,6 +382,10 @@ pub enum Key {
     AiDocumentLinkUntitled,
     // A reply's picture whose link Koru cannot read (2026-11-25).
     AiPictureNotShown,
+    // Find in the chat (2026-11-26).
+    AiFindPlaceholder,
+    AiFindNone,
+    AiFindCount,
     // A reply link's card (koru-ai D95): its two buttons, and what copy says.
     AiLinkCopy,
     AiLinkOpen,
@@ -5823,7 +5827,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4180] = [
+    pub const ALL: [Key; 4183] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6087,6 +6091,9 @@ impl Key {
         Key::AiQueueMore,
         Key::AiDocumentLinkUntitled,
         Key::AiPictureNotShown,
+        Key::AiFindPlaceholder,
+        Key::AiFindNone,
+        Key::AiFindCount,
         Key::AiLinkCopy,
         Key::AiLinkOpen,
         Key::AiLinkCopied,
@@ -12694,6 +12701,9 @@ pub const ROWS: &[Row] = &[
         zh_hans: "此处无法显示图片：{}",
         ja: "ここでは画像を表示できません: {}",
     },
+    Row { key: Key::AiFindPlaceholder, en: "Find in chat", es: "Buscar en el chat", pt_br: "Localizar no chat", de: "Im Chat suchen", fr: "Rechercher dans la conversation", ar: "البحث في الدردشة", zh_hans: "在聊天中查找", ja: "チャット内を検索" },
+    Row { key: Key::AiFindNone, en: "No results", es: "Sin resultados", pt_br: "Nenhum resultado", de: "Keine Treffer", fr: "Aucun résultat", ar: "لا نتائج", zh_hans: "无结果", ja: "結果なし" },
+    Row { key: Key::AiFindCount, en: "{} of {}", es: "{} de {}", pt_br: "{} de {}", de: "{} von {}", fr: "{} sur {}", ar: "{} من {}", zh_hans: "第 {} 个，共 {} 个", ja: "{} / {}" },
     Row {
         key: Key::AiLinkCopy,
         en: "Copy link",

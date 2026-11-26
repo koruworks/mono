@@ -433,7 +433,10 @@ fn a_sent_quote_wears_one_bar_down_its_whole_passage() {
         .iter()
         .find(|run| display[run.0..].starts_with("a quoted"))
         .unwrap();
-    assert!(quoted_word.1 < 1.0, "quoted words start at the card's text edge");
+    assert!(
+        quoted_word.1 < 1.0,
+        "quoted words start at the card's text edge"
+    );
     assert_eq!(quoted_word.3, theme::p().text_dim);
 
     let spans = quote_bar_spans(&display, &layout);

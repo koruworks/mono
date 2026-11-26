@@ -107,7 +107,10 @@ pub(crate) fn quote_bar_spans(
         let at = line.text_range().start;
         let metrics = line.metrics();
         let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
-        if quoted.iter().any(|range| range.start <= at && at <= range.end) {
+        if quoted
+            .iter()
+            .any(|range| range.start <= at && at <= range.end)
+        {
             run = Some(run.map_or((top, bottom), |(start, _)| (start, bottom)));
         } else if let Some(done) = run.take() {
             bars.push(done);

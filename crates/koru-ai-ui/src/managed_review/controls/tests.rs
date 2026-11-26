@@ -241,4 +241,3 @@ fn the_last_cards_close_keeps_its_word() {
         "Close"
     );
 }
-

@@ -111,6 +111,7 @@ mod approval_modes;
 mod attachments;
 mod bot_presentation;
 mod bot_work;
+mod chat_find;
 mod reply_actions;
 pub use bot_work::{BotWorkControl, BotWorkSemantics};
 #[cfg(feature = "test-support")]
@@ -224,7 +225,9 @@ const SELECTION_REVEAL_MARGIN: f32 = 12.0;
 fn selection_scroll_speed(area: Rect, y: f32) -> Option<f32> {
     let into_top = area.y + SELECTION_SCROLL_EDGE - y;
     let into_bottom = y - (area.y + area.h - SELECTION_SCROLL_EDGE);
-    let speed = |depth: f32| (depth * SELECTION_SCROLL_GAIN).clamp(SELECTION_SCROLL_MIN, SELECTION_SCROLL_MAX);
+    let speed = |depth: f32| {
+        (depth * SELECTION_SCROLL_GAIN).clamp(SELECTION_SCROLL_MIN, SELECTION_SCROLL_MAX)
+    };
     if into_top > 0.0 {
         Some(-speed(into_top))
     } else if into_bottom > 0.0 {
@@ -858,6 +861,8 @@ pub struct ChatSurface {
     working_folder_request: Option<WorkingFolderRequest>,
     response_hover: Option<(usize, ReplyAction)>,
     reply_tooltip: Tooltip,
+    /// **Find in the chat** (2026-11-26), `Ctrl+F`.
+    find: chat_find::ChatFind,
     response_message_hover: Option<usize>,
     tool_activity_hover: Option<(ToolInvocationId, u8)>,
     tool_workspace_offset: usize,
@@ -1166,7 +1171,9 @@ impl ChatSurface {
         let ollama_model = TextInput::new(&mut engine, role::row());
         let system_prompt = TextArea::new(&mut engine, role::ui());
         let picker = model_picker::PickerState::new(&mut engine);
+        let find = chat_find::ChatFind::new(&mut engine);
         Self {
+            find,
             native_apps: Default::default(),
             viewport: Rect::new(0.0, 0.0, 460.0, 680.0),
             engine,
@@ -2129,6 +2136,10 @@ impl ChatSurface {
         if self.unavailable.is_some() {
             return false;
         }
+        // `Ctrl+F`, and the find bar's own keys while it holds them.
+        if let Some(handled) = self.find_key(key, text, mods) {
+            return handled;
+        }
         // Any key lets a `$` row's description go at once (D121).
         let tooltip_gone = self.skill_tooltip_clear() | self.reply_tooltip.clear();
         let handled = self.route_key(key, text, mods);
@@ -2885,6 +2896,9 @@ impl ChatSurface {
         if let Some(handled) = self.viewer_mouse_down(x, y) {
             return handled;
         }
+        if let Some(handled) = self.find_mouse_down(x, y) {
+            return handled;
+        }
         if self.observing_bot_thread() {
             return self.observer_mouse_down(x, y);
         }
@@ -3407,6 +3421,9 @@ impl ChatSurface {
             return self.bot_work_pointer(x, y, false);
         }
         if let Some(changed) = self.viewer_mouse_move(x, y) {
+            return changed;
+        }
+        if let Some(changed) = self.find_mouse_move(x, y) {
             return changed;
         }
         if let Some((_, choice)) = &mut self.computer_file_choice {
@@ -8266,6 +8283,7 @@ impl ChatSurface {
             });
         self.composer_shell = Some(shell);
         self.draw_review(canvas, root);
+        self.draw_find(canvas, root);
         self.draw_add_pill(canvas, root, true);
         // A link's card (D95): over the transcript and the composer, under
         // the pickers and panes that float over both.
@@ -9452,6 +9470,14 @@ impl ChatSurface {
                             card.x + message.padding(),
                             card.y + message.padding(),
                         );
+                        self.draw_find_matches(
+                            canvas,
+                            root,
+                            message_index,
+                            None,
+                            card.x + message.padding(),
+                            card.y + message.padding(),
+                        );
                         if message.role == ChatRole::User {
                             draw_user_bot_chip_outlines(
                                 canvas,
@@ -9531,9 +9557,7 @@ impl ChatSurface {
                         // **One bar down a quote**, through the gaps between
                         // its paragraphs: drawn from the first quote block of
                         // a run to the last, the way a document draws it.
-                        if block.quote
-                            && (index == 0 || !message.blocks[index - 1].quote)
-                        {
+                        if block.quote && (index == 0 || !message.blocks[index - 1].quote) {
                             let mut h = block.height();
                             for next in message.blocks[index + 1..]
                                 .iter()
@@ -9630,6 +9654,14 @@ impl ChatSurface {
                                 block_y,
                             );
                             self.draw_response_selection(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                card.x + message.padding(),
+                                block_y,
+                            );
+                            self.draw_find_matches(
                                 canvas,
                                 root,
                                 message_index,
@@ -10166,7 +10198,8 @@ impl ChatSurface {
         self.selection_scroll = selection_scroll_speed(area, y).map(|speed| {
             (
                 speed,
-                self.selection_scroll.map_or_else(Instant::now, |(_, at)| at),
+                self.selection_scroll
+                    .map_or_else(Instant::now, |(_, at)| at),
             )
         });
         let x = x.clamp(area.x + 1.0, (area.x + area.w - 1.0).max(area.x + 1.0));
@@ -11474,13 +11507,7 @@ fn draw_user_web_link_underlines(
                 canvas,
                 root,
                 ink,
-                &scene::rrect(
-                    ox + box_.x0 as f32,
-                    y,
-                    (box_.x1 - box_.x0) as f32,
-                    1.0,
-                    0.0,
-                ),
+                &scene::rrect(ox + box_.x0 as f32, y, (box_.x1 - box_.x0) as f32, 1.0, 0.0),
             );
         });
     }

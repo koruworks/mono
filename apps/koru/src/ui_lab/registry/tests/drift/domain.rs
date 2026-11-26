@@ -1583,6 +1583,12 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             (
+                "chat_find",
+                Module::Excluded(
+                    "Bots branch: find in the chat (Ctrl+F), its bar and its marks on the transcript; UI Lab record pending",
+                ),
+            ),
+            (
                 "reply_actions",
                 Module::Excluded(
                     "Bots branch: the reply action row's availability, glyphs and tooltips; UI Lab record pending",

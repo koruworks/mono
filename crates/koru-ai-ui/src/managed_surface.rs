@@ -51,9 +51,10 @@ impl ChatSurface {
     /// changed: shown, or gone at the end of its time.
     pub(crate) fn maintain_waiting_line(&mut self, now: Instant) -> bool {
         if !self.managed_waiting() {
-            return self.managed_waiting_since.take().is_some_and(|since| {
-                now.saturating_duration_since(since) < WAITING_LINE_FOR
-            });
+            return self
+                .managed_waiting_since
+                .take()
+                .is_some_and(|since| now.saturating_duration_since(since) < WAITING_LINE_FOR);
         }
         match self.managed_waiting_since {
             None => {

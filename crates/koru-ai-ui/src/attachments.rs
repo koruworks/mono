@@ -1702,7 +1702,11 @@ impl ChatSurface {
 
     /// The pictures the viewer will step through, `shown` among them. One
     /// picture, or none, is no gallery.
-    pub(crate) fn set_viewer_gallery(&mut self, pictures: Vec<GalleryPicture>, shown: ChatAttachmentId) {
+    pub(crate) fn set_viewer_gallery(
+        &mut self,
+        pictures: Vec<GalleryPicture>,
+        shown: ChatAttachmentId,
+    ) {
         let at = pictures
             .iter()
             .position(|(tile, _, _)| tile.id == shown)

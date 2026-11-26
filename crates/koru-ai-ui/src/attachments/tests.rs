@@ -778,7 +778,10 @@ fn a_picture_in_the_viewer_copies_saves_and_answers_a_right_click() {
 
     assert!(surface.viewer_act(ViewerAction::Copy));
     assert_eq!(surface.attachment_work.copied, vec![(300, 150)]);
-    assert!(surface.take_diagram_copy().is_none(), "not a diagram's copy");
+    assert!(
+        surface.take_diagram_copy().is_none(),
+        "not a diagram's copy"
+    );
 
     assert!(surface.viewer_act(ViewerAction::SaveAs));
     assert_eq!(
@@ -1224,7 +1227,10 @@ fn a_messages_pictures_step_back_and_forward_in_the_viewer() {
         vec![first.id, second.id],
         "the next picture is fetched as the first was"
     );
-    assert!(surface.viewer_open(), "the first stays up until it is ready");
+    assert!(
+        surface.viewer_open(),
+        "the first stays up until it is ready"
+    );
     surface.attachment_work.inject(Event::ViewerReady {
         chat,
         id: second.id,
@@ -1232,8 +1238,14 @@ fn a_messages_pictures_step_back_and_forward_in_the_viewer() {
     });
     surface.maintain_attachments();
     assert_eq!(gallery(&surface), Some((1, 2)));
-    assert_eq!(surface.viewer_semantics(Lang::En).unwrap().name, "second.png");
-    assert!(surface.viewer_act(ViewerAction::Next), "no further: handled");
+    assert_eq!(
+        surface.viewer_semantics(Lang::En).unwrap().name,
+        "second.png"
+    );
+    assert!(
+        surface.viewer_act(ViewerAction::Next),
+        "no further: handled"
+    );
     assert_eq!(surface.attachment_work.viewer_fetched.len(), 2);
 
     assert!(surface.key(
@@ -1241,7 +1253,10 @@ fn a_messages_pictures_step_back_and_forward_in_the_viewer() {
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(surface.attachment_work.viewer_fetched.last(), Some(&first.id));
+    assert_eq!(
+        surface.attachment_work.viewer_fetched.last(),
+        Some(&first.id)
+    );
 
     // Closed, the gallery goes with it: a picture opened on its own later
     // is not one of these.
@@ -1258,7 +1273,10 @@ fn the_composers_pictures_step_in_the_viewer() {
     let first = PathBuf::from("C:/Users/someone/Desktop/first.png");
     let second = PathBuf::from("C:/Users/someone/Desktop/second.png");
     let a = Draft::reference(first.clone(), AttachmentKind::File);
-    let folder = Draft::reference(PathBuf::from("C:/Users/someone/Desktop"), AttachmentKind::Folder);
+    let folder = Draft::reference(
+        PathBuf::from("C:/Users/someone/Desktop"),
+        AttachmentKind::Folder,
+    );
     let b = Draft::reference(second.clone(), AttachmentKind::File);
     surface.strips.push(chat, a.clone());
     surface.strips.push(chat, folder);
@@ -1267,7 +1285,11 @@ fn the_composers_pictures_step_in_the_viewer() {
     let composer = surface.composer_hit_rect;
     let rect = surface
         .chip_band
-        .chip_rect(0, composer.x + COMPOSER_PAD_X, composer.y + COMPOSER_PAD_TOP)
+        .chip_rect(
+            0,
+            composer.x + COMPOSER_PAD_X,
+            composer.y + COMPOSER_PAD_TOP,
+        )
         .unwrap();
     let (x, y) = (rect.x + 4.0, rect.y + rect.h - 4.0);
     assert!(surface.mouse_down(x, y));

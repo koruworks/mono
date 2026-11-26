@@ -424,7 +424,9 @@ fn the_waiting_line_goes_after_three_seconds() {
     let start = std::time::Instant::now();
     assert!(surface.maintain_waiting_line(start), "the clock starts");
     assert_eq!(surface.managed_line(), Some(waiting));
-    let down = surface.maintenance_deadline().expect("a tick to take it down");
+    let down = surface
+        .maintenance_deadline()
+        .expect("a tick to take it down");
     assert!(down <= start + WAITING_LINE_FOR);
 
     assert!(surface.maintain_waiting_line(start + WAITING_LINE_FOR));
