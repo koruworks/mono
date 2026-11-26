@@ -930,11 +930,19 @@ impl TextEngine {
     }
 }
 
+/// **How far a text may overrun its room and still be shown whole.** A
+/// control measured to fit its label gives it exactly that room again, and
+/// float rounding then found "Close" two millionths of a pixel too wide, so
+/// a review card's button read "Clo…" (Steven, 2026-11-25: "Still not
+/// showing the full string"). Half a pixel of overrun into padding cannot
+/// be seen; an ellipsis can.
+const ELIDE_SLACK: f32 = 0.5;
+
 fn elide_middle_measured(text: &str, max_w: f32, mut width: impl FnMut(&str) -> f32) -> String {
     if max_w <= 0.0 {
         return String::new();
     }
-    if width(text) <= max_w {
+    if width(text) <= max_w + ELIDE_SLACK {
         return text.to_owned();
     }
     if width(ELLIPSIS) > max_w {
@@ -972,7 +980,7 @@ fn elide_measured(text: &str, max_w: f32, mut width: impl FnMut(&str) -> f32) ->
         return String::new();
     }
     let full = width(text);
-    if full <= max_w {
+    if full <= max_w + ELIDE_SLACK {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();

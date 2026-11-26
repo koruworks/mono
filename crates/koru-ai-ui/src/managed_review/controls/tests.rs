@@ -194,3 +194,51 @@ fn a_long_answer_wraps_the_line_rather_than_eliding() {
         "copy follows the answer, on its line or the next"
     );
 }
+
+/// **The last card's *Close* keeps its word** (Steven, 2026-11-25: "Still
+/// not showing the full string"): alone in the footer, beside no tools,
+/// it is as wide as its label and its Enter glyph.
+#[test]
+fn the_last_cards_close_keeps_its_word() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let actions = vec![(Part::Finish, "Close".to_owned(), true)];
+    for width in [240.0, 360.0, 720.0] {
+        let mut spec = spec(&actions, false, true);
+        spec.tools = &[];
+        let chrome = Chrome::new(&mut view.engine, &spec, width);
+        let header = Rect::new(0.0, 0.0, width, chrome.header_height(width));
+        let footer = Rect::new(0.0, 200.0, width, chrome.footer_height(width));
+        let needed = koru_ui::button::ActionButton::new(
+            "Close",
+            koru_ui::button::ActionStyle::Primary,
+            Some(icons::KEY_RETURN),
+        )
+        .width(&mut view.engine);
+        let close = chrome.rect_of(Part::Finish, header, Some(footer)).unwrap();
+        assert!(
+            close.w >= needed - 0.5,
+            "at {width}: Close is {} wide, needs {needed}",
+            close.w
+        );
+    }
+    // And painted whole in exactly that width: the room the button leaves
+    // its label is the label's own width, give or take rounding.
+    let needed = koru_ui::button::ActionButton::new(
+        "Close",
+        koru_ui::button::ActionStyle::Primary,
+        Some(icons::KEY_RETURN),
+    )
+    .width(&mut view.engine);
+    let glyph = view
+        .engine
+        .icon_layout(icons::KEY_RETURN, koru_ui::button::ActionButton::ICON_SIZE)
+        .width()
+        + koru_ui::button::ActionButton::GAP;
+    let room = needed - koru_ui::button::ActionButton::PAD_X * 2.0 - glyph;
+    assert_eq!(
+        view.engine
+            .elided("Close", koru_draw::theme::role::row(), room),
+        "Close"
+    );
+}
+
