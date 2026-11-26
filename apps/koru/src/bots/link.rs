@@ -825,16 +825,42 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     Err(failure)
                 } else {
                     match &client {
-                        Some(connected) => super::routines::listed(
-                            connected
-                                .ai()
-                                .bots(&BotCommand::ReadRoutines {
-                                    bot_id: bot,
-                                    after_schedule: after,
-                                    limit: 16,
-                                })
-                                .map_err(|e| said(e.code, e.retryable)),
-                        ),
+                        Some(connected) => {
+                            let asked = std::time::Instant::now();
+                            let reply = connected.ai().bots(&BotCommand::ReadRoutines {
+                                bot_id: bot,
+                                after_schedule: after,
+                                limit: 16,
+                            });
+                            // The service's own words before they are
+                            // classified (2026-11-26): "unanswered" alone
+                            // could not say which.
+                            let elapsed_ms = asked.elapsed().as_millis() as u64;
+                            match &reply {
+                                Err(error) => tracing::warn!(
+                                    target: "koru::bots",
+                                    event = "routines.read_error",
+                                    %bot,
+                                    code = %error.code,
+                                    message = %error.message,
+                                    elapsed_ms,
+                                ),
+                                Ok(BotResponse::Routines { page }) => tracing::info!(
+                                    target: "koru::bots",
+                                    event = "routines.read",
+                                    %bot,
+                                    items = page.items.len(),
+                                    elapsed_ms,
+                                ),
+                                Ok(_) => tracing::warn!(
+                                    target: "koru::bots",
+                                    event = "routines.read_other_reply",
+                                    %bot,
+                                    elapsed_ms,
+                                ),
+                            }
+                            super::routines::listed(reply.map_err(|e| said(e.code, e.retryable)))
+                        }
                         None => Err(super::routines::ReadFailure::Other(Failure::Unanswered)),
                     }
                 };
