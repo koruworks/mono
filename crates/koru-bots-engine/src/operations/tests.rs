@@ -697,6 +697,7 @@ fn output_is_derived_from_evidence_and_late_result_attaches_to_exact_reply() {
                     turn: f.binding.turn,
                     body: "finished".into(),
                     outputs: vec![],
+                    stats: None,
                 },
                 9,
             )
@@ -796,6 +797,7 @@ fn intent_recorded_in_first_turn_but_executed_in_second_belongs_to_second_reply(
                 turn: delivery.turn,
                 body: "done".into(),
                 outputs: vec![],
+                stats: None,
             },
             10,
         )
@@ -884,6 +886,7 @@ fn outputs_have_a_composite_operation_foreign_key() {
                 turn: f.binding.turn,
                 body: "done".into(),
                 outputs: vec![],
+                stats: None,
             },
             9,
         )

@@ -215,6 +215,7 @@ impl Fixture {
                     turn: delivery.turn,
                     body: "reply".into(),
                     outputs: vec![],
+                    stats: None,
                 },
                 at,
             )

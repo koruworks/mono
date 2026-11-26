@@ -1054,6 +1054,7 @@ fn run_again_reruns_the_routine_then_settles_the_result() {
     };
     assert_eq!((routine, revision), (result.routine, 3));
     let occurrence = wire::Occurrence {
+        run: None,
         id: Uuid::new_v4(),
         routine,
         definition_revision: 3,

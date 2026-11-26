@@ -164,6 +164,9 @@ pub struct Occurrence {
     pub preview: Option<koru_ai_core::bots::BotReplyPreview>,
     #[serde(default)]
     pub review: Option<String>,
+    /// What the run took and spent (2026-11-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineSnapshot")]

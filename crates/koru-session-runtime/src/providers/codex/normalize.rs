@@ -347,6 +347,7 @@ pub(super) fn turn_usage(
         cached_input_tokens: difference(total.cached_input, baseline.cached_input),
         cached_input: koru_session_protocol::CachedInputRelationship::Included,
         model,
+        ..Default::default()
     }
 }
 

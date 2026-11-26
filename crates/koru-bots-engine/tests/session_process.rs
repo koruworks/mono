@@ -112,7 +112,13 @@ impl Port for Boundary {
     fn retired(&self, turn: Turn) -> Result<(), Error> {
         self.engine.lock().unwrap().interrupt_turn(turn)
     }
-    fn publish(&self, turn: Turn, command: Uuid, body: String) -> Result<(), Error> {
+    fn publish(
+        &self,
+        turn: Turn,
+        command: Uuid,
+        body: String,
+        _stats: koru_bots_engine::messages::RunStats,
+    ) -> Result<(), Error> {
         // Deliberately lose the first publication before it reaches the engine.
         // Native resume must recover that unfinished work without resending it.
         if self.publish_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -124,6 +130,7 @@ impl Port for Boundary {
                 command,
                 body,
                 outputs: vec![],
+                stats: None,
             },
             3,
         )?;

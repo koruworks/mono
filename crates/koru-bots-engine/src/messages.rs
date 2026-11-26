@@ -175,6 +175,47 @@ pub struct Publish {
     pub turn: Turn,
     pub body: String,
     pub outputs: Vec<Output>,
+    /// What the turn took and spent, as its worker measured it (2026-11-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<RunStats>,
+}
+
+/// **What a Bot's turn took and spent** (Steven, 2026-11-26: "show the time
+/// it took for a routine to complete and the tokens used … and also show
+/// where the tool time spend went"; "capture what is used to calculate the
+/// cost"). Measured by the Bot's worker: the time from the turn's start to
+/// its answer, the agent's own usage report with every counter it gave, and
+/// each tool call with how long it ran. The base facts, kept as reported:
+/// what they would cost is a later reading of them, never stored here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStats {
+    /// From the turn's start in the worker to its answer.
+    pub active_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<koru_session_protocol::AgentUsage>,
+    /// Each tool call, in the order they ended; at most [`MAX_TOOL_TIMES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolTime>,
+    /// Calls past the kept ones, counted but not listed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tools_more: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The most tool calls one turn's stats list.
+pub const MAX_TOOL_TIMES: usize = 256;
+
+/// One tool call: what the agent called it, its kind, how long it ran and
+/// whether it worked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolTime {
+    pub label: String,
+    pub kind: String,
+    pub ms: u64,
+    pub succeeded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

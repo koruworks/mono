@@ -220,6 +220,9 @@ pub struct RoutineResult {
     pub reply: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<koru_ai_core::bots::BotReplyPreview>,
+    /// What the run took and spent (2026-11-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

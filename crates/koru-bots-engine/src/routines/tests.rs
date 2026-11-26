@@ -102,6 +102,7 @@ fn deep_routine_history_retains_each_exact_reply_and_equal_time_cursor() {
                 turn: delivery.turn,
                 body: body.clone(),
                 outputs: vec![],
+                stats: None,
             },
             12,
         )
@@ -334,6 +335,7 @@ impl Fixture {
             turn: delivery.turn,
             body: "Result".into(),
             outputs: vec![],
+            stats: None,
         };
         self.db.publish_reply(&request, now).unwrap();
         request
@@ -740,6 +742,7 @@ fn failed_publication_rolls_back_card_and_occurrence() {
         turn: delivery.turn,
         body: "Result".into(),
         outputs: vec![],
+        stats: None,
     };
     assert!(f.db.publish_reply(&request, 12).is_err());
     assert!(f.history(&row)[0].card.is_none());
@@ -1045,4 +1048,65 @@ fn a_deleted_routine_leaves_the_list_and_never_runs_again() {
             .unwrap();
     assert_eq!(later, 1, "no run after the delete");
     assert!(f.history(&b).len() > 1);
+}
+
+/// **A run's history says what it took and spent** (2026-11-26): from its
+/// turn starting to its answer, and what its worker measured, every
+/// counter as the agent gave it.
+#[test]
+fn a_runs_history_says_what_it_took_and_spent() {
+    let mut f = Fixture::new();
+    let row = f.create();
+    let occurrence = f
+        .change(
+            Change::RunNow {
+                bot: f.bot,
+                routine: row.id,
+                revision: row.revision,
+            },
+            1_000,
+        )
+        .occurrence
+        .unwrap();
+    let delivery = f.claim(&row, 2_000);
+    let request = messages::Publish {
+        command: Uuid::new_v4(),
+        turn: delivery.turn,
+        body: "Result".into(),
+        outputs: vec![],
+        stats: Some(messages::RunStats {
+            active_ms: 61_000,
+            usage: Some(koru_session_protocol::AgentUsage {
+                input_tokens: Some(1_200),
+                output_tokens: Some(340),
+                cached_input_tokens: Some(9_000),
+                cached_input: koru_session_protocol::CachedInputRelationship::Separate,
+                cache_write_tokens: Some(500),
+                ..Default::default()
+            }),
+            tools: vec![messages::ToolTime {
+                label: "Read the sheet".into(),
+                kind: "mcp_tool".into(),
+                ms: 4_000,
+                succeeded: true,
+            }],
+            tools_more: 0,
+        }),
+    };
+    f.db.publish_reply(&request, 65_000).unwrap();
+    let run = f
+        .history(&row)
+        .into_iter()
+        .find(|item| item.id == occurrence.id)
+        .and_then(|item| item.run)
+        .expect("a report");
+    assert!(run.took_ms.is_some());
+    assert_eq!(run.active_ms, Some(61_000));
+    let tokens = run.tokens.unwrap();
+    assert_eq!(tokens.input, Some(1_200));
+    assert_eq!(tokens.cache_read, Some(9_000));
+    assert_eq!(tokens.cache_read_in_input, Some(false));
+    assert_eq!(tokens.cache_write, Some(500));
+    assert_eq!(tokens.reasoning, None);
+    assert_eq!(run.tools.len(), 1);
 }

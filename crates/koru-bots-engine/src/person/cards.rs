@@ -118,7 +118,8 @@ pub(super) fn read(
                     }
                     reply_bytes_left -= preview.markdown.len();
                 }
-                card["routine"] = json!({"routine":routine,"occurrence":occurrence,"at_ms":at_ms,"manual":manual,"reply":reply,"preview":preview});
+                let run = crate::routines::run_report(c, &reply)?;
+                card["routine"] = json!({"routine":routine,"occurrence":occurrence,"at_ms":at_ms,"manual":manual,"reply":reply,"preview":preview,"run":run});
             }
         } else if let Some(reference) = reference {
             let reference: Value = decode(&reference)?;

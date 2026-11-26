@@ -31,6 +31,8 @@ struct Plan {
     fail_retirement: bool,
     /// Shutdown timed out, and the agent was terminated instead.
     ended_by_force: bool,
+    /// The turn calls one tool and reports its usage before it answers.
+    spend: bool,
     no_resume: bool,
     hold: bool,
     cancelled: bool,
@@ -198,6 +200,35 @@ impl AgentControl for Agent {
                 delivery: koru_session_protocol::QuestionsDelivery::InTurn,
             });
         } else if !self.plan.lost && !self.plan.hold {
+            if self.plan.spend {
+                let tool_call_id: koru_session_protocol::ToolCallId =
+                    uuid::Uuid::new_v4().to_string().parse().unwrap();
+                self.events.push_back(AgentEvent::ToolStarted {
+                    turn_id: input.turn_id,
+                    tool_call_id: tool_call_id.clone(),
+                    label: "Read the sheet".into(),
+                    input: None,
+                });
+                self.events.push_back(AgentEvent::ToolCompleted {
+                    turn_id: input.turn_id,
+                    tool_call_id,
+                    succeeded: true,
+                    tool: Some(koru_session_protocol::ToolKind::McpTool),
+                    failure: None,
+                    detail: None,
+                    output: None,
+                });
+                self.events.push_back(AgentEvent::Usage {
+                    turn_id: input.turn_id,
+                    usage: koru_session_protocol::AgentUsage {
+                        input_tokens: Some(1200),
+                        output_tokens: Some(340),
+                        cached_input_tokens: Some(9000),
+                        cache_write_tokens: Some(500),
+                        ..Default::default()
+                    },
+                });
+            }
             self.events.push_back(AgentEvent::MessageDelta {
                 turn_id: input.turn_id,
                 text: "synthetic reply".into(),
@@ -481,7 +512,13 @@ impl Port for TestPort {
     fn reject_steer(&self, turn: Turn, delivery: Uuid) -> Result<(), Error> {
         self.db.lock().unwrap().reject_steer(turn, delivery)
     }
-    fn publish(&self, turn: Turn, command: Uuid, body: String) -> Result<(), Error> {
+    fn publish(
+        &self,
+        turn: Turn,
+        command: Uuid,
+        body: String,
+        stats: crate::messages::RunStats,
+    ) -> Result<(), Error> {
         if self.fail_publish.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Error::StorageUnavailable);
         }
@@ -491,6 +528,7 @@ impl Port for TestPort {
                 turn,
                 body,
                 outputs: vec![],
+                stats: Some(stats),
             },
             11,
         )?;
@@ -1291,4 +1329,41 @@ fn unreadable_or_obsolete_saved_state_rebuilds_from_owed_work() {
         assert_eq!(f.records.lock().unwrap().starts, vec![false]);
         assert_eq!(f.input(0)["delivery"]["work"].as_array().unwrap().len(), 1);
     }
+}
+
+/// **A turn keeps what it took and spent** (Steven, 2026-11-26: "show the
+/// time it took for a routine to complete and the tokens used … where the
+/// tool time spend went"): the agent's usage report, every counter as it
+/// gave it, and each tool call, beside its answer.
+#[test]
+fn a_finished_turn_keeps_its_time_usage_and_tool_calls() {
+    let f = Fixture::new();
+    f.plan(Plan {
+        spend: true,
+        ..Default::default()
+    });
+    f.run().unwrap();
+    let stats: String = f
+        .port
+        .db
+        .lock()
+        .unwrap()
+        .connection
+        .query_row(
+            "SELECT json_extract(CAST(details AS TEXT),'$.run_stats') FROM turns WHERE state='answered'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let stats: crate::messages::RunStats = serde_json::from_str(&stats).unwrap();
+    let usage = stats.usage.unwrap();
+    assert_eq!(usage.input_tokens, Some(1200));
+    assert_eq!(usage.output_tokens, Some(340));
+    assert_eq!(usage.cached_input_tokens, Some(9000));
+    assert_eq!(usage.cache_write_tokens, Some(500));
+    assert_eq!(usage.reasoning_tokens, None, "not said is not zero");
+    assert_eq!(stats.tools.len(), 1);
+    assert_eq!(stats.tools[0].label, "Read the sheet");
+    assert_eq!(stats.tools[0].kind, "mcp_tool");
+    assert!(stats.tools[0].succeeded);
 }

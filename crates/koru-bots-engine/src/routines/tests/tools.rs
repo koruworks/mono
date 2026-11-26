@@ -152,6 +152,7 @@ fn attention_tool_uses_the_bound_routine_turn_and_never_prose() {
             turn: delivery.turn,
             body: "Attention required according to these arbitrary words".into(),
             outputs: vec![],
+            stats: None,
         },
         6,
     )
@@ -530,6 +531,7 @@ fn show_card_keeps_the_card_with_the_result_and_needs_the_person() {
             turn: delivery.turn,
             body: "The invoice matches last month's.".into(),
             outputs: vec![],
+            stats: None,
         },
         6,
     )

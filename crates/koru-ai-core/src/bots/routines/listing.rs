@@ -83,6 +83,78 @@ pub struct RoutineRun {
     pub effort: Option<String>,
 }
 
+/// **What one Routine run took and spent** (Steven, 2026-11-26: "show the
+/// time it took for a routine to complete and the tokens used … and also
+/// show where the tool time spend went"; "capture what is used to calculate
+/// the cost"): its time, from its start to its answer and while its agent
+/// worked; the agent's own token counts, each `None` when it did not say;
+/// and each tool call it made. A cost is not kept: it is a reading of these.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RoutineRunReport {
+    /// From the run's turn starting to its answer arriving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
+    /// While the agent worked on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<RunTokens>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<RunToolTime>,
+    /// Calls past the listed ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tools_more: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The agent's token counts for a run, as it reported them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RunTokens {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    /// Input read from the cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    /// Whether `input` already counts `cache_read` (`Some(true)`), counts
+    /// it beside (`Some(false)`), or the agent did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_in_input: Option<bool>,
+    /// Input written to the cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
+    /// Output spent thinking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_ms: Option<u64>,
+    /// The model the agent reported for the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// One tool call of a run: the agent's words for it, its kind, how long it
+/// ran and whether it worked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RunToolTime {
+    pub label: String,
+    pub kind: String,
+    pub ms: u64,
+    pub succeeded: bool,
+}
+
 impl RoutineRun {
     /// Both the agent's defaults.
     pub fn is_default(&self) -> bool {

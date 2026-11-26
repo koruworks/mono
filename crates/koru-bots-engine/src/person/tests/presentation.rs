@@ -53,6 +53,7 @@ fn the_thread_view_distinguishes_queued_messages_from_a_started_reply() {
                 turn: delivery.turn,
                 body: "done".into(),
                 outputs: vec![],
+                stats: None,
             },
             12,
         )

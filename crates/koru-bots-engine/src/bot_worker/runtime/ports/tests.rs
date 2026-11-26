@@ -68,7 +68,7 @@ fn lost_publish_reply_retries_the_exact_receipt_identity_and_content() {
             request.reply.send(reply).unwrap();
         }
     });
-    port.publish(turn, command, "durable answer".into())
+    port.publish(turn, command, "durable answer".into(), Default::default())
         .unwrap();
     engine.join().unwrap();
 }

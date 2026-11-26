@@ -209,6 +209,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -242,7 +259,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -1806,6 +1839,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -1839,7 +1889,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -2492,6 +2558,23 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
     "properties": {
+      "api_duration_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "cache_write_tokens": {
+        "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "cached_input": {
         "$ref": "#/$defs/CachedInputRelationship",
         "default": "undeclared",
@@ -2525,7 +2608,23 @@
         "default": null,
         "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
       },
+      "model_calls": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "output_tokens": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "reasoning_tokens": {
         "format": "uint64",
         "minimum": 0,
         "type": [
@@ -10569,6 +10668,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -10602,7 +10718,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [

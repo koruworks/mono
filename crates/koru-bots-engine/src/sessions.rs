@@ -85,7 +85,13 @@ pub trait Port: Send + Sync + 'static {
     /// Implementations obtain outputs from bound operations, never provider
     /// prose, and retain this command and payload across uncertain retries.
     /// Success means the engine's atomic Publish transaction acknowledged it.
-    fn publish(&self, turn: Turn, command: Uuid, body: String) -> Result<(), Error>;
+    fn publish(
+        &self,
+        turn: Turn,
+        command: Uuid,
+        body: String,
+        stats: crate::messages::RunStats,
+    ) -> Result<(), Error>;
     /// Called only after confirmed provider shutdown. Preserve an already
     /// published answer; an unfinished turn remains recoverable.
     fn retired(&self, turn: Turn) -> Result<(), Error>;

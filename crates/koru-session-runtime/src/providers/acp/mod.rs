@@ -15,6 +15,7 @@ mod probe;
 mod resume;
 mod routes;
 mod steering;
+mod usage;
 
 pub use config::{AcpConfig, AcpRoute};
 pub use probe::{AcpCompatibilityProbe, AcpFactory};
@@ -93,6 +94,11 @@ pub struct AcpControl {
     unsaid_notices: Vec<String>,
     /// Latest ACP `usage_update`, including one sent between turns.
     context_usage: Option<(u64, u64)>,
+    /// **What the active turn spent, as the agent said it before its
+    /// answer** (2026-11-26): Grok's `_x.ai/session/update` `turn_completed`
+    /// carries it ahead of the prompt's response. Used when that response
+    /// carries none.
+    turn_usage: Option<koru_session_protocol::AgentUsage>,
     next_request_id: u64,
     turns: BTreeMap<AgentTurnId, Turn>,
     active: Option<AgentTurnId>,
@@ -190,6 +196,7 @@ impl AcpControl {
             turn_model: None,
             unsaid_notices: Vec::new(),
             context_usage: None,
+            turn_usage: None,
             next_request_id: 1,
             turns: BTreeMap::new(),
             active: None,
@@ -656,11 +663,37 @@ impl AcpControl {
         self.unusable = Some(error);
     }
 
-    fn finish(&mut self, stop: Option<&str>) -> Result<(), ProviderFailure> {
+    fn finish(
+        &mut self,
+        stop: Option<&str>,
+        result: Option<&Value>,
+    ) -> Result<(), ProviderFailure> {
         let Some(turn_id) = self.active else {
             self.mark_unknown();
             return Ok(());
         };
+        // **What the turn spent** (2026-11-26: "show the time it took for a
+        // routine to complete and the tokens used"), before its end: the
+        // response's own `usage` (Claude's adapter), else what the agent
+        // said just before it (Grok's).
+        // Claude's adapter counts cache reads beside input; any other's
+        // response is taken as undeclared, never guessed.
+        let cached_input = if self.config.route.is_claude() {
+            koru_session_protocol::CachedInputRelationship::Separate
+        } else {
+            koru_session_protocol::CachedInputRelationship::Undeclared
+        };
+        let response = result.and_then(|result| usage::from_response(result, cached_input));
+        // Grok's own account declares its cache; prefer it to its response.
+        let usage = if self.config.route.is_grok() {
+            self.turn_usage.take().or(response)
+        } else {
+            response.or_else(|| self.turn_usage.take())
+        };
+        self.turn_usage = None;
+        if let Some(usage) = usage {
+            self.queue(AgentEvent::Usage { turn_id, usage })?;
+        }
         let unrepresentable = self.turns[&turn_id]
             .cancelling
             .is_some_and(|value| value.unrepresentable);

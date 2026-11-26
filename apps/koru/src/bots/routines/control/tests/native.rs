@@ -52,6 +52,7 @@ fn sent_native(command: Option<Command>) -> (u64, wire::Command) {
 }
 fn occurrence(schedule: ScheduleId, state: &str) -> wire::Occurrence {
     wire::Occurrence {
+        run: None,
         id: Uuid::new_v4(),
         routine: schedule.as_uuid(),
         definition_revision: 2,

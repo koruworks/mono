@@ -227,6 +227,7 @@ pub(super) fn detail_answer(
                 RoutineLocalHistoryObservation::Available { items, .. } => items
                     .iter()
                     .map(|item| koru_api_client::bot_routines::Occurrence {
+                        run: None,
                         id: item.chat_id,
                         routine: schedule.as_uuid(),
                         definition_revision: 2,

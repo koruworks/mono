@@ -1471,6 +1471,19 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "cached_input": {
             "allOf": [
               {
@@ -1507,7 +1520,19 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "nullable": true,
@@ -8307,6 +8332,20 @@
             "format": "uuid",
             "type": "string"
           },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutineRunReport"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "What the run took and spent (2026-11-26)."
+          },
           "state": {
             "type": "string"
           },
@@ -10720,6 +10759,20 @@
           "routine": {
             "format": "uuid",
             "type": "string"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutineRunReport"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "What the run took and spent (2026-11-26)."
           }
         },
         "required": [
@@ -24448,6 +24501,52 @@
         },
         "type": "object"
       },
+      "RoutineRunReport": {
+        "additionalProperties": false,
+        "description": "**What one Routine run took and spent** (Steven, 2026-11-26: \"show the\ntime it took for a routine to complete and the tokens used … and also\nshow where the tool time spend went\"; \"capture what is used to calculate\nthe cost\"): its time, from its start to its answer and while its agent\nworked; the agent's own token counts, each `None` when it did not say;\nand each tool call it made. A cost is not kept: it is a reading of these.",
+        "properties": {
+          "active_ms": {
+            "description": "While the agent worked on it.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunTokens"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "took_ms": {
+            "description": "From the run's turn starting to its answer arriving.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/RunToolTime"
+            },
+            "type": "array"
+          },
+          "tools_more": {
+            "description": "Calls past the listed ones.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "RowRange": {
         "properties": {
           "count": {
@@ -25230,6 +25329,95 @@
             "type": "object"
           }
         ]
+      },
+      "RunTokens": {
+        "additionalProperties": false,
+        "description": "The agent's token counts for a run, as it reported them.",
+        "properties": {
+          "api_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "cache_read": {
+            "description": "Input read from the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "cache_read_in_input": {
+            "description": "Whether `input` already counts `cache_read` (`Some(true)`), counts\nit beside (`Some(false)`), or the agent did not say.",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "cache_write": {
+            "description": "Input written to the cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "model": {
+            "description": "The model the agent reported for the run.",
+            "nullable": true,
+            "type": "string"
+          },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "reasoning": {
+            "description": "Output spent thinking.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RunToolTime": {
+        "additionalProperties": false,
+        "description": "One tool call of a run: the agent's words for it, its kind, how long it\nran and whether it worked.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "kind",
+          "ms",
+          "succeeded"
+        ],
+        "type": "object"
       },
       "RunVersionsResponse": {
         "description": "`GET /v1/artifacts/runs/{run}/versions`: what a run has registered so\nfar, oldest first — the hook the orchestrator reads at a turn boundary\n(D29) and publishes `delegate.artifact.registered` from.",

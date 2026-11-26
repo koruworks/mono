@@ -71,6 +71,23 @@ impl AcpControl {
             if method == "session/update" {
                 return self.update(&frame["params"]);
             }
+            // Grok says what a turn spent in its own update, just before the
+            // prompt's response (2026-11-26).
+            if method == "_x.ai/session/update"
+                && frame
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("turn_completed")
+                && self.active.is_some()
+            {
+                if let Some(usage) = frame
+                    .pointer("/params/update/usage")
+                    .and_then(usage::from_grok)
+                {
+                    self.turn_usage = Some(usage);
+                    return Ok(());
+                }
+            }
             if method == super::elicitation::CANCEL_REQUEST {
                 return self.cancel_request(&frame["params"]);
             }
@@ -89,11 +106,14 @@ impl AcpControl {
             return Err(malformed());
         }
         if frame.get("error").is_some() {
-            return self.finish(None);
+            return self.finish(None, None);
         }
         // Unknown stop reasons must fail, even if the older pinned enum
         // cannot deserialize them. They are never silently end_turn.
-        self.finish(frame.pointer("/result/stopReason").and_then(Value::as_str))
+        self.finish(
+            frame.pointer("/result/stopReason").and_then(Value::as_str),
+            frame.get("result"),
+        )
     }
 
     fn update(&mut self, params: &Value) -> Result<(), ProviderFailure> {

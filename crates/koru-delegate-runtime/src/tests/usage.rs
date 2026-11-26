@@ -16,6 +16,7 @@ fn usage(input: u64, output: u64) -> AgentUsage {
         cached_input_tokens: Some(0),
         cached_input: CachedInputRelationship::Included,
         model: Some("fixture-model".parse().unwrap()),
+        ..Default::default()
     }
 }
 
@@ -128,6 +129,7 @@ fn an_undeclared_cached_input_relationship_is_recorded_incomplete_never_guessed(
                 cached_input_tokens: Some(20),
                 cached_input: CachedInputRelationship::Undeclared,
                 model: None,
+                ..Default::default()
             },
         },
     );
@@ -150,6 +152,7 @@ fn an_undeclared_cached_input_relationship_is_recorded_incomplete_never_guessed(
                 cached_input_tokens: None,
                 cached_input: CachedInputRelationship::Included,
                 model: None,
+                ..Default::default()
             },
         },
     );

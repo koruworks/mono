@@ -65,6 +65,16 @@ impl Database {
             "UPDATE turns SET state='answered',details=CAST(json_set(CAST(details AS TEXT),'$.published_message',?2) AS BLOB) WHERE id=?1",
             params![request.turn.id.to_string(), message.to_string()],
         )?;
+        // What the turn took and spent, beside its answer (2026-11-26).
+        if let Some(stats) = &request.stats {
+            tx.execute(
+                "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.run_stats',json(?2)) AS BLOB) WHERE id=?1",
+                params![
+                    request.turn.id.to_string(),
+                    serde_json::to_string(stats).map_err(|_| Error::InvalidRequest)?
+                ],
+            )?;
+        }
         collaboration::published(&tx, request.turn, message, thread_id, now)?;
         crate::routines::schedule::published(&tx, request.turn, message, now)?;
         let unfinished:Vec<(String,Vec<u8>)>=tx.prepare("SELECT id,payload FROM deliveries WHERE turn=?1 AND state IN ('offered','unknown')")?.query_map([request.turn.id.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;

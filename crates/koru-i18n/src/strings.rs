@@ -4241,6 +4241,20 @@ pub enum Key {
     BotsRoutineEffortNeedsModel,
     /// On a Routine's page: the model and the effort it runs as; each {} is a model name or Default (2026-11-26).
     BotsRoutineRunsAs,
+    /// A Routine run's tooltip: how long it took; {} is a duration. (2026-11-26)
+    BotsRunTook,
+    /// A Routine run's tooltip: tokens the model read; {} is a count. (2026-11-26)
+    BotsRunTokensIn,
+    /// A Routine run's tooltip: tokens the model wrote; {} is a count. (2026-11-26)
+    BotsRunTokensOut,
+    /// A Routine run's tooltip: input tokens read from the cache; {} is a count. (2026-11-26)
+    BotsRunTokensCacheRead,
+    /// A Routine run's tooltip: input tokens written to the cache; {} is a count. (2026-11-26)
+    BotsRunTokensCacheWrite,
+    /// A Routine run's tooltip: output tokens spent thinking; {} is a count. (2026-11-26)
+    BotsRunTokensReasoning,
+    /// A Routine run's tooltip: how many times the agent called its model; {} is a count. (2026-11-26)
+    BotsRunModelCalls,
     /// Under the Routine form's cron field: what its five fields are. Non-English columns machine-written, awaiting a native read.
     BotsRoutineCronFields,
     /// Kind of a Bot's artifact: a document page. Non-English columns machine-written, awaiting a native read.
@@ -5805,7 +5819,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4171] = [
+    pub const ALL: [Key; 4178] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8696,6 +8710,13 @@ impl Key {
         Key::BotsRoutineAdvanced,
         Key::BotsRoutineEffortNeedsModel,
         Key::BotsRoutineRunsAs,
+        Key::BotsRunTook,
+        Key::BotsRunTokensIn,
+        Key::BotsRunTokensOut,
+        Key::BotsRunTokensCacheRead,
+        Key::BotsRunTokensCacheWrite,
+        Key::BotsRunTokensReasoning,
+        Key::BotsRunModelCalls,
         Key::BotsRoutineCronFields,
         Key::BotsArtifactDoc,
         Key::BotsArtifactTable,
@@ -24325,6 +24346,13 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineAdvanced, en: "Advanced", es: "Avanzado", pt_br: "Avançado", de: "Erweitert", fr: "Avancé", ar: "متقدم", zh_hans: "高级", ja: "詳細設定" },
     Row { key: Key::BotsRoutineEffortNeedsModel, en: "Choose a model to set how hard it thinks.", es: "Elige un modelo para fijar cuánto razona.", pt_br: "Escolha um modelo para definir o quanto ele raciocina.", de: "Wähle ein Modell, um festzulegen, wie gründlich es nachdenkt.", fr: "Choisissez un modèle pour régler son effort de réflexion.", ar: "اختر نموذجًا لتحديد مقدار تفكيره.", zh_hans: "选择一个模型以设置它的思考强度。", ja: "考える度合いを設定するにはモデルを選んでください。" },
     Row { key: Key::BotsRoutineRunsAs, en: "Model: {} · Effort: {}", es: "Modelo: {} · Esfuerzo: {}", pt_br: "Modelo: {} · Esforço: {}", de: "Modell: {} · Aufwand: {}", fr: "Modèle : {} · Effort : {}", ar: "النموذج: {} · الجهد: {}", zh_hans: "模型：{} · 思考强度：{}", ja: "モデル: {} · 思考の度合い: {}" },
+    Row { key: Key::BotsRunTook, en: "Took {}", es: "Tardó {}", pt_br: "Levou {}", de: "Dauerte {}", fr: "A duré {}", ar: "استغرق {}", zh_hans: "用时 {}", ja: "所要時間 {}" },
+    Row { key: Key::BotsRunTokensIn, en: "{} in", es: "{} de entrada", pt_br: "{} de entrada", de: "{} Eingabe", fr: "{} en entrée", ar: "{} إدخال", zh_hans: "输入 {}", ja: "入力 {}" },
+    Row { key: Key::BotsRunTokensOut, en: "{} out", es: "{} de salida", pt_br: "{} de saída", de: "{} Ausgabe", fr: "{} en sortie", ar: "{} إخراج", zh_hans: "输出 {}", ja: "出力 {}" },
+    Row { key: Key::BotsRunTokensCacheRead, en: "{} read from cache", es: "{} leídos de la caché", pt_br: "{} lidos do cache", de: "{} aus dem Cache gelesen", fr: "{} lus depuis le cache", ar: "{} مقروءة من ذاكرة التخزين المؤقت", zh_hans: "从缓存读取 {}", ja: "キャッシュから読み込み {}" },
+    Row { key: Key::BotsRunTokensCacheWrite, en: "{} written to cache", es: "{} escritos en la caché", pt_br: "{} gravados no cache", de: "{} in den Cache geschrieben", fr: "{} écrits dans le cache", ar: "{} مكتوبة في ذاكرة التخزين المؤقت", zh_hans: "写入缓存 {}", ja: "キャッシュへ書き込み {}" },
+    Row { key: Key::BotsRunTokensReasoning, en: "{} reasoning", es: "{} de razonamiento", pt_br: "{} de raciocínio", de: "{} zum Nachdenken", fr: "{} de réflexion", ar: "{} للتفكير", zh_hans: "推理 {}", ja: "推論 {}" },
+    Row { key: Key::BotsRunModelCalls, en: "{} model calls", es: "{} llamadas al modelo", pt_br: "{} chamadas ao modelo", de: "{} Modellaufrufe", fr: "{} appels au modèle", ar: "{} استدعاءات للنموذج", zh_hans: "模型调用 {} 次", ja: "モデル呼び出し {} 回" },
     Row { key: Key::BotsRoutineCronFields, en: "minute · hour · day of the month · month · day of the week, in your local time", es: "minuto · hora · día del mes · mes · día de la semana, en tu hora local", pt_br: "minuto · hora · dia do mês · mês · dia da semana, no seu horário local", de: "Minute · Stunde · Tag des Monats · Monat · Wochentag, in deiner Ortszeit", fr: "minute · heure · jour du mois · mois · jour de la semaine, à votre heure locale", ar: "الدقيقة · الساعة · يوم الشهر · الشهر · يوم الأسبوع، بتوقيتك المحلي", zh_hans: "分钟 · 小时 · 日期 · 月份 · 星期，按你的本地时间", ja: "分 · 時 · 日 · 月 · 曜日（現地時刻）" },
     Row { key: Key::BotsArtifactDoc, en: "Doc", es: "Doc", pt_br: "Doc", de: "Dok", fr: "Doc", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
     Row { key: Key::BotsArtifactTable, en: "Table", es: "Tabla", pt_br: "Tabela", de: "Tabelle", fr: "Tableau", ar: "جدول", zh_hans: "表格", ja: "表" },

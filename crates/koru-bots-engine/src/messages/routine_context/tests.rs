@@ -24,6 +24,7 @@ fn result(body: &str) -> (Fixture, review::Item) {
             turn: delivery.turn,
             body: body.into(),
             outputs: vec![],
+            stats: None,
         },
         12,
     )

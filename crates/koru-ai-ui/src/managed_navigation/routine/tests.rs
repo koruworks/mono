@@ -21,6 +21,7 @@ fn card() -> wire::Card {
         state: "active".into(),
         dispatches: Vec::new(),
         routine: Some(wire::RoutineResult {
+            run: None,
             routine: Uuid::new_v4(),
             occurrence: Uuid::new_v4(),
             at_ms: 60_000,

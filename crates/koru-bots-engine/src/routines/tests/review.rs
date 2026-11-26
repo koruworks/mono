@@ -189,6 +189,7 @@ fn pages_keep_total_count_and_equal_time_cursors_and_chunks_are_exact() {
                 turn: delivery.turn,
                 body: body.clone(),
                 outputs: vec![],
+                stats: None,
             },
             20,
         )

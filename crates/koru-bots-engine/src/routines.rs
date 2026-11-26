@@ -155,6 +155,9 @@ pub struct Occurrence {
     pub preview: Option<koru_ai_core::bots::BotReplyPreview>,
     #[serde(default)]
     pub review: Option<String>,
+    /// What the run took and spent (2026-11-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -231,6 +234,63 @@ fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routi
         selection,
     })
 }
+/// **What the run answered by `reply` took and spent** (2026-11-26): the
+/// time from its turn starting to the reply, and what the Bot's worker
+/// measured. `None` for a reply no turn published.
+pub(crate) fn run_report(
+    c: &Connection,
+    reply: &str,
+) -> Result<Option<koru_ai_core::bots::routines::RoutineRunReport>, Error> {
+    use koru_ai_core::bots::routines::{RoutineRunReport, RunTokens, RunToolTime};
+    let row: Option<(i64, i64, Option<String>)> = c
+        .query_row(
+            "SELECT t.created_at_ms,m.accepted_at_ms,json_extract(CAST(t.details AS TEXT),'$.run_stats') FROM turns t JOIN messages m ON m.id=?1 WHERE json_extract(CAST(t.details AS TEXT),'$.published_message')=?1",
+            [reply],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((started, answered, stats)) = row else {
+        return Ok(None);
+    };
+    let stats: Option<messages::RunStats> = stats
+        .as_deref()
+        .and_then(|stats| serde_json::from_str(stats).ok());
+    let mut report = RoutineRunReport {
+        took_ms: u64::try_from(answered.saturating_sub(started)).ok(),
+        ..Default::default()
+    };
+    if let Some(stats) = stats {
+        report.active_ms = Some(stats.active_ms);
+        report.tokens = stats.usage.map(|usage| RunTokens {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            cache_read: usage.cached_input_tokens,
+            cache_read_in_input: match usage.cached_input {
+                koru_session_protocol::CachedInputRelationship::Included => Some(true),
+                koru_session_protocol::CachedInputRelationship::Separate => Some(false),
+                koru_session_protocol::CachedInputRelationship::Undeclared => None,
+            },
+            cache_write: usage.cache_write_tokens,
+            reasoning: usage.reasoning_tokens,
+            model_calls: usage.model_calls,
+            api_ms: usage.api_duration_ms,
+            model: usage.model.map(|model| model.as_str().to_owned()),
+        });
+        report.tools = stats
+            .tools
+            .into_iter()
+            .map(|tool| RunToolTime {
+                label: tool.label,
+                kind: tool.kind,
+                ms: tool.ms,
+                succeeded: tool.succeeded,
+            })
+            .collect();
+        report.tools_more = stats.tools_more;
+    }
+    Ok(Some(report))
+}
+
 fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
     let row=c.query_row("SELECT routine,definition_revision,occurrence_ms,manual,state,reason,message,reply,card,recorded_at_ms,updated_at_ms FROM routine_occurrences WHERE id=?1",[key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get(9)?,r.get(10)?)))?;
     let mut state: String = row.4;
@@ -248,6 +308,11 @@ fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
         })
         .transpose()?
         .flatten();
+    // What the run took and spent, when it answered (2026-11-26).
+    let run = match row.7.as_deref() {
+        Some(reply) => run_report(c, reply)?,
+        None => None,
+    };
     Ok(Occurrence {
         id: key,
         routine: id(row.0)?,
@@ -267,6 +332,7 @@ fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
             [key.to_string()],
             |r| r.get(0),
         )?,
+        run,
     })
 }
 impl Database {

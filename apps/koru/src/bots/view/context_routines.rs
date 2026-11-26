@@ -1192,3 +1192,18 @@ impl BotView {
         Ok(())
     }
 }
+
+impl BotView {
+    /// **A Routine run's row says what it took and spent** (2026-11-26):
+    /// the tooltip of the row under `key`, from the run's report; `None`
+    /// for any other element, or a run nothing was measured for.
+    pub(crate) fn run_tooltip(&self, key: koru_draw::el::Key) -> Option<String> {
+        let data = self.routines.detail.data();
+        let snapshot = data.snapshot.as_ref()?;
+        let item = snapshot
+            .occurrences
+            .iter()
+            .find(|item| detail::occurrence_key(item.id) == key)?;
+        detail::run_tooltip(crate::format::lang(), item.run.as_ref()?)
+    }
+}

@@ -359,6 +359,7 @@ fn reask_after_completed_next_message_form_enqueues_real_work_once() {
             turn: f.turn,
             body: "Please answer the form".into(),
             outputs: vec![],
+            stats: None,
         },
         4,
     )

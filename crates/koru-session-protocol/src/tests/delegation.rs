@@ -183,6 +183,7 @@ fn model_identity_round_trips_unknown_and_stays_bounded() {
         cached_input_tokens: Some(3),
         cached_input: CachedInputRelationship::Included,
         model: Some("gpt-5.1-codex".parse().unwrap()),
+        ..Default::default()
     };
     let value = serde_json::to_value(&reported).unwrap();
     assert_eq!(value["model"], "gpt-5.1-codex");

@@ -479,21 +479,34 @@ impl MainView {
         }
         self.explore.clear_hover();
         self.context_view.clear_hover();
+        // A run's row says what it took and spent instead of its own words,
+        // which it shows already (2026-11-26).
+        let run = hot.and_then(|key| match self.active_view() {
+            TabView::Bot(view) => view.run_tooltip(key),
+            _ => None,
+        });
         let tooltip = hot.and_then(|key| {
             self.bot_context
                 .with_frame(|frame| {
                     let node = frame.node(key)?;
-                    let words = match node.label.as_ref()? {
-                        koru_draw::el::Name::Text(words) => words.clone(),
-                        koru_draw::el::Name::Key(words) => {
+                    let words = match (run.clone(), node.label.as_ref()) {
+                        (Some(run), _) => run,
+                        (None, Some(koru_draw::el::Name::Text(words))) => words.clone(),
+                        (None, Some(koru_draw::el::Name::Key(words))) => {
                             koru_i18n::t(crate::format::lang(), *words).into()
                         }
+                        (None, None) => return None,
                     };
-                    Some(koru_ui::tooltip::TooltipContent::new(
-                        self.bot_context.occurrence(key).unwrap_or(0),
-                        node.rect,
-                        words,
-                    ))
+                    // **It wraps** (2026-11-26): a run's whole result as one
+                    // line ran across the window and was cut off.
+                    Some(
+                        koru_ui::tooltip::TooltipContent::new(
+                            self.bot_context.occurrence(key).unwrap_or(0),
+                            node.rect,
+                            words,
+                        )
+                        .wrapped(),
+                    )
                 })
                 .flatten()
         });

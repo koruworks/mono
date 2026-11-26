@@ -126,6 +126,7 @@ impl Fixture {
                     turn: d.turn,
                     body: "Synthetic answer".into(),
                     outputs: vec![],
+                    stats: None,
                 },
                 5,
             )

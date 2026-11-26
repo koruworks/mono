@@ -33,6 +33,7 @@ fn reloaded_reply_links_to_retained_result_and_never_opens_a_thread() {
             state: "active".into(),
             dispatches: vec![],
             routine: Some(wire::RoutineResult {
+                run: None,
                 routine: Uuid::new_v4(),
                 occurrence,
                 at_ms: 1,

@@ -117,6 +117,7 @@ fn configuration_is_current_and_a_registered_worker_cannot_publish_another_assig
         turn: delivery.turn,
         body: "completed".into(),
         outputs: vec![],
+        stats: None,
     };
     let mut stale = f.reservation;
     stale.assignment = Uuid::new_v4();

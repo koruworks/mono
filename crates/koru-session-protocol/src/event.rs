@@ -115,7 +115,7 @@ pub enum ApprovalDecision {
 /// declare in its compatibility note and normalize here; above this type
 /// there is one total per turn. A missing count is `None` — unavailable is
 /// never zero.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -130,6 +130,19 @@ pub struct AgentUsage {
     /// for: that lives on the session summary as `requested`.
     #[serde(default)]
     pub model: Option<ModelName>,
+    /// **The other counters a price is made from** (2026-11-26: "capture
+    /// what is used to calculate the cost"), each as the agent reported it
+    /// and `None` when it did not: input written to the cache, reasoning
+    /// (thinking) output, the model calls the turn made and the time those
+    /// calls took. Added without a protocol bump; an older peer omits them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_duration_ms: Option<u64>,
 }
 
 /// Provider-neutral managed-session facts. Provider IDs and native wire values

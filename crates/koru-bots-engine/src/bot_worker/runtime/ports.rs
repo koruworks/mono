@@ -289,12 +289,19 @@ impl sessions::Port for Port {
             event: event.clone(),
         })
     }
-    fn publish(&self, turn: Turn, command: Uuid, body: String) -> Result<(), Error> {
+    fn publish(
+        &self,
+        turn: Turn,
+        command: Uuid,
+        body: String,
+        stats: crate::messages::RunStats,
+    ) -> Result<(), Error> {
         let request = crate::messages::Publish {
             command,
             turn,
             body,
             outputs: vec![],
+            stats: Some(stats),
         };
         for _ in 0..3 {
             match self.client.call(Command::Publish {

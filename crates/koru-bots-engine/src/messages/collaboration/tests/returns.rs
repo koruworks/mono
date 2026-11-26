@@ -152,6 +152,7 @@ fn publish_failure_rolls_back_answer_and_all_continuation_wakes() {
         turn: second.turn,
         body: "answer".into(),
         outputs: vec![],
+        stats: None,
     };
     assert!(f.db.publish_reply(&request, 5).is_err());
     assert_eq!(

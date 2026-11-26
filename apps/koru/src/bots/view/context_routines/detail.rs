@@ -443,3 +443,120 @@ pub(crate) fn runs_as(lang: Lang, run: &koru_ai_core::bots::routines::RoutineRun
     );
     fill(t(lang, Words::BotsRoutineRunsAs), &[&model, &effort])
 }
+
+/// **What a run took and spent, for its row's tooltip** (Steven,
+/// 2026-11-26: "show the time it took for a routine to complete and the
+/// tokens used … and also show where the tool time spend went"): its time;
+/// every token count its agent reported, in full; and its tool calls by
+/// kind, most time first, as the reply's work summary groups them. `None`
+/// when nothing was measured.
+pub(crate) fn run_tooltip(
+    lang: Lang,
+    report: &koru_ai_core::bots::routines::RoutineRunReport,
+) -> Option<String> {
+    use koru_i18n::number::decimal;
+    let mut lines = Vec::new();
+    if let Some(ms) = report.took_ms {
+        lines.push(fill(
+            t(lang, Words::BotsRunTook),
+            &[&koru_i18n::time::elapsed(lang, ms)],
+        ));
+    }
+    if let Some(tokens) = &report.tokens {
+        let mut parts = Vec::new();
+        for (count, words) in [
+            (tokens.input, Words::BotsRunTokensIn),
+            (tokens.output, Words::BotsRunTokensOut),
+            (tokens.cache_read, Words::BotsRunTokensCacheRead),
+            (tokens.cache_write, Words::BotsRunTokensCacheWrite),
+            (tokens.reasoning, Words::BotsRunTokensReasoning),
+            (tokens.model_calls, Words::BotsRunModelCalls),
+        ] {
+            if let Some(count) = count {
+                parts.push(fill(t(lang, words), &[&decimal(lang, count)]));
+            }
+        }
+        if let Some(model) = &tokens.model {
+            parts.push(model.clone());
+        }
+        if !parts.is_empty() {
+            lines.push(parts.join(" · "));
+        }
+    }
+    // Where the tool time went: by kind, the slowest first.
+    let mut kinds: Vec<(&str, u64, u64)> = Vec::new();
+    for tool in &report.tools {
+        match kinds.iter_mut().find(|(kind, _, _)| *kind == tool.kind) {
+            Some(kind) => {
+                kind.1 += 1;
+                kind.2 += tool.ms;
+            }
+            None => kinds.push((&tool.kind, 1, tool.ms)),
+        }
+    }
+    kinds.sort_by_key(|(_, _, ms)| std::cmp::Reverse(*ms));
+    for (kind, calls, ms) in kinds.into_iter().take(4) {
+        let (one, many) = match kind {
+            "command_execution" => (Words::AiAgentRanCommand, Words::AiStepCommandMany),
+            "file_change" => (Words::AiStepEditOne, Words::AiStepEditMany),
+            "web_search" => (Words::AiStepWebOne, Words::AiStepWebMany),
+            _ => (Words::AiAgentUsedTool, Words::AiStepToolMany),
+        };
+        let what = if calls == 1 {
+            t(lang, one).to_owned()
+        } else {
+            fill(t(lang, many), &[&decimal(lang, calls)])
+        };
+        lines.push(format!("{what} · {}", koru_i18n::time::elapsed(lang, ms)));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+#[cfg(test)]
+mod run_tooltip_tests {
+    use super::*;
+    use koru_ai_core::bots::routines::{RoutineRunReport, RunTokens, RunToolTime};
+
+    /// **A run's tooltip says what it took and spent** (2026-11-26): its
+    /// time, each count its agent gave in full, and its tool time by kind,
+    /// the slowest first; a count the agent did not give is left out.
+    #[test]
+    fn a_runs_tooltip_says_its_time_tokens_and_tool_time() {
+        let tool = |kind: &str, ms| RunToolTime {
+            label: "x".into(),
+            kind: kind.into(),
+            ms,
+            succeeded: true,
+        };
+        let report = RoutineRunReport {
+            took_ms: Some(581_040),
+            active_ms: Some(580_000),
+            tokens: Some(RunTokens {
+                input: Some(1_942_088),
+                output: Some(34_681),
+                cache_read: Some(1_803_648),
+                reasoning: Some(25_023),
+                model_calls: Some(24),
+                model: Some("grok-4.7-build".into()),
+                ..Default::default()
+            }),
+            tools: vec![
+                tool("mcp_tool", 20_000),
+                tool("command_execution", 90_000),
+                tool("command_execution", 30_000),
+            ],
+            tools_more: 0,
+        };
+        let text = run_tooltip(Lang::En, &report).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("Took "), "{text}");
+        assert_eq!(
+            lines[1],
+            "1,942,088 in · 34,681 out · 1,803,648 read from cache · 25,023 reasoning · 24 model calls · grok-4.7-build"
+        );
+        assert!(lines[2].starts_with("Ran 2 commands · "), "{text}");
+        assert!(lines[3].starts_with("Used a tool · "), "{text}");
+        assert!(!text.contains("written to cache"), "not given, not said");
+        assert_eq!(run_tooltip(Lang::En, &RoutineRunReport::default()), None);
+    }
+}

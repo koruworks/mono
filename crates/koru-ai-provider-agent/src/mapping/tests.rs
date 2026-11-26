@@ -10,6 +10,7 @@ fn usage(turn_id: AgentTurnId, total: u64) -> AgentEvent {
             cached_input_tokens: Some(2),
             cached_input: Default::default(),
             model: None,
+            ..Default::default()
         },
     }
 }

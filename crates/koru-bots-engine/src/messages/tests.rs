@@ -86,6 +86,7 @@ fn reply(delivery: &Delivery) -> Publish {
         turn: delivery.turn,
         body: "fixture reply".into(),
         outputs: vec![],
+        stats: None,
     }
 }
 
