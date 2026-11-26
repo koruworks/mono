@@ -131,6 +131,23 @@ pub(crate) fn titled_for_message(
     titled_with_lead(markdown, titles, fallback, CHIP_LEAD)
 }
 
+/// **A web address the person wrote is a link too** (Steven, 2026-11-25:
+/// "My message should also support links"): every `http://` or `https://`
+/// address written out in `display`, beside the chips' links already in
+/// `links`, in reading order. Opened, copied and hovered as a reply's.
+pub(crate) fn with_web_links(display: &str, mut links: Vec<LinkSpan>) -> Vec<LinkSpan> {
+    let taken: Vec<_> = links.iter().map(|link| link.range.clone()).collect();
+    links.extend(koru_markdown::bare_links(display, &taken));
+    links.sort_by_key(|link| link.range.start);
+    links
+}
+
+/// Whether `link` is a web address, not one of Koru's own chips.
+pub(crate) fn is_web(link: &LinkSpan) -> bool {
+    let lower = link.url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
 pub(crate) const BOT_CHIP_LEAD: &str = "\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}";
 const BOT_CHIP_TAIL: &str = "\u{00a0}\u{00a0}";
 
@@ -184,6 +201,28 @@ fn titled_with_lead(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A web address the person wrote is a link** (2026-11-25: "My
+    /// message should also support links"), its sentence's comma left out,
+    /// beside a page chip, in reading order.
+    #[test]
+    fn a_web_address_in_the_persons_message_is_a_link_beside_its_chips() {
+        let document = uuid::Uuid::new_v4();
+        let markdown = format!(
+            "Run the scout from [[{}]], it should use https://docs.google.com/spreadsheets/d/1kt/edit?gid=11#gid=11, right?",
+            koru_link::document_link(document, None)
+        );
+        let (display, links) = titled_for_message(&markdown, &HashMap::new(), "Document");
+        let links = with_web_links(&display, links);
+        assert_eq!(links.len(), 2);
+        assert!(!is_web(&links[0]), "the chip first");
+        assert!(is_web(&links[1]));
+        assert_eq!(
+            links[1].url,
+            "https://docs.google.com/spreadsheets/d/1kt/edit?gid=11#gid=11"
+        );
+        assert_eq!(&display[links[1].range.clone()], links[1].url);
+    }
 
     #[test]
     fn bot_mentions_retain_their_target_and_refresh_the_visible_name() {

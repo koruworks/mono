@@ -8593,7 +8593,7 @@ impl ChatSurface {
                     // `[[koru://doc/…]]`; they read as titled links. A
                     // mentioned Bot reads as `@` and its name.
                     let (mut display, links) = if message.role == ChatRole::User {
-                        doc_links::titled_for_message(
+                        let (display, links) = doc_links::titled_for_message(
                             &doc_links::mentions_linked(
                                 &quote_pills::quote_bars(&display),
                                 &self.mention_names,
@@ -8601,7 +8601,9 @@ impl ChatSurface {
                             ),
                             &self.document_titles,
                             untitled,
-                        )
+                        );
+                        let links = doc_links::with_web_links(&display, links);
+                        (display, links)
                     } else {
                         (display, Vec::new())
                     };
@@ -9059,6 +9061,7 @@ impl ChatSurface {
             &self.document_titles,
             untitled,
         );
+        let links = doc_links::with_web_links(&display, links);
         MessageLayout {
             bot_prose: self.bot_chat_flow(),
             id: None,
@@ -9491,6 +9494,14 @@ impl ChatSurface {
                                         words
                                     }
                                 },
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                words.with_alpha(QUOTE_INK_ALPHA),
                             );
                         } else {
                             scene::draw_layout(
@@ -11440,6 +11451,39 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
     let width = (message_content_width(message) + message.padding() * 2.0)
         .clamp(72.0_f32.min(max_width), max_width);
     Rect::new(area.x + area.w - width, y, width, h)
+}
+
+/// **A web address in the person's card is underlined** (2026-11-25): the
+/// card's words are all one ink, so the line is what says it is a link.
+fn draw_user_web_link_underlines(
+    canvas: &mut Scene,
+    root: Affine,
+    message: &MessageLayout,
+    ox: f32,
+    oy: f32,
+    ink: vello::peniko::Color,
+) {
+    for link in message.links.iter().filter(|link| doc_links::is_web(link)) {
+        let selection = Selection::new(
+            Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(&message.layout, link.range.end, Affinity::Upstream),
+        );
+        selection.geometry_with(&message.layout, |box_, _| {
+            let y = oy + box_.y1 as f32 - 3.0;
+            scene::fill(
+                canvas,
+                root,
+                ink,
+                &scene::rrect(
+                    ox + box_.x0 as f32,
+                    y,
+                    (box_.x1 - box_.x0) as f32,
+                    1.0,
+                    0.0,
+                ),
+            );
+        });
+    }
 }
 
 fn draw_user_document_icons(
