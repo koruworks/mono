@@ -21,6 +21,7 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
                     }),
                     pending_results: pending,
                     open_requests: requests,
+                    active_at_ms: 1,
                 });
                 assert_eq!(
                     needs_attention(&bot, unread),
@@ -50,6 +51,7 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
         }),
         pending_results: 1,
         open_requests: 0,
+        active_at_ms: 1,
     });
     let mut roster = BotsRoster::default();
     roster.take(Ok(vec![bot.clone()]));
@@ -81,4 +83,32 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
             .accessible_name(roster.row(bot.id).unwrap())
             .contains("A long last reply")
     );
+}
+
+/// **The most recently active Bot is listed first** (Steven, 2026-11-25:
+/// "Sort bots by latest activity to the top"), whatever order the service
+/// listed them in; one with no activity yet goes last.
+#[test]
+fn the_most_recently_active_bot_is_listed_first() {
+    let workspace = WorkspaceId::new();
+    let active = |name: &str, at: i64| {
+        let mut bot = crate::bots::tests::bot(BotId::mint(), workspace, name, false);
+        bot.summary = Some(BotSummary {
+            latest: None,
+            pending_results: 0,
+            open_requests: 0,
+            active_at_ms: at,
+        });
+        RosterBot::from(bot)
+    };
+    let mut roster = BotsRoster::default();
+    roster.listed_for_test(vec![
+        active("Scout", 10),
+        active("Quiet", 0),
+        active("Marketing", 30),
+        active("CFO", 20),
+    ]);
+    roster.apply_order();
+    let names: Vec<_> = roster.rows().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["Marketing", "CFO", "Scout", "Quiet"]);
 }

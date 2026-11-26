@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Local navigation: stable order, row actions and conversation metadata.
+//! Local navigation: row actions and conversation metadata. The rows are
+//! in order of activity ([`BotsRoster::apply_order`]).
 //! Read markers remain in the Chats navigator's shared SeenBook.
 
 use super::*;
@@ -11,7 +12,6 @@ use std::collections::HashSet;
 pub(super) struct Navigation {
     pub menu: Option<(Option<BotId>, Option<(f32, f32)>)>,
     pub drag: Option<Drag>,
-    order: Vec<BotId>,
     pub unread: HashSet<BotId>,
     pub current: Option<ChatId>,
 }
@@ -21,7 +21,6 @@ pub(super) struct Drag {
     start: (f32, f32),
     original: Vec<BotId>,
     armed: bool,
-    grab: f32,
 }
 
 pub(crate) fn more_key(bot: BotId) -> Key {
@@ -127,16 +126,13 @@ impl BotsRoster {
     }
 
     pub(super) fn begin_drag(&mut self, bot: BotId, area: Rect, top: f32, x: f32, y: f32) {
+        let _ = (area, top);
         if self.bots.iter().any(|row| row.id == bot) {
-            let grab = self.with_input_frame(area, top, |_, frame| {
-                frame.node(row_key(bot)).map_or(0.0, |node| y - node.rect.y)
-            });
             self.navigation.drag = Some(Drag {
                 bot,
                 start: (x, y),
                 original: self.bots.iter().map(|row| row.id).collect(),
                 armed: false,
-                grab,
             });
         } else {
             self.ask_open(bot);
@@ -151,49 +147,17 @@ impl BotsRoster {
             return false;
         }
         drag.armed = true;
-        let bot = drag.bot;
-        let grab = drag.grab;
-        // Out of the column the Bot is on its way to a pane, not to a new
-        // place in the list: the list stands as it was.
-        if x < area.x || x >= area.x + area.w {
-            let original = drag.original.clone();
-            self.bots.sort_by_key(|row| {
-                original
-                    .iter()
-                    .position(|id| *id == row.id)
-                    .unwrap_or(usize::MAX)
-            });
-            return true;
-        }
-        let Some(from) = self.bots.iter().position(|row| row.id == bot) else {
-            return self.cancel_drag();
-        };
-        let band = Self::band(area, top);
-        let edge = metrics::NAV_ROW_MIN.value;
-        if y < band.y + edge {
-            self.scroll_by(edge / 2.0);
-        } else if y > band.y + band.h - edge {
-            self.scroll_by(-edge / 2.0);
-        }
-        let target = self.with_input_frame(area, top, |_, frame| {
-            let slots: Vec<_> = self
-                .bots
+        // **The list is in order of activity** (Steven, 2026-11-25: "Sort
+        // bots by latest activity to the top"), so a drag no longer moves a
+        // row in it: the Bot is on its way to a pane, and the list stands.
+        let original = drag.original.clone();
+        let _ = (area, top);
+        self.bots.sort_by_key(|row| {
+            original
                 .iter()
-                .filter_map(|row| {
-                    frame
-                        .node(row_key(row.id))
-                        .map(|node| (node.rect.y, node.rect.h))
-                })
-                .collect();
-            if slots.len() != self.bots.len() {
-                return from;
-            }
-            koru_shell_chrome::reorder::drop_index(&slots, from, y - grab + slots[from].1 / 2.0)
+                .position(|id| *id == row.id)
+                .unwrap_or(usize::MAX)
         });
-        if target != from {
-            let row = self.bots.remove(from);
-            self.bots.insert(target, row);
-        }
         true
     }
 
@@ -201,14 +165,7 @@ impl BotsRoster {
         let Some(drag) = self.navigation.drag.take() else {
             return false;
         };
-        if drag.armed {
-            // Keep other workspaces' order as well; Bot IDs are global.
-            let ids: HashSet<_> = self.bots.iter().map(|row| row.id).collect();
-            self.navigation.order.retain(|id| !ids.contains(id));
-            self.navigation
-                .order
-                .extend(self.bots.iter().map(|row| row.id));
-        } else {
+        if !drag.armed {
             self.ask_open(drag.bot);
         }
         true
@@ -227,13 +184,13 @@ impl BotsRoster {
         true
     }
 
+    /// **The most recently active Bot first** (Steven, 2026-11-25: "Sort
+    /// bots by latest activity to the top"): by when anything last
+    /// happened in its conversations. Bots with equal times keep the
+    /// service's order.
     pub(super) fn apply_order(&mut self) {
         self.bots.sort_by_key(|row| {
-            self.navigation
-                .order
-                .iter()
-                .position(|id| *id == row.id)
-                .unwrap_or(usize::MAX)
+            std::cmp::Reverse(row.summary.as_ref().map_or(0, |summary| summary.active_at_ms))
         });
     }
 

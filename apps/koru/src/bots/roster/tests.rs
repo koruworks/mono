@@ -624,8 +624,11 @@ fn a_press_on_a_row_asks_for_its_bot() {
     assert_eq!(f.roster.take_wants_open().map(|bot| bot.id), None);
 }
 
+/// **A drag no longer reorders the list** (Steven, 2026-11-25: "Sort bots
+/// by latest activity to the top"): the rows stay in order of activity, a
+/// drag opens nothing, and Escape lets it go.
 #[test]
-fn dragging_reorders_without_opening_and_escape_restores_the_order() {
+fn dragging_within_the_list_leaves_its_order_and_opens_nothing() {
     let mut f = fixture();
     let (a, b, c) = (f.bot("A"), f.bot("B"), f.bot("C"));
     f.shown_with(vec![a.clone(), b.clone(), c.clone()]);
@@ -634,19 +637,14 @@ fn dragging_reorders_without_opening_and_escape_restores_the_order() {
     let (_, bottom) = frame.node(row_key(c.id)).unwrap().rect.centre();
     f.roster.mouse_down(area(), top(), x, y);
     f.roster.mouse_move(area(), top(), x, bottom);
-    assert_eq!(f.ids(), vec![b.id, c.id, a.id]);
+    assert_eq!(f.ids(), vec![a.id, b.id, c.id]);
     assert!(f.roster.key(Press::Escape));
     assert_eq!(f.ids(), vec![a.id, b.id, c.id]);
     f.roster.mouse_down(area(), top(), x, y);
     f.roster.mouse_move(area(), top(), x, bottom);
     f.roster.mouse_up();
     assert!(f.roster.take_wants_open().is_none());
-    f.roster.take(Ok(vec![a.clone(), b.clone(), c.clone()]));
-    assert_eq!(
-        f.ids(),
-        vec![b.id, c.id, a.id],
-        "a refresh retains the order"
-    );
+    assert_eq!(f.ids(), vec![a.id, b.id, c.id]);
 }
 
 /// **A right-click on a Bot's row raises its ⋯ menu where the pointer is**
@@ -679,7 +677,7 @@ fn a_bot_carried_out_of_the_column_leaves_the_order_alone() {
     f.roster.mouse_down(area(), top(), x, y);
     assert_eq!(f.roster.carried_bot(), None, "not yet a drag");
     f.roster.mouse_move(area(), top(), x, bottom);
-    assert_eq!(f.ids(), vec![b.id, c.id, a.id]);
+    assert_eq!(f.ids(), vec![a.id, b.id, c.id], "a drag reorders nothing");
     let outside = area().x + area().w + 40.0;
     f.roster.mouse_move(area(), top(), outside, bottom);
     assert_eq!(f.ids(), vec![a.id, b.id, c.id], "as it was");

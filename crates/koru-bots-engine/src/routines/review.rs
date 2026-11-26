@@ -644,12 +644,18 @@ pub(crate) fn published(
         .and_then(|v| v.get(occurrence))
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let review = if required { "pending" } else { "not_required" };
     c.execute(
         "UPDATE routine_occurrences SET review=?2 WHERE id=?1 AND review IS NULL",
-        params![
-            occurrence,
-            if required { "pending" } else { "not_required" }
-        ],
+        params![occurrence, review],
     )?;
+    tracing::info!(
+        target: "koru::bots",
+        event = "routine.answered",
+        occurrence,
+        turn = %turn.id,
+        review,
+        declared = details.get("routine_attention").and_then(|v| v.get(occurrence)).is_some(),
+    );
     Ok(())
 }

@@ -735,6 +735,12 @@ pub struct BotSummary {
     pub latest: Option<BotMainPreview>,
     pub pending_results: u64,
     pub open_requests: u64,
+    /// **When anything last happened in the Bot's conversations**, in
+    /// epoch milliseconds: a message from the person, the Bot or a Routine
+    /// run. `0` before any. The roster lists the most recent first (Steven,
+    /// 2026-11-25: "Sort bots by latest activity to the top").
+    #[serde(default)]
+    pub active_at_ms: i64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -49,6 +49,15 @@ pub fn endpoint(root: &Path, segment: &str) -> Result<koru_ipc::Endpoint, Error>
 }
 
 pub fn run_supervised(bot: Uuid) -> Result<(), Error> {
+    run_supervised_logged(bot, |_| ())
+}
+
+/// [`run_supervised`], with `logging` started once the bootstrap names the
+/// root, and held for the worker's life (2026-11-25: "Add logs where it
+/// make sense to debug issues with starting sessions or resuming"). The
+/// caller chooses the file: logging is an executable's choice, not this
+/// library's.
+pub fn run_supervised_logged<G>(bot: Uuid, logging: impl FnOnce(&Path) -> G) -> Result<(), Error> {
     let mut input = std::io::stdin();
     let bytes =
         koru_agent_worker::read_bootstrap_line(&mut input).map_err(|_| Error::InvalidRequest)?;
@@ -63,6 +72,14 @@ pub fn run_supervised(bot: Uuid) -> Result<(), Error> {
     {
         return Err(Error::InvalidRequest);
     }
+    let _logging = logging(&bootstrap.root);
+    tracing::info!(
+        target: "koru::bots",
+        event = "bot_worker.started",
+        %bot,
+        incarnation = %bootstrap.incarnation,
+        pid = std::process::id(),
+    );
     let parent_alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let alive = parent_alive.clone();
     koru_agent_worker::ParentPipe::new(input)

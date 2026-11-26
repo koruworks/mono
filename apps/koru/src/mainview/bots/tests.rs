@@ -1286,3 +1286,49 @@ fn ctrl_shift_e_on_a_bot_tab_reveals_its_bot_in_the_roster() {
         "the keyboard is on its row"
     );
 }
+
+/// **`Ctrl+Shift+↓`/`↑` in a Bot's chat move to the Bot below or above**
+/// (Steven, 2026-11-25: "ctrl + shift + up should allow me to move up and
+/// down between bots"), in the Bots list's order; at its top nothing moves.
+#[test]
+fn ctrl_shift_arrows_in_a_bots_chat_step_through_the_bots_list() {
+    let (mut v, _w) = container();
+    let scout = scout();
+    let cfo = RosterBot::from(crate::bots::tests::bot(
+        koru_ai_core::bots::BotId::mint(),
+        scout.home,
+        "CFO",
+        false,
+    ));
+    v.explore
+        .bots_mut()
+        .listed_for_test(vec![scout.clone(), cfo.clone()]);
+    assert!(v.open_bot_tab(scout.clone()));
+    let primary_shift = if cfg!(target_os = "macos") {
+        winit::keyboard::ModifiersState::SUPER | winit::keyboard::ModifiersState::SHIFT
+    } else {
+        winit::keyboard::ModifiersState::CONTROL | winit::keyboard::ModifiersState::SHIFT
+    };
+    let mut press = |v: &mut MainView, arrow| {
+        let TabView::Bot(view) = &mut v.tabs_mut().active_mut().view else {
+            panic!("a Bot tab in front");
+        };
+        let chat = view.conversation_mut().expect("its conversation");
+        let mut ws = koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t")
+            .expect("create");
+        View::key(
+            chat,
+            &mut ws,
+            &winit::keyboard::Key::Named(arrow),
+            None,
+            primary_shift,
+        );
+    };
+    use winit::keyboard::NamedKey::{ArrowDown, ArrowUp};
+    press(&mut v, ArrowUp);
+    assert_eq!(v.step_chats(), false, "Scout is at the top");
+    press(&mut v, ArrowDown);
+    assert!(v.step_chats());
+    let opened = v.explore.bots_mut().take_wants_open().expect("CFO asked for");
+    assert_eq!(opened.id, cfo.id);
+}

@@ -796,6 +796,21 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
     save(&mut f, notes, "Scout State", 5, main);
     save(&mut f, notes, "Scout State", 6, routine.thread);
     save(&mut f, notes, "Scout notes", 7, routine.thread);
+    // **The Bot's own pages are not its artifacts** (2026-11-25): its
+    // Memory and Knowledge pages, saved by a run, are never listed.
+    let (memory, knowledge) = (Uuid::new_v4(), Uuid::new_v4());
+    f.db.connection
+        .execute(
+            "UPDATE bots SET memory_page=?2,knowledge_pages=CAST(?3 AS BLOB) WHERE id=?1",
+            params![
+                f.bot.to_string(),
+                memory.to_string(),
+                json!([knowledge]).to_string()
+            ],
+        )
+        .unwrap();
+    save(&mut f, memory, "Memory", 25, routine.thread);
+    save(&mut f, knowledge, "Product facts", 26, main);
     f.db.connection
         .execute_batch("PRAGMA foreign_keys=ON")
         .unwrap();

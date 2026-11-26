@@ -2,7 +2,20 @@
 
 //! The Bots engine role is dispatched before Agent logging and singleton work.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// What the Bots workers log: their own account of starts, resumes,
+/// shutdowns and Routine runs, and the agents' (`koru::acp`).
+const LOG_FILTER: &str = "warn,koru=info,koru_bots_engine=info,koru_session_runtime=info";
+
+/// **The Bots workers' logs** (2026-11-25: "Add logs where it make sense
+/// to debug issues with starting sessions or resuming session or running
+/// routines"): beside the Agent's under the Store's `logs`. The engine in
+/// `koru-bots.log`, every Bot's worker in `koru-bot.log`; a Bot's lines
+/// carry its id.
+fn logging(root: &Path, file: &'static str) -> koru_log::Logging {
+    koru_log::init_file(&koru_channel::store_root_under(root), file, LOG_FILTER)
+}
 
 pub fn role() -> koru_agent_worker::Role {
     koru_agent_worker::Role { name: "bots", run }
@@ -36,13 +49,19 @@ fn run_bot(args: Vec<String>) -> ! {
             std::process::exit(2)
         }
     };
-    match koru_bots_engine::bot_worker::run_supervised(bot) {
-        Ok(()) => std::process::exit(0),
-        Err(error) => {
+    // The log's guard is dropped before exiting: `exit` runs no destructors,
+    // and the last lines are the ones that say why it ended.
+    let code = {
+        let result = koru_bots_engine::bot_worker::run_supervised_logged(bot, |root| {
+            logging(root, "koru-bot.log")
+        });
+        if let Err(error) = &result {
+            tracing::warn!(target: "koru::bots", event = "bot_worker.ended", %bot, %error);
             eprintln!("{error}");
-            std::process::exit(1)
         }
-    }
+        i32::from(result.is_err())
+    };
+    std::process::exit(code)
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<PathBuf, &'static str> {
@@ -68,13 +87,17 @@ fn run(args: Vec<String>) -> ! {
             std::process::exit(2)
         }
     };
-    match koru_bots_engine::worker::run_supervised(&root) {
-        Ok(()) => std::process::exit(0),
-        Err(error) => {
+    let code = {
+        let _logging = logging(&root, "koru-bots.log");
+        tracing::info!(target: "koru::bots", event = "engine.started", pid = std::process::id());
+        let result = koru_bots_engine::worker::run_supervised(&root);
+        if let Err(error) = &result {
+            tracing::warn!(target: "koru::bots", event = "engine.ended", %error);
             eprintln!("{error}");
-            std::process::exit(1)
         }
-    }
+        i32::from(result.is_err())
+    };
+    std::process::exit(code)
 }
 
 #[cfg(test)]

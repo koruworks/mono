@@ -128,6 +128,15 @@ pub(crate) fn fail_setup(
         [thread.to_string()],
     )?;
     c.execute("UPDATE turns SET state='stopped' WHERE id=?1", [turn])?;
+    tracing::warn!(
+        target: "koru::bots",
+        event = "routine.run_failed_setup",
+        routine = %routine,
+        bot = %bot,
+        %thread,
+        turn,
+        "the run failed; the next firing tries again",
+    );
     // The roster's Needs you and dot are read from these facts: refresh it.
     super::review::invalidate(c, id(bot)?, now)?;
     Ok(true)
@@ -163,6 +172,19 @@ fn record(
     now: i64,
 ) -> Result<(), Error> {
     c.execute("INSERT OR IGNORE INTO routine_occurrences(id,routine,definition_revision,occurrence_ms,manual,state,reason,message,recorded_at_ms,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",params![key.to_string(),row.id.to_string(),row.revision,at,manual,state,reason,message.map(|x|x.to_string()),now])?;
+    // Every firing, run or skipped, and why: what to read first when a
+    // Routine did not run (2026-11-25).
+    tracing::info!(
+        target: "koru::bots",
+        event = "routine.fired",
+        routine = %row.id,
+        bot = %row.bot,
+        occurrence = %key,
+        due_ms = at,
+        manual,
+        state,
+        reason = reason.unwrap_or(""),
+    );
     Ok(())
 }
 pub(super) fn cancel_queued(

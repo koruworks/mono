@@ -94,6 +94,13 @@ fn retire(
     if let Some(code) = code
         && !entry.failure_recorded
     {
+        tracing::warn!(
+            target: "koru::bots",
+            event = "turn.setup_failed",
+            thread = %entry.reservation.key.thread,
+            code = ?code,
+            retired = confirmed,
+        );
         match call(Command::SetupFailed {
             reservation: entry.reservation,
             code,
@@ -105,6 +112,12 @@ fn retire(
         }
     }
     if !confirmed {
+        // The worker exits so its death releases the slot (BOTS-ENGINE.md).
+        tracing::error!(
+            target: "koru::bots",
+            event = "worker.exiting_unretired",
+            thread = %entry.reservation.key.thread,
+        );
         return Err(Error::EngineUnavailable);
     }
     Ok(matches!(
@@ -240,6 +253,7 @@ pub(super) fn run(
                         match exchange(&mut stream, &Command::Configuration { reservation })? {
                             ControlReply::Configuration(configuration) => configuration,
                             ControlReply::Refused(Error::InvalidRequest) => {
+                                tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
                                 entries.insert(
                                     reservation.key.thread,
                                     Entry {
@@ -289,6 +303,13 @@ pub(super) fn run(
                         questions: true,
                     };
                     let fresh = configuration.fresh_session;
+                    tracing::info!(
+                        target: "koru::bots",
+                        event = "turn.admitted",
+                        thread = %reservation.key.thread,
+                        provider = %request.provider.as_str(),
+                        fresh,
+                    );
                     let started = pool.admit(sessions::Start {
                         thread: reservation.key.thread,
                         worker: bootstrap.incarnation,
@@ -297,6 +318,9 @@ pub(super) fn run(
                         factory: Arc::clone(&factory),
                         port: port.clone(),
                     });
+                    if let Err(error) = &started {
+                        tracing::warn!(target: "koru::bots", event = "turn.admission_failed", thread = %reservation.key.thread, %error);
+                    }
                     entries.insert(
                         reservation.key.thread,
                         Entry {
@@ -313,6 +337,10 @@ pub(super) fn run(
         }
         Ok(())
     })();
+    match &result {
+        Ok(()) => tracing::info!(target: "koru::bots", event = "worker.stopping"),
+        Err(error) => tracing::warn!(target: "koru::bots", event = "worker.stopping", %error),
+    }
     // Close provider admission first. Let session threads confirm shutdown,
     // answering their queued carrier calls with failure once the pipe ended.
     for thread in entries.keys() {

@@ -241,6 +241,12 @@ fn run(
                     bot,
                     incarnation: gate.bootstrap.incarnation,
                 });
+                tracing::info!(
+                    target: "koru::bots",
+                    event = "bot_worker.launching",
+                    %bot,
+                    incarnation = %gate.bootstrap.incarnation,
+                );
                 let handle = launch(gate.clone(), policy);
                 entries.insert(
                     bot,
@@ -295,6 +301,7 @@ fn run(
                     wake_again.push_back(bot);
                 }
                 registry.lock().expect("worker registry").remove(&bot);
+                tracing::info!(target: "koru::bots", event = "bot_worker.ended", %bot, %incarnation);
                 let _ = events.send(Event::Ended { bot, incarnation });
             }
         }
@@ -303,13 +310,22 @@ fn run(
                 continue;
             }
             let gate = &entry.gate;
-            if matches!(
-                entry.handle.status().state,
-                State::Exhausted | State::Stopped
-            ) || (gate.registration.load(Ordering::Acquire) == PENDING
-                && Instant::now() >= gate.deadline)
-                || gate.registration.load(Ordering::Acquire) == DISCONNECTED
-            {
+            let state = entry.handle.status().state;
+            let registration = gate.registration.load(Ordering::Acquire);
+            let exited = matches!(state, State::Exhausted | State::Stopped);
+            let unregistered = registration == PENDING && Instant::now() >= gate.deadline;
+            if exited || unregistered || registration == DISCONNECTED {
+                // Why a Bot's worker is being stopped other than for idling:
+                // its process ended, it never registered, or it hung up.
+                tracing::warn!(
+                    target: "koru::bots",
+                    event = "bot_worker.lost",
+                    bot = %gate.bootstrap.bot,
+                    incarnation = %gate.bootstrap.incarnation,
+                    exited,
+                    never_registered = unregistered,
+                    disconnected = registration == DISCONNECTED,
+                );
                 begin_stop(entry, &stopped);
                 continue;
             }

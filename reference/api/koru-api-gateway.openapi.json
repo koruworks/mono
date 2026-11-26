@@ -8955,6 +8955,12 @@
       },
       "BotSummary": {
         "properties": {
+          "active_at_ms": {
+            "default": 0,
+            "description": "**When anything last happened in the Bot's conversations**, in\nepoch milliseconds: a message from the person, the Bot or a Routine\nrun. `0` before any. The roster lists the most recent first (Steven,\n2026-11-25: \"Sort bots by latest activity to the top\").",
+            "format": "int64",
+            "type": "integer"
+          },
           "latest": {
             "anyOf": [
               {

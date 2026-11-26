@@ -7054,6 +7054,9 @@ impl MainView {
     /// list when it has one; else the list the asking surface last read,
     /// in the same order. At either end nothing moves.
     fn step_chats(&mut self) -> bool {
+        if let Some(stepped) = self.step_bots() {
+            return stepped;
+        }
         let mut asked: Option<(
             koru_ai_ui::ChatId,
             koru_chats_ui::ChatStep,
@@ -7085,6 +7088,38 @@ impl MainView {
             step.from(&fallback, current)
         };
         target.is_some_and(|chat| self.open_ai_chat_tab_for(chat))
+    }
+
+    /// **`Ctrl+Shift+↑`/`↓` in a Bot's chat** (Steven, 2026-11-25:
+    /// "ctrl + shift + up should allow me to move up and down between
+    /// bots"): the Bot above or below in the Bots list, opened as pressing
+    /// its row opens it. `None` when no Bot's chat asked; `Some(false)` at
+    /// either end of the list.
+    fn step_bots(&mut self) -> Option<bool> {
+        let mut asked = None;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Bot(view) = &mut tab.view
+                    && let Some(bot) = view.bot()
+                    && let Some(step) = view
+                        .conversation_mut()
+                        .and_then(|chat| chat.take_wants_chat_step())
+                {
+                    asked = Some((bot, step));
+                }
+            }
+        }
+        let (bot, step) = asked?;
+        let roster = self.explore.bots_mut();
+        let rows = roster.bots();
+        let at = rows.iter().position(|row| row.id == bot)?;
+        let target = match step {
+            koru_chats_ui::ChatStep::Previous => at.checked_sub(1),
+            koru_chats_ui::ChatStep::Next => Some(at + 1),
+        }
+        .and_then(|index| rows.get(index))
+        .map(|row| row.id);
+        Some(target.is_some_and(|target| roster.ask_open(target)))
     }
 
     /// Close every AI chat tab in this window seated on `chat`. Back to

@@ -17,14 +17,15 @@ pub(super) fn read(
     // has no message here: it takes the place of the last message here
     // before it was saved, so it sits where it happened, not at the end
     // (2026-11-24).
-    let rows = c.prepare("SELECT id,sequence,message,kind,target,reference FROM (
+    // A Bot's own pages are not its artifacts here either (2026-11-25).
+    let rows = c.prepare(&format!("SELECT id,sequence,message,kind,target,reference FROM (
         SELECT m.id,m.sequence,m.id AS message,'thread' AS kind,json_extract(CAST(m.payload AS TEXT),'$.references[0].thread') AS target,NULL AS reference FROM messages m WHERE m.thread=?1 AND m.kind='thread_reference'
         UNION ALL
         SELECT o.id,COALESCE(m.sequence,cp.sequence,(SELECT max(x.sequence) FROM messages x JOIN messages src ON src.id=o.message WHERE x.thread=?1 AND x.accepted_at_ms<=src.accepted_at_ms),0),COALESCE(m.id,cp.id,o.message),'output',NULL,o.reference FROM outputs o
         LEFT JOIN messages m ON m.id=o.message AND m.thread=?1
         LEFT JOIN (SELECT copied.id,copied.sequence,mc.source FROM message_copies mc JOIN messages copied ON copied.id=mc.message WHERE copied.thread=?1) cp ON cp.source=o.message
-        WHERE m.id IS NOT NULL OR cp.id IS NOT NULL OR (?3='main' AND EXISTS(SELECT 1 FROM participants p JOIN threads t ON t.id=p.thread WHERE p.thread=o.thread AND p.participant=?4 AND p.kind='bot' AND t.lifecycle<>'trashed'))
-        ) WHERE (?2 IS NULL OR id>?2) ORDER BY id LIMIT 65")?.query_map(params![thread.to_string(),after.map(|x|x.to_string()),current.kind,current.bot.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<Vec<u8>>>(5)?)))?.collect::<Result<Vec<_>,_>>()?;
+        WHERE (m.id IS NOT NULL OR cp.id IS NOT NULL OR (?3='main' AND EXISTS(SELECT 1 FROM participants p JOIN threads t ON t.id=p.thread WHERE p.thread=o.thread AND p.participant=?4 AND p.kind='bot' AND t.lifecycle<>'trashed'))) AND {}
+        ) WHERE (?2 IS NULL OR id>?2) ORDER BY id LIMIT 65", super::lists::NOT_OWN_PAGE))?.query_map(params![thread.to_string(),after.map(|x|x.to_string()),current.kind,current.bot.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<Vec<u8>>>(5)?)))?.collect::<Result<Vec<_>,_>>()?;
     let more = rows.len() > 64;
     let mut items = vec![];
     let mut next = None;

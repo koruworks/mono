@@ -2054,8 +2054,11 @@ mod tests {
     #[test]
     fn a_tab_stays_small_enough_to_move_on_the_window_thread() {
         assert!(std::mem::size_of::<AiChatView>() <= 256);
+        // 2 KB, and a little: a Bot's summary carrying when it was last
+        // active (2026-11-25) took it 16 bytes past. The Tab bound below is
+        // the one the window thread's stack needs.
         assert!(
-            std::mem::size_of::<crate::bots::BotView>() <= 2048,
+            std::mem::size_of::<crate::bots::BotView>() <= 2304,
             "a BotView is {} bytes",
             std::mem::size_of::<crate::bots::BotView>()
         );

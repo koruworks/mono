@@ -183,6 +183,12 @@ pub struct ArtifactPage {
 /// at its latest save — its title as that save left it, and the Routine
 /// that saved it last. An output that names no document stays a row of its
 /// own.
+/// **An output that is not one of its Bot's own pages** (Steven,
+/// 2026-11-25: "The bots own pages shouldn't appear in artifacts they are
+/// internal, we will expose them differently"): its Role, Memory and
+/// Knowledge pages. A condition on an `outputs` row named `o`.
+pub(super) const NOT_OWN_PAGE: &str = "NOT EXISTS(SELECT 1 FROM bots own WHERE own.id=o.bot AND json_extract(CAST(o.reference AS TEXT),'$.document') IN (SELECT own.role_page UNION ALL SELECT own.memory_page UNION ALL SELECT value FROM json_each(CAST(own.knowledge_pages AS TEXT))))";
+
 pub(super) fn artifacts(
     c: &Connection,
     who: &Person,
@@ -195,21 +201,21 @@ pub(super) fn artifacts(
     }
     crate::messages::authorize_bot(c, who, bot)?;
     let rows = c
-        .prepare(
+        .prepare(&format!(
             "WITH saved AS (
                SELECT o.id,o.kind,CAST(o.reference AS TEXT) AS reference,
                COALESCE(json_extract(CAST(o.reference AS TEXT),'$.confirmed_at_ms'),m.accepted_at_ms,0) AS at,
                (SELECT r.name FROM routines r WHERE r.thread=o.thread) AS routine,
                COALESCE(json_extract(CAST(o.reference AS TEXT),'$.document'),o.id) AS thing
                FROM outputs o JOIN threads t ON t.id=o.thread LEFT JOIN messages m ON m.id=o.message
-               WHERE o.bot=?1 AND t.lifecycle<>'trashed'
+               WHERE o.bot=?1 AND t.lifecycle<>'trashed' AND {NOT_OWN_PAGE}
              ), latest AS (
                SELECT *,ROW_NUMBER() OVER (PARTITION BY thing ORDER BY at DESC,id) AS rank FROM saved
              )
              SELECT id,kind,reference,at,routine FROM latest
              WHERE rank=1 AND (?2 IS NULL OR at<?2 OR (at=?2 AND id>?3))
              ORDER BY at DESC,id LIMIT ?4",
-        )?
+        ))?
         .query_map(
             params![
                 bot.to_string(),
