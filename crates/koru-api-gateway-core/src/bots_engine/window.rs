@@ -271,7 +271,12 @@ impl Gateway {
     pub(super) fn window_command(&self, command: BotCommand) -> Result<BotResponse, Error> {
         let owner = self.authority.owner().map_err(authority_error)?;
         if routines::handles(&command) {
-            return self.window_routines(owner, command);
+            let kind = command_kind(&command);
+            // A Routine read or control the window could not have (2026-11-26):
+            // which, and why, so "Routines could not be read" has a cause.
+            return self.window_routines(owner, command).inspect_err(|error| {
+                tracing::warn!(event = "bots.routines_command_failed", command = kind, %error);
+            });
         }
         match command {
             BotCommand::CreateBotWithRole {
@@ -599,4 +604,12 @@ impl Gateway {
             command => self.window_management(owner, command),
         }
     }
+}
+
+/// A Routine command's name, for the log: its variant, never its contents.
+fn command_kind(command: &BotCommand) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|value| value.get("command")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
 }

@@ -838,7 +838,18 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         None => Err(super::routines::ReadFailure::Other(Failure::Unanswered)),
                     }
                 };
-                if result.is_err() {
+                if let Err(failure) = &result {
+                    // What a person sees as "Routines could not be read"
+                    // (2026-11-26): the reason, so the log can say it.
+                    tracing::warn!(
+                        target: "koru::bots",
+                        event = "routines.read_failed",
+                        %bot,
+                        failure = match failure {
+                            super::routines::ReadFailure::TransportOnly => "transport_only",
+                            super::routines::ReadFailure::Other(failure) => failure_code(failure),
+                        },
+                    );
                     client = None;
                 }
                 if answers.send(Answer::Routines { seq, bot, result }).is_err() {

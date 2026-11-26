@@ -117,7 +117,14 @@ impl Routines {
         self.changed();
         true
     }
+    #[track_caller]
     pub fn invalidate(&mut self) {
+        // Why the list was let go (2026-11-26): its caller, for the log.
+        tracing::info!(
+            target: "koru::bots",
+            event = "routines.invalidated",
+            at = %std::panic::Location::caller(),
+        );
         self.detail = self.detail.retired();
         self.controls = self.controls.retired(true);
         self.held = None;
@@ -170,6 +177,7 @@ impl Routines {
         true
     }
     pub fn unsent(&mut self) {
+        tracing::warn!(target: "koru::bots", event = "routines.read_unsent");
         self.asking = None;
         self.notice = Some(Words::BotsRoutinesUnavailable);
         self.held = None;
