@@ -1164,3 +1164,63 @@ fn a_bot_chooses_the_model_and_effort_its_routine_runs_as() {
         Some(Error::InvalidRequest)
     );
 }
+
+/// **The main conversation reaches the Bot's others** (Steven, 2026-11-26:
+/// "The main thread should have access to all threads so it can pick up any
+/// conversation"): `list_conversations` names a Routine's conversation with
+/// its Routine, `read_conversation` reads it with who said what, and a
+/// conversation the Bot is not in stays closed.
+#[test]
+fn the_main_conversation_lists_and_reads_the_bots_other_conversations() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    f.change(
+        Change::RunNow {
+            bot: f.bot,
+            routine: routine.id,
+            revision: routine.revision,
+        },
+        1,
+    );
+    let delivery = f.claim(&routine, 2);
+    f.publish(&delivery, 3);
+    let (worker, secret, _turn) = session(&mut f);
+    let listed = call(&mut f, worker, &secret, "list_conversations", json!({})).unwrap();
+    let items = listed["items"].as_array().unwrap();
+    let found = items
+        .iter()
+        .find(|item| item["id"] == json!(routine.thread))
+        .expect("the Routine's conversation is listed");
+    assert_eq!(found["kind"], "routine");
+    assert_eq!(found["routine"], json!(routine.name));
+    assert!(
+        !items.iter().any(|item| item["id"] == json!(f.main)),
+        "not the one it is in"
+    );
+    let read = call(
+        &mut f,
+        worker,
+        &secret,
+        "read_conversation",
+        json!({"conversation": routine.thread}),
+    )
+    .unwrap();
+    let messages = read["messages"].as_array().unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["from"] == "you" && m["content"]["body"] == "Result"),
+        "{read}"
+    );
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "read_conversation",
+            json!({"conversation": Uuid::new_v4()}),
+        )
+        .err(),
+        Some(Error::NotAllowed)
+    );
+}

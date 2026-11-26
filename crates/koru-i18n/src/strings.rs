@@ -484,6 +484,10 @@ pub enum Key {
     AiReplyDetails,
     AiModelDuringReply,
     AiActivityListBots,
+    /// A Bot looking through its other conversations (2026-11-26).
+    AiActivityListConversations,
+    /// A Bot reading one of its other conversations (2026-11-26).
+    AiActivityReadConversation,
     AiActivityAskBot,
     AiActivityAskBots,
     AiActivityReadBotReply,
@@ -5819,7 +5823,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4178] = [
+    pub const ALL: [Key; 4180] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6180,6 +6184,8 @@ impl Key {
         Key::AiReplyDetails,
         Key::AiModelDuringReply,
         Key::AiActivityListBots,
+        Key::AiActivityListConversations,
+        Key::AiActivityReadConversation,
         Key::AiActivityAskBot,
         Key::AiActivityAskBots,
         Key::AiActivityReadBotReply,
@@ -13660,6 +13666,28 @@ pub const ROWS: &[Row] = &[
         ar: "يبحث عن البوتات المتاحة…",
         zh_hans: "正在查找可用的 Bot…",
         ja: "利用可能な Bot を検索中…",
+    },
+    Row {
+        key: Key::AiActivityListConversations,
+        en: "Looking through its conversations…",
+        es: "Revisando sus conversaciones…",
+        pt_br: "Revendo suas conversas…",
+        de: "Sieht seine Unterhaltungen durch…",
+        fr: "Parcourt ses conversations…",
+        ar: "يتصفح محادثاته…",
+        zh_hans: "正在查看它的对话…",
+        ja: "会話を確認中…",
+    },
+    Row {
+        key: Key::AiActivityReadConversation,
+        en: "Reading another conversation…",
+        es: "Leyendo otra conversación…",
+        pt_br: "Lendo outra conversa…",
+        de: "Liest eine andere Unterhaltung…",
+        fr: "Lit une autre conversation…",
+        ar: "يقرأ محادثة أخرى…",
+        zh_hans: "正在阅读另一段对话…",
+        ja: "別の会話を読んでいます…",
     },
     Row {
         key: Key::AiActivityAskBot,

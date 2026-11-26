@@ -148,6 +148,8 @@ fn operation(tool: &str) -> Option<Key> {
         "list_seen" => Key::AiActivityListSeen,
         "forget_seen" => Key::AiActivityForgetSeen,
         "list_bots" => Key::AiActivityListBots,
+        "list_conversations" => Key::AiActivityListConversations,
+        "read_conversation" => Key::AiActivityReadConversation,
         "message_bot" => Key::AiActivityAskBot,
         "read_older_messages" => Key::AiStepReading,
         _ => return None,
