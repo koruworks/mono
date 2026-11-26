@@ -20,6 +20,7 @@ impl MainView {
             return false;
         }
         let name = view.label();
+        let models = view.routine_run_models();
         let draft = view.routine_creation.draft().cloned();
         let busy = view.routine_creation.busy;
         view.routine_creation.answer = None;
@@ -30,7 +31,12 @@ impl MainView {
             self.reminder_environment.resolution.current_zone.as_str(),
         );
         modal.kind = modal::repeat::Kind::Repeat;
-        modal.routine_creation = Some(Host::new(bot, tab, name, draft.is_some()));
+        let mut host = Host::new(bot, tab, name, draft.is_some());
+        host.models = models;
+        if let Some(wire::Command::Create { run, .. }) = &draft {
+            host.set_run(run);
+        }
+        modal.routine_creation = Some(host);
         modal.focus = 0;
         if let Some(wire::Command::Create {
             name,
@@ -59,6 +65,7 @@ impl MainView {
         name: String,
         objective: String,
         recurrence: koru_recurrence::RecurrenceRule,
+        run: koru_ai_core::bots::routines::RoutineRun,
     ) -> bool {
         let Some((bot, tab)) = self
             .delegation
@@ -72,7 +79,7 @@ impl MainView {
             self.delegation = None;
             return self.say_asking_tab_gone();
         };
-        let answer = view.create_routine(name, objective, recurrence);
+        let answer = view.create_routine(name, objective, recurrence, run);
         if let (Err(words), Some(modal)) = (answer, self.delegation.as_mut()) {
             modal.routine_answered(words);
         }

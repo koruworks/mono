@@ -43,6 +43,29 @@ pub(crate) fn conversation(
     })
 }
 
+/// **A Routine's model and effort** (2026-11-26), kept as its conversation's
+/// settings: its runs start with them. The agent, the approval mode and
+/// Fast stay as they were.
+pub(crate) fn set_run_selection(
+    c: &Connection,
+    bot: Uuid,
+    thread: Uuid,
+    selection: &crate::routines::RunSelection,
+) -> Result<(), Error> {
+    let mut settings = conversation(c, bot, thread)?.configuration;
+    if settings.selection.model == selection.model
+        && settings.selection.reasoning == selection.effort
+    {
+        return Ok(());
+    }
+    settings.selection.model = selection.model.clone();
+    settings.selection.reasoning = selection.effort;
+    settings.working_folder = None;
+    c.execute("UPDATE conversation_settings SET settings=?3,revision=revision+1 WHERE thread=?1 AND bot=?2",
+        params![thread.to_string(),bot.to_string(),serde_json::to_vec(&settings).map_err(|_| Error::InvalidRequest)?])?;
+    Ok(())
+}
+
 pub(crate) fn set_conversation(
     c: &Connection,
     who: &crate::messages::Person,

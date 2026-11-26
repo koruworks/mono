@@ -4237,6 +4237,10 @@ pub enum Key {
     BotsRoutineQueueNote,
     /// The Routine form's last timing choice, after Monthly: the person writes the cron rule. Non-English columns machine-written, awaiting a native read.
     BotsRoutineAdvanced,
+    /// Under the Routine form's Effort, while the agent's default model is chosen (2026-11-26).
+    BotsRoutineEffortNeedsModel,
+    /// On a Routine's page: the model and the effort it runs as; each {} is a model name or Default (2026-11-26).
+    BotsRoutineRunsAs,
     /// Under the Routine form's cron field: what its five fields are. Non-English columns machine-written, awaiting a native read.
     BotsRoutineCronFields,
     /// Kind of a Bot's artifact: a document page. Non-English columns machine-written, awaiting a native read.
@@ -5801,7 +5805,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4169] = [
+    pub const ALL: [Key; 4171] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8690,6 +8694,8 @@ impl Key {
         Key::BotsRoutineAt,
         Key::BotsRoutineQueueNote,
         Key::BotsRoutineAdvanced,
+        Key::BotsRoutineEffortNeedsModel,
+        Key::BotsRoutineRunsAs,
         Key::BotsRoutineCronFields,
         Key::BotsArtifactDoc,
         Key::BotsArtifactTable,
@@ -24317,6 +24323,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineAt, en: "at", es: "a las", pt_br: "às", de: "um", fr: "à", ar: "في", zh_hans: "时间", ja: "時刻" },
     Row { key: Key::BotsRoutineQueueNote, en: "Anything that needs you goes to your queue.", es: "Lo que necesite tu atención irá a tu cola.", pt_br: "O que precisar de você vai para a sua fila.", de: "Was dich braucht, kommt in deine Warteschlange.", fr: "Ce qui nécessite votre attention rejoint votre file.", ar: "ما يحتاج إليك ينتقل إلى قائمتك.", zh_hans: "需要你处理的内容会进入你的队列。", ja: "あなたの対応が必要なものはキューに入ります。" },
     Row { key: Key::BotsRoutineAdvanced, en: "Advanced", es: "Avanzado", pt_br: "Avançado", de: "Erweitert", fr: "Avancé", ar: "متقدم", zh_hans: "高级", ja: "詳細設定" },
+    Row { key: Key::BotsRoutineEffortNeedsModel, en: "Choose a model to set how hard it thinks.", es: "Elige un modelo para fijar cuánto razona.", pt_br: "Escolha um modelo para definir o quanto ele raciocina.", de: "Wähle ein Modell, um festzulegen, wie gründlich es nachdenkt.", fr: "Choisissez un modèle pour régler son effort de réflexion.", ar: "اختر نموذجًا لتحديد مقدار تفكيره.", zh_hans: "选择一个模型以设置它的思考强度。", ja: "考える度合いを設定するにはモデルを選んでください。" },
+    Row { key: Key::BotsRoutineRunsAs, en: "Model: {} · Effort: {}", es: "Modelo: {} · Esfuerzo: {}", pt_br: "Modelo: {} · Esforço: {}", de: "Modell: {} · Aufwand: {}", fr: "Modèle : {} · Effort : {}", ar: "النموذج: {} · الجهد: {}", zh_hans: "模型：{} · 思考强度：{}", ja: "モデル: {} · 思考の度合い: {}" },
     Row { key: Key::BotsRoutineCronFields, en: "minute · hour · day of the month · month · day of the week, in your local time", es: "minuto · hora · día del mes · mes · día de la semana, en tu hora local", pt_br: "minuto · hora · dia do mês · mês · dia da semana, no seu horário local", de: "Minute · Stunde · Tag des Monats · Monat · Wochentag, in deiner Ortszeit", fr: "minute · heure · jour du mois · mois · jour de la semaine, à votre heure locale", ar: "الدقيقة · الساعة · يوم الشهر · الشهر · يوم الأسبوع، بتوقيتك المحلي", zh_hans: "分钟 · 小时 · 日期 · 月份 · 星期，按你的本地时间", ja: "分 · 時 · 日 · 月 · 曜日（現地時刻）" },
     Row { key: Key::BotsArtifactDoc, en: "Doc", es: "Doc", pt_br: "Doc", de: "Dok", fr: "Doc", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
     Row { key: Key::BotsArtifactTable, en: "Table", es: "Tabla", pt_br: "Tabela", de: "Tabelle", fr: "Tableau", ar: "جدول", zh_hans: "表格", ja: "表" },

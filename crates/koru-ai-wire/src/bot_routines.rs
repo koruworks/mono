@@ -19,6 +19,22 @@ pub enum Command {
         name: String,
         objective: String,
         recurrence: koru_ai_core::bots::RoutineRecurrenceRule,
+        /// The model and effort it runs as (2026-11-26); absent, the
+        /// agent's defaults.
+        #[serde(
+            default,
+            skip_serializing_if = "koru_ai_core::bots::routines::RoutineRun::is_default"
+        )]
+        run: koru_ai_core::bots::routines::RoutineRun,
+    },
+    /// **Change what a Routine runs as** (2026-11-26): its model and
+    /// effort, at its revision. Its name, task and timing stay.
+    SetRun {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+        run: koru_ai_core::bots::routines::RoutineRun,
     },
     Reviews {
         bot: BotId,
@@ -217,6 +233,12 @@ pub enum Response {
     Deleted {
         request: Uuid,
         routine: Uuid,
+        replayed: bool,
+    },
+    /// What the Routine runs as now, with the rest of its row.
+    RunSet {
+        request: Uuid,
+        item: koru_ai_core::bots::BotRoutineListItem,
         replayed: bool,
     },
     SeenLists {

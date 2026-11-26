@@ -146,6 +146,36 @@ impl BotView {
         self.catalog.listing(&self.agent_provider()?)
     }
 
+    /// **The models a Routine of this Bot may run as** (2026-11-26): its
+    /// agent's current models, by name, each with the efforts it takes.
+    /// Empty while the catalog has not been read: asked for here, so the
+    /// next form has them.
+    pub(crate) fn routine_run_models(
+        &mut self,
+    ) -> Vec<crate::bots::view::routine_modal::form::RunModel> {
+        let Some(provider) = self.agent_provider() else {
+            return Vec::new();
+        };
+        self.catalog.want(&provider);
+        let Some(listing) = self.agent_listing() else {
+            return Vec::new();
+        };
+        listing
+            .models
+            .iter()
+            .filter(|model| !model.legacy)
+            .map(|model| crate::bots::view::routine_modal::form::RunModel {
+                id: model.id.clone(),
+                label: model.name.clone().unwrap_or_else(|| model.id.clone()),
+                efforts: model
+                    .levels
+                    .as_ref()
+                    .map(koru_ai_ui::agent_catalog::config::effort::stops)
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
     /// Whether either popover is up.
     pub(super) fn agent_popover_open(&self) -> bool {
         self.agent

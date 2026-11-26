@@ -21,6 +21,22 @@ use uuid::Uuid;
 
 pub const PAGE_LIMIT: u8 = 16;
 
+/// **The model and effort a Routine runs as** (Steven, 2026-11-26: "The
+/// user and the bot should be able to select the model and the effort the
+/// routine runs as"). `None` is the agent's own default, which is what a
+/// Routine ran as before it could choose. Kept as its conversation's
+/// settings, the ones its runs already start with; the Bot's agent is never
+/// changed here, only which of its models and how hard it thinks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RunSelection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<koru_session_protocol::ModelName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<koru_session_protocol::LaunchReasoning>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -32,6 +48,9 @@ pub enum Change {
         objective: String,
         recurrence: RecurrenceRule,
         documents: Vec<Uuid>,
+        /// What it runs as; absent, the agent's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<RunSelection>,
     },
     Edit {
         bot: Uuid,
@@ -40,6 +59,9 @@ pub enum Change {
         name: String,
         objective: String,
         recurrence: RecurrenceRule,
+        /// What it runs as; absent, unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<RunSelection>,
     },
     Timing {
         bot: Uuid,
@@ -107,6 +129,9 @@ pub struct Routine {
     pub next_due_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// The model and effort it runs as (2026-11-26).
+    #[serde(default)]
+    pub selection: RunSelection,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Page {
@@ -177,10 +202,17 @@ fn read(c: &Connection, bot: Uuid, key: Uuid) -> Result<Routine, Error> {
 /// [`read`], or with `deleted` a deleted Routine too: the delete's own answer.
 fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routine, Error> {
     let row=c.query_row("SELECT thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,observed_through_ms,next_due_ms,created_at_ms,updated_at_ms FROM routines WHERE id=?1 AND bot=?2 AND (?3 OR deleted_at_ms IS NULL)",params![key.to_string(),bot.to_string(),deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get::<_,Vec<u8>>(7)?,r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?))).optional()?.ok_or(Error::NotAllowed)?;
+    let thread = id(row.0)?;
+    let selection = crate::configuration::conversation(c, bot, thread)
+        .map(|settings| RunSelection {
+            model: settings.configuration.selection.model,
+            effort: settings.configuration.selection.reasoning,
+        })
+        .unwrap_or_default();
     Ok(Routine {
         id: key,
         bot,
-        thread: id(row.0)?,
+        thread,
         created_by: id(row.1)?,
         revision: row.2,
         grant_revision: row.3,
@@ -196,6 +228,7 @@ fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routi
         next_due_ms: row.13,
         created_at_ms: row.14,
         updated_at_ms: row.15,
+        selection,
     })
 }
 fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {

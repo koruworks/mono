@@ -21,7 +21,11 @@ use vello::{Scene, kurbo::Affine};
 
 const ROOT: Key = Key::surface("bot-routine-create", "panel");
 const BODY: Key = Key::surface("bot-routine-create", "body");
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(64);
+/// Each form's accessibility ids are its instance plus a control's id
+/// ([`control_key`]): its model and effort chips run to 400 and past
+/// (2026-11-26), so instances keep 1024 apart.
+const INSTANCE_STRIDE: u64 = 1024;
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(INSTANCE_STRIDE);
 pub(crate) struct Host {
     pub instance: u64,
     pub bot: BotId,
@@ -31,19 +35,161 @@ pub(crate) struct Host {
     /// Editing an existing Routine (its timing dialog's target is set):
     /// the form saves instead of creating.
     pub editing: bool,
+    /// **The models the Routine may run as** (Steven, 2026-11-26: "The user
+    /// and the bot should be able to select the model and the effort the
+    /// routine runs as"): the Bot's agent's current models, as its tab's
+    /// catalog lists them when the form opens. Empty while the catalog is
+    /// not read: the Routine then runs as the agent's defaults.
+    pub models: Vec<RunModel>,
+    /// The chosen model, by its place in `models`; `None` is the agent's
+    /// default.
+    pub run_model: Option<usize>,
+    /// The chosen effort. Only a chosen model offers levels: the agent's
+    /// default model states none Koru could check a level against.
+    pub run_effort: Effort,
     cache: RefCell<TextCache>,
 }
+
+/// One model the form offers: its id, the words its chip reads, and the
+/// efforts it takes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RunModel {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<Effort>,
+}
+
+pub(crate) use koru_ai_ui::agent_catalog::config::effort::{Effort, Level};
+
+/// An effort as the engine spells it; `None` for the agent's default.
+pub(crate) fn effort_token(effort: Effort) -> Option<&'static str> {
+    Some(match effort {
+        Effort::Default => return None,
+        Effort::Off => "off",
+        Effort::On => "on",
+        Effort::Level(Level::Minimal) => "minimal",
+        Effort::Level(Level::Low) => "low",
+        Effort::Level(Level::Medium) => "medium",
+        Effort::Level(Level::High) => "high",
+        Effort::Level(Level::XHigh) => "xhigh",
+        Effort::Level(Level::Max) => "max",
+    })
+}
+
+/// The effort a token names; anything else is the default.
+pub(crate) fn effort_of(token: Option<&str>) -> Effort {
+    match token {
+        Some("off") => Effort::Off,
+        Some("on") => Effort::On,
+        Some("minimal") => Effort::Level(Level::Minimal),
+        Some("low") => Effort::Level(Level::Low),
+        Some("medium") => Effort::Level(Level::Medium),
+        Some("high") => Effort::Level(Level::High),
+        Some("xhigh") => Effort::Level(Level::XHigh),
+        Some("max") => Effort::Level(Level::Max),
+        _ => Effort::Default,
+    }
+}
+
 impl Host {
     pub fn new(bot: BotId, tab: u64, name: String, uncertain: bool) -> Self {
         Self {
-            instance: NEXT_INSTANCE.fetch_add(64, Ordering::Relaxed),
+            instance: NEXT_INSTANCE.fetch_add(INSTANCE_STRIDE, Ordering::Relaxed),
             bot,
             tab,
             name,
             uncertain,
             editing: false,
+            models: Vec::new(),
+            run_model: None,
+            run_effort: Effort::Default,
             cache: RefCell::default(),
         }
+    }
+
+    /// What the Routine runs as, as chosen.
+    pub(crate) fn run(&self) -> koru_ai_core::bots::routines::RoutineRun {
+        koru_ai_core::bots::routines::RoutineRun {
+            model: self
+                .run_model
+                .and_then(|index| self.models.get(index))
+                .map(|model| model.id.clone()),
+            effort: effort_token(self.run_effort).map(str::to_owned),
+        }
+    }
+
+    /// Show what a Routine runs as now: its model when the agent still
+    /// lists it, and its effort when that model takes it. A model the agent
+    /// no longer lists is offered as it is, so an edit keeps it.
+    pub(crate) fn set_run(&mut self, run: &koru_ai_core::bots::routines::RoutineRun) {
+        self.run_model = run.model.as_ref().map(|id| {
+            self.models
+                .iter()
+                .position(|model| &model.id == id)
+                .unwrap_or_else(|| {
+                    self.models.push(RunModel {
+                        id: id.clone(),
+                        label: id.clone(),
+                        efforts: Vec::new(),
+                    });
+                    self.models.len() - 1
+                })
+        });
+        let effort = effort_of(run.effort.as_deref());
+        self.run_effort = if self.efforts().contains(&effort) {
+            effort
+        } else {
+            Effort::Default
+        };
+    }
+
+    /// The efforts the chosen model takes; none for the agent's default.
+    pub(crate) fn efforts(&self) -> Vec<Effort> {
+        self.run_model
+            .and_then(|index| self.models.get(index))
+            .map(|model| model.efforts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Choose the model at `index` of the chips: 0 is *Default*. An effort
+    /// the new model does not take goes back to its default.
+    pub(crate) fn choose_model(&mut self, index: usize) -> bool {
+        let chosen = index.checked_sub(1).filter(|i| *i < self.models.len());
+        if index > self.models.len() || chosen == self.run_model {
+            return false;
+        }
+        self.run_model = chosen;
+        if !self.efforts().contains(&self.run_effort) {
+            self.run_effort = Effort::Default;
+        }
+        true
+    }
+
+    /// Choose the effort at `index` of the chips: 0 is *Default*.
+    pub(crate) fn choose_effort(&mut self, index: usize) -> bool {
+        let effort = match index {
+            0 => Effort::Default,
+            other => match self.efforts().get(other - 1) {
+                Some(effort) => *effort,
+                None => return false,
+            },
+        };
+        let changed = effort != self.run_effort;
+        self.run_effort = effort;
+        changed
+    }
+
+    /// The form's model and effort chips, in Tab's order.
+    pub(crate) fn run_controls(&self) -> Vec<Hit> {
+        if self.models.is_empty() {
+            return Vec::new();
+        }
+        let mut controls: Vec<Hit> = (0..=self.models.len()).map(Hit::RunModel).collect();
+        let efforts = self.efforts();
+        if !efforts.is_empty() {
+            controls.extend((0..=efforts.len()).map(Hit::RunEffort));
+        }
+        controls
     }
 }
 /// How a line of the form's own words reads.
@@ -107,6 +253,8 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::Close => 15,
         Hit::Retry => 16,
         Hit::ScheduleCustom => 17,
+        Hit::RunModel(index) => 100 + (index as u128).min(299),
+        Hit::RunEffort(index) => 400 + (index as u128).min(99),
         _ => unreachable!("only routine form controls"),
     };
     Key::model(id, "routine-form-control")
@@ -402,6 +550,58 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     // What the rule says, unless the cron being written says nothing yet.
     if let Some(summary) = summary.filter(|_| modal.repeat.advanced_valid) {
         tree = tree.child(words(&mut paint, summary, Style::Hint));
+    }
+    // **What it runs as** (Steven, 2026-11-26: "The user and the bot should
+    // be able to select the model and the effort the routine runs as"): the
+    // Bot's agent's models, then the chosen one's efforts. Absent while the
+    // agent's catalog is not read; the Routine then runs as its defaults.
+    if !host.models.is_empty() && !host.uncertain {
+        use koru_ai_ui::agent_catalog::config::effort;
+        tree = tree.child(words(
+            &mut paint,
+            t(lang, Words::DelegateModelLabel).into(),
+            Style::Label,
+        ));
+        let mut models = vec![(
+            Hit::RunModel(0),
+            t(lang, Words::AiModelAgentDefault).to_owned(),
+            host.run_model.is_none(),
+        )];
+        models.extend(host.models.iter().enumerate().map(|(index, model)| {
+            (
+                Hit::RunModel(index + 1),
+                model.label.clone(),
+                host.run_model == Some(index),
+            )
+        }));
+        tree = tree.child(chips(engine, models, &mut paint));
+        tree = tree.child(words(
+            &mut paint,
+            t(lang, Words::AiEffortGroup).into(),
+            Style::Label,
+        ));
+        let efforts = host.efforts();
+        if efforts.is_empty() {
+            tree = tree.child(words(
+                &mut paint,
+                t(lang, Words::BotsRoutineEffortNeedsModel).into(),
+                Style::Hint,
+            ));
+        } else {
+            let mut items = vec![(
+                Hit::RunEffort(0),
+                effort::word(lang, effort::Effort::Default),
+                host.run_effort == effort::Effort::Default,
+            )];
+            items.extend(efforts.iter().enumerate().map(|(index, level)| {
+                (
+                    Hit::RunEffort(index + 1),
+                    effort::word(lang, *level),
+                    host.run_effort == *level,
+                )
+            }));
+            tree = tree.child(chips(engine, items, &mut paint));
+        }
     }
     // The footer: the queue's promise, then Cancel and the primary action.
     let cancel = t(lang, Words::DelegateCancel).to_owned();

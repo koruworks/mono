@@ -10,6 +10,7 @@ fn page() -> BotRoutineListPage {
             requested_model: "PRIVATE-MODEL".into(),
         },
         items: vec![BotRoutineListItem {
+            run: Default::default(),
             schedule_id: ScheduleId::mint(),
             creation: BotRoutineCreationObservation {
                 request_id: BotRequestId::mint(),

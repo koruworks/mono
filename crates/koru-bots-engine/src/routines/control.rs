@@ -112,6 +112,7 @@ pub(super) fn apply(
             objective,
             recurrence,
             documents,
+            selection,
         } => {
             active(&tx, *bot, false)?;
             text(name, objective)?;
@@ -153,6 +154,9 @@ pub(super) fn apply(
             tx.execute("INSERT INTO threads(id,bot,kind,title,lifecycle,created_at_ms,updated_at_ms) VALUES (?1,?2,'routine',?3,'active',?4,?4)",params![thread.to_string(),bot.to_string(),name,now])?;
             tx.execute("INSERT INTO participants(thread,participant,kind) VALUES (?1,?2,'bot'),(?1,?3,'person')",params![thread.to_string(),bot.to_string(),sender])?;
             crate::configuration::seed(&tx, *bot, thread)?;
+            if let Some(selection) = selection {
+                crate::configuration::set_run_selection(&tx, *bot, thread, selection)?;
+            }
             tx.execute("INSERT INTO routines(id,bot,thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,created_at_ms,updated_at_ms,next_due_ms,first_enabled_at_ms) VALUES (?1,?2,?3,?4,1,1,?5,?6,?7,?8,?9,?9,1,?10,?10,?10,?11,?10)",params![key.to_string(),bot.to_string(),thread.to_string(),command.to_string(),policy_rev,name,objective,encode(recurrence)?,encode(&access)?,now,deadline])?;
             if first {
                 startup::created(tx, owner, key, now)?;
@@ -166,16 +170,33 @@ pub(super) fn apply(
             name,
             objective,
             recurrence,
-        } => edit(
-            tx,
-            *bot,
-            *routine,
-            *rev,
-            name,
-            Some(objective),
-            recurrence,
-            now,
-        )?,
+            selection,
+        } => {
+            let key = edit(
+                tx,
+                *bot,
+                *routine,
+                *rev,
+                name,
+                Some(objective),
+                recurrence,
+                now,
+            )?;
+            if let Some(selection) = selection {
+                let thread: String = tx.query_row(
+                    "SELECT thread FROM routines WHERE id=?1 AND bot=?2",
+                    params![routine.to_string(), bot.to_string()],
+                    |r| r.get(0),
+                )?;
+                crate::configuration::set_run_selection(
+                    tx,
+                    *bot,
+                    Uuid::parse_str(&thread).map_err(|_| Error::StorageUnavailable)?,
+                    selection,
+                )?;
+            }
+            key
+        }
         Change::Timing {
             bot,
             routine,

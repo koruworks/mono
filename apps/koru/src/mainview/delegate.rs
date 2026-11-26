@@ -461,6 +461,10 @@ impl MainView {
             modal.objective.set_text(&mut self.engine, objective);
             let mut host = crate::bots::view::routine_modal::form::Host::new(bot, tab, name, false);
             host.editing = true;
+            if let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+                host.models = view.routine_run_models();
+            }
+            host.set_run(&seed.run);
             modal.routine_creation = Some(host);
         }
         self.delegation = Some(modal);
@@ -1074,12 +1078,14 @@ impl MainView {
                 name,
                 objective,
                 recurrence,
-            } => self.submit_routine_creation(name, objective, recurrence),
+                run,
+            } => self.submit_routine_creation(name, objective, recurrence, run),
             Outcome::SaveRoutineTiming {
                 schedule,
                 name,
                 recurrence,
                 objective,
+                run,
             } => {
                 let Some(routine) = self
                     .delegation
@@ -1089,7 +1095,9 @@ impl MainView {
                     return false;
                 };
                 let sent = match self.asking_bot_tab_mut(routine.tab, routine.bot) {
-                    Some(view) => view.save_routine_timing(schedule, name, recurrence, objective),
+                    Some(view) => {
+                        view.save_routine_timing(schedule, name, recurrence, objective, run)
+                    }
                     None => {
                         self.delegation = None;
                         return self.say_asking_tab_gone();

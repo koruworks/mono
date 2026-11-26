@@ -75,8 +75,39 @@ fn model(bot: &person::Bot) -> Result<BotRoutineModelObservation, Error> {
         requested_model: model.requested_model,
     })
 }
+/// What a Routine runs as, as the window reads it.
+fn run_of(row: &native::Routine) -> koru_ai_core::bots::routines::RoutineRun {
+    koru_ai_core::bots::routines::RoutineRun {
+        model: row.selection.model.as_ref().map(|m| m.as_str().to_owned()),
+        effort: row.selection.effort.map(|e| e.as_str().to_owned()),
+    }
+}
+/// What the window asked a Routine to run as, checked: a model name the
+/// agent could use, an effort Koru knows. The defaults are no choice.
+fn selection_of(
+    run: &koru_ai_core::bots::routines::RoutineRun,
+) -> Result<Option<native::RunSelection>, Error> {
+    if run.is_default() {
+        return Ok(Some(native::RunSelection::default()));
+    }
+    Ok(Some(native::RunSelection {
+        model: run
+            .model
+            .clone()
+            .map(koru_session_protocol::ModelName::try_from)
+            .transpose()
+            .map_err(|_| Error::InvalidRequest)?,
+        effort: run
+            .effort
+            .as_ref()
+            .map(|effort| serde_json::from_value(serde_json::json!(effort)))
+            .transpose()
+            .map_err(|_| Error::InvalidRequest)?,
+    }))
+}
 fn list_item(row: native::Routine, owner: BotOwner) -> Result<BotRoutineListItem, Error> {
     Ok(BotRoutineListItem {
+        run: run_of(&row),
         schedule_id: ScheduleId::from_uuid(row.id),
         creation: creation(&row),
         grant: access(&row, false),
@@ -133,7 +164,13 @@ impl Gateway {
                 name,
                 objective,
                 recurrence,
+                run,
             } => {
+                let selection = if run.is_default() {
+                    None
+                } else {
+                    selection_of(&run)?
+                };
                 let result = self.routine_change(
                     owner,
                     id,
@@ -144,6 +181,7 @@ impl Gateway {
                         objective,
                         recurrence,
                         documents: vec![],
+                        selection,
                     },
                 )?;
                 Ok(wire::Response::Created {
@@ -428,6 +466,47 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::SetRun {
+                id,
+                bot,
+                routine,
+                revision,
+                run,
+            } => {
+                // An edit of the selection alone: its name, task and timing
+                // as they are at that revision.
+                let detail: native::Detail = self.routine_read(
+                    owner,
+                    Query::Routine {
+                        bot: bot.as_uuid(),
+                        routine,
+                        before: None,
+                        limit: 1,
+                    },
+                )?;
+                let row = detail.routine;
+                if row.revision != revision {
+                    return Err(Error::RevisionConflict);
+                }
+                let result = self.routine_change(
+                    owner,
+                    id,
+                    native::Change::Edit {
+                        bot: bot.as_uuid(),
+                        routine,
+                        revision,
+                        name: row.name,
+                        objective: row.objective,
+                        recurrence: row.recurrence,
+                        selection: selection_of(&run)?,
+                    },
+                )?;
+                Ok(wire::Response::RunSet {
+                    request: id,
+                    item: list_item(result.answer.routine, owner)?,
+                    replayed: result.replayed,
+                })
+            }
             wire::Command::Delete {
                 id,
                 bot,
@@ -625,6 +704,7 @@ impl Gateway {
                     access_at_setup: access(&row, true),
                     configured_model: model(&bot)?,
                     objective: Some(row.objective.clone()),
+                    run: run_of(&row),
                     destination,
                     live: RoutineDetailLive::Current {
                         name: RoutineScheduleName::new(row.name.clone())
@@ -669,6 +749,7 @@ impl Gateway {
                         objective: objective.as_str().into(),
                         documents: documents.into_iter().map(|id| id.as_uuid()).collect(),
                         recurrence,
+                        selection: None,
                     },
                 )?;
                 Ok(BotResponse::RoutineCreated {
@@ -750,6 +831,7 @@ impl Gateway {
                 name,
                 recurrence,
                 objective,
+                run,
             } => {
                 let detail: native::Detail = self.routine_read(
                     owner,
@@ -765,6 +847,13 @@ impl Gateway {
                 {
                     return Err(Error::RevisionConflict);
                 }
+                let selection = run.as_ref().map(selection_of).transpose()?.flatten();
+                // A new model or effort is an edit too, with the task as it is.
+                let objective = objective.or_else(|| {
+                    selection
+                        .is_some()
+                        .then(|| detail.routine.objective.clone())
+                });
                 let change = match objective {
                     Some(objective) => native::Change::Edit {
                         bot: bot_id.as_uuid(),
@@ -773,6 +862,7 @@ impl Gateway {
                         name: name.as_str().into(),
                         objective,
                         recurrence,
+                        selection,
                     },
                     None => native::Change::Timing {
                         bot: bot_id.as_uuid(),

@@ -11,6 +11,7 @@ fn command(id: Uuid, name: &str) -> wire::Command {
         recurrence: koru_recurrence::RecurrenceRule::floating(
             koru_recurrence::CronExpression::parse("0 9 * * *").unwrap(),
         ),
+        run: Default::default(),
     }
 }
 #[test]
@@ -52,5 +53,53 @@ fn expired_receipt_cannot_silently_mint_a_duplicate_creation() {
     assert_eq!(
         creation.begin(command(Uuid::new_v4(), "Other")).unwrap().0,
         id
+    );
+}
+
+/// **The form's model and effort** (2026-11-26): *Default* first; a model's
+/// own efforts once it is chosen; an effort the next model does not take
+/// goes back to *Default*; a Routine's model the agent no longer lists is
+/// kept as it is.
+#[test]
+fn the_form_chooses_a_model_then_one_of_its_efforts() {
+    use form::{Effort, Host, Level, RunModel};
+    let mut host = Host::new(BotId::from_uuid(Uuid::new_v4()), 1, "Scout".into(), false);
+    host.models = vec![
+        RunModel {
+            id: "opus".into(),
+            label: "Opus".into(),
+            efforts: vec![Effort::Level(Level::Low), Effort::Level(Level::Max)],
+        },
+        RunModel {
+            id: "haiku".into(),
+            label: "Haiku".into(),
+            efforts: vec![],
+        },
+    ];
+    assert!(host.run().is_default());
+    assert!(
+        host.efforts().is_empty(),
+        "the default model offers no level"
+    );
+    assert!(host.choose_model(1));
+    assert!(host.choose_effort(2));
+    let run = host.run();
+    assert_eq!(run.model.as_deref(), Some("opus"));
+    assert_eq!(run.effort.as_deref(), Some("max"));
+    assert!(host.choose_model(2));
+    assert_eq!(host.run().effort, None, "Haiku takes no level");
+    assert!(!host.choose_effort(1));
+    assert!(host.choose_model(0));
+    assert!(host.run().is_default());
+
+    host.set_run(&koru_ai_core::bots::routines::RoutineRun {
+        model: Some("retired-model".into()),
+        effort: Some("high".into()),
+    });
+    assert_eq!(host.run().model.as_deref(), Some("retired-model"));
+    assert_eq!(
+        host.run().effort,
+        None,
+        "a level it cannot be checked against"
     );
 }

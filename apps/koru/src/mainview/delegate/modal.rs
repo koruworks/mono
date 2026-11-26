@@ -70,6 +70,11 @@ pub(crate) enum Hit {
     ScheduleFloating,
     ScheduleZoned,
     ScheduleZone,
+    /// **A Routine's model** (2026-11-26): 0 is the agent's default, then
+    /// the models its form offers.
+    RunModel(usize),
+    /// **A Routine's effort**: 0 is the model's default, then its levels.
+    RunEffort(usize),
     Submit,
     /// Retry a refused schedule with its retained request, token, and
     /// `ScheduleId`. Run once never exposes this control because repinning its
@@ -124,6 +129,8 @@ pub(crate) enum Outcome {
         name: String,
         objective: String,
         recurrence: koru_recurrence::RecurrenceRule,
+        /// The model and effort it runs as (2026-11-26).
+        run: koru_ai_core::bots::routines::RoutineRun,
     },
     /// Nothing the container needs to know about; the surface changed.
     Keep,
@@ -155,6 +162,9 @@ pub(crate) enum Outcome {
         /// The task as the Edit dialog left it; absent from the timing-only
         /// dialog.
         objective: Option<String>,
+        /// The model and effort the Edit dialog left (2026-11-26); absent
+        /// from the timing-only dialog.
+        run: Option<koru_ai_core::bots::routines::RoutineRun>,
     },
     /// Pin the context and create the run, off the window thread.
     ///
@@ -692,6 +702,7 @@ impl Delegation {
                     if let Some(at) = controls.iter().position(|hit| *hit == Hit::ScheduleMonthly) {
                         controls.insert(at + 1, Hit::ScheduleCustom);
                     }
+                    controls.extend(host.run_controls());
                 }
                 if self.ready() {
                     controls.push(Hit::Submit);
@@ -1095,6 +1106,20 @@ impl Delegation {
                 self.repeat.basis = repeat::TimeBasis::Zoned;
                 Outcome::Keep
             }
+            Hit::RunModel(index) => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.choose_model(index);
+                }
+                Outcome::Keep
+            }
+            Hit::RunEffort(index) => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.choose_effort(index);
+                }
+                Outcome::Keep
+            }
             Hit::ScheduleTime | Hit::ScheduleDay | Hit::ScheduleAdvanced | Hit::ScheduleZone => {
                 self.focus_on(hit);
                 Outcome::Keep
@@ -1170,6 +1195,11 @@ impl Delegation {
                 name: self.schedule_name.value().trim().to_owned(),
                 objective: self.objective.value().trim().to_owned(),
                 recurrence: self.repeat.rule().expect("validated creation rule"),
+                run: self
+                    .routine_creation
+                    .as_ref()
+                    .map(|host| host.run())
+                    .unwrap_or_default(),
             };
         }
         // **A Routine's timing: one Save is one command**, with the name
@@ -1198,11 +1228,13 @@ impl Delegation {
             }
             self.phase = Phase::Scheduling;
             self.focus = 0;
+            let run = self.routine_creation.as_ref().map(|host| host.run());
             return Outcome::SaveRoutineTiming {
                 schedule,
                 name,
                 recurrence,
                 objective,
+                run,
             };
         }
         let objective = self.objective.value();

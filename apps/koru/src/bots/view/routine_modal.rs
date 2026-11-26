@@ -88,6 +88,7 @@ impl BotView {
         name: String,
         objective: String,
         recurrence: koru_recurrence::RecurrenceRule,
+        run: koru_ai_core::bots::routines::RoutineRun,
     ) -> Result<(), Words> {
         let bot = self.settings.bot().ok_or(Words::BotsUnavailable)?;
         if !self.can_create_routine() && self.routine_creation.draft().is_none() {
@@ -100,6 +101,7 @@ impl BotView {
             name,
             objective,
             recurrence,
+            run,
         };
         let bot = bot.id;
         let Some((request, command)) = self.routine_creation.begin(command) else {

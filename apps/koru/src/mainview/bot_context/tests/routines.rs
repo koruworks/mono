@@ -18,6 +18,7 @@ pub(super) fn held(v: &mut MainView) -> &mut BotView {
 }
 pub(super) fn item() -> BotRoutineListItem {
     BotRoutineListItem {
+        run: Default::default(),
         schedule_id: ScheduleId::mint(),
         creation: BotRoutineCreationObservation {
             request_id: koru_ai_core::bots::BotRequestId::mint(),
@@ -163,6 +164,7 @@ pub(super) fn detail_page(
         BotRoutineLiveObservation::Unavailable {} => RoutineDetailLive::Unavailable {},
     };
     BotRoutineDetail {
+        run: Default::default(),
         objective: None,
         bot_id: bot.id,
         schedule_id: id,

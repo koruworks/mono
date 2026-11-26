@@ -875,7 +875,11 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
         "the notes page once, at its latest save"
     );
     assert_eq!(rows[3]["document"], json!(notes));
-    assert_eq!(rows[3]["routine"], json!(routine.name), "saved last by the Routine");
+    assert_eq!(
+        rows[3]["routine"],
+        json!(routine.name),
+        "saved last by the Routine"
+    );
     // Paging past a page listed once does not bring an older save of it back.
     let second = person::handle(
         &mut f.db,
@@ -1072,5 +1076,89 @@ fn the_person_edits_a_seen_list_without_losing_the_bots_additions() {
     assert!(
         f.db.edit_seen(&other, Uuid::new_v4(), bot, "links", &[], &["b".into()], 5)
             .is_err()
+    );
+}
+
+/// **A Bot chooses what its Routine runs as** (Steven, 2026-11-26: "The
+/// user and the bot should be able to select the model and the effort the
+/// routine runs as"): given at creation, its runs start with them; an edit
+/// without them leaves them; `default` is the agent's own again; an effort
+/// Koru does not know is refused.
+#[test]
+fn a_bot_chooses_the_model_and_effort_its_routine_runs_as() {
+    let mut f = Fixture::new();
+    let (worker, secret, _turn) = session(&mut f);
+    let mut request = create();
+    request["model"] = json!("claude-sonnet-4-5");
+    request["effort"] = json!("High");
+    let created = call(&mut f, worker, &secret, "create_routine", request).unwrap();
+    let routine: Routine = serde_json::from_value(created["routine"].clone()).unwrap();
+    assert_eq!(
+        routine.selection.model.as_ref().map(|m| m.as_str()),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(
+        routine.selection.effort,
+        Some(koru_session_protocol::LaunchReasoning::High)
+    );
+    // What a run of it starts with: its conversation's settings.
+    let runs_with =
+        crate::configuration::conversation(&f.db.connection, f.bot, routine.thread).unwrap();
+    assert_eq!(
+        runs_with
+            .configuration
+            .selection
+            .model
+            .as_ref()
+            .map(|m| m.as_str()),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(
+        runs_with.configuration.selection.reasoning,
+        Some(koru_session_protocol::LaunchReasoning::High)
+    );
+
+    let edit = |revision: u32, extra: Value| {
+        let mut edit = json!({"id":Uuid::new_v4(),"routine":routine.id,"revision":revision,"name":"Briefing","objective":"Review the day","recurrence":{"type":"zoned","cron":"0 18 * * *","zone":"UTC"}});
+        for (key, value) in extra.as_object().unwrap() {
+            edit[key] = value.clone();
+        }
+        edit
+    };
+    let kept = call(
+        &mut f,
+        worker,
+        &secret,
+        "edit_routine",
+        edit(routine.revision, json!({})),
+    )
+    .unwrap();
+    let kept: Routine = serde_json::from_value(kept["routine"].clone()).unwrap();
+    assert_eq!(
+        kept.selection, routine.selection,
+        "an edit without them keeps them"
+    );
+
+    let back = call(
+        &mut f,
+        worker,
+        &secret,
+        "edit_routine",
+        edit(kept.revision, json!({"model":"default","effort":"default"})),
+    )
+    .unwrap();
+    let back: Routine = serde_json::from_value(back["routine"].clone()).unwrap();
+    assert_eq!(back.selection, crate::routines::RunSelection::default());
+
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "edit_routine",
+            edit(back.revision, json!({"effort":"enormous"})),
+        )
+        .err(),
+        Some(Error::InvalidRequest)
     );
 }

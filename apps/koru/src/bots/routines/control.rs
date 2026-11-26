@@ -106,6 +106,8 @@ pub(crate) struct TimingSeed {
     pub objective: Option<String>,
     pub on: bool,
     pub zone: RoutineOwnerZoneObservation,
+    /// What it runs as now (2026-11-26).
+    pub run: koru_ai_core::bots::routines::RoutineRun,
 }
 
 /// What a Restore or an Unarchive said of the Bot's Routines.
@@ -463,6 +465,7 @@ impl Routines {
                     objective: held.objective.clone(),
                     on: matches!(state, ScheduleState::Active { .. }),
                     zone: owner_zone.clone(),
+                    run: held.run.clone(),
                 })
             }
             _ => None,
@@ -477,6 +480,7 @@ impl Routines {
         name: ScheduleName,
         recurrence: RecurrenceRule,
         objective: Option<String>,
+        run: Option<koru_ai_core::bots::routines::RoutineRun>,
     ) -> Result<Command, Words> {
         if self.controls.pending.is_some() || !self.visible {
             return Err(Words::BotsRoutineErrPending);
@@ -503,6 +507,8 @@ impl Routines {
             expected_name: expected_name.clone(),
             name: name.clone(),
             recurrence,
+            // Only a change is sent: an unchanged model and effort stay.
+            run: run.filter(|run| *run != held.run),
         };
         self.send(schedule, Doing::SavingTiming, Some(name), command)
             .ok_or(Words::BotsRoutineErrGone)

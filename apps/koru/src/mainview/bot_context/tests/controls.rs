@@ -1362,3 +1362,81 @@ fn routines_are_listed_by_when_they_run_next() {
         "the rest keep the service's order: {shown}"
     );
 }
+
+/// **New routine sends the model and effort chosen** (Steven, 2026-11-26:
+/// "The user and the bot should be able to select the model and the effort
+/// the routine runs as"): the form offers the Bot's agent's models, then
+/// the chosen one's efforts, and the create command carries both.
+#[test]
+fn new_routine_sends_the_model_and_effort_chosen() {
+    use crate::bots::view::context_routines::ADD;
+    use crate::bots::view::routine_modal::form::{Effort, Level, RunModel};
+    use koru_workspace_host::accessibility::{ControlPart, ViewSlot, WindowSlot};
+    let (mut v, mut w) = on_document();
+    let bot = bot();
+    let (commands, _tx) = setup(&mut v, &bot, listing(&bot, vec![]));
+    assert!(v.bot_context_action(ADD));
+    let host = v
+        .delegation
+        .as_mut()
+        .unwrap()
+        .routine_creation
+        .as_mut()
+        .unwrap();
+    // The catalog is not read under test: the form is handed the models.
+    host.models = vec![
+        RunModel {
+            id: "claude-haiku".into(),
+            label: "Haiku".into(),
+            efforts: vec![],
+        },
+        RunModel {
+            id: "claude-opus".into(),
+            label: "Opus".into(),
+            efforts: vec![
+                Effort::Level(Level::Low),
+                Effort::Level(Level::High),
+                Effort::Level(Level::Max),
+            ],
+        },
+    ];
+    let instance = host.instance;
+    let cx = crate::mainview::accessibility::Shell {
+        window: WindowSlot::from_raw(9),
+        view: ViewSlot::from_raw(3),
+        viewport: v.viewport,
+        lang: koru_i18n::Lang::En,
+    };
+    v.seat_accessibility(cx.window);
+    let at = |id: u64| cx.instance("bot-routine-create", instance + id, ControlPart::ROOT);
+    let names: Vec<String> = v
+        .routine_creation_semantics(&cx)
+        .unwrap()
+        .children
+        .iter()
+        .filter_map(|node| node.label.clone())
+        .collect();
+    assert!(names.iter().any(|n| n == "Opus"), "{names:?}");
+    // Opus, then High.
+    assert!(v.accessibility_action(&mut w.ws, at(102), accesskit::Action::Click, None));
+    assert!(v.accessibility_action(&mut w.ws, at(402), accesskit::Action::Click, None));
+    for (id, value) in [(1, "Weekly review"), (2, "Review the week carefully")] {
+        assert!(v.accessibility_action(
+            &mut w.ws,
+            at(id),
+            accesskit::Action::SetValue,
+            Some(&accesskit::ActionData::Value(value.into()))
+        ));
+    }
+    assert!(v.accessibility_action(&mut w.ws, at(14), accesskit::Action::Click, None));
+    v.sync_bot_context();
+    let sent = commands.try_iter().find_map(|command| match command {
+        Command::CreateRoutine { command, .. } => Some(*command),
+        _ => None,
+    });
+    let Some(koru_api_client::bot_routines::Command::Create { run, .. }) = sent else {
+        panic!("a create was sent");
+    };
+    assert_eq!(run.model.as_deref(), Some("claude-opus"));
+    assert_eq!(run.effort.as_deref(), Some("high"));
+}

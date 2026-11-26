@@ -100,6 +100,7 @@ fn paused_candidate_does_not_offer_and_old_creation_receipt_never_enables_it() {
         objective: row.objective.clone(),
         recurrence: row.recurrence.clone(),
         documents: vec![],
+        selection: None,
     };
     let old_answer = Changed {
         routine: paused.clone(),

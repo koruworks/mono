@@ -275,6 +275,7 @@ impl Fixture {
                 objective: "Summarize useful information".into(),
                 recurrence: RecurrenceRule::zoned("* * * * *".parse().unwrap(), "UTC").unwrap(),
                 documents: vec![],
+                selection: None,
             },
             now,
         )

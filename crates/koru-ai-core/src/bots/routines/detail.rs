@@ -34,6 +34,10 @@ pub struct BotRoutineDetail {
     /// not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective: Option<String>,
+    /// **What it runs as** (2026-11-26): its model and effort; absent, the
+    /// agent's defaults.
+    #[serde(default, skip_serializing_if = "super::RoutineRun::is_default")]
+    pub run: super::RoutineRun,
     pub configured_model: BotRoutineModelObservation,
     pub destination: RoutineDestinationObservation,
     pub live: RoutineDetailLive,

@@ -1181,10 +1181,11 @@ impl BotView {
         name: koru_delegate_schedule::ScheduleName,
         recurrence: koru_recurrence::RecurrenceRule,
         objective: Option<String>,
+        run: Option<koru_ai_core::bots::routines::RoutineRun>,
     ) -> Result<(), Words> {
         let command = self
             .routines
-            .save_timing(schedule, name, recurrence, objective)?;
+            .save_timing(schedule, name, recurrence, objective, run)?;
         if !self.link.as_ref().is_some_and(|link| link.send(command)) {
             self.routines.control_unsent();
         }

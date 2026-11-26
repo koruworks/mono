@@ -189,6 +189,9 @@ pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, la
                 .pad_top(Space::S2),
             );
             content = content.child(line(zone_words(lang, owner_zone)));
+            // **What it runs as** (2026-11-26): changed in its Edit dialog,
+            // or by its Bot.
+            content = content.child(line(runs_as(lang, &detail.run)));
         }
         // The access the owner last confirmed: the list row's, which a
         // saved change updates at once, else the detail's.
@@ -424,4 +427,19 @@ fn access_form(
                 saving,
             )),
     )
+}
+
+/// **The model and effort a Routine runs as**, as its page says them: each
+/// *Default* when it is the agent's own (2026-11-26).
+pub(crate) fn runs_as(lang: Lang, run: &koru_ai_core::bots::routines::RoutineRun) -> String {
+    use koru_ai_ui::agent_catalog::config::effort;
+    let model = run
+        .model
+        .clone()
+        .unwrap_or_else(|| t(lang, Words::AiModelAgentDefault).to_owned());
+    let effort = effort::word(
+        lang,
+        crate::bots::view::routine_modal::form::effort_of(run.effort.as_deref()),
+    );
+    fill(t(lang, Words::BotsRoutineRunsAs), &[&model, &effort])
 }

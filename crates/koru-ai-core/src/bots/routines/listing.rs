@@ -61,6 +61,33 @@ pub struct BotRoutineListItem {
     pub grant: BotRoutineGrantSummary,
     pub live: BotRoutineLiveObservation,
     pub local_conversations: BotRoutineLocalConversations,
+    /// The model and effort it runs as (2026-11-26). Absent: the agent's
+    /// defaults.
+    #[serde(default, skip_serializing_if = "RoutineRun::is_default")]
+    pub run: RoutineRun,
+}
+
+/// **What a Routine runs as** (Steven, 2026-11-26: "The user and the bot
+/// should be able to select the model and the effort the routine runs
+/// as"): one of its Bot's agent's models, by the name the agent uses, and an
+/// effort (`low`, `medium`, `high`, `xhigh`, `max`, `minimal`, `on`, `off`).
+/// `None` is the agent's own default for each. The Bot's agent itself is
+/// never chosen here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RoutineRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl RoutineRun {
+    /// Both the agent's defaults.
+    pub fn is_default(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

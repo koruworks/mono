@@ -23,6 +23,7 @@ fn routine_control_commands_are_closed_and_carry_no_owner_or_authority_field() {
             action: BotRoutineLifecycleAction::Enable,
         },
         BotCommand::EditRoutine {
+            run: None,
             objective: None,
             bot_id,
             schedule_id,

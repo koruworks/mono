@@ -269,6 +269,10 @@ pub enum BotCommand {
         /// changes what it does too. Absent, the objective stays.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objective: Option<String>,
+        /// **What it runs as** (2026-11-26): the Edit dialog's model and
+        /// effort, saved in the same commit. Absent, they stay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<routines::RoutineRun>,
     },
     /// Replace one paused Routine's own access. Refused while the Routine is
     /// on and while a Run of it has not finished. The access it was set up

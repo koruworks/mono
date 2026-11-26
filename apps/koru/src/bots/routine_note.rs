@@ -285,6 +285,7 @@ impl RoutineNoteView {
                 bot,
                 schedule: *schedule,
                 command: Box::new(BotCommand::EditRoutine {
+                    run: None,
                     bot_id: bot,
                     schedule_id: *schedule,
                     expected_definition_revision: definition.revision,

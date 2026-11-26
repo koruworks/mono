@@ -21,6 +21,7 @@ fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
         name: "Watch changes".into(),
         objective: "Report meaningful changes".into(),
         recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
+        run: Default::default(),
     };
     let denied = crate::GatewayPrincipal {
         label: "synthetic".into(),
@@ -450,6 +451,7 @@ fn timing_retry_uses_original_intent_after_another_edit_changes_objective() {
     };
     let rule = RoutineRecurrenceRule::zoned("0 18 * * *".parse().unwrap(), "UTC").unwrap();
     let command = BotCommand::EditRoutine {
+        run: None,
         objective: None,
         bot_id: bot.id,
         schedule_id: receipt.schedule_id,
@@ -471,6 +473,7 @@ fn timing_retry_uses_original_intent_after_another_edit_changes_objective() {
                     name: "Evening briefing".into(),
                     objective: "New task requested later".into(),
                     recurrence: rule,
+                    selection: None,
                 },
             },
         )
@@ -581,5 +584,130 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
         f.store.writes.load(Ordering::Relaxed),
         writes + 1,
         "a retry finds its page"
+    );
+}
+
+/// **The person chooses what a Routine runs as** (Steven, 2026-11-26): at
+/// creation and later on its own, and the list and the page say it. A
+/// model name Koru cannot hold, or an effort it does not know, is refused.
+#[test]
+fn a_routine_runs_as_the_model_and_effort_the_person_chose() {
+    use koru_ai_core::bots::routines::RoutineRun;
+    use koru_ai_wire::bot_routines::{Command as C, Response as R};
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    let principal = crate::GatewayPrincipal {
+        label: "synthetic".into(),
+        scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
+    };
+    let chosen = RoutineRun {
+        model: Some("claude-opus-4-5".into()),
+        effort: Some("max".into()),
+    };
+    let R::Created { item, .. } = f
+        .gateway
+        .routine_command(
+            &principal,
+            C::Create {
+                id: Uuid::new_v4(),
+                bot: bot.id,
+                expected_bot_revision: bot.revision,
+                name: "Careful review".into(),
+                objective: "Review the week".into(),
+                recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC")
+                    .unwrap(),
+                run: chosen.clone(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(item.run, chosen);
+    let BotResponse::Routines { page } = f
+        .gateway
+        .window_command(BotCommand::ReadRoutines {
+            bot_id: bot.id,
+            after_schedule: None,
+            limit: 16,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(page.items[0].run, chosen, "the list says it");
+
+    let lighter = RoutineRun {
+        model: Some("claude-haiku-4-5".into()),
+        effort: None,
+    };
+    let R::RunSet { item: set, .. } = f
+        .gateway
+        .routine_command(
+            &principal,
+            C::SetRun {
+                id: Uuid::new_v4(),
+                bot: bot.id,
+                routine: item.schedule_id.as_uuid(),
+                revision: 1,
+                run: lighter.clone(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(set.run, lighter);
+    // The Edit dialog's Save: its model and effort with the name and time,
+    // the task as it was.
+    let back = RoutineRun::default();
+    f.gateway
+        .window_command(BotCommand::EditRoutine {
+            run: Some(back.clone()),
+            objective: None,
+            bot_id: bot.id,
+            schedule_id: item.schedule_id,
+            expected_definition_revision: 2,
+            expected_name: RoutineScheduleName::new("Careful review").unwrap(),
+            name: RoutineScheduleName::new("Careful review").unwrap(),
+            recurrence: RoutineRecurrenceRule::zoned("0 10 * * *".parse().unwrap(), "UTC").unwrap(),
+        })
+        .unwrap();
+    let BotResponse::RoutineDetail { reply } = f
+        .gateway
+        .window_command(BotCommand::ReadRoutineDetail {
+            bot_id: bot.id,
+            schedule_id: item.schedule_id,
+            before_occurrence_ms: None,
+            history_limit: 1,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reply.detail.run, back, "the page says the edit's");
+    assert_eq!(
+        reply.detail.objective.as_deref(),
+        Some("Review the week"),
+        "the task stays"
+    );
+    assert!(
+        f.gateway
+            .routine_command(
+                &principal,
+                C::SetRun {
+                    id: Uuid::new_v4(),
+                    bot: bot.id,
+                    routine: item.schedule_id.as_uuid(),
+                    revision: 2,
+                    run: RoutineRun {
+                        model: None,
+                        effort: Some("enormous".into()),
+                    },
+                },
+            )
+            .is_err()
     );
 }

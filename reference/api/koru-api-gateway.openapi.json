@@ -4212,6 +4212,20 @@
               "recurrence": {
                 "$ref": "#/components/schemas/RecurrenceRule"
               },
+              "run": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RoutineRun"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "**What it runs as** (2026-11-26): the Edit dialog's model and\neffort, saved in the same commit. Absent, they stay."
+              },
               "schedule_id": {
                 "$ref": "#/components/schemas/ScheduleId"
               }
@@ -7104,6 +7118,14 @@
               },
               "recurrence": {
                 "$ref": "#/components/schemas/RecurrenceRule"
+              },
+              "run": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/RoutineRun"
+                  }
+                ],
+                "description": "The model and effort it runs as (2026-11-26); absent, the\nagent's defaults."
               }
             },
             "required": [
@@ -7114,6 +7136,46 @@
               "name",
               "objective",
               "recurrence"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Change what a Routine runs as** (2026-11-26): its model and\neffort, at its revision. Its name, task and timing stay.",
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "set_run"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "run": {
+                "$ref": "#/components/schemas/RoutineRun"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "routine",
+              "revision",
+              "run"
             ],
             "type": "object"
           },
@@ -7828,6 +7890,14 @@
           "readiness": {
             "$ref": "#/components/schemas/RoutineReadinessObservation"
           },
+          "run": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RoutineRun"
+              }
+            ],
+            "description": "**What it runs as** (2026-11-26): its model and effort; absent, the\nagent's defaults."
+          },
           "schedule_id": {
             "$ref": "#/components/schemas/ScheduleId"
           }
@@ -7902,6 +7972,14 @@
           },
           "local_conversations": {
             "$ref": "#/components/schemas/BotRoutineLocalConversations"
+          },
+          "run": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RoutineRun"
+              }
+            ],
+            "description": "The model and effort it runs as (2026-11-26). Absent: the agent's\ndefaults."
           },
           "schedule_id": {
             "$ref": "#/components/schemas/ScheduleId"
@@ -8605,6 +8683,34 @@
               "kind",
               "request",
               "routine",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "What the Routine runs as now, with the rest of its row.",
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/BotRoutineListItem"
+              },
+              "kind": {
+                "enum": [
+                  "run_set"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "item",
               "replayed"
             ],
             "type": "object"
@@ -11262,6 +11368,20 @@
               },
               "recurrence": {
                 "$ref": "#/components/schemas/RecurrenceRule"
+              },
+              "selection": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunSelection"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "What it runs as; absent, the agent's default."
               }
             },
             "required": [
@@ -11305,6 +11425,20 @@
               "routine": {
                 "format": "uuid",
                 "type": "string"
+              },
+              "selection": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunSelection"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "What it runs as; absent, unchanged."
               }
             },
             "required": [
@@ -24299,6 +24433,21 @@
         ],
         "type": "string"
       },
+      "RoutineRun": {
+        "additionalProperties": false,
+        "description": "**What a Routine runs as** (Steven, 2026-11-26: \"The user and the bot\nshould be able to select the model and the effort the routine runs\nas\"): one of its Bot's agent's models, by the name the agent uses, and an\neffort (`low`, `medium`, `high`, `xhigh`, `max`, `minimal`, `on`, `off`).\n`None` is the agent's own default for each. The Bot's agent itself is\nnever chosen here.",
+        "properties": {
+          "effort": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RowRange": {
         "properties": {
           "count": {
@@ -24821,6 +24970,39 @@
           "rated_by",
           "rated_at_ms"
         ],
+        "type": "object"
+      },
+      "RunSelection": {
+        "additionalProperties": false,
+        "description": "**The model and effort a Routine runs as** (Steven, 2026-11-26: \"The\nuser and the bot should be able to select the model and the effort the\nroutine runs as\"). `None` is the agent's own default, which is what a\nRoutine ran as before it could choose. Kept as its conversation's\nsettings, the ones its runs already start with; the Bot's agent is never\nchanged here, only which of its models and how hard it thinks.",
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LaunchReasoning"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelName"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
         "type": "object"
       },
       "RunStatus": {

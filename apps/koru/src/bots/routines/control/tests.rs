@@ -19,6 +19,7 @@ fn state(on: bool) -> ScheduleState {
 }
 fn item(on: bool) -> BotRoutineListItem {
     BotRoutineListItem {
+        run: Default::default(),
         schedule_id: ScheduleId::mint(),
         creation: BotRoutineCreationObservation {
             request_id: BotRequestId::mint(),
@@ -92,6 +93,7 @@ fn detail_of(
         panic!("a live row")
     };
     BotRoutineDetail {
+        run: Default::default(),
         objective: None,
         bot_id: bot,
         schedule_id: item.schedule_id,
@@ -245,12 +247,13 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
     assert_eq!(seed.name.as_str(), "Morning reading");
     let name = ScheduleName::new("Evening reading").unwrap();
     let command = routines
-        .save_timing(id, name.clone(), rule("30 18 * * *"), None)
+        .save_timing(id, name.clone(), rule("30 18 * * *"), None, None)
         .unwrap();
     let (seq, command) = sent(Some(command));
     assert_eq!(
         command,
         BotCommand::EditRoutine {
+            run: None,
             objective: None,
             bot_id: bot,
             schedule_id: id,
@@ -267,7 +270,7 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
     // One Save is one command: a second is refused while it is out.
     assert_eq!(
         routines
-            .save_timing(id, name.clone(), rule("30 18 * * *"), None)
+            .save_timing(id, name.clone(), rule("30 18 * * *"), None, None)
             .err(),
         Some(Words::BotsRoutineErrPending)
     );
@@ -295,7 +298,7 @@ fn routine_control_edit_sends_one_command_with_timing_and_name() {
     // A changed Routine: the dialog keeps what was typed and is told why.
     detail(&mut routines, bot, &on, vec![]);
     let command = routines
-        .save_timing(id, name, rule("0 7 * * *"), None)
+        .save_timing(id, name, rule("0 7 * * *"), None, None)
         .unwrap();
     let (seq, _) = sent(Some(command));
     assert!(routines.control_answer(seq, bot, id, Err(Refusal::code("revision_conflict")), 0));
