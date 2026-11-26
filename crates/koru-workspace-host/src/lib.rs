@@ -3168,6 +3168,12 @@ pub enum PaneRequest {
     /// Put a picture of a drawn diagram on the clipboard. Served against the
     /// window that asked, like a save: its device rasterises the bitmap.
     CopyDiagram(CopyDiagram),
+    /// Save a picture shown in a chat's viewer — the file as it was sent —
+    /// at a path the person picks, starting from its own name.
+    SavePicture {
+        name: String,
+        bytes: std::sync::Arc<[u8]>,
+    },
     /// Open a workspace image in Koru's viewer, or another file through its
     /// operating system association. Hosts without a viewer use the latter.
     OpenFile(koru_core::DocumentId),
@@ -3359,6 +3365,7 @@ impl PaneRequest {
             Self::RescanWorkspaceFiles(..) => "request.rescan_workspace_files",
             Self::SaveDiagram(..) => "request.save_diagram",
             Self::CopyDiagram(..) => "request.copy_diagram",
+            Self::SavePicture { .. } => "request.save_picture",
             Self::OpenFile(..) => "request.open_file",
             Self::OpenFiles(..) => "request.open_files",
             Self::OpenFileNote(..) => "request.open_file_note",

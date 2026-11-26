@@ -42,14 +42,36 @@ impl ChatSurface {
         (self.footer_dismissible() && self.footer_line() == Some(line.as_str())).then_some(*rect)
     }
 
+    /// **What a closed notice is remembered by**: its words, and for a
+    /// turn that could not start, that turn too — so the next turn that
+    /// fails says so again though its words are the same.
+    fn footer_notice_key(&self, line: &str) -> String {
+        let failed = self
+            .failed_start()
+            .or_else(|| self.unsupported_start())
+            .filter(|_| self.managed_line() == Some(line));
+        match failed {
+            Some(turn) => format!("{line}\u{0}{}", turn.id),
+            None => line.to_owned(),
+        }
+    }
+
+    /// Whether the person closed `line` in this chat.
+    pub(super) fn footer_notice_dismissed(&self, line: &str) -> bool {
+        self.footer
+            .dismissed
+            .as_ref()
+            .is_some_and(|(chat, dismissed)| {
+                *chat == self.current_chat_id() && *dismissed == self.footer_notice_key(line)
+            })
+    }
+
     pub(super) fn dismiss_footer(&mut self) -> bool {
         if !self.footer_dismissible() {
             return false;
         }
-        self.footer.dismissed = Some((
-            self.current_chat_id(),
-            self.footer_line().unwrap().to_owned(),
-        ));
+        let line = self.footer_line().unwrap().to_owned();
+        self.footer.dismissed = Some((self.current_chat_id(), self.footer_notice_key(&line)));
         self.footer.close = None;
         self.stored_open_link = None;
         self.focus = Focus::Composer;

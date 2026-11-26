@@ -374,6 +374,7 @@ fn spec(
                 || (control == Control::Submit && card.answers(questions).is_none()),
             focused: focused == Some(control),
             mnemonic: None,
+            icon: None,
         }
     };
     elements::CardSpec {

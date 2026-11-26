@@ -49,7 +49,10 @@ impl ChatSurface {
             id: turn.id,
             generation: turn.generation,
             worker: turn.worker?,
-            session: turn.session?,
+            // A start that failed before it was granted a session has
+            // none, and is named by the nil one (2026-11-25: "CFO is
+            // blocked" — its line never showed, so its Retry never could).
+            session: turn.session.unwrap_or_default(),
         })
     }
 
@@ -72,7 +75,10 @@ impl ChatSurface {
             id: turn.id,
             generation: turn.generation,
             worker: turn.worker?,
-            session: turn.session?,
+            // A start that failed before it was granted a session has
+            // none, and is named by the nil one (2026-11-25: "CFO is
+            // blocked" — its line never showed, so its Retry never could).
+            session: turn.session.unwrap_or_default(),
         })
     }
 

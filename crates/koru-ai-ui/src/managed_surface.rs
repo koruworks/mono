@@ -24,12 +24,49 @@ impl ChatSurface {
             koru_i18n::Key::BotsTeamPausedLine
         } else if state.snapshot.paused {
             koru_i18n::Key::BotsPaused
-        } else if state.snapshot.waiting_messages > 0 && !state.running() {
+        } else if self.managed_waiting() && self.waiting_line_fresh(Instant::now()) {
             koru_i18n::Key::BotsEngineWaiting
         } else {
             return None;
         };
         Some(koru_i18n::t(self.lang, key))
+    }
+
+    /// Whether the Bot has words of the person's it has not started on.
+    fn managed_waiting(&self) -> bool {
+        self.managed
+            .as_ref()
+            .is_some_and(|state| state.snapshot.waiting_messages > 0 && !state.running())
+    }
+
+    /// Whether *Waiting to start…* is still news: it has not been up for
+    /// [`WAITING_LINE_FOR`] yet. A wait the clock has not seen yet is news.
+    fn waiting_line_fresh(&self, now: Instant) -> bool {
+        self.managed_waiting_since
+            .is_none_or(|since| now.saturating_duration_since(since) < WAITING_LINE_FOR)
+    }
+
+    /// Start the waiting line's clock when a wait begins, and clear it when
+    /// the wait ends, so the next wait says so again. `true` when the line
+    /// changed: shown, or gone at the end of its time.
+    pub(crate) fn maintain_waiting_line(&mut self, now: Instant) -> bool {
+        if !self.managed_waiting() {
+            return self.managed_waiting_since.take().is_some_and(|since| {
+                now.saturating_duration_since(since) < WAITING_LINE_FOR
+            });
+        }
+        match self.managed_waiting_since {
+            None => {
+                self.managed_waiting_since = Some(now);
+                true
+            }
+            Some(since) => {
+                let elapsed = now.saturating_duration_since(since);
+                // The one tick that takes it down.
+                elapsed >= WAITING_LINE_FOR
+                    && elapsed < WAITING_LINE_FOR + std::time::Duration::from_secs(1)
+            }
+        }
     }
 
     /// **Send `text` to the Bot as the person's message**, as the composer

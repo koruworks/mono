@@ -451,6 +451,13 @@ impl Leaf {
         }
     }
 
+    /// A right-click while the document's viewer is up.
+    pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        match self {
+            Self::Document(d) => d.viewer_context_menu(x, y),
+        }
+    }
+
     /// Paint the lifted viewer at the window's root, after the chrome.
     pub fn draw_lifted_viewer(&mut self, scene: &mut Scene, root: Affine) {
         match self {

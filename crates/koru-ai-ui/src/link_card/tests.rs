@@ -144,7 +144,17 @@ fn point_on(surface: &ChatSurface, url: &str) -> (f32, f32) {
             let mut x = 1.0;
             while x < block.width() {
                 if block.link_at(x, y).is_some_and(|link| link.url == url) {
-                    return (ox + x, oy + y);
+                    // The middle of the link's height at this x, not its top
+                    // edge: a block below a heading starts at a fractional y,
+                    // and an edge point can round into the row above.
+                    let mut bottom = y;
+                    while block
+                        .link_at(x, bottom + 1.0)
+                        .is_some_and(|link| link.url == url)
+                    {
+                        bottom += 1.0;
+                    }
+                    return (ox + x, oy + (y + bottom) * 0.5);
                 }
                 x += 2.0;
             }
@@ -332,4 +342,57 @@ fn leaving_escape_and_a_scroll_let_the_card_go() {
     show_card(&mut surface, point);
     surface.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0));
     assert!(surface.link_card_buttons().is_empty());
+}
+
+/// **A file's path in a reply is a link** (Steven, 2026-11-25): its card
+/// says the path with Copy and Open, a picture opens in the chat's viewer
+/// and any other file in the host's preview.
+#[test]
+fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
+    let picture = r"D:\agents\scout\post.png";
+    let notes = r"D:\agents\scout\notes.txt";
+    let mut surface = surface_with(&format!(
+        "The image: `{picture}`\n\nThe notes are at {notes} too."
+    ));
+    let picture_url = surface_url(&surface, picture);
+    let (x, y) = point_on(&surface, &picture_url);
+    let link = surface.conversation_link_at(x, y).unwrap();
+    assert_eq!(
+        crate::file_citations::address_for_card(&link.url),
+        picture,
+        "the card says the path"
+    );
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert_eq!(
+        surface.attachment_work.viewer_paths,
+        vec![Some(std::path::PathBuf::from(picture))]
+    );
+    assert!(surface.take_attachment_open_request().is_none());
+
+    let notes_url = surface_url(&surface, notes);
+    let (x, y) = point_on(&surface, &notes_url);
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert_eq!(
+        surface
+            .take_attachment_open_request()
+            .and_then(|request| request.reference_path),
+        Some(std::path::PathBuf::from(notes))
+    );
+    assert!(opened().is_empty(), "a file is not the browser's");
+}
+
+/// The link a reply drew for `path`.
+fn surface_url(surface: &ChatSurface, path: &str) -> String {
+    surface.message_layouts[0]
+        .blocks
+        .iter()
+        .flat_map(|block| block.links.iter())
+        .map(|link| link.url.clone())
+        .find(|url| {
+            crate::file_citations::path_from_link(url)
+                .is_some_and(|p| p == std::path::PathBuf::from(path))
+        })
+        .unwrap_or_else(|| panic!("no link to {path}"))
 }

@@ -61,6 +61,12 @@ pub(crate) struct State {
     /// The link a press in the words landed on: followed on release unless
     /// the press became a selection, as a chat reply's link is.
     pressed_link: Option<String>,
+    /// Where that press landed: a pointer that moves less than
+    /// [`LINK_SLOP`] from it is still a click on the link, not a drag
+    /// (2026-11-25: "Allow me to click the links" — a hand's tremor between
+    /// press and release made a one-letter selection, and the link stayed
+    /// shut).
+    pressed_at: (f32, f32),
     /// The result whose card's draft the person moved into the composer
     /// to edit: a button pressed then sends the composer's text as it.
     draft_editing: Option<Uuid>,
@@ -78,13 +84,75 @@ pub(crate) struct State {
     confirm: Option<Option<Uuid>>,
     /// The Routine to pause once its clear lands, at its revision.
     pause_after: Option<(Uuid, u32)>,
+    /// **The height the person dragged the card to** (Steven, 2026-11-25:
+    /// "Allow me to grow the card vertically"): the tallest it grows before
+    /// its result scrolls, in place of [`MAX_PANEL_H`]. Kept for every card
+    /// while the chat is open; never more than the room above the composer.
+    /// A chat that has not had its card dragged takes the last height any
+    /// was dragged to ([`remembered_height`]).
+    height: Option<f32>,
+    /// A drag of the card's top edge: where it started, and the card's
+    /// height then.
+    resizing: Option<(f32, f32)>,
+    /// Where the card was last drawn, and the room it had to grow into.
+    panel: Option<Rect>,
+    room: f32,
+    /// **The full view** (Steven, 2026-11-25: "We need a full view expand
+    /// mode"): the card takes the conversation's whole height above the
+    /// composer, its result in the reading column, its arrows at the sides.
+    /// Left on closing the card.
+    full: bool,
+    /// The full view's side arrows where they were last drawn.
+    sides: Vec<(Part, Rect, bool)>,
+    /// **Edit the Routine** (Steven, 2026-11-25): its Bot, its id and its
+    /// name, taken once by the window, which opens its instructions as a
+    /// note.
+    edit_request: Option<(Uuid, Uuid, String)>,
+    /// **The cards settled while the card is open** (Steven, 2026-11-25:
+    /// "I pressed enter without fully going over a card ... allow me to go
+    /// back"): oldest first, as each was shown, marked with how it was
+    /// settled. *Previous* from the first waiting card steps back into them;
+    /// they go when the card closes.
+    done: Vec<wire::ReviewDetail>,
+    /// Nothing waits any more: the card says so, and Enter or Esc closes it.
+    finished: bool,
 }
 
 /// The most Routines the count's menu lists, most waiting first.
 const MENU_ROUTINES: usize = 8;
 
-/// The tallest the card grows before its result scrolls inside it.
+thread_local! {
+    /// **The last height a card was dragged to** (Steven, 2026-11-25:
+    /// "Remember the last high position"): every chat's card opens at it
+    /// until its own is dragged, so leaving a Bot's chat, or another Bot's,
+    /// keeps it. Per thread, so the UI's own and each test's apart.
+    static REMEMBERED_HEIGHT: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The last height any card was dragged to on this thread.
+pub(crate) fn remembered_height() -> Option<f32> {
+    REMEMBERED_HEIGHT.with(std::cell::Cell::get)
+}
+
+/// Remember `height` as the last a card was dragged to.
+pub(crate) fn remember_height(height: Option<f32>) {
+    if height.is_some() {
+        REMEMBERED_HEIGHT.with(|cell| cell.set(height));
+    }
+}
+
+/// The tallest the card grows before its result scrolls inside it, until
+/// the person drags it taller.
 const MAX_PANEL_H: f32 = 360.0;
+
+/// The shortest a drag makes the card: its header, a few lines, its footer.
+const MIN_PANEL_H: f32 = 140.0;
+
+/// How far either side of the card's top edge a press takes the edge.
+const GRIP: f32 = 4.0;
+
+/// How far a press on a link may move and still open it.
+const LINK_SLOP: f32 = 4.0;
 
 /// One control of the review card, named rather than numbered: the header's
 /// arrows and close, and the footer's actions.
@@ -130,6 +198,14 @@ pub(crate) enum Part {
     ConfirmPause,
     /// The confirmation's *Cancel*.
     CancelClear,
+    /// *Full view* (2026-11-25).
+    Expand,
+    /// The full view's way back to the card.
+    Collapse,
+    /// The result line's *Edit*: the Routine's instructions (2026-11-25).
+    EditRoutine,
+    /// The last card's *Close*, once nothing waits (2026-11-25).
+    Finish,
 }
 
 impl Part {
@@ -181,13 +257,17 @@ impl Part {
             Self::ConfirmClear => "review-clear-confirm",
             Self::ConfirmPause => "review-clear-pause",
             Self::CancelClear => "review-clear-cancel",
+            Self::Expand => "review-expand",
+            Self::Collapse => "review-collapse",
+            Self::EditRoutine => "review-edit-routine",
+            Self::Finish => "review-finish",
         }
     }
     /// The footer's actions that lead it rather than keep its end.
     pub(crate) fn leads(self) -> bool {
         matches!(
             self,
-            Self::Ok | Self::Action(_) | Self::ConfirmClear | Self::CancelClear
+            Self::Ok | Self::Finish | Self::Action(_) | Self::ConfirmClear | Self::CancelClear
         )
     }
     /// A number of its own for each part, for tooltip identities.
@@ -212,6 +292,10 @@ impl Part {
             Self::ConfirmClear => 16,
             Self::ConfirmPause => 17,
             Self::CancelClear => 18,
+            Self::Expand => 19,
+            Self::Collapse => 20,
+            Self::EditRoutine => 21,
+            Self::Finish => 22,
             Self::Action(i) => 0x100 | u64::from(i),
             Self::Open(i) => 0x200 | u64::from(i),
             Self::Show(i) => 0x300 | u64::from(i),
@@ -248,17 +332,114 @@ impl ChatSurface {
         self.review.scroll = 0.0;
     }
     pub(crate) fn review_send_ready(&self) -> bool {
-        !self.review.open || self.review.selected.is_some()
+        !self.review.open || self.review.finished || self.review.selected.is_some()
     }
     pub(crate) fn review_context_changed(&self, old: Option<&Attachment>) -> bool {
         self.review.open && old.is_none_or(|a| a.token != self.review.token)
     }
     pub(crate) fn accepted_review_context(&mut self, attachment: &Attachment) {
         if self.review.token == attachment.token {
-            self.take_review_context();
+            if self.review.open {
+                self.answered_review(&attachment.detail);
+            } else {
+                self.take_review_context();
+            }
         }
         self.review.stamp = None;
         self.refresh_reviews();
+    }
+
+    /// **A reply settles its card, and the card goes on** (Steven,
+    /// 2026-11-25: "When I type a message and press enter don't close the
+    /// card if there are more"). The engine marked the result handled with
+    /// the reply, so it leaves the queue here too and the next waiting one
+    /// takes the card, as after *OK*; the card shuts only when none is left.
+    /// A next one not loaded yet is opened by the refresh that follows.
+    fn answered_review(&mut self, detail: &wire::ReviewDetail) {
+        let occurrence = detail.item.occurrence;
+        // A card already settled — one stepped back to, or reopened from a
+        // reply — stays where it is: nothing left the queue.
+        if !matches!(detail.item.review.as_deref(), Some("pending" | "question")) {
+            return;
+        }
+        let at = self.review_position().unwrap_or(0);
+        self.settled(detail.clone(), "handled");
+        self.review
+            .items
+            .retain(|item| item.occurrence != occurrence);
+        self.review.count = self.review.count.saturating_sub(1);
+        self.review.selected = None;
+        self.review.shown = None;
+        self.review.selection = None;
+        self.review.selecting = false;
+        if self.review.items.is_empty() && self.review.count == 0 {
+            self.review.resume_at = None;
+            self.finish_review();
+            return;
+        }
+        self.review.resume_at = Some(at);
+        let next = self
+            .review
+            .items
+            .get(at.min(self.review.items.len().saturating_sub(1)))
+            .map(|item| item.occurrence);
+        if let (Some(next), Some((bot, _, _))) = (next, self.review_subject())
+            && self.open_routine_result(bot, next)
+        {
+            self.review.resume_at = None;
+        }
+    }
+    /// **Keep a settled card to go back to** (2026-11-25): as it was shown,
+    /// marked with how it was settled, so it reads as no longer waiting.
+    fn settled(&mut self, mut detail: wire::ReviewDetail, how: &str) {
+        detail.item.review = Some(how.to_owned());
+        // An answered question is read again, not answered again.
+        detail.item.question = None;
+        self.review
+            .done
+            .retain(|d| d.item.occurrence != detail.item.occurrence);
+        self.review.done.push(detail);
+    }
+    /// Where the displayed card sits among those settled while the card is
+    /// open.
+    fn review_done_position(&self) -> Option<usize> {
+        let shown = self.review_displayed()?;
+        self.review
+            .done
+            .iter()
+            .position(|d| d.item.occurrence == shown.item.occurrence)
+    }
+    /// Show a settled card again, as it was.
+    fn show_done(&mut self, at: usize) -> bool {
+        let Some(detail) = self.review.done.get(at).cloned() else {
+            return false;
+        };
+        self.review.finished = false;
+        self.review.token = Uuid::new_v4();
+        self.review.scroll = 0.0;
+        self.review.selection = None;
+        self.review.selecting = false;
+        self.review.shown = Some(detail.clone());
+        self.review.selected = Some(detail);
+        true
+    }
+    /// **The last card** (Steven, 2026-11-25: "the final card shows no more
+    /// open notifications and enter closes it or esc closes it"): nothing
+    /// waits; *Previous* still goes back.
+    fn finish_review(&mut self) -> bool {
+        self.review.finished = true;
+        self.review.selected = None;
+        self.review.shown = None;
+        self.review.selection = None;
+        self.review.selecting = false;
+        self.review.scroll = 0.0;
+        self.review.token = Uuid::new_v4();
+        true
+    }
+    /// The card is shut: what it showed and settled goes with it.
+    fn forget_review(&mut self) {
+        self.review.done.clear();
+        self.review.finished = false;
     }
     pub(crate) fn suspend_reviews(&mut self) {
         self.review.stamp = None;
@@ -323,6 +504,7 @@ impl ChatSurface {
             return false;
         }
         self.review.open = true;
+        self.review.finished = false;
         self.review.token = Uuid::new_v4();
         self.review.scroll = 0.0;
         if let Some(item) = self
@@ -432,9 +614,9 @@ impl ChatSurface {
                     if let Some(item) = self.review.items.get(index) {
                         self.open_routine_result(bot, item.occurrence);
                     } else if self.review.selected.is_none() {
-                        // Nothing is waiting any more: the card has
-                        // nothing to show.
-                        self.review.open = false;
+                        // Nothing is waiting any more: the last card says
+                        // so.
+                        self.finish_review();
                     }
                 }
             }
@@ -536,12 +718,25 @@ impl ChatSurface {
                 }
             }
             (
-                wire::Command::SkipReview { id, occurrence, .. },
+                wire::Command::SkipReview {
+                    id,
+                    occurrence,
+                    done,
+                    ..
+                },
                 wire::Response::SkippedReview { request, item, .. },
             ) if id == request && item.occurrence == occurrence => {
                 // A card closed while the skip was in flight stays closed.
                 let resume = self.review.skipped_at.take().filter(|_| self.review.open);
                 if self.review.requested_token == self.review.token {
+                    if let Some(detail) = self
+                        .review
+                        .selected
+                        .clone()
+                        .filter(|d| d.item.occurrence == occurrence)
+                    {
+                        self.settled(detail, if done { "handled" } else { "skipped" });
+                    }
                     self.take_review_context();
                     // Move on to whatever now waits in the skipped
                     // result's place; the refresh below opens it.
@@ -832,6 +1027,9 @@ impl ChatSurface {
             return false;
         }
         let at = self.review_position().unwrap_or(0);
+        if let Some(detail) = self.review.selected.clone() {
+            self.settled(detail, "answered");
+        }
         self.review
             .items
             .retain(|item| item.occurrence != question.id);
@@ -850,14 +1048,25 @@ impl ChatSurface {
                 let occurrence = item.occurrence;
                 self.open_routine_result(bot, occurrence);
             }
-            None => self.review.open = false,
+            None => {
+                self.finish_review();
+            }
         }
         self.note_activity();
         true
     }
     fn review_can_step(&self, forward: bool) -> bool {
+        let settled = !self.review.done.is_empty();
+        if self.review.finished {
+            return !forward && settled;
+        }
+        // A settled card: back to the one before it; on to the next, the
+        // first waiting one, or the last card.
+        if let Some(i) = self.review_done_position() {
+            return forward || i > 0;
+        }
         match (forward, self.review_position()) {
-            (false, Some(i)) => i > 0,
+            (false, Some(i)) => i > 0 || settled,
             (false, None) => false,
             (true, Some(i)) => i + 1 < self.review.items.len() || self.review.next.is_some(),
             // A result reopened from a reply is not in the queue: Next
@@ -868,6 +1077,9 @@ impl ChatSurface {
     /// The footer's labelled actions: *Show more* reads on, *Retry* repeats
     /// a failed request, *Skip* dismisses a waiting result.
     fn review_actions(&self) -> Vec<(Part, String, bool)> {
+        if self.review.finished {
+            return vec![(Part::Finish, t(self.lang, Words::ViewerClose).into(), true)];
+        }
         let mut actions = vec![];
         if let Some(routine) = self.review.confirm {
             let results: u64 = self.clear_shares(routine).map(|s| s.results).sum();
@@ -946,7 +1158,7 @@ impl ChatSurface {
             if answers.is_empty() {
                 actions.insert(
                     0,
-                    (Part::Ok, t(self.lang, Words::BotsReviewOk).into(), false),
+                    (Part::Ok, t(self.lang, Words::BotsReviewOk).into(), true),
                 );
             } else {
                 for (at, answer) in answers.into_iter().enumerate() {
@@ -992,6 +1204,7 @@ impl ChatSurface {
         if self.review_can_step(true) {
             parts.push(Part::Next);
         }
+        parts.push(self.review_size_part());
         parts.push(Part::Close);
         if self.review.filter.is_some() {
             parts.push(Part::ShowEvery);
@@ -1000,20 +1213,50 @@ impl ChatSurface {
         parts.extend(self.review_actions().into_iter().map(|(part, _, _)| part));
         parts
     }
-    /// The count opens the menu: there is a count, and something to list.
+    /// **The queue's menu**, beside the heading of a waiting card with
+    /// something to list. It names no position (Steven, 2026-11-25: "remove
+    /// the badge number"): a card stepped back to has none, and the pill
+    /// keeps the count.
     fn review_count_menu(&self) -> bool {
-        self.review_position_text().is_some()
+        self.review_selected_pending()
+            && self.review_position().is_some()
             && !self.review.routines.is_empty()
             && self.review.confirm.is_none()
     }
-    fn review_chrome(&mut self, id: Uuid, width: f32) -> controls::Chrome {
+    /// The header's size button: *Full view*, or the way back from it.
+    fn review_size_part(&self) -> Part {
+        if self.review.full {
+            Part::Collapse
+        } else {
+            Part::Expand
+        }
+    }
+
+    /// The full view's keys, from the registry where hints are shown.
+    fn review_full_keys(&self) -> Option<String> {
+        let hint = |id| koru_keys::show_hint(id, koru_keys::Section::Guide);
+        let previous = hint(koru_keys::ShortcutId::ReviewPrevious)?;
+        let next = hint(koru_keys::ShortcutId::ReviewNext)?;
+        Some(koru_i18n::fill(
+            t(self.lang, Words::BotsReviewFullViewKeys),
+            &[&previous, &next, "Esc"],
+        ))
+    }
+
+    fn review_chrome(
+        &mut self,
+        id: Uuid,
+        width: f32,
+        footer_width: Option<f32>,
+    ) -> controls::Chrome {
         let pending = self.review_selected_pending();
-        let heading = if self.review_displayed().is_none() || pending {
+        let heading = if self.review.finished {
+            t(self.lang, Words::BotsReviewAllDone)
+        } else if self.review_displayed().is_none() || pending {
             t(self.lang, Words::DelegateRunNeedsYou)
         } else {
             t(self.lang, Words::BotsReviewResult)
         };
-        let position = self.review_position_text();
         let actions = self.review_actions();
         let shown = self.review_displayed().is_some() && self.review.confirm.is_none();
         let filter = self
@@ -1038,6 +1281,7 @@ impl ChatSurface {
                 name: t(self.lang, Words::AiReplySave),
             },
         ];
+        let full_keys = self.review.full.then(|| self.review_full_keys()).flatten();
         let card = self.review_card().cloned();
         if card
             .as_ref()
@@ -1060,7 +1304,6 @@ impl ChatSurface {
         let spec = controls::Spec {
             id,
             heading,
-            position: position.as_deref(),
             count_menu: self
                 .review_count_menu()
                 .then(|| t(self.lang, Words::BotsReviewCountMenu)),
@@ -1074,23 +1317,42 @@ impl ChatSurface {
                         clear,
                     )
                 }),
-            arrows: [
-                controls::Arrow {
-                    part: Part::Previous,
-                    enabled: self.review_can_step(false),
-                    name: t(self.lang, Words::BotsReviewPrevious),
-                },
-                controls::Arrow {
-                    part: Part::Next,
-                    enabled: self.review_can_step(true),
-                    name: t(self.lang, Words::BotsReviewNext),
-                },
-                controls::Arrow {
+            arrows: {
+                // In the full view the arrows are at the result's sides.
+                let mut arrows = Vec::new();
+                if !self.review.full {
+                    arrows.push(controls::Arrow {
+                        part: Part::Previous,
+                        enabled: self.review_can_step(false),
+                        name: t(self.lang, Words::BotsReviewPrevious),
+                    });
+                    arrows.push(controls::Arrow {
+                        part: Part::Next,
+                        enabled: self.review_can_step(true),
+                        name: t(self.lang, Words::BotsReviewNext),
+                    });
+                }
+                arrows.push(controls::Arrow {
+                    part: self.review_size_part(),
+                    enabled: true,
+                    name: t(
+                        self.lang,
+                        if self.review.full {
+                            Words::BotsReviewLeaveFullView
+                        } else {
+                            Words::BotsReviewFullView
+                        },
+                    ),
+                });
+                arrows.push(controls::Arrow {
                     part: Part::Close,
                     enabled: true,
                     name: t(self.lang, Words::ViewerClose),
-                },
-            ],
+                });
+                arrows
+            },
+            hint: full_keys.as_deref(),
+            footer_width,
             tools: if shown && self.review_question().is_none() {
                 &tools
             } else {
@@ -1104,26 +1366,16 @@ impl ChatSurface {
         };
         controls::Chrome::new(&mut self.engine, &spec, width)
     }
-    /// "2 of 8" for a waiting result in the loaded queue; nothing for one
-    /// reopened from a reply, which is not in the queue.
-    fn review_position_text(&self) -> Option<String> {
-        let index = self
-            .review_position()
-            .filter(|_| self.review_selected_pending())?;
-        let format = koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None);
-        let number = |n: u64| format.whole_number_input(n.min(u32::MAX as u64) as u32);
-        Some(koru_i18n::fill(
-            t(self.lang, Words::BotsReviewPosition),
-            &[
-                &number(index as u64 + 1),
-                &number(self.review.count.max(index as u64 + 1)),
-            ],
-        ))
-    }
     /// The line above the result and the result's words.
     fn review_words(&self) -> (String, String) {
         if let Some(routine) = self.review.confirm {
             return (String::new(), self.clear_words(routine));
+        }
+        if self.review.finished {
+            return (
+                String::new(),
+                t(self.lang, Words::BotsReviewAllDoneBody).into(),
+            );
         }
         let Some(detail) = self.review_displayed() else {
             return (String::new(), t(self.lang, Words::SupportLoading).into());
@@ -1150,13 +1402,55 @@ impl ChatSurface {
                 words.push('\n');
             }
         }
-        (
-            koru_i18n::fill(
-                t(self.lang, Words::BotsReviewFrom),
-                &[&detail.item.name, &when],
-            ),
-            words,
-        )
+        let mut meta = koru_i18n::fill(
+            t(self.lang, Words::BotsReviewFrom),
+            &[&detail.item.name, &when],
+        );
+        // **When it runs next** (Steven, 2026-11-25: "Show the next run"):
+        // as the Routines list says it, while the Routine is on.
+        if let Some(at) = self
+            .review
+            .routines
+            .iter()
+            .find(|share| share.routine == detail.item.routine && share.enabled)
+            .and_then(|share| share.next_due_ms)
+        {
+            let soon = if at - now < 60_000 {
+                t(self.lang, Words::TimeNow).to_owned()
+            } else {
+                koru_i18n::fill(
+                    t(self.lang, Words::BotsRoutineNextIn),
+                    &[&koru_i18n::time::relative_narrow(self.lang, now, at)],
+                )
+            };
+            meta.push_str(" · ");
+            meta.push_str(&koru_i18n::fill(
+                t(self.lang, Words::BotsRoutineNextAt),
+                &[&soon],
+            ));
+        }
+        (meta, words)
+    }
+    /// The result line's *Edit*, for a result of a Routine: its key, its
+    /// label and its accessible name.
+    fn review_edit(&self, id: Uuid) -> Option<(koru_draw::el::Key, String, String)> {
+        if self.review.confirm.is_some() {
+            return None;
+        }
+        let item = &self.review_displayed()?.item;
+        if item.question.is_some() {
+            return None;
+        }
+        Some((
+            controls::side_key(id, Part::EditRoutine),
+            t(self.lang, Words::BotsRoutineEdit).to_owned(),
+            koru_i18n::fill(t(self.lang, Words::BotsRoutineEditTitle), &[&item.name]),
+        ))
+    }
+    /// The Routine whose *Edit* was pressed on the card, taken once: its
+    /// Bot, its id and its name. The window opens its instructions.
+    pub fn take_routine_edit_request(&mut self) -> Option<(Uuid, Uuid, String)> {
+        self.review.edit_request.take()
     }
     /// The card the Bot showed with the displayed result.
     pub(crate) fn review_card(&self) -> Option<&koru_ai_core::bots::ResultCard> {
@@ -1238,6 +1532,7 @@ impl ChatSurface {
                 self.review.body,
                 self.review.footer,
                 self.review_menu_at(),
+                self.review.panel,
             ]
             .into_iter()
             .flatten()
@@ -1273,7 +1568,26 @@ impl ChatSurface {
         let Some((bot, _, _)) = self.review_subject() else {
             return false;
         };
-        if part == Part::Close {
+        if part == Part::EditRoutine {
+            let Some(item) = self.review_displayed().map(|d| d.item.clone()) else {
+                return false;
+            };
+            self.review.edit_request = Some((bot.as_uuid(), item.routine, item.name));
+            return true;
+        }
+        if matches!(part, Part::Expand | Part::Collapse) {
+            self.review.full = part == Part::Expand;
+            self.review.menu = false;
+            self.review.cursor = if self.review.full {
+                Part::Collapse
+            } else {
+                Part::Expand
+            };
+            return true;
+        }
+        if matches!(part, Part::Close | Part::Finish) {
+            self.forget_review();
+            self.review.full = false;
             self.review.open = false;
             self.review.selected = None;
             self.review.resume_at = None;
@@ -1396,8 +1710,26 @@ impl ChatSurface {
         }
         match part {
             Part::Previous | Part::Next => {
-                if !self.review_can_step(part == Part::Next) {
+                let forward = part == Part::Next;
+                if !self.review_can_step(forward) {
                     return false;
+                }
+                // **Back into what was settled** (2026-11-25), and on out
+                // of it again.
+                if let Some(i) = self.review_done_position() {
+                    if !forward {
+                        return self.show_done(i - 1);
+                    }
+                    if i + 1 < self.review.done.len() {
+                        return self.show_done(i + 1);
+                    }
+                    return match self.review.items.first().map(|item| item.occurrence) {
+                        Some(occurrence) => self.open_routine_result(bot, occurrence),
+                        None => self.finish_review(),
+                    };
+                }
+                if !forward && (self.review.finished || self.review_position() == Some(0)) {
+                    return self.show_done(self.review.done.len() - 1);
                 }
                 let next = match (part, self.review_position()) {
                     (Part::Previous, Some(i)) => i - 1,
@@ -1479,17 +1811,67 @@ impl ChatSurface {
             | Part::ClearThese
             | Part::ConfirmClear
             | Part::ConfirmPause
-            | Part::CancelClear => false,
+            | Part::CancelClear
+            | Part::Expand
+            | Part::Collapse
+            | Part::EditRoutine
+            | Part::Finish => false,
         }
     }
+    /// The full view's arrows, one at each side of the result, halfway down
+    /// what shows of it.
+    fn draw_review_sides(&mut self, canvas: &mut Scene, root: Affine, id: Uuid, body: Rect) {
+        let size = controls::SIDE;
+        let inset = Space::S3.px(Profile::Desktop);
+        let y = body.y + (body.h - size) * 0.5;
+        let focused = (self.focus == Focus::RoutineReview)
+            .then(|| controls::side_key(id, self.review.cursor));
+        for (part, x, words) in [
+            (Part::Previous, body.x + inset, Words::BotsReviewPrevious),
+            (
+                Part::Next,
+                body.x + body.w - inset - size,
+                Words::BotsReviewNext,
+            ),
+        ] {
+            let at = Rect::new(x, y, size, size);
+            let enabled = self.review_can_step(part == Part::Next);
+            scene::floating_panel(
+                canvas,
+                root,
+                at.x,
+                at.y,
+                at.w,
+                at.h,
+                &scene::Panel::popover(size * 0.5),
+            );
+            let tree = controls::side_button(id, part, t(self.lang, words), enabled);
+            controls::paint_side(
+                &tree,
+                canvas,
+                root,
+                &mut self.engine,
+                at,
+                self.pointer,
+                focused,
+            );
+            self.review.sides.push((part, at, enabled));
+            self.review.targets.push((part, at, enabled));
+        }
+    }
+
     pub(crate) fn draw_review(&mut self, canvas: &mut Scene, root: Affine) {
         self.review.header = None;
         self.review.body = None;
         self.review.footer = None;
         self.review.targets.clear();
         self.review.words_at = None;
+        self.review.panel = None;
+        self.review.sides.clear();
         if !self.review.open {
             // Closed: nothing is kept to show next time.
+            self.forget_review();
+            self.review.full = false;
             self.review.shown = None;
             self.review.selection = None;
             self.review.selecting = false;
@@ -1498,50 +1880,108 @@ impl ChatSurface {
         let Some((_, thread, _)) = self.review_subject() else {
             return;
         };
+        let full = self.review.full;
+        // The reading column: the composer's, in the card and the full view
+        // alike, so the result reads at the width the person types at.
+        let column_x = self.composer_hit_rect.x;
         let width = self.composer_hit_rect.w;
-        let chrome = self.review_chrome(thread.as_uuid(), width);
-        let header_h = chrome.header_height(width);
+        let gap = Space::S2.px(Profile::Desktop);
+        // The full view spans the conversation, side to side.
+        let header_w = if full { self.viewport.w } else { width };
+        let chrome = self.review_chrome(thread.as_uuid(), header_w, full.then_some(width));
+        let header_h = chrome.header_height(header_w);
         let footer_h = chrome.footer_height(width);
         let (meta, words) = self.review_words();
         let (blocks, height) = self.review_words_layout(
             &words,
             (width - 2.0 * Space::S3.px(Profile::Desktop)).max(1.0),
         );
-        let body = controls::body(&meta, blocks, height, self.review_selection_range());
-        let content_h = controls::measure(&body, controls::BODY, width);
-        let gap = Space::S2.px(Profile::Desktop);
-        // The card fits its result, up to the room above the composer;
-        // a long result scrolls inside it.
-        let available =
-            (self.composer_hit_rect.y - self.viewport.y - Space::S6.px(Profile::Desktop))
-                .clamp(0.0, MAX_PANEL_H);
-        let panel_h = (header_h + content_h + footer_h).min(available);
-        let panel = Rect::new(
-            self.composer_hit_rect.x,
-            self.composer_hit_rect.y - panel_h - gap,
-            width,
-            panel_h,
+        let edit = self.review_edit(thread.as_uuid());
+        let body = controls::body(
+            &meta,
+            edit.as_ref()
+                .map(|(key, label, name)| (*key, label.as_str(), name.as_str())),
+            blocks,
+            height,
+            self.review_selection_range(),
         );
-        let header = Rect::new(panel.x, panel.y, width, header_h.min(panel_h));
+        let content_h = controls::measure(&body, controls::BODY, width);
+        let room =
+            (self.composer_hit_rect.y - self.viewport.y - Space::S6.px(Profile::Desktop)).max(0.0);
+        self.review.room = room;
+        let panel = if full {
+            // Everything above the composer.
+            Rect::new(
+                self.viewport.x,
+                self.viewport.y,
+                self.viewport.w,
+                (self.composer_hit_rect.y - gap - self.viewport.y).max(0.0),
+            )
+        } else {
+            // The card fits its result, up to the height the person dragged
+            // it to and the room above the composer; a long result scrolls
+            // inside it.
+            let available = self
+                .review
+                .height
+                .or_else(remembered_height)
+                .unwrap_or(MAX_PANEL_H)
+                .min(room);
+            let panel_h = (header_h + content_h + footer_h).min(available);
+            Rect::new(
+                column_x,
+                self.composer_hit_rect.y - panel_h - gap,
+                width,
+                panel_h,
+            )
+        };
+        let header = Rect::new(panel.x, panel.y, panel.w, header_h.min(panel.h));
         let body_rect = Rect::new(
             panel.x,
             panel.y + header.h,
-            width,
-            (panel_h - header_h - footer_h).max(0.0),
+            panel.w,
+            (panel.h - header.h - footer_h).max(0.0),
         );
         let footer = (footer_h > 0.0)
-            .then(|| Rect::new(panel.x, panel.y + panel_h - footer_h, width, footer_h));
+            .then(|| Rect::new(column_x, panel.y + panel.h - footer_h, width, footer_h));
         self.review.scroll_max = (content_h - body_rect.h).max(0.0);
         self.review.scroll = self.review.scroll.min(self.review.scroll_max);
-        let _panel = scene::floating_panel_scope(
-            canvas,
-            root,
-            panel.x,
-            panel.y,
-            panel.w,
-            panel.h,
-            &scene::Panel::popover(Space::S3.px(Profile::Desktop)),
-        );
+        let style = if full {
+            // Flat, on the conversation's own ground: a view, not a popover.
+            let mut style = scene::Panel::popover(0.0)
+                .fill(koru_draw::theme::p().bg)
+                .borderless();
+            style.elevation = scene::Elevation::Flat;
+            style
+        } else {
+            scene::Panel::popover(Space::S3.px(Profile::Desktop))
+        };
+        let _panel =
+            scene::floating_panel_scope(canvas, root, panel.x, panel.y, panel.w, panel.h, &style);
+        if full {
+            // The rule over the footer runs side to side, as the header's.
+            if let Some(footer) = footer {
+                let rule = scene::rect(
+                    panel.x,
+                    footer.y,
+                    panel.w,
+                    koru_draw::theme::BORDER_W as f32,
+                );
+                scene::fill(canvas, root, koru_draw::theme::p().panel_border, &rule);
+            }
+        } else {
+            // The top edge's grip: where the card is dragged taller.
+            let grip_w = Space::S6.px(Profile::Desktop);
+            let grip = scene::rrect(
+                panel.x + (panel.w - grip_w) * 0.5,
+                panel.y + Space::S1.px(Profile::Desktop),
+                grip_w,
+                3.0,
+                1.5,
+            );
+            let tint = koru_draw::theme::p().text_dim.multiply_alpha(0.35);
+            scene::fill(canvas, root, tint, &grip);
+        }
         chrome.draw(canvas, root, &mut self.engine, header, footer, self.pointer);
         let clip = vello::kurbo::Rect::new(
             body_rect.x as f64,
@@ -1550,20 +1990,44 @@ impl ChatSurface {
             (body_rect.y + body_rect.h) as f64,
         );
         canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
-        let area = Rect::new(
-            body_rect.x,
-            body_rect.y - self.review.scroll,
-            width,
-            content_h,
-        );
+        let area = Rect::new(column_x, body_rect.y - self.review.scroll, width, content_h);
         let frame = questions::elements::layout(&body, area, koru_draw::el::FrameCx::root());
+        // *Edit* lights under the pointer, as a link does.
+        let hot = body_rect
+            .contains(self.pointer.0, self.pointer.1)
+            .then(|| frame.hit_at(self.pointer.0, self.pointer.1))
+            .flatten();
+        let frame = questions::elements::layout(
+            &body,
+            area,
+            koru_draw::el::FrameCx::root().with_interaction(koru_draw::el::Interaction {
+                hot,
+                pressed: None,
+                focused: (self.focus == Focus::RoutineReview
+                    && self.review.cursor == Part::EditRoutine)
+                    .then(|| controls::side_key(thread.as_uuid(), Part::EditRoutine)),
+            }),
+        );
         frame.paint(&body, canvas, root, &mut self.engine);
         self.review.words_at = frame.rect_of(controls::WORDS);
+        let edit_at = frame.rect_of(controls::EDIT).and_then(|at| {
+            // Only what the result's window shows of it.
+            let top = at.y.max(body_rect.y);
+            let bottom = (at.y + at.h).min(body_rect.y + body_rect.h);
+            (bottom > top).then(|| Rect::new(at.x, top, at.w, bottom - top))
+        });
         canvas.pop_layer();
         self.review.targets = chrome.targets(header, footer);
+        if let Some(at) = edit_at {
+            self.review.targets.push((Part::EditRoutine, at, true));
+        }
+        if full {
+            self.draw_review_sides(canvas, root, thread.as_uuid(), body_rect);
+        }
         self.review.header = Some(header);
         self.review.body = Some(body_rect);
         self.review.footer = footer;
+        self.review.panel = Some(panel);
         self.review.menu_at = None;
         if self.review.menu {
             if !self.review_count_menu() {
@@ -1581,9 +2045,9 @@ impl ChatSurface {
                 return;
             };
             let menu = self.review_menu(thread.as_uuid());
-            let w = controls::MENU_W.min(width);
+            let w = controls::MENU_W.min(panel.w);
             let h = menu.height(w);
-            let x = count.x.min(panel.x + width - w).max(panel.x);
+            let x = count.x.min(panel.x + panel.w - w).max(panel.x);
             // Inside the window (Steven, 2026-11-24: "It can go out of the
             // viewport"): below the count when it fits, else above it,
             // else as low as the window lets it sit.
@@ -1626,12 +2090,31 @@ impl ChatSurface {
             self.review.menu = false;
             return Some(true);
         }
+        // The card's top edge grows or shrinks it (2026-11-25).
+        if !self.review.full
+            && self.review_grip_at(x, y)
+            && let Some(panel) = self.review.panel
+        {
+            self.review.resizing = Some((y, panel.h));
+            return Some(true);
+        }
+        // The result line's *Edit*.
+        if self.review.open
+            && self
+                .review
+                .targets
+                .iter()
+                .any(|(part, at, _)| *part == Part::EditRoutine && at.contains(x, y))
+        {
+            return Some(self.review_action(Part::EditRoutine));
+        }
         // A press in the result's words starts a selection; any other
         // press lets the old one go, as in a chat reply. A press on a link
         // follows it on release (2026-11-24: "Make URLs in the card
         // clickable").
         if self.review.open {
             self.review.pressed_link = self.review_link_at(x, y);
+            self.review.pressed_at = (x, y);
             if self.review_text_press(x, y) || self.review.pressed_link.is_some() {
                 return Some(true);
             }
@@ -1656,16 +2139,36 @@ impl ChatSurface {
             if !self.review.open {
                 self.review.selected = None;
                 self.review.resume_at = None;
+                self.forget_review();
             }
             return Some(true);
         }
         if !self.review.open {
             return None;
         }
+        // The full view's side arrows lie over its result.
+        if let Some((part, _, enabled)) = self
+            .review
+            .sides
+            .iter()
+            .find(|(_, rect, _)| rect.contains(x, y))
+            .copied()
+        {
+            self.focus = Focus::RoutineReview;
+            if enabled {
+                self.review.cursor = part;
+                self.review_action(part);
+            }
+            return Some(true);
+        }
         let header = self.review.header?;
         let footer = self.review.footer;
         if header.contains(x, y) || footer.is_some_and(|r| r.contains(x, y)) {
-            let chrome = self.review_chrome(thread.as_uuid(), header.w);
+            let chrome = self.review_chrome(
+                thread.as_uuid(),
+                header.w,
+                self.review.full.then(|| footer.map_or(header.w, |r| r.w)),
+            );
             self.focus = Focus::RoutineReview;
             if let Some(part) = chrome.hit(header, footer, x, y) {
                 self.review.cursor = part;
@@ -1674,6 +2177,10 @@ impl ChatSurface {
             return Some(true);
         }
         if self.review.body.is_some_and(|r| r.contains(x, y)) {
+            return Some(true);
+        }
+        // Nothing of the conversation answers under the full view.
+        if self.review.full && self.review.panel.is_some_and(|r| r.contains(x, y)) {
             return Some(true);
         }
         None
@@ -1708,6 +2215,9 @@ impl ChatSurface {
                 if self.review.confirm.is_some() {
                     return Some(self.review_action(Part::CancelClear));
                 }
+                if self.review.full {
+                    return Some(self.review_action(Part::Collapse));
+                }
                 return Some(self.review_action(Part::Close));
             }
             // ← and → step through the results while the card holds the
@@ -1721,6 +2231,33 @@ impl ChatSurface {
             if arrows_free && chord(koru_keys::ShortcutId::ReviewNext) {
                 self.review_action(Part::Next);
                 return Some(true);
+            }
+            // **Enter with nothing to say is OK** (Steven, 2026-11-25:
+            // "make Ok enter without any comments"): an empty composer's
+            // Enter marks the result handled and the card moves on. With
+            // words it sends them as ever; a queued message keeps its
+            // steer.
+            if self.focus == Focus::Composer
+                && matches!(key, Key::Named(NamedKey::Enter))
+                && mods.is_empty()
+                && !self.composer.picker_open()
+                && !self.composer.composing()
+                && !self.composer_has_content()
+                && self.shown_queue().is_none()
+            {
+                // The last card's Enter closes it; a card stepped back to
+                // goes on to the next.
+                if let Some(part) = self
+                    .review_actions()
+                    .iter()
+                    .map(|(part, _, _)| *part)
+                    .find(|part| matches!(part, Part::Ok | Part::Finish))
+                {
+                    return Some(self.review_action(part));
+                }
+                if self.review_done_position().is_some() {
+                    return Some(self.review_action(Part::Next));
+                }
             }
         }
         if self.focus == Focus::Composer
@@ -1768,7 +2305,11 @@ impl ChatSurface {
                     (self.review.scroll + direction * page).clamp(0.0, self.review.scroll_max);
                 Some(true)
             }
-            Key::Named(NamedKey::Escape) => Some(self.review_action(Part::Close)),
+            Key::Named(NamedKey::Escape) => Some(self.review_action(if self.review.full {
+                Part::Collapse
+            } else {
+                Part::Close
+            })),
             Key::Named(NamedKey::Tab) => {
                 if self.review.open && !mods.shift_key() && at + 1 < parts.len() {
                     self.review.cursor = parts[at + 1];
@@ -1869,12 +2410,13 @@ impl ChatSurface {
         );
     }
     pub(crate) fn review_scroll(&mut self, delta: MouseScrollDelta) -> Option<bool> {
-        if !self.review.open
-            || !self
-                .review
-                .body
-                .is_some_and(|r| r.contains(self.pointer.0, self.pointer.1))
-        {
+        let (x, y) = self.pointer;
+        let over = if self.review.full {
+            self.review.panel
+        } else {
+            self.review.body
+        };
+        if !self.review.open || !over.is_some_and(|r| r.contains(x, y)) {
             return None;
         }
         let dy = match delta {

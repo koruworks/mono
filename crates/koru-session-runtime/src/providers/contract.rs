@@ -396,6 +396,20 @@ pub struct VersionRefusal {
 }
 
 impl ProviderFailure {
+    /// **A failed shutdown that still ended the process.** An agent that
+    /// did not exit in time (`Timeout`), or exited with an error
+    /// (`UnexpectedExit`), is reported only after its whole process tree
+    /// was terminated and its primary reaped; a termination that itself
+    /// failed is reported as `Io`. So the process is gone, though not in
+    /// order — what an owner that must know no process outlives it asks.
+    pub fn ended_by_force(&self) -> bool {
+        self.stage == ProviderStage::Shutdown
+            && matches!(
+                self.diagnostic,
+                ProviderDiagnostic::Timeout | ProviderDiagnostic::UnexpectedExit
+            )
+    }
+
     pub fn new(code: ErrorCode, stage: ProviderStage, diagnostic: ProviderDiagnostic) -> Self {
         Self {
             code,
@@ -568,6 +582,7 @@ pub trait AgentControl: Send {
     }
 
     /// Performs a bounded orderly shutdown. The owning session worker remains
-    /// responsible for forceful process-tree cleanup after an error/timeout.
+    /// responsible for forceful process-tree cleanup after an error/timeout,
+    /// except after one [`ProviderFailure::ended_by_force`] answers for.
     fn shutdown(&mut self) -> Result<(), ProviderFailure>;
 }

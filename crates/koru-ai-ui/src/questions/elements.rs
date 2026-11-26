@@ -87,6 +87,7 @@ pub(crate) struct BlockSpec {
 }
 
 /// *Skip* or *Submit*.
+#[derive(Clone)]
 pub(crate) struct ButtonSpec {
     pub(crate) key: Key,
     pub(crate) label: String,
@@ -99,6 +100,9 @@ pub(crate) struct ButtonSpec {
     /// The letter of the button's access key, underlined in its label
     /// when the label has it: *Skip*'s S for Alt+S.
     pub(crate) mnemonic: Option<char>,
+    /// A glyph after the label: *OK*'s Enter key, which answers it from an
+    /// empty composer (2026-11-25).
+    pub(crate) icon: Option<char>,
 }
 
 /// A waiting set as the card draws it.
@@ -226,15 +230,35 @@ fn block(spec: &BlockSpec) -> El {
 }
 
 pub(crate) fn button(name: &'static str, spec: &ButtonSpec) -> El {
+    action(name, spec, spec.label.clone(), spec.icon)
+}
+
+/// **An icon-only action**: the same shared button, square at its height,
+/// the glyph alone in it — `spec.label` is its accessible name, not
+/// painted. A card's copy and save beside *OK*.
+pub(crate) fn icon_button(name: &'static str, spec: &ButtonSpec, glyph: char) -> El {
+    action(
+        name,
+        &ButtonSpec {
+            width: ActionButton::H,
+            ..spec.clone()
+        },
+        String::new(),
+        Some(glyph),
+    )
+}
+
+fn action(name: &'static str, spec: &ButtonSpec, painted: String, icon: Option<char>) -> El {
     leaf(
         name,
         ButtonLeaf {
-            label: spec.label.clone(),
+            label: painted,
             width: spec.width,
             primary: spec.primary,
             disabled: spec.disabled,
             focused: spec.focused,
             mnemonic: spec.mnemonic,
+            icon,
         },
     )
     .semantic()
@@ -413,6 +437,7 @@ pub(crate) struct ButtonLeaf {
     disabled: bool,
     focused: bool,
     mnemonic: Option<char>,
+    icon: Option<char>,
 }
 
 impl Leaf for ButtonLeaf {
@@ -437,12 +462,16 @@ impl Leaf for ButtonLeaf {
         } else {
             ActionStyle::Secondary
         };
+        // The label gives way before a trailing glyph does.
+        let glyph_w = self.icon.map_or(0.0, |glyph| {
+            engine.icon_layout(glyph, ActionButton::ICON_SIZE).width() + ActionButton::GAP
+        });
         let shown = engine.elided(
             &self.label,
             koru_draw::theme::role::row(),
-            (at.w - ActionButton::PAD_X * 2.0).max(0.0),
+            (at.w - ActionButton::PAD_X * 2.0 - glyph_w).max(0.0),
         );
-        let button = ActionButton::new(&shown, style, None);
+        let button = ActionButton::new(&shown, style, self.icon);
         if self.disabled {
             button.draw_disabled(scene, root, engine, at);
         } else {

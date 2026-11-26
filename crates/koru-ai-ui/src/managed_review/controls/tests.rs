@@ -5,10 +5,9 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
     Spec {
         id: Uuid::from_u128(7),
         heading: "Needs you",
-        position: Some("1 of 8"),
         count_menu: None,
         filter: None,
-        arrows: [
+        arrows: vec![
             Arrow {
                 part: Part::Previous,
                 enabled: previous,
@@ -25,6 +24,8 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
                 name: "Close",
             },
         ],
+        hint: None,
+        footer_width: None,
         tools: &TOOLS,
         documents: &[],
         open: "Open",
@@ -149,4 +150,47 @@ fn a_card_without_actions_or_a_result_has_no_footer() {
     };
     let chrome = Chrome::new(&mut view.engine, &bare, 420.0);
     assert_eq!(chrome.footer_height(420.0), 0.0);
+}
+
+/// **A long answer keeps its words** (Steven, 2026-11-25: "Show me the
+/// text"): when the reading line — the answer, copy, save, *Show more* —
+/// is wider than the footer, it wraps onto another line instead of
+/// squeezing the answer down to "…", and nothing leaves the footer.
+#[test]
+fn a_long_answer_wraps_the_line_rather_than_eliding() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let label = "Approve and publish the draft";
+    let actions = vec![
+        (Part::Ok, label.to_owned(), true),
+        (Part::More, "Show more".to_owned(), false),
+        (Part::Skip, "Skip".to_owned(), false),
+    ];
+    let width = 320.0;
+    let chrome = Chrome::new(&mut view.engine, &spec(&actions, false, true), width);
+    let header = Rect::new(0.0, 0.0, width, chrome.header_height(width));
+    let footer = Rect::new(0.0, 200.0, width, chrome.footer_height(width));
+    let needed = koru_ui::button::ActionButton::new(
+        label,
+        koru_ui::button::ActionStyle::Primary,
+        Some(icons::KEY_RETURN),
+    )
+    .width(&mut view.engine);
+    let ok = chrome.rect_of(Part::Ok, header, Some(footer)).unwrap();
+    assert!(
+        ok.w >= needed - 0.5,
+        "the answer is as wide as its words: {} < {needed}",
+        ok.w
+    );
+    for part in [Part::Ok, Part::Copy, Part::Save, Part::More, Part::Skip] {
+        let rect = chrome.rect_of(part, header, Some(footer)).unwrap();
+        assert!(
+            rect.x >= footer.x - 0.01 && rect.x + rect.w <= footer.x + footer.w + 0.01,
+            "{part:?} stays in the footer"
+        );
+    }
+    let copy = chrome.rect_of(Part::Copy, header, Some(footer)).unwrap();
+    assert!(
+        copy.y > ok.y || copy.x > ok.x + ok.w,
+        "copy follows the answer, on its line or the next"
+    );
 }

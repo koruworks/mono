@@ -259,6 +259,10 @@ pub const WINDOW_CLOSE: char = '\u{E4F6}';
 /// what it does have, arrows pointing *in* say "come back down" without
 /// ambiguity — `ph-copy` looks closer to the Windows mark but reads as copying.
 pub const WINDOW_RESTORE: char = '\u{E1CE}';
+/// Show something at the size of its whole view — `ph-corners-out`, four
+/// arrows pointing outward: the Routine card's *Full view*, whose way back
+/// is [`WINDOW_RESTORE`]'s arrows pointing in.
+pub const CORNERS_OUT: char = '\u{E1D0}';
 // Maximise reuses [`SQUARE`]: a plain square outline is the conventional glyph
 // for "fill the screen".
 /// Pop a tab out into its own window — `ph-arrow-square-out`, a square with an
@@ -575,7 +579,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 154] = [
+pub const ALL: [(&str, char); 155] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -652,6 +656,7 @@ pub const ALL: [(&str, char); 154] = [
     ("WINDOW_MINIMISE", WINDOW_MINIMISE),
     ("WINDOW_CLOSE", WINDOW_CLOSE),
     ("WINDOW_RESTORE", WINDOW_RESTORE),
+    ("CORNERS_OUT", CORNERS_OUT),
     ("POP_OUT", POP_OUT),
     ("PUSH_PIN", PUSH_PIN),
     ("STAR", STAR),

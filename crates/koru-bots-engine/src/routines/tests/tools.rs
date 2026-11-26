@@ -767,7 +767,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
     f.db.connection
         .execute_batch("PRAGMA foreign_keys=OFF")
         .unwrap();
-    let output = |f: &mut Fixture, title: &str, at: i64, thread: Uuid| {
+    let save = |f: &mut Fixture, document: Uuid, title: &str, at: i64, thread: Uuid| {
         f.db.connection
             .execute(
                 "INSERT INTO outputs(id,message,operation,scope,bot,thread,kind,reference) VALUES (?1,?2,?3,'own',?4,?5,'page',CAST(?6 AS BLOB))",
@@ -777,15 +777,25 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
                     Uuid::new_v4().to_string(),
                     f.bot.to_string(),
                     thread.to_string(),
-                    json!({"document":Uuid::new_v4(),"workspace":Uuid::new_v4(),"title":title,"confirmed_at_ms":at}).to_string()
+                    json!({"document":document,"workspace":Uuid::new_v4(),"title":title,"confirmed_at_ms":at}).to_string()
                 ],
             )
             .unwrap();
+    };
+    let output = |f: &mut Fixture, title: &str, at: i64, thread: Uuid| {
+        save(f, Uuid::new_v4(), title, at, thread);
     };
     output(&mut f, "Older digest", 10, routine.thread);
     output(&mut f, "Market digest", 20, routine.thread);
     let main = f.main;
     output(&mut f, "Chat notes", 15, main);
+    // A page of the Bot's own notes, made in a conversation and saved
+    // again by later runs: listed once, at its latest save, under the
+    // Routine that saved it last and the title it left.
+    let notes = Uuid::new_v4();
+    save(&mut f, notes, "Scout State", 5, main);
+    save(&mut f, notes, "Scout State", 6, routine.thread);
+    save(&mut f, notes, "Scout notes", 7, routine.thread);
     f.db.connection
         .execute_batch("PRAGMA foreign_keys=ON")
         .unwrap();
@@ -823,6 +833,61 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
     assert_eq!(items[0]["routine"], json!(routine.name));
     assert!(items[1]["routine"].is_null(), "made in a conversation");
     assert!(!page["next"].is_null(), "an older one remains");
+    let everything = person::handle(
+        &mut f.db,
+        &Default::default(),
+        &mut Default::default(),
+        person::Request {
+            owner: f.who.owner.clone(),
+            sender: f.who.sender.clone(),
+            command: person::Command::Read {
+                query: person::Query::Artifacts {
+                    bot: f.bot,
+                    before: None,
+                    limit: 100,
+                },
+            },
+        },
+        30,
+    )
+    .unwrap()
+    .0;
+    let rows = everything["items"].as_array().unwrap();
+    let titles: Vec<_> = rows.iter().map(|i| i["title"].as_str().unwrap()).collect();
+    assert_eq!(
+        titles,
+        ["Market digest", "Chat notes", "Older digest", "Scout notes"],
+        "the notes page once, at its latest save"
+    );
+    assert_eq!(rows[3]["document"], json!(notes));
+    assert_eq!(rows[3]["routine"], json!(routine.name), "saved last by the Routine");
+    // Paging past a page listed once does not bring an older save of it back.
+    let second = person::handle(
+        &mut f.db,
+        &Default::default(),
+        &mut Default::default(),
+        person::Request {
+            owner: f.who.owner.clone(),
+            sender: f.who.sender.clone(),
+            command: person::Command::Read {
+                query: person::Query::Artifacts {
+                    bot: f.bot,
+                    before: serde_json::from_value(page["next"].clone()).unwrap(),
+                    limit: 100,
+                },
+            },
+        },
+        30,
+    )
+    .unwrap()
+    .0;
+    let later: Vec<_> = second["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(later, ["Older digest", "Scout notes"]);
 
     // The person's reply to the result, anchored on its card.
     assert!(
@@ -847,5 +912,150 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
             .replied
             .as_deref(),
         Some("Share it with CFO")
+    );
+}
+
+/// **Seen lists** (2026-11-25): `mark_seen` answers only what is new, in one
+/// step; told again after an uncertain answer, its first answer stands. The
+/// lists are the Bot's, by name, and `forget_seen` makes items new again.
+#[test]
+fn mark_seen_answers_only_the_new_items_once() {
+    let mut f = Fixture::new();
+    let (worker, secret, _) = session(&mut f);
+    let first = json!({"id":Uuid::new_v4(),"list":"reported-handles","items":["@a","@b","@a"]});
+    let answer = call(&mut f, worker, &secret, "mark_seen", first.clone()).unwrap();
+    assert_eq!(answer["new"], json!(["@a", "@b"]));
+    assert_eq!(answer["already_seen"], 0);
+    assert_eq!(
+        call(&mut f, worker, &secret, "mark_seen", first).unwrap()["new"],
+        json!(["@a", "@b"]),
+        "a retry answers as the first call did"
+    );
+    let later = json!({"id":Uuid::new_v4(),"list":"reported-handles","items":["@b"," @c "]});
+    let answer = call(&mut f, worker, &secret, "mark_seen", later).unwrap();
+    assert_eq!(answer["new"], json!(["@c"]), "trimmed, and @b was seen");
+    assert_eq!(answer["already_seen"], 1);
+
+    let lists = call(&mut f, worker, &secret, "list_seen", json!({})).unwrap();
+    assert_eq!(
+        lists["lists"],
+        json!([{"list":"reported-handles","count":3}])
+    );
+    let items = call(
+        &mut f,
+        worker,
+        &secret,
+        "list_seen",
+        json!({"list":"reported-handles","prefix":"@b"}),
+    )
+    .unwrap();
+    assert_eq!(items["items"], json!(["@b"]));
+
+    let forget = json!({"id":Uuid::new_v4(),"list":"reported-handles","items":["@a","@z"]});
+    assert_eq!(
+        call(&mut f, worker, &secret, "forget_seen", forget).unwrap()["removed"],
+        1
+    );
+    let again = json!({"id":Uuid::new_v4(),"list":"reported-handles","items":["@a"]});
+    assert_eq!(
+        call(&mut f, worker, &secret, "mark_seen", again).unwrap()["new"],
+        json!(["@a"])
+    );
+
+    for bad in [
+        json!({"id":Uuid::new_v4(),"list":" ","items":["x"]}),
+        json!({"id":Uuid::new_v4(),"list":"l","items":[""]}),
+        json!({"id":Uuid::new_v4(),"list":"l","items":["x".repeat(crate::seen::ITEM_MAX + 1)]}),
+        json!({"id":Uuid::new_v4(),"list":"l","items":vec!["x"; crate::seen::ITEMS_PER_CALL + 1]}),
+    ] {
+        assert!(call(&mut f, worker, &secret, "mark_seen", bad).is_err());
+    }
+}
+
+/// A list keeps its newest items; a Bot keeps a bounded number of lists.
+#[test]
+fn a_seen_list_keeps_its_newest_items_and_a_bot_its_most_lists() {
+    let f = Fixture::new();
+    let bot = f.bot;
+    let items = |from: usize, to: usize| {
+        (from..to)
+            .map(|n| format!("item-{n:05}"))
+            .collect::<Vec<_>>()
+    };
+    let mut at = 10;
+    for chunk in items(0, crate::seen::LIST_CAP + 50).chunks(500) {
+        crate::seen::mark(&f.db.connection, bot, "posts", chunk, at).unwrap();
+        at += 1;
+    }
+    let kept = f.db.seen_items(&f.who, bot, "posts").unwrap().items;
+    assert_eq!(kept.len(), crate::seen::LIST_CAP);
+    assert!(!kept.contains(&"item-00000".to_owned()), "the oldest went");
+    assert!(kept.contains(&format!("item-{:05}", crate::seen::LIST_CAP + 49)));
+    for n in 1..crate::seen::LISTS_PER_BOT {
+        crate::seen::mark(
+            &f.db.connection,
+            bot,
+            &format!("list-{n}"),
+            &["x".into()],
+            1,
+        )
+        .unwrap();
+    }
+    assert!(crate::seen::mark(&f.db.connection, bot, "one-too-many", &["x".into()], 1).is_err());
+    assert!(crate::seen::mark(&f.db.connection, bot, "list-1", &["y".into()], 1).is_ok());
+}
+
+/// **The person reads and edits a list** (2026-11-25): only their own Bot's;
+/// the edit names what changed, so what the Bot added meanwhile stays.
+#[test]
+fn the_person_edits_a_seen_list_without_losing_the_bots_additions() {
+    let mut f = Fixture::new();
+    let bot = f.bot;
+    crate::seen::mark(&f.db.connection, bot, "links", &["a".into(), "b".into()], 1).unwrap();
+    let held = f.db.seen_items(&f.who, bot, "links").unwrap();
+    assert_eq!(held.items, ["a", "b"]);
+    // The Bot adds one while the person edits.
+    crate::seen::mark(&f.db.connection, bot, "links", &["c".into()], 2).unwrap();
+    let command = Uuid::new_v4();
+    let edited =
+        f.db.edit_seen(
+            &f.who,
+            command,
+            bot,
+            "links",
+            &["d".into()],
+            &["a".into()],
+            3,
+        )
+        .unwrap();
+    assert_eq!((edited.answer.added, edited.answer.removed), (1, 1));
+    assert!(
+        f.db.edit_seen(
+            &f.who,
+            command,
+            bot,
+            "links",
+            &["d".into()],
+            &["a".into()],
+            4
+        )
+        .unwrap()
+        .replayed
+    );
+    assert_eq!(
+        f.db.seen_items(&f.who, bot, "links").unwrap().items,
+        ["b", "c", "d"]
+    );
+    let lists = f.db.seen_lists(&f.who, bot).unwrap();
+    assert_eq!((lists[0].name.as_str(), lists[0].count), ("links", 3));
+    let other = Person {
+        owner: "other".into(),
+        sender: "person".into(),
+    };
+    assert!(f.db.seen_lists(&other, bot).is_err());
+    assert!(f.db.seen_items(&other, bot, "links").is_err());
+    assert!(
+        f.db.edit_seen(&other, Uuid::new_v4(), bot, "links", &[], &["b".into()], 5)
+            .is_err()
     );
 }

@@ -450,11 +450,11 @@ fn header_counts_the_queue_and_skip_moves_on_to_the_next_result() {
     view.review.count = 2;
     view.review.open = true;
     view.review.selected = Some(detail(bot, &first));
-    assert_eq!(view.review_position_text().as_deref(), Some("1 of 2"));
     assert_eq!(
         view.review_parts(),
         vec![
             Part::Next,
+            Part::Expand,
             Part::Close,
             Part::Ok,
             Part::RunAgain,
@@ -643,11 +643,10 @@ fn a_result_reopened_from_a_reply_has_no_queue_position_and_next_starts_the_queu
     view.review.count = 1;
     view.review.open = true;
     view.review.selected = Some(detail(bot, &handled));
-    assert_eq!(view.review_position_text(), None);
     // Run again stays on a reopened result: the Routine can still run.
     assert_eq!(
         view.review_parts(),
-        vec![Part::Next, Part::Close, Part::RunAgain]
+        vec![Part::Next, Part::Expand, Part::Close, Part::RunAgain]
     );
 }
 
@@ -1281,7 +1280,7 @@ fn a_waiting_question_is_answered_from_the_card() {
         }
     ));
     assert_eq!(view.review.count, 0);
-    assert!(!view.review.open);
+    assert!(view.review.finished, "the last card says nothing waits");
 }
 
 /// A question the card cannot answer — its Bot no longer listening, or
@@ -1323,6 +1322,7 @@ fn share(
         results,
         questions,
         newest_ms,
+        next_due_ms: None,
     }
 }
 
@@ -1422,7 +1422,6 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
             }
         })
     ));
-    assert_eq!(view.review_position_text().as_deref(), Some("1 of 298"));
     assert_eq!(
         view.review_label().as_deref(),
         Some("301"),
@@ -1675,4 +1674,503 @@ fn a_link_in_the_card_opens_and_a_drag_from_it_selects() {
     assert!(view.review_release());
     assert!(view.review_selected_text().is_some(), "a drag selects");
     crate::tests::OPENED.with(|opened| assert!(opened.borrow().is_empty(), "and opens nothing"));
+}
+
+/// **A Markdown link in the middle of a line opens too** (Steven,
+/// 2026-11-25: "Allow me to click the links"), as a Bot writes them: a
+/// list item whose link follows bold words, a second link later on.
+#[test]
+fn a_markdown_link_inside_a_list_item_opens() {
+    let first = "https://x.com/ClaudeDevs/status/1";
+    let second = "https://x.com/levelsio/status/2";
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(wire::ReviewDetail {
+        text: format!(
+            "Five post ideas from the last 24 hours.\n\n\
+             1. Mini-thread: \"Claude kills desktop apps\"\n\n\
+             - **Source:** [ClaudeDevs: install Claude artifacts as desktop apps]({first}) (62.9K likes).\n\
+             - **Reactions:** (3.2K likes) and [levelsio's \"I told you\"]({second}) (2.4K likes)."
+        ),
+        ..detail(bot, &item())
+    });
+    view.viewport = Rect::new(0.0, 0.0, 760.0, 900.0);
+    view.composer_hit_rect = Rect::new(12.0, 800.0, 736.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let at = view.review.words_at.unwrap();
+    let body = view.review.body.unwrap();
+    let mut found = Vec::new();
+    let mut y = body.y + 1.0;
+    while y < body.y + body.h {
+        let mut x = at.x + 1.0;
+        while x < at.x + at.w {
+            if let Some(url) = view.review_link_at(x, y)
+                && !found.iter().any(|(u, _): &(String, (f32, f32))| *u == url)
+            {
+                found.push((url, (x, y)));
+            }
+            x += 3.0;
+        }
+        y += 2.0;
+    }
+    let urls: Vec<&str> = found.iter().map(|(u, _)| u.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![first, second],
+        "both links are under the pointer"
+    );
+    for (url, (x, y)) in &found {
+        crate::tests::OPENED.with(|opened| opened.borrow_mut().clear());
+        assert_eq!(view.review_press(*x, *y), Some(true));
+        // A hand moves a little between press and release: still a click.
+        view.review_pointer((*x, *y), *x + 2.0, *y + 1.0);
+        assert!(view.review_release());
+        crate::tests::OPENED.with(|opened| assert_eq!(*opened.borrow(), vec![url.clone()]));
+        assert!(view.review_selected_text().is_none(), "and selects nothing");
+    }
+}
+
+/// **A reply moves the card on** (Steven, 2026-11-25: "When I type a
+/// message and press enter don't close the card if there are more"): the
+/// reply the Bot accepted settled its result, so the next one waiting takes
+/// the card; after the last the card shuts.
+#[test]
+fn a_reply_to_a_card_moves_it_on_to_the_next_and_shuts_after_the_last() {
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let (first, second) = (item(), item());
+    view.review.items = vec![first.clone(), second.clone()];
+    view.review.count = 2;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    let replied = view.attached_review().unwrap();
+    while commands.try_recv().is_ok() {}
+
+    view.accepted_review_context(&replied);
+    assert!(view.review.open, "one more is waiting");
+    assert_eq!(view.review.count, 1);
+    assert_eq!(
+        view.review
+            .items
+            .iter()
+            .map(|i| i.occurrence)
+            .collect::<Vec<_>>(),
+        vec![second.occurrence]
+    );
+    assert!(
+        commands.try_iter().any(|c| matches!(c,
+            Command::RoutineReview { command: wire::Command::Review { occurrence, .. }, .. }
+                if occurrence == second.occurrence)),
+        "the next result is read for the card"
+    );
+
+    view.review.pending = None;
+    view.review.selected = Some(detail(bot, &second));
+    let replied = view.attached_review().unwrap();
+    view.accepted_review_context(&replied);
+    assert!(
+        view.review.open && view.review.finished,
+        "none is left: the last card says so"
+    );
+    assert!(view.attached_review().is_none());
+}
+
+/// **The card's top edge grows it** (Steven, 2026-11-25: "Allow me to grow
+/// the card vertically"): dragged up the card is taller, up to the room
+/// above the composer, and stays that tall for the next card.
+#[test]
+fn dragging_the_cards_top_edge_grows_it_up_to_the_room_above_the_composer() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    let long = (0..80)
+        .map(|i| format!("Line {i} of a long result."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    view.review.selected = Some(wire::ReviewDetail {
+        text: long,
+        ..detail(bot, &item())
+    });
+    view.viewport = Rect::new(0.0, 0.0, 760.0, 900.0);
+    view.composer_hit_rect = Rect::new(12.0, 800.0, 736.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let before = view.review.panel.unwrap();
+    assert!(
+        (before.h - MAX_PANEL_H).abs() < 0.5,
+        "a long result starts at the usual cap"
+    );
+    assert!(view.review_grip_at(before.x + 50.0, before.y));
+    assert!(!view.review_grip_at(before.x + 50.0, before.y + 30.0));
+
+    assert_eq!(view.review_press(before.x + 50.0, before.y), Some(true));
+    assert!(view.review_pointer(
+        (before.x + 50.0, before.y),
+        before.x + 50.0,
+        before.y - 200.0
+    ));
+    assert!(view.review_release());
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let grown = view.review.panel.unwrap();
+    assert!(
+        (grown.h - (before.h + 200.0)).abs() < 0.5,
+        "{} grew by the drag",
+        grown.h
+    );
+    assert!(
+        (grown.y + grown.h - (before.y + before.h)).abs() < 0.5,
+        "its bottom stays over the composer"
+    );
+
+    // **Another chat's card opens as tall** (Steven, 2026-11-25: "Remember
+    // the last high position"): leaving the chat, or another Bot's chat,
+    // keeps it.
+    let (mut other, _, _) = surface();
+    let (bot, _, _) = other.review_subject().unwrap();
+    other.review.pending = None;
+    other.review.open = true;
+    other.review.selected = Some(wire::ReviewDetail {
+        text: (0..80)
+            .map(|i| format!("Line {i} of a long result."))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        ..detail(bot, &item())
+    });
+    other.viewport = view.viewport;
+    other.composer_hit_rect = view.composer_hit_rect;
+    other.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    assert!(
+        (other.review.panel.unwrap().h - grown.h).abs() < 0.5,
+        "another chat's card opens at the dragged height"
+    );
+
+    // Never past the room above the composer.
+    assert_eq!(view.review_press(grown.x + 50.0, grown.y), Some(true));
+    view.review_pointer((grown.x + 50.0, grown.y), grown.x + 50.0, -5000.0);
+    view.review_release();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let tallest = view.review.panel.unwrap();
+    assert!(tallest.y >= view.viewport.y, "inside the window");
+    assert!((tallest.h - view.review.room).abs() < 0.5);
+}
+
+/// **The full view** (Steven, 2026-11-25: "We need a full view expand
+/// mode"): the card's *Full view* button gives it the conversation's whole
+/// height above the composer, side to side; the result stays in the
+/// composer's reading column; the arrows move to its sides and step; Escape
+/// brings the card back before it closes it.
+#[test]
+fn the_full_view_takes_the_conversation_and_escape_brings_the_card_back() {
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let (first, second) = (item(), item());
+    view.review.items = vec![first.clone(), second.clone()];
+    view.review.count = 2;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    view.viewport = Rect::new(0.0, 0.0, 1100.0, 720.0);
+    view.composer_hit_rect = Rect::new(240.0, 640.0, 640.0, 60.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let target = |view: &ChatSurface, part: Part| {
+        view.review
+            .targets
+            .iter()
+            .find(|(p, _, _)| *p == part)
+            .map(|(_, rect, _)| *rect)
+    };
+    let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let expand = target(&view, Part::Expand).expect("the card offers its full view");
+    assert!(
+        target(&view, Part::Previous).is_some(),
+        "the card keeps its arrows"
+    );
+    let (x, y) = centre(expand);
+    assert_eq!(view.review_press(x, y), Some(true));
+    assert!(view.review.full);
+
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let panel = view.review.panel.unwrap();
+    assert_eq!(
+        (panel.x, panel.y, panel.w),
+        (0.0, 0.0, 1100.0),
+        "side to side, from the top"
+    );
+    assert!(
+        panel.y + panel.h <= 640.0 && panel.y + panel.h > 600.0,
+        "down to the composer"
+    );
+    let words = view.review.words_at.unwrap();
+    assert!(
+        words.x >= 240.0 && words.x + words.w <= 880.0,
+        "in the reading column"
+    );
+    assert!(target(&view, Part::Collapse).is_some(), "the way back");
+    assert!(target(&view, Part::Expand).is_none());
+    let sides: Vec<_> = view
+        .review
+        .sides
+        .iter()
+        .map(|(p, r, on)| (*p, *r, *on))
+        .collect();
+    assert_eq!(
+        sides.iter().map(|(p, _, _)| *p).collect::<Vec<_>>(),
+        vec![Part::Previous, Part::Next]
+    );
+    assert!(
+        sides[0].1.x + sides[0].1.w < 240.0 && sides[1].1.x > 880.0,
+        "at the sides"
+    );
+    assert!(!sides[0].2 && sides[1].2, "the first has none before it");
+
+    // A press beside the result is the full view's, not the conversation's.
+    assert_eq!(view.review_press(120.0, 200.0), Some(true));
+    assert!(view.review_covers(120.0, 200.0));
+
+    while commands.try_recv().is_ok() {}
+    let (x, y) = centre(sides[1].1);
+    assert_eq!(view.review_press(x, y), Some(true));
+    assert!(
+        commands.try_iter().any(|c| matches!(c,
+            Command::RoutineReview { command: wire::Command::Review { occurrence, .. }, .. }
+                if occurrence == second.occurrence)),
+        "the side arrow steps to the next result"
+    );
+
+    view.review.pending = None;
+    assert_eq!(
+        view.review_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.full, "Escape leaves the full view");
+    assert!(view.review.open, "and keeps the card");
+    assert_eq!(
+        view.review_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.open, "then closes it");
+}
+
+/// **OK is the card's primary action, and copy and save are buttons**
+/// (2026-11-25, from the design: "notice the copy and save icons"): the
+/// footer's icons are the action's height, square, beside OK.
+#[test]
+fn the_footer_tools_are_square_buttons_at_the_actions_height() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let first = item();
+    view.review.items = vec![first.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    view.viewport = Rect::new(0.0, 0.0, 900.0, 700.0);
+    view.composer_hit_rect = Rect::new(100.0, 600.0, 700.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let rect = |part: Part| {
+        view.review
+            .targets
+            .iter()
+            .find(|(p, _, _)| *p == part)
+            .map(|(_, r, _)| *r)
+            .unwrap()
+    };
+    let (ok, copy, save) = (rect(Part::Ok), rect(Part::Copy), rect(Part::Save));
+    assert!((copy.h - ok.h).abs() < 0.5 && (copy.w - copy.h).abs() < 0.5);
+    assert!((save.h - ok.h).abs() < 0.5 && (save.w - save.h).abs() < 0.5);
+    assert!(
+        view.review_actions()
+            .iter()
+            .any(|(part, _, primary)| *part == Part::Ok && *primary),
+        "OK is primary"
+    );
+}
+
+/// **Enter with nothing to say is OK** (Steven, 2026-11-25): an empty
+/// composer's Enter settles the result as handled; with words, Enter sends
+/// them as ever. OK wears the Enter key.
+#[test]
+fn enter_in_an_empty_composer_is_ok() {
+    let (mut view, _, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let result = item();
+    view.review.pending = None;
+    view.restore_review_context(Some(Attachment {
+        detail: detail(bot, &result),
+        token: Uuid::new_v4(),
+    }));
+    view.focus = Focus::Composer;
+    view.composer.set_text("a thought");
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        None,
+        "words go to the composer's own Enter"
+    );
+    view.composer.set_text("");
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(matches!(
+        view.review.pending.as_ref().map(|(_, c)| c),
+        Some(wire::Command::SkipReview { done: true, occurrence, .. }) if *occurrence == result.occurrence
+    ));
+}
+
+/// **The result's line** (Steven, 2026-11-25: "Show the next run and add an
+/// option to edit"): when its Routine runs next, and *Edit*, which asks the
+/// window for the Routine's instructions.
+#[test]
+fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let first = item();
+    view.review.items = vec![first.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let mut waiting = share(first.routine, &first.name, 1, 0, 0);
+    waiting.next_due_ms = Some(now + 3 * 3_600_000 + 60_000);
+    view.review.routines = vec![waiting];
+    let (meta, _) = view.review_words();
+    assert!(meta.ends_with(" · Next: in 3h"), "{meta}");
+
+    view.viewport = Rect::new(0.0, 0.0, 900.0, 700.0);
+    view.composer_hit_rect = Rect::new(100.0, 600.0, 700.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let edit = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::EditRoutine)
+        .map(|(_, at, _)| *at)
+        .expect("Edit is on the result's line");
+    assert_eq!(
+        view.review_press(edit.x + edit.w / 2.0, edit.y + edit.h / 2.0),
+        Some(true)
+    );
+    assert_eq!(
+        view.take_routine_edit_request(),
+        Some((bot.as_uuid(), first.routine, first.name.clone()))
+    );
+    assert_eq!(view.take_routine_edit_request(), None, "taken once");
+}
+
+/// **Back to a card OK'd too soon** (Steven, 2026-11-25: "I messed up and
+/// pressed enter without fully going over a card ... allow me to go back"):
+/// OK settles the card and the count drops, but *Previous* shows it again
+/// while the card is open. Once nothing waits the last card says so, and its
+/// Enter closes it.
+#[test]
+fn ok_moves_on_previous_goes_back_and_the_last_card_closes_on_enter() {
+    let (mut view, commands, _) = surface();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let only = item();
+    view.review.items = vec![only.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &only));
+    assert!(!view.review_can_step(false), "nothing settled yet");
+
+    assert!(view.review_action(Part::Ok));
+    let Command::RoutineReview {
+        request,
+        command: wire::Command::SkipReview { id, .. },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    let mut handled = only.clone();
+    handled.review = Some("handled".into());
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::SkippedReview {
+            request: id,
+            item: handled,
+            replayed: false,
+        })
+    ));
+    let _ = view.take_activity();
+    let Command::RoutineReview {
+        request,
+        command: wire::Command::Reviews { before: None, .. },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 0,
+                items: vec![],
+                next: None,
+                routines: vec![],
+            }
+        })
+    ));
+    assert!(view.review.open, "the last card stays open");
+    assert!(view.review.finished);
+    assert_eq!(view.review_label(), None, "nothing counts any more");
+    let (_, words) = view.review_words();
+    assert_eq!(words, "Nothing else is waiting.");
+    assert_eq!(
+        view.review_actions()
+            .into_iter()
+            .map(|(part, _, _)| part)
+            .collect::<Vec<_>>(),
+        vec![Part::Finish]
+    );
+    assert!(view.review_send_ready(), "the last card holds no send");
+
+    // Back: the card as it was, no longer waiting.
+    assert!(view.review_action(Part::Previous));
+    let shown = view.review_displayed().unwrap();
+    assert_eq!(shown.item.occurrence, only.occurrence);
+    assert_eq!(shown.item.review.as_deref(), Some("handled"));
+    assert!(!view.review.finished);
+    assert!(
+        !view
+            .review_actions()
+            .iter()
+            .any(|(part, _, _)| matches!(part, Part::Ok | Part::Skip)),
+        "a settled card is not settled again"
+    );
+    assert!(
+        !view.review_parts().contains(&Part::Count),
+        "no number, no menu"
+    );
+
+    // On again, by Enter in an empty composer: the last card.
+    view.focus = Focus::Composer;
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(view.review.finished);
+    // And its Enter closes it, forgetting what was settled.
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.open);
+    assert!(view.review.done.is_empty());
+    assert!(commands.try_recv().is_err(), "going back asks for nothing");
 }

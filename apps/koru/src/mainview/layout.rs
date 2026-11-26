@@ -70,6 +70,11 @@ pub(super) enum ColumnPlace {
     /// An AI chat, in the Chats view (AGENTUX I5): `Ctrl+Shift+E` in a chat
     /// tab shows the list with that chat selected and the keyboard on it.
     Chat(koru_ai_ui::ChatId),
+    /// A Bot, in the Bots roster: `Ctrl+Shift+E` in a Bot tab shows the
+    /// roster with that Bot selected and the keyboard on it — not the
+    /// Chats view its conversation would otherwise name (2026-11-25).
+    /// `None` is a tab still creating its Bot: the roster, nothing selected.
+    Bot(Option<koru_ai_core::bots::BotId>),
 }
 
 impl ColumnPlace {
@@ -84,6 +89,7 @@ impl ColumnPlace {
             )),
             TabView::Run(run) => run.run().map(Self::Run),
             TabView::Result(result) => result.version().map(Self::Result),
+            TabView::Bot(bot) => Some(Self::Bot(bot.bot())),
             _ => view.chat_id().map(Self::Chat),
         }
     }
@@ -835,6 +841,7 @@ impl MainView {
             // than here.
             ColumnPlace::Result(_) => {}
             ColumnPlace::Chat(_) => self.explore.show_chats(),
+            ColumnPlace::Bot(_) => self.explore.show_bots(),
         }
         if !self.sidebar.is_open() {
             let _ = self.sidebar.toggle(Instant::now());
@@ -852,9 +859,14 @@ impl MainView {
                 self.explore.reveal_chat(chat, self.explore_area());
                 true
             }
+            // Likewise a Bot the roster has not listed yet.
+            ColumnPlace::Bot(Some(bot)) => {
+                let _ = self.explore.bots_mut().reveal(bot);
+                true
+            }
             // The rail owns its own rows, so `focus_tree` is a no-op on a Tasks
             // column and the selection above is the whole of it.
-            ColumnPlace::Task(_) | ColumnPlace::Run(_) => false,
+            ColumnPlace::Task(_) | ColumnPlace::Run(_) | ColumnPlace::Bot(None) => false,
         };
         if !landed {
             self.explore.focus_tree(self.explore_area());

@@ -222,6 +222,42 @@ pub fn draw_layout(
     }
 }
 
+/// [`draw_layout`], each run's ink chosen by `ink` from the ink it was laid
+/// out in — for a surface on a fixed colour that still has to tell its runs
+/// apart (the person's black card: its words in white, a quote in faded
+/// white, a hidden marker not at all).
+pub fn draw_layout_inked(
+    scene: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    ox: f32,
+    oy: f32,
+    ink: impl Fn(Color) -> Color,
+) {
+    for line in layout.lines() {
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(gr) => {
+                    draw_glyph_run(scene, root, &gr, ox, oy, ink(gr.style().brush.0));
+                    draw_decorations(scene, root, &gr, ox, oy);
+                }
+                PositionedLayoutItem::InlineBox(b) => {
+                    if let Some((icon, filled)) = crate::icons::unpack_box_id(b.id) {
+                        crate::icons::draw_vector_icon(
+                            scene,
+                            root,
+                            icon,
+                            filled,
+                            crate::geometry::Rect::new(ox + b.x, oy + b.y, b.width, b.height),
+                            ink(crate::theme::p().text),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Paint one laid-out line's glyph runs and decorations at (`ox`, `oy`).
 ///
 /// The scope-free half of line painting: [`draw_layout`] and

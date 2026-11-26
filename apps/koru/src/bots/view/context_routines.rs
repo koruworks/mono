@@ -43,6 +43,18 @@ pub(crate) fn toggle_key(schedule: ScheduleId) -> Key {
 pub(crate) enum RoutineAsk {
     Delete,
     Note,
+    /// One of the Bot's seen lists, to open as a note.
+    Seen,
+}
+/// One of the Bot's seen lists, under its Routines (2026-11-25).
+pub(crate) fn seen_key(list: &str) -> Key {
+    // A list is known by its name; FNV-1a gives the key a stable number.
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for byte in list.bytes() {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    Key::model(hash, "seen-list")
 }
 /// A Routine's *Instructions*, on its page: opens them as a note.
 pub(crate) fn instructions_key(schedule: ScheduleId) -> Key {
@@ -86,9 +98,13 @@ pub(crate) struct Data {
     timing: bool,
     access_changeable: bool,
     creatable: bool,
+    /// The Bot's seen lists: name and how many items.
+    seen: Vec<(String, u64)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    /// A seen list: the window opens it as a note.
+    Seen(String),
     Add,
     All,
     RetryControl,
@@ -218,11 +234,12 @@ impl Data {
             if page.next_schedule.is_some() {
                 keys.push(NEXT);
             }
-            for item in &page.items {
+            for item in by_next_run(page) {
                 keys.extend(self.item_keys(item, false));
             }
         }
         keys.extend(detail::keys(self, false));
+        keys.extend(self.seen_keys());
         keys
     }
     pub(super) fn selected(&self, key: Key) -> bool {
@@ -248,7 +265,20 @@ impl Data {
             timing: state.timing_seed().is_some() && !state.control_busy(),
             access_changeable: state.access_changeable(),
             creatable: false,
+            seen: state
+                .seen
+                .lists
+                .iter()
+                .map(|list| (list.name.clone(), list.count))
+                .collect(),
         }
+    }
+    /// The seen lists' keys, shown under the list of Routines.
+    fn seen_keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.seen
+            .iter()
+            .filter(|_| self.expanded.is_none())
+            .map(|(name, _)| seen_key(name))
     }
     /// With what the window knows of the Bot's conversations at work, and
     /// the name of the Bot's home workspace.
@@ -272,11 +302,12 @@ impl Data {
             keys.push(RETRY_CONTROL);
         }
         if let Some(page) = &self.page {
-            for item in &page.items {
+            for item in by_next_run(page) {
                 keys.extend(self.item_keys(item, true));
             }
         }
         keys.extend(detail::keys(self, true));
+        keys.extend(self.seen_keys());
         if !self.loading {
             if self.refresh_offered() {
                 keys.push(REFRESH);
@@ -309,6 +340,9 @@ impl Data {
         }
         if key == NEXT {
             return Some(Action::Next);
+        }
+        if let Some((name, _)) = self.seen.iter().find(|(name, _)| seen_key(name) == key) {
+            return Some(Action::Seen(name.clone()));
         }
         for item in &self.page.as_ref()?.items {
             let id = item.schedule_id;
@@ -434,12 +468,51 @@ impl Data {
                 content = content.child(line(t(lang, Words::BotsRoutinesEmpty)));
                 content = content.child(line(t(lang, Words::BotsRoutineCreateHint)));
             }
-            for item in &page.items {
+            for item in by_next_run(page) {
                 if self.expanded == Some(item.schedule_id) {
                     content = content.child(self.page_of(item, surface, engine, lang));
                 } else if self.expanded.is_none() {
                     content = content.child(self.group(item, surface, engine, lang));
                 }
+            }
+        }
+        // **What the Routines have already reported** (2026-11-25): each
+        // seen list, with how many items it holds; a name opens it.
+        if self.expanded.is_none() && !self.seen.is_empty() {
+            let heading = t(lang, Words::BotsSeenLists);
+            content = content.child(
+                row("Seen lists heading")
+                    .pad_top(Space::S2)
+                    .pad_start(Space::S2)
+                    .child(
+                        text(heading.to_uppercase())
+                            .name_text(heading)
+                            .named("Seen lists")
+                            .role(roles::META)
+                            .ink(Ink::Secondary)
+                            .emphasis(true),
+                    ),
+            );
+            for (name, count) in &self.seen {
+                let items = fill(t(lang, Words::BotsSeenListItems), &[&count.to_string()]);
+                content = content.child(
+                    row("Seen list")
+                        .items_center()
+                        .gap(Space::S2)
+                        .pad_start(Space::S2)
+                        .child(
+                            link(seen_key(name), name, false)
+                                .name_text(format!("{name}, {items}"))
+                                .truncate()
+                                .fill(),
+                        )
+                        .child(
+                            text(count.to_string())
+                                .named("Seen list count")
+                                .role(roles::META)
+                                .ink(Ink::Secondary),
+                        ),
+                );
             }
         }
         if self.refresh_offered() {
@@ -879,6 +952,16 @@ pub(crate) fn date(lang: Lang, ms: i64) -> String {
         value
     }
 }
+/// **The Routines in the order they run next** (Steven, 2026-11-25:
+/// "Sort routines by what's running next"): those with a confirmed next run
+/// first, soonest at the top; a paused one, or one whose next run is not
+/// known, after them in the order the service listed it. Drawn and walked by
+/// the keyboard in this one order.
+fn by_next_run(page: &BotRoutineListPage) -> Vec<&BotRoutineListItem> {
+    let mut items: Vec<_> = page.items.iter().collect();
+    items.sort_by_key(|item| next_at(item).map_or((true, i64::MAX), |at| (false, at)));
+    items
+}
 /// The exact next run the owner confirmed for a Routine that is on.
 fn next_at(item: &BotRoutineListItem) -> Option<i64> {
     match &item.live {
@@ -905,9 +988,11 @@ impl BotView {
             .read()
             .or_else(|| self.routines.detail.read())
             .or_else(|| self.routines.startup_read())
+            .or_else(|| self.routines.seen_read())
         else {
             return ticked;
         };
+        let seen = matches!(&command, crate::bots::link::Command::Seen { .. });
         let detail = matches!(
             &command,
             crate::bots::link::Command::ReadRoutineDetail { .. }
@@ -915,7 +1000,9 @@ impl BotView {
         let startup = matches!(&command, crate::bots::link::Command::RoutineStartup { .. });
         let sent = self.link.as_ref().is_some_and(|link| link.send(command));
         if !sent {
-            if startup {
+            if seen {
+                self.routines.seen.unsent();
+            } else if startup {
                 self.routines.startup_unsent();
             } else if detail {
                 self.routines.detail_unsent();
@@ -950,6 +1037,10 @@ impl BotView {
     }
     pub(crate) fn perform_context_routine(&mut self, action: Action) -> bool {
         match action {
+            Action::Seen(list) => {
+                self.routine_request = Some(Box::new((RoutineAsk::Seen, None, list)));
+                true
+            }
             Action::Add => {
                 if !self.can_create_routine() {
                     return false;
@@ -988,7 +1079,7 @@ impl BotView {
                 let Some(name) = self.routines.name(schedule) else {
                     return false;
                 };
-                self.routine_request = Some(Box::new((RoutineAsk::Note, schedule, name)));
+                self.routine_request = Some(Box::new((RoutineAsk::Note, Some(schedule), name)));
                 true
             }
             Action::Delete(schedule) => {
@@ -999,7 +1090,7 @@ impl BotView {
                 else {
                     return false;
                 };
-                self.routine_request = Some(Box::new((RoutineAsk::Delete, schedule, name)));
+                self.routine_request = Some(Box::new((RoutineAsk::Delete, Some(schedule), name)));
                 true
             }
             Action::ChangeAccess => self.routines.open_access(),
@@ -1042,7 +1133,7 @@ impl BotView {
     pub(crate) fn take_routine_startup_offer(&mut self) -> bool {
         std::mem::take(&mut self.routines.startup_offer)
     }
-    fn take_routine_request(&mut self, ask: RoutineAsk) -> Option<(ScheduleId, String)> {
+    fn take_routine_request(&mut self, ask: RoutineAsk) -> Option<(Option<ScheduleId>, String)> {
         if self
             .routine_request
             .as_ref()
@@ -1058,12 +1149,19 @@ impl BotView {
     /// The Routine whose *Instructions* were asked for, and its name, taken
     /// once: the window opens them as a note.
     pub(crate) fn take_routine_note_request(&mut self) -> Option<(ScheduleId, String)> {
-        self.take_routine_request(RoutineAsk::Note)
+        let (schedule, name) = self.take_routine_request(RoutineAsk::Note)?;
+        Some((schedule?, name))
     }
     /// The Routine whose *Delete* was pressed, and its name, taken once:
     /// the window asks first.
     pub(crate) fn take_routine_delete_request(&mut self) -> Option<(ScheduleId, String)> {
-        self.take_routine_request(RoutineAsk::Delete)
+        let (schedule, name) = self.take_routine_request(RoutineAsk::Delete)?;
+        Some((schedule?, name))
+    }
+    /// The seen list asked for, taken once: the window opens it as a note.
+    pub(crate) fn take_seen_list_request(&mut self) -> Option<String> {
+        self.take_routine_request(RoutineAsk::Seen)
+            .map(|(_, list)| list)
     }
     /// **Delete, answered yes**: the command goes, or nothing could be sent.
     pub(crate) fn delete_routine(&mut self, schedule: ScheduleId) -> bool {

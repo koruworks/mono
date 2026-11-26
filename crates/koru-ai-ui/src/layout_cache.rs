@@ -65,6 +65,9 @@ pub(crate) struct BlockLayout {
     pub table: Option<koru_markdown::table::TableGrid>,
     pub image: Option<ImageSpec>,
     pub diagram: Option<crate::diagrams::Diagram>,
+    /// A quote: set in and dim, with its bar drawn beside it — one bar down
+    /// a run of quote blocks, through the gaps between them.
+    pub quote: bool,
 }
 
 /// How tall a reply's picture box is; the picture is fitted inside it. A
@@ -254,27 +257,40 @@ pub(crate) fn display_layout_with_faces(
     wrap_width: f32,
     faces: &HashMap<uuid::Uuid, u8>,
 ) -> Layout<Brush> {
-    // A quote the person sent (D88) is set behind the reply's blockquote bar
-    // (`crate::quote_pills::quote_bars`) and drawn in the dim ink, so what
-    // they quoted reads apart from what they said about it.
-    let mut quoted = Vec::new();
-    let mut start = 0;
-    for line in display.split_inclusive('\n') {
-        if line.starts_with(crate::quote_pills::QUOTE_BAR.trim_end()) {
-            quoted.push(start..start + line.trim_end_matches('\n').len());
-        }
-        start += line.len();
-    }
+    // A quote the person sent (D88) is drawn in the dim ink, so what they
+    // quoted reads apart from what they said about it, with one bar down
+    // the card's edge beside it (`crate::quote_pills::draw_quote_bars`).
+    // Its lines keep their `│` marker in the text — every transform after
+    // `quote_bars` finds them by it, and a copy still says what was quoted
+    // — but the marker takes no room and no ink: the bar is drawn.
+    let quoted = crate::quote_pills::quoted_lines(display);
     if links.is_empty() && quoted.is_empty() {
         return crate::chat_text_layout(engine, display, wrap_width);
     }
     let style = theme::role::ui();
+    let marker = crate::quote_pills::QUOTE_BAR.trim_end().len();
     let ranges: Vec<koru_draw::text::RangeStyle> = quoted
         .into_iter()
-        .map(|range| koru_draw::text::RangeStyle {
-            range,
-            color: Some(theme::p().text_dim),
-            strikethrough: false,
+        .flat_map(|range| {
+            let bar_end = display[range.clone()]
+                .strip_prefix(crate::quote_pills::QUOTE_BAR)
+                .map_or(range.start + marker, |_| {
+                    range.start + crate::quote_pills::QUOTE_BAR.len()
+                });
+            [
+                koru_draw::text::RangeStyle {
+                    range: range.start..bar_end,
+                    color: None,
+                    strikethrough: false,
+                    hidden: true,
+                },
+                koru_draw::text::RangeStyle {
+                    range: bar_end..range.end,
+                    color: Some(theme::p().text_dim),
+                    strikethrough: false,
+                    hidden: false,
+                },
+            ]
         })
         .chain(links.iter().map(|link| koru_draw::text::RangeStyle {
             range: link.range.clone(),
@@ -289,6 +305,7 @@ pub(crate) fn display_layout_with_faces(
                 _ => theme::p().accent,
             }),
             strikethrough: false,
+            hidden: false,
         }))
         .collect();
     engine.styled_layout_in(

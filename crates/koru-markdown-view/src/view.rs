@@ -152,6 +152,8 @@ enum Piece {
         text: String,
         layout: parley::Layout<theme::Brush>,
         tone: Tone,
+        /// A quote, drawn dim with its bar beside it.
+        quote: bool,
     },
     Table {
         y: f32,
@@ -422,6 +424,7 @@ impl MarkdownView {
                     text,
                     layout,
                     links: _,
+                    quote,
                 } => {
                     self.work.layouts += 1;
                     let h = layout.height().max(LINE_H);
@@ -430,6 +433,7 @@ impl MarkdownView {
                         text,
                         layout,
                         tone,
+                        quote,
                     });
                     *y += h + BLOCK_GAP;
                 }
@@ -464,6 +468,7 @@ impl MarkdownView {
             text,
             layout,
             tone,
+            quote: false,
         });
         *y += h + LINE_GAP;
     }
@@ -499,14 +504,38 @@ impl MarkdownView {
     ) {
         let p = theme::p();
         let mut editor = self.editor.take();
-        for piece in &self.pieces {
+        for (index, piece) in self.pieces.iter().enumerate() {
             match piece {
                 Piece::Text {
                     layout,
                     tone,
                     y: py,
+                    quote,
                     ..
-                } => scene::draw_layout(scene_out, root, layout, x, y + py, Some(tone.color())),
+                } => {
+                    // One bar down a run of quote paragraphs, to the foot
+                    // of the last.
+                    let starts_run = *quote
+                        && (index == 0
+                            || !matches!(self.pieces[index - 1], Piece::Text { quote: true, .. }));
+                    if starts_run {
+                        let bottom = self.pieces[index..]
+                            .iter()
+                            .map_while(|next| match next {
+                                Piece::Text {
+                                    quote: true,
+                                    y,
+                                    layout,
+                                    ..
+                                } => Some(y + layout.height().max(LINE_H)),
+                                _ => None,
+                            })
+                            .fold(*py, f32::max);
+                        koru_markdown::draw_quote_bar(scene_out, root, x, y + py, bottom - py);
+                    }
+                    let ink = if *quote { p.text_dim } else { tone.color() };
+                    scene::draw_layout(scene_out, root, layout, x, y + py, Some(ink));
+                }
                 Piece::Table { grid, y: py } => {
                     koru_markdown::table::draw_grid(scene_out, root, grid, x, y + py, 0.0, None)
                 }

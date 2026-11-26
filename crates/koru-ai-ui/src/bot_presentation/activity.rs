@@ -44,12 +44,18 @@ pub(crate) struct Names<'a> {
 }
 
 /// **A call that changed the Bot's Routines** (2026-11-24): one of its own
-/// routine tools, however the agent spelled it.
+/// routine tools, however the agent spelled it — or one that changed its
+/// seen lists, shown beside them (2026-11-25).
 pub(crate) fn changes_routines(call: &ToolActivity) -> bool {
     koru_call(call).is_some_and(|(tool, _)| {
         matches!(
             tool.as_str(),
-            "create_routine" | "edit_routine" | "delete_routine" | "run_routine"
+            "create_routine"
+                | "edit_routine"
+                | "delete_routine"
+                | "run_routine"
+                | "mark_seen"
+                | "forget_seen"
         )
     })
 }
@@ -138,6 +144,9 @@ fn operation(tool: &str) -> Option<Key> {
         "edit_routine" => Key::AiActivityEditRoutine,
         "run_routine" => Key::AiActivityRunRoutine,
         "delete_routine" => Key::AiActivityDeleteRoutine,
+        "mark_seen" => Key::AiActivityMarkSeen,
+        "list_seen" => Key::AiActivityListSeen,
+        "forget_seen" => Key::AiActivityForgetSeen,
         "list_bots" => Key::AiActivityListBots,
         "message_bot" => Key::AiActivityAskBot,
         "read_older_messages" => Key::AiStepReading,

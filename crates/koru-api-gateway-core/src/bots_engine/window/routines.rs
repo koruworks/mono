@@ -213,6 +213,59 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::SeenLists { bot } => {
+                let lists: Vec<koru_bots_engine::seen::List> =
+                    self.routine_read(owner, Query::SeenLists { bot: bot.as_uuid() })?;
+                Ok(wire::Response::SeenLists {
+                    lists: lists
+                        .into_iter()
+                        .map(|list| wire::SeenList {
+                            name: list.name,
+                            count: list.count,
+                            updated_at_ms: list.updated_at_ms,
+                        })
+                        .collect(),
+                })
+            }
+            wire::Command::SeenItems { bot, list } => {
+                let items: koru_bots_engine::seen::Items = self.routine_read(
+                    owner,
+                    Query::SeenItems {
+                        bot: bot.as_uuid(),
+                        list,
+                    },
+                )?;
+                Ok(wire::Response::SeenItems {
+                    list: items.list,
+                    items: items.items,
+                })
+            }
+            wire::Command::EditSeen {
+                id,
+                bot,
+                list,
+                add,
+                remove,
+            } => {
+                let result: Receipt<koru_bots_engine::seen::Edited> =
+                    serde_json::from_value(self.execute_owner(
+                        owner,
+                        Command::EditSeen {
+                            id,
+                            bot: bot.as_uuid(),
+                            list,
+                            add,
+                            remove,
+                        },
+                    )?)
+                    .map_err(|_| Error::EngineUnavailable)?;
+                Ok(wire::Response::EditedSeen {
+                    request: id,
+                    added: result.answer.added,
+                    removed: result.answer.removed,
+                    replayed: result.replayed,
+                })
+            }
             wire::Command::ClearReviews {
                 id,
                 bot,

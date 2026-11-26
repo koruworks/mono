@@ -253,6 +253,10 @@ enum StripOpen {
     Folder(PathBuf),
 }
 
+/// One picture the viewer can step to: its tile, and the bytes or the file
+/// it is read from when it has them — a draft's, before it is sent.
+pub(crate) type GalleryPicture = (Tile, Option<bytes::Bytes>, Option<PathBuf>);
+
 fn picture_name(name: &str) -> bool {
     allowed_type(name).is_some_and(|allowed| allowed.family == AttachmentFamily::Picture)
 }
@@ -709,6 +713,9 @@ pub(crate) struct Work {
     pub(crate) viewer_paths: Vec<Option<PathBuf>>,
     #[cfg(test)]
     pub(crate) opened: Vec<(ChatAttachmentId, String, koru_window::OpenAs)>,
+    /// The viewer's pictures a test asked to copy, by their natural size.
+    #[cfg(test)]
+    pub(crate) copied: Vec<(u32, u32)>,
 }
 
 impl Work {
@@ -730,6 +737,8 @@ impl Work {
             viewer_paths: Vec::new(),
             #[cfg(test)]
             opened: Vec::new(),
+            #[cfg(test)]
+            copied: Vec::new(),
         }
     }
 
@@ -867,6 +876,16 @@ impl Work {
         if !(cfg!(feature = "no-client") && matches!(job, ThumbJob::Viewer(_, _, None, None))) {
             self.thumb(job);
         }
+    }
+
+    /// Put the viewer's picture on the system clipboard, from a helper
+    /// thread. A test records it instead: the suite must not touch the
+    /// desktop clipboard.
+    pub(crate) fn copy_picture(&mut self, image: Arc<ViewerImage>) {
+        #[cfg(test)]
+        self.copied.push(image.natural_size());
+        #[cfg(not(test))]
+        ViewerImage::copy_to_clipboard(image);
     }
 
     /// Open a picture's bytes in the system's app, from a temporary copy
@@ -1623,6 +1642,17 @@ impl ChatSurface {
         }
         match draft.double_click_target() {
             Some(StripOpen::Picture(tile, bytes, path)) => {
+                // Every picture in the composer, to step through.
+                let pictures: Vec<GalleryPicture> = self
+                    .strips
+                    .get(chat)
+                    .iter()
+                    .filter_map(|draft| match draft.double_click_target() {
+                        Some(StripOpen::Picture(tile, bytes, path)) => Some((tile, bytes, path)),
+                        _ => None,
+                    })
+                    .collect();
+                self.set_viewer_gallery(pictures, tile.id);
                 self.open_picture_with_path(chat, &tile, bytes, path);
             }
             Some(StripOpen::Folder(path)) => {
@@ -1646,6 +1676,80 @@ impl ChatSurface {
         bytes: Option<bytes::Bytes>,
     ) -> bool {
         self.open_picture_with_path(chat, tile, bytes, None)
+    }
+
+    /// **A picture's path in a reply, clicked** (2026-11-25): the file opens
+    /// in the same viewer a sent picture does, read and decoded off this
+    /// thread. Anything that is not a picture comes back for the host.
+    pub(crate) fn open_local_picture(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+    ) -> Result<(), PathBuf> {
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| picture_name(name))
+        else {
+            return Err(path);
+        };
+        let id = ChatAttachmentId::new();
+        self.viewer_gallery = (Vec::new(), 0);
+        self.viewer_opening = Some((chat, id, name));
+        self.attachment_work.open_viewer(chat, id, None, Some(path));
+        Ok(())
+    }
+
+    /// The pictures the viewer will step through, `shown` among them. One
+    /// picture, or none, is no gallery.
+    pub(crate) fn set_viewer_gallery(&mut self, pictures: Vec<GalleryPicture>, shown: ChatAttachmentId) {
+        let at = pictures
+            .iter()
+            .position(|(tile, _, _)| tile.id == shown)
+            .unwrap_or(0);
+        self.viewer_gallery = if pictures.len() > 1 {
+            (pictures, at)
+        } else {
+            (Vec::new(), 0)
+        };
+    }
+
+    /// The sent message's pictures that `tile` is one of, in its order.
+    fn message_pictures(&self, tile: ChatAttachmentId) -> Vec<GalleryPicture> {
+        self.message_layouts
+            .iter()
+            .find(|message| message.attachments.iter().any(|other| other.id == tile))
+            .map(|message| {
+                message
+                    .attachments
+                    .iter()
+                    .filter(|tile| {
+                        tile.kind == AttachmentKind::Image
+                            || (tile.kind == AttachmentKind::File && picture_name(&tile.name))
+                    })
+                    .map(|tile| (tile.clone(), None, None))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Step the viewer to the picture `step` away in its gallery: fetched
+    /// and decoded as the first was, the one shown staying up until it is
+    /// ready. `false` past either end, or with no gallery.
+    fn step_viewer_gallery(&mut self, step: isize) -> bool {
+        let (pictures, at) = &self.viewer_gallery;
+        let Some(next) = at
+            .checked_add_signed(step)
+            .filter(|next| *next < pictures.len())
+        else {
+            return false;
+        };
+        let (tile, bytes, path) = pictures[next].clone();
+        let Some(chat) = self.current_chat_id() else {
+            return false;
+        };
+        self.viewer_gallery.1 = next;
+        self.open_picture_with_path(chat, &tile, bytes, path)
     }
 
     fn open_picture_with_path(
@@ -1686,16 +1790,21 @@ impl ChatSurface {
             return;
         };
         let viewport = self.viewer_viewport();
+        let mut viewer = MediaViewer::open(
+            Stage::Bitmap { image },
+            ViewerOptions {
+                actions: ActionSet::PICTURE,
+                title: file_name.clone(),
+            },
+            viewport,
+        );
+        let (pictures, at) = &self.viewer_gallery;
+        if pictures.get(*at).is_some_and(|(tile, _, _)| tile.id == id) {
+            viewer.set_gallery(*at, pictures.len());
+        }
         self.viewer = Some(ChatViewer {
-            attachment: Some((id, file_name.clone(), bytes)),
-            viewer: MediaViewer::open(
-                Stage::Bitmap { image },
-                ViewerOptions {
-                    actions: ActionSet::PICTURE,
-                    title: file_name,
-                },
-                viewport,
-            ),
+            attachment: Some((id, file_name, bytes)),
+            viewer,
         });
     }
 
@@ -1807,18 +1916,27 @@ impl ChatSurface {
         match outcome {
             ViewerOutcome::Handled => {}
             ViewerOutcome::Copy => {
-                self.diagrams.copy = self
-                    .viewer
-                    .as_ref()
-                    .and_then(|open| open.viewer.diagram())
-                    .cloned();
+                let Some(open) = self.viewer.as_ref() else {
+                    return true;
+                };
+                if let Some(image) = open.viewer.picture() {
+                    self.attachment_work.copy_picture(image.clone());
+                } else {
+                    self.diagrams.copy = open.viewer.diagram().cloned();
+                }
             }
             ViewerOutcome::SaveAs => {
-                self.diagrams.save = self
-                    .viewer
-                    .as_ref()
-                    .and_then(|open| open.viewer.diagram())
-                    .cloned();
+                let Some(open) = self.viewer.as_ref() else {
+                    return true;
+                };
+                // A picture saves the file as it was sent, not the
+                // viewer's pixels: the same bytes *Open in external app*
+                // writes.
+                if let Some((_, name, bytes)) = &open.attachment {
+                    self.picture_save = Some((name.clone(), bytes.clone()));
+                } else {
+                    self.diagrams.save = open.viewer.diagram().cloned();
+                }
             }
             ViewerOutcome::OpenExternally => {
                 if let Some((id, name, bytes)) = self
@@ -1830,8 +1948,16 @@ impl ChatSurface {
                         .open_externally(*id, name, bytes.clone());
                 }
             }
+            ViewerOutcome::Previous => {
+                self.step_viewer_gallery(-1);
+            }
+            ViewerOutcome::Next => {
+                self.step_viewer_gallery(1);
+            }
             ViewerOutcome::Close => {
                 self.viewer = None;
+                self.viewer_opening = None;
+                self.viewer_gallery = (Vec::new(), 0);
             }
         }
         true
@@ -1860,6 +1986,25 @@ impl ChatSurface {
         let open = self.viewer.as_mut()?;
         self.pointer = (x, y);
         Some(open.viewer.mouse_move(vx, vy))
+    }
+
+    /// **A right-click while the viewer is up** is the viewer's: on the
+    /// picture it opens the copy-and-save menu; anywhere else it closes one.
+    /// `false` when no viewer is up, and the press is the surface's.
+    pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        let (x, y) = self.viewer_point(x, y);
+        let Some(open) = self.viewer.as_mut() else {
+            return false;
+        };
+        let out = open.viewer.context_menu(&mut self.engine, x, y);
+        self.settle_viewer(out)
+    }
+
+    /// The viewer's picture the person asked to save: its file name and
+    /// the bytes as they were sent. The host raises its *Save as…* dialog
+    /// and writes them.
+    pub fn take_picture_save(&mut self) -> Option<(String, bytes::Bytes)> {
+        self.picture_save.take()
     }
 
     pub(super) fn viewer_mouse_up(&mut self) -> Option<bool> {
@@ -1917,6 +2062,12 @@ impl ChatSurface {
 
     /// A click on a sent attachment asks the host to open its in-window preview.
     pub(super) fn open_tile(&mut self, chat: ChatId, tile: &Tile) -> bool {
+        let picture = tile.kind == AttachmentKind::Image
+            || (tile.kind == AttachmentKind::File && picture_name(&tile.name));
+        if picture {
+            let pictures = self.message_pictures(tile.id);
+            self.set_viewer_gallery(pictures, tile.id);
+        }
         match tile.kind {
             AttachmentKind::Image => self.open_picture(chat, tile, None),
             AttachmentKind::File if picture_name(&tile.name) => self.open_picture(chat, tile, None),

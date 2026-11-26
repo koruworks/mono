@@ -92,6 +92,36 @@ pub enum Command {
         routine: Uuid,
         revision: u32,
     },
+    /// **The Bot's seen lists** (2026-11-25): what its Routines have
+    /// already reported, by list, with how many items each holds.
+    SeenLists {
+        bot: BotId,
+    },
+    /// Every item of one seen list, oldest first.
+    SeenItems {
+        bot: BotId,
+        list: String,
+    },
+    /// The person's edit of a seen list: what they removed goes, what they
+    /// added counts as seen. Items the Bot added meanwhile stay.
+    EditSeen {
+        id: Uuid,
+        bot: BotId,
+        list: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
+}
+
+/// One of a Bot's seen lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotSeenList")]
+pub struct SeenList {
+    pub name: String,
+    pub count: u64,
+    pub updated_at_ms: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineOccurrenceCursor")]
@@ -189,6 +219,19 @@ pub enum Response {
         routine: Uuid,
         replayed: bool,
     },
+    SeenLists {
+        lists: Vec<SeenList>,
+    },
+    SeenItems {
+        list: String,
+        items: Vec<String>,
+    },
+    EditedSeen {
+        request: Uuid,
+        added: u64,
+        removed: u64,
+        replayed: bool,
+    },
 }
 impl std::fmt::Debug for Response {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -264,6 +307,9 @@ pub struct RoutineShare {
     /// through it, and leaves what came after.
     #[serde(default)]
     pub newest_ms: i64,
+    /// When it runs next, while it is on (2026-11-25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_ms: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

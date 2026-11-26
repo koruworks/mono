@@ -241,6 +241,7 @@ impl DiffView {
                         range: 0..text.len(),
                         color: None,
                         strikethrough: true,
+                        hidden: false,
                     }];
                     self.push_block(
                         y,
@@ -284,6 +285,7 @@ impl DiffView {
                                         range,
                                         color: Some(tone.ink),
                                         strikethrough: false,
+                                        hidden: false,
                                     });
                                 }
                             }
@@ -294,6 +296,7 @@ impl DiffView {
                                         range,
                                         color: Some(tone.ink),
                                         strikethrough: true,
+                                        hidden: false,
                                     });
                                 }
                             }
@@ -310,6 +313,7 @@ impl DiffView {
                             range: start..text.len(),
                             color: Some(theme::p().text_dim),
                             strikethrough: false,
+                            hidden: false,
                         });
                     }
                     let indent = indent_of(block.depth);
@@ -353,6 +357,7 @@ impl DiffView {
                 range: s.range.start + prefix..s.range.end + prefix,
                 color: s.color,
                 strikethrough: s.strikethrough,
+                hidden: false,
             })
             .collect();
         let indent = indent_of(block.depth);

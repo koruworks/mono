@@ -34,6 +34,7 @@ pub fn catalog() -> Vec<Value> {
         }),
     ];
     tools.extend(crate::routines::tools::catalog());
+    tools.extend(crate::seen::catalog());
     tools
 }
 
@@ -47,6 +48,9 @@ pub(crate) fn execute(
     let identity = db.resolve_call(secret, binding, call)?;
     if crate::routines::tools::handles(call.tool()) {
         return crate::routines::tools::execute(db, &identity, call, now);
+    }
+    if crate::seen::handles(call.tool()) {
+        return crate::seen::execute(db, &identity, call, now);
     }
     match call.tool() {
         "read_routine_result" => {

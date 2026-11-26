@@ -325,7 +325,23 @@ impl MainView {
             _ => None,
         };
         if let Some(((schedule, name), bot)) = note {
-            self.open_routine_note(bot, schedule, &name);
+            self.open_routine_note(
+                bot,
+                crate::bots::routine_note::NoteSource::Instructions(schedule),
+                &name,
+            );
+        }
+        // A seen list opens the same way (2026-11-25).
+        let seen = match self.active_view() {
+            TabView::Bot(view) => view.take_seen_list_request().zip(view.bot()),
+            _ => None,
+        };
+        if let Some((list, bot)) = seen {
+            self.open_routine_note(
+                bot,
+                crate::bots::routine_note::NoteSource::Seen(list.clone()),
+                &list,
+            );
         }
         // *Delete* asks first, in the window's one confirm.
         let delete = match self.active_view() {

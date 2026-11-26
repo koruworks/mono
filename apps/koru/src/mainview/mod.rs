@@ -12729,6 +12729,35 @@ impl View for MainView {
             return fab.context_menu();
         }
         self.pointer = (x, y);
+        // A lifted media viewer owns the right-click as it owns every press:
+        // on the picture it opens the viewer's copy-and-save menu, and
+        // nothing under its scrim answers.
+        self.sync_viewer_lift();
+        match self.lifted_viewer() {
+            Some(LiftedViewer::FileImage) => {
+                if let Some(viewer) = self.file_images.viewer.as_mut() {
+                    viewer.context_menu(&mut self.engine, x, y);
+                }
+                return true;
+            }
+            Some(LiftedViewer::AiPane) => {
+                self.ai_chat.viewer_context_menu(x, y);
+                return true;
+            }
+            Some(LiftedViewer::AiTab(pane)) => {
+                if let Some(chat) = self.tabs_mut().active_view().chat_view_mut() {
+                    chat.viewer_context_menu(x - pane.x, y - pane.y);
+                }
+                return true;
+            }
+            Some(LiftedViewer::Document(pane)) => {
+                if let TabView::Leaf(leaf) = self.tabs_mut().active_view() {
+                    leaf.viewer_context_menu(x - pane.x, y - pane.y);
+                }
+                return true;
+            }
+            None => {}
+        }
         // A right press dismisses the place chooser the way any press outside
         // it does, and goes no further: a menu must not open beside it.
         if self.dismiss_place_chooser() | self.dismiss_launcher() {
@@ -14041,6 +14070,11 @@ impl View for MainView {
             || self.explore_preview_fade.is_some()
             || self.ai_panel.animating()
             || (self.ai_visible() && self.ai_chat.animating())
+            || self
+                .file_images
+                .viewer
+                .as_ref()
+                .is_some_and(|viewer| viewer.animating(Instant::now()))
             || self.context.animating()
             || self.slides().animating()
             || self.zoom_label.animating()
@@ -17736,6 +17770,7 @@ impl View for MainView {
             self.maintain_new_bot() | self.sync_bot_faces(now) | self.maintain_bot_setup();
         let socials_changed = self.maintain_socials_navigation(now);
         let ai_document_opened = self.open_pending_ai_document()
+            | self.open_pending_routine_edit()
             | self.open_pending_bot_role()
             | self.drain_bot_lifecycle_asks()
             | self.drain_bot_create_asks()
@@ -17754,6 +17789,7 @@ impl View for MainView {
             .is_some_and(|viewer| viewer.maintain(now));
         let agent_settings_opened = self.open_agent_settings_from_chat();
         self.reveal_paths_from_chat();
+        self.save_pictures_from_chat();
         // A star pressed in a chat's model picker: stored, roaming, and
         // handed to every other chat.
         let favorites_saved = self.save_favorite_models_from_chat();
@@ -19449,6 +19485,24 @@ impl MainView {
     /// or in the active chat tab — for a file that is not opened directly:
     /// show it in Explorer or Finder through the shell's one seam, the same
     /// `PaneRequest::RevealPath` Runs' *Open location* sends.
+    /// *Save as…* was chosen in a chat's picture viewer — the Koru AI
+    /// column's or the active chat tab's: the shell raises the dialog and
+    /// writes the file as it was sent.
+    fn save_pictures_from_chat(&mut self) {
+        let pane = self
+            .ai_chat
+            .take_picture_save()
+            .map(|(name, bytes)| (name, std::sync::Arc::from(&bytes[..])));
+        let tab = self
+            .tabs_mut()
+            .active_view()
+            .chat_view_mut()
+            .and_then(|view| view.take_picture_save());
+        for (name, bytes) in pane.into_iter().chain(tab) {
+            self.ask_pane(koru_workspace_host::PaneRequest::SavePicture { name, bytes });
+        }
+    }
+
     fn reveal_paths_from_chat(&mut self) {
         let pane = self.ai_chat.take_reveal_path_request();
         let tab = self

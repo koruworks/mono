@@ -1258,3 +1258,31 @@ fn roster_rows_scrolled_out_of_view_are_published_inside_the_list() {
         );
     });
 }
+
+/// **`Ctrl+Shift+E` in a Bot tab shows its Bot in the Bots roster**
+/// (Steven, 2026-11-25: "ctrl + shift + e on the bot chat is not opening
+/// the bot on the left, it is going somewhere else") — not the Chats view
+/// its conversation would name: the roster, that Bot's row selected, the
+/// keyboard on it.
+#[test]
+fn ctrl_shift_e_on_a_bot_tab_reveals_its_bot_in_the_roster() {
+    use crate::panes::explore::NavigatorMode;
+
+    let (mut v, w) = container();
+    let (scout, other) = (scout(), scout());
+    v.explore
+        .bots_mut()
+        .listed_for_test(vec![other.clone(), scout.clone()]);
+    assert!(v.open_bot_tab(scout.clone()));
+    v.explore.show_documents();
+
+    assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
+    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Bots);
+    assert!(v.sidebar.is_open(), "and it is open");
+    assert_eq!(v.explore.bots().selected(), Some(scout.id));
+    assert_eq!(
+        v.explore.bots().focus(),
+        Some(crate::bots::roster::row_key(scout.id)),
+        "the keyboard is on its row"
+    );
+}

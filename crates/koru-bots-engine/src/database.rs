@@ -11,7 +11,7 @@ use crate::Error;
 pub const DATABASE_NAME: &str = "engine.db";
 const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
-    understood: 4,
+    understood: 5,
     migrations: &[
         Migration {
             to: 1,
@@ -36,6 +36,12 @@ const SCHEMA: Schema = Schema {
             name: "004_routine_deletion.sql",
             sql: include_str!("../migrations/004_routine_deletion.sql"),
             columns: &[("routines", "deleted_at_ms", "INTEGER")],
+        },
+        Migration {
+            to: 5,
+            name: "005_seen_lists.sql",
+            sql: include_str!("../migrations/005_seen_lists.sql"),
+            columns: &[],
         },
     ],
 };

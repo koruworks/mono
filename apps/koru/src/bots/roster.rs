@@ -325,6 +325,10 @@ pub(crate) struct BotsRoster {
     scroll: f32,
     /// The keyboard moved; the next draw brings its row into view.
     reveal_owed: bool,
+    /// A Bot `Ctrl+Shift+E` asked to be shown before the list held it: it
+    /// is selected, with the keyboard on it, when the list that does
+    /// arrives (2026-11-25).
+    reveal_pending: Option<BotId>,
     wants_open: Option<BotId>,
     /// **The owner's running and Needs-you conversations** for the roster's
     /// workspace (S10), by Bot then conversation; and whether the read
@@ -1259,6 +1263,9 @@ impl BotsRoster {
                 let hover = self.hover.filter(|id| self.has(*id));
                 self.selected = selected;
                 self.hover = hover;
+                if let Some(bot) = self.reveal_pending.take() {
+                    let _ = self.reveal(bot);
+                }
                 self.list_next = None;
                 self.list_backoff = LIST_FIRST;
                 self.vouching.reset();
@@ -1467,6 +1474,21 @@ impl BotsRoster {
         self.focus = landing;
         self.reveal_owed = landing.is_some();
         landing.is_some()
+    }
+
+    /// **Show `bot`'s row**, selected and with the keyboard on it: what
+    /// `Ctrl+Shift+E` in a Bot tab means. A list that does not hold it yet
+    /// remembers it and lands there when it arrives; `false` until then.
+    pub(crate) fn reveal(&mut self, bot: BotId) -> bool {
+        if !self.has(bot) {
+            self.reveal_pending = Some(bot);
+            return false;
+        }
+        self.reveal_pending = None;
+        self.selected = Some(bot);
+        self.focus = Some(row_key(bot));
+        self.reveal_owed = true;
+        true
     }
 
     /// Put the keyboard on `bot`'s row.

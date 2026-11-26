@@ -217,6 +217,14 @@ pub enum Key {
     ViewerSaveAs,
     ViewerOpenExternally,
     ViewerClose,
+    /// The viewer's button to the picture before this one, among the
+    /// pictures it was opened from (a message's, or the composer's).
+    ViewerPrevious,
+    /// The viewer's button to the picture after this one.
+    ViewerNext,
+    /// Which picture of how many is shown, as a screen reader hears it:
+    /// `{}` is the picture's place, the second `{}` how many there are.
+    ViewerPosition,
     ViewerZoomPercent,
     ViewerDiagram,
     ViewerPicture,
@@ -372,6 +380,8 @@ pub enum Key {
     AiQueueRemove,
     AiQueueMore,
     AiDocumentLinkUntitled,
+    // A reply's picture whose link Koru cannot read (2026-11-25).
+    AiPictureNotShown,
     // A reply link's card (koru-ai D95): its two buttons, and what copy says.
     AiLinkCopy,
     AiLinkOpen,
@@ -463,6 +473,9 @@ pub enum Key {
     AiActivityEditRoutine,
     AiActivityRunRoutine,
     AiActivityDeleteRoutine,
+    AiActivityMarkSeen,
+    AiActivityListSeen,
+    AiActivityForgetSeen,
     AiReplyCopy,
     AiReplyBranch,
     AiReplySave,
@@ -4183,6 +4196,10 @@ pub enum Key {
     BotsRoutineNoteUnsaved,
     BotsRoutineNoteChangedByBot,
     BotsRoutineNoteGone,
+    BotsSeenLists,
+    BotsSeenList,
+    BotsSeenListItems,
+    BotsSeenListGone,
     /// Creation entry point in the native Routine pane.
     BotsRoutineAdd,
     BotsRoutineCreateTitle,
@@ -4375,7 +4392,6 @@ pub enum Key {
     BotsRestoredCheckRoutines,
     // ------------------------------------- the main composer's Routine review card
     /// Where the open result sits in the Bot's waiting results: "2 of 8". Non-English columns machine-written, awaiting a native read.
-    BotsReviewPosition,
     /// The line above a result: the Routine that made it and how long ago. Non-English columns machine-written, awaiting a native read.
     BotsReviewFrom,
     /// The card's heading for a result that is no longer waiting (reopened from a reply). Non-English columns machine-written, awaiting a native read.
@@ -4388,8 +4404,15 @@ pub enum Key {
     BotsReviewComposerPlaceholder,
     /// After that hint, the card's keys: the two arrows, then Skip's chord. Non-English columns machine-written, awaiting a native read.
     BotsReviewComposerKeys,
+    BotsReviewFullView,
+    BotsReviewLeaveFullView,
+    BotsReviewFullViewKeys,
     /// The Routine result card's OK: seen, nothing to do; the result is handled. Non-English columns machine-written, awaiting a native read.
     BotsReviewOk,
+    /// Heading of the Routine result card once nothing waits any more. Non-English columns machine-written, awaiting a native read.
+    BotsReviewAllDone,
+    /// Body of the Routine result card once nothing waits any more. Non-English columns machine-written, awaiting a native read.
+    BotsReviewAllDoneBody,
     /// Button on a Routine result card: run the Routine once more; this result is settled once the new run starts. Non-English columns machine-written, awaiting a native read.
     BotsReviewRunAgain,
     /// Tooltip on a Routine result card's pencil: move the Bot's draft into the message box to edit it. Non-English columns machine-written, awaiting a native read.
@@ -5778,7 +5801,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4154] = [
+    pub const ALL: [Key; 4169] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -5897,6 +5920,9 @@ impl Key {
         Key::ViewerSaveAs,
         Key::ViewerOpenExternally,
         Key::ViewerClose,
+        Key::ViewerPrevious,
+        Key::ViewerNext,
+        Key::ViewerPosition,
         Key::ViewerZoomPercent,
         Key::ViewerDiagram,
         Key::ViewerPicture,
@@ -6038,6 +6064,7 @@ impl Key {
         Key::AiQueueRemove,
         Key::AiQueueMore,
         Key::AiDocumentLinkUntitled,
+        Key::AiPictureNotShown,
         Key::AiLinkCopy,
         Key::AiLinkOpen,
         Key::AiLinkCopied,
@@ -6124,6 +6151,9 @@ impl Key {
         Key::AiActivityEditRoutine,
         Key::AiActivityRunRoutine,
         Key::AiActivityDeleteRoutine,
+        Key::AiActivityMarkSeen,
+        Key::AiActivityListSeen,
+        Key::AiActivityForgetSeen,
         Key::AiReplyCopy,
         Key::AiReplyBranch,
         Key::AiReplySave,
@@ -8635,6 +8665,10 @@ impl Key {
         Key::BotsRoutineNoteUnsaved,
         Key::BotsRoutineNoteChangedByBot,
         Key::BotsRoutineNoteGone,
+        Key::BotsSeenLists,
+        Key::BotsSeenList,
+        Key::BotsSeenListItems,
+        Key::BotsSeenListGone,
         Key::BotsRoutineAdd,
         Key::BotsRoutineCreateTitle,
         Key::BotsRoutineCreateTask,
@@ -8733,14 +8767,18 @@ impl Key {
         Key::BotsRoutineChooseAccessAgain,
         Key::BotsRoutinesMayStillBeOn,
         Key::BotsRestoredCheckRoutines,
-        Key::BotsReviewPosition,
         Key::BotsReviewFrom,
         Key::BotsReviewResult,
         Key::BotsReviewPrevious,
         Key::BotsReviewNext,
         Key::BotsReviewComposerPlaceholder,
         Key::BotsReviewComposerKeys,
+        Key::BotsReviewFullView,
+        Key::BotsReviewLeaveFullView,
+        Key::BotsReviewFullViewKeys,
         Key::BotsReviewOk,
+        Key::BotsReviewAllDone,
+        Key::BotsReviewAllDoneBody,
         Key::BotsReviewRunAgain,
         Key::BotsReviewEditDraft,
         Key::BotsReviewOpenDocument,
@@ -11273,6 +11311,39 @@ pub const ROWS: &[Row] = &[
         ja: "閉じる",
     },
     Row {
+        key: Key::ViewerPrevious,
+        en: "Previous picture",
+        es: "Imagen anterior",
+        pt_br: "Imagem anterior",
+        de: "Vorheriges Bild",
+        fr: "Image précédente",
+        ar: "الصورة السابقة",
+        zh_hans: "上一张图片",
+        ja: "前の画像",
+    },
+    Row {
+        key: Key::ViewerNext,
+        en: "Next picture",
+        es: "Imagen siguiente",
+        pt_br: "Próxima imagem",
+        de: "Nächstes Bild",
+        fr: "Image suivante",
+        ar: "الصورة التالية",
+        zh_hans: "下一张图片",
+        ja: "次の画像",
+    },
+    Row {
+        key: Key::ViewerPosition,
+        en: "Picture {} of {}",
+        es: "Imagen {} de {}",
+        pt_br: "Imagem {} de {}",
+        de: "Bild {} von {}",
+        fr: "Image {} sur {}",
+        ar: "الصورة {} من {}",
+        zh_hans: "第 {} 张，共 {} 张",
+        ja: "{} / {} 枚目の画像",
+    },
+    Row {
         key: Key::ViewerZoomPercent,
         en: "Zoom {}%",
         es: "Zoom {} %",
@@ -12580,6 +12651,17 @@ pub const ROWS: &[Row] = &[
         ja: "ドキュメント",
     },
     Row {
+        key: Key::AiPictureNotShown,
+        en: "Picture not shown here: {}",
+        es: "Imagen no mostrada aquí: {}",
+        pt_br: "Imagem não exibida aqui: {}",
+        de: "Bild hier nicht angezeigt: {}",
+        fr: "Image non affichée ici : {}",
+        ar: "الصورة غير معروضة هنا: {}",
+        zh_hans: "此处无法显示图片：{}",
+        ja: "ここでは画像を表示できません: {}",
+    },
+    Row {
         key: Key::AiLinkCopy,
         en: "Copy link",
         es: "Copiar enlace",
@@ -13503,6 +13585,9 @@ pub const ROWS: &[Row] = &[
         ja: "ルーティンの実行をリクエスト中…",
     },
     Row { key: Key::AiActivityDeleteRoutine, en: "Deleting a routine…", es: "Eliminando una rutina…", pt_br: "Excluindo uma rotina…", de: "Löscht eine Routine…", fr: "Suppression d’une routine…", ar: "يحذف مهمة دورية…", zh_hans: "正在删除例行任务…", ja: "ルーティンを削除中…" },
+    Row { key: Key::AiActivityMarkSeen, en: "Checking what’s new…", es: "Comprobando qué es nuevo…", pt_br: "Verificando o que é novo…", de: "Prüft, was neu ist…", fr: "Vérifie ce qui est nouveau…", ar: "يتحقق مما هو جديد…", zh_hans: "正在检查新内容…", ja: "新しいものを確認中…" },
+    Row { key: Key::AiActivityListSeen, en: "Reading a seen list…", es: "Leyendo una lista de vistos…", pt_br: "Lendo uma lista de vistos…", de: "Liest eine Gesehen-Liste…", fr: "Lit une liste de déjà-vus…", ar: "يقرأ قائمة ما سبق رؤيته…", zh_hans: "正在读取已见列表…", ja: "既読リストを読み込み中…" },
+    Row { key: Key::AiActivityForgetSeen, en: "Updating a seen list…", es: "Actualizando una lista de vistos…", pt_br: "Atualizando uma lista de vistos…", de: "Aktualisiert eine Gesehen-Liste…", fr: "Met à jour une liste de déjà-vus…", ar: "يحدّث قائمة ما سبق رؤيته…", zh_hans: "正在更新已见列表…", ja: "既読リストを更新中…" },
     Row {
         key: Key::AiReplyCopy,
         en: "Copy reply", es: "Copiar respuesta", pt_br: "Copiar resposta", de: "Antwort kopieren", fr: "Copier la réponse", ar: "نسخ الرد", zh_hans: "复制回复", ja: "返信をコピー",
@@ -24206,6 +24291,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutineNoteUnsaved, en: "Not saved yet. Trying again…", es: "Aún no se ha guardado. Reintentando…", pt_br: "Ainda não foi salvo. Tentando de novo…", de: "Noch nicht gespeichert. Neuer Versuch…", fr: "Pas encore enregistré. Nouvelle tentative…", ar: "لم يُحفظ بعد. تجري إعادة المحاولة…", zh_hans: "尚未保存。正在重试…", ja: "まだ保存されていません。再試行中…" },
     Row { key: Key::BotsRoutineNoteChangedByBot, en: "The Bot changed these instructions. This is its version.", es: "El bot cambió estas instrucciones. Esta es su versión.", pt_br: "O bot alterou estas instruções. Esta é a versão dele.", de: "Der Bot hat diese Anweisungen geändert. Das ist seine Fassung.", fr: "Le bot a modifié ces instructions. Voici sa version.", ar: "غيّر البوت هذه التعليمات. هذه نسخته.", zh_hans: "机器人修改了这些说明。这是它的版本。", ja: "ボットがこの指示を変更しました。これはボットの版です。" },
     Row { key: Key::BotsRoutineNoteGone, en: "This routine can’t be read. It may have been deleted.", es: "No se puede leer esta rutina. Puede que se haya eliminado.", pt_br: "Não é possível ler esta rotina. Ela pode ter sido excluída.", de: "Diese Routine kann nicht gelesen werden. Vielleicht wurde sie gelöscht.", fr: "Impossible de lire cette routine. Elle a peut-être été supprimée.", ar: "تتعذّر قراءة هذه المهمة الدورية. ربما حُذفت.", zh_hans: "无法读取此例行任务。它可能已被删除。", ja: "このルーティンを読み込めません。削除された可能性があります。" },
+    Row { key: Key::BotsSeenLists, en: "Seen lists", es: "Listas de vistos", pt_br: "Listas de vistos", de: "Gesehen-Listen", fr: "Listes de déjà-vus", ar: "قوائم ما سبق رؤيته", zh_hans: "已见列表", ja: "既読リスト" },
+    Row { key: Key::BotsSeenList, en: "Seen list", es: "Lista de vistos", pt_br: "Lista de vistos", de: "Gesehen-Liste", fr: "Liste de déjà-vus", ar: "قائمة ما سبق رؤيته", zh_hans: "已见列表", ja: "既読リスト" },
+    Row { key: Key::BotsSeenListItems, en: "{} items", es: "{} elementos", pt_br: "{} itens", de: "{} Einträge", fr: "{} éléments", ar: "\u{2068}{}\u{2069} عنصر", zh_hans: "{} 项", ja: "{} 件" },
+    Row { key: Key::BotsSeenListGone, en: "This list can’t be read.", es: "No se puede leer esta lista.", pt_br: "Não é possível ler esta lista.", de: "Diese Liste kann nicht gelesen werden.", fr: "Impossible de lire cette liste.", ar: "تتعذّر قراءة هذه القائمة.", zh_hans: "无法读取此列表。", ja: "このリストを読み込めません。" },
     // Machine-written translations; awaiting native review.
     Row { key: Key::BotsRoutineAdd, en: "Add routine", es: "Añadir rutina", pt_br: "Adicionar rotina", de: "Routine hinzufügen", fr: "Ajouter une routine", ar: "إضافة مهمة دورية", zh_hans: "添加例行任务", ja: "ルーティンを追加" },
     Row { key: Key::BotsRoutineCreateTitle, en: "New routine for {}", es: "Nueva rutina para {}", pt_br: "Nova rotina para {}", de: "Neue Routine für {}", fr: "Nouvelle routine pour {}", ar: "مهمة دورية جديدة لـ {}", zh_hans: "为 {} 创建例行任务", ja: "{} の新しいルーティン" },
@@ -24306,14 +24395,18 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsRoutinesMayStillBeOn, en: "These Routines may still be on: {}", es: "Estas rutinas pueden seguir activadas: {}", pt_br: "Estas rotinas ainda podem estar ativadas: {}", de: "Diese Routinen sind möglicherweise noch eingeschaltet: {}", fr: "Ces routines sont peut-être encore activées : {}", ar: "قد تكون هذه المهام الدورية ما زالت تعمل: \u{2068}{}\u{2069}", zh_hans: "这些例行任务可能仍处于开启状态：{}", ja: "次のルーティンはまだオンの可能性があります：{}" },
     Row { key: Key::BotsRestoredCheckRoutines, en: "Restored and paused. Check its Routines before you resume it.", es: "Restaurado y en pausa. Revisa sus rutinas antes de reanudarlo.", pt_br: "Restaurado e pausado. Confira as rotinas antes de retomá-lo.", de: "Wiederhergestellt und pausiert. Prüfe seine Routinen, bevor du ihn fortsetzt.", fr: "Restauré et en pause. Vérifiez ses routines avant de le reprendre.", ar: "تمت الاستعادة وهو متوقف مؤقتًا. راجع مهامه الدورية قبل استئنافه.", zh_hans: "已恢复并暂停。恢复运行前请检查它的例行任务。", ja: "復元され、一時停止中です。再開する前にルーティンを確認してください。" },
     // ------------------------------------- the main composer's Routine review card
-    Row { key: Key::BotsReviewPosition, en: "{} of {}", es: "{} de {}", pt_br: "{} de {}", de: "{} von {}", fr: "{} sur {}", ar: "\u{2068}{}\u{2069} من \u{2068}{}\u{2069}", zh_hans: "第 {} 个，共 {} 个", ja: "{} / {}" },
     Row { key: Key::BotsReviewFrom, en: "from {} · {}", es: "de {} · {}", pt_br: "de {} · {}", de: "von {} · {}", fr: "de {} · {}", ar: "من \u{2068}{}\u{2069} · \u{2068}{}\u{2069}", zh_hans: "来自 {} · {}", ja: "{} から · {}" },
     Row { key: Key::BotsReviewResult, en: "Routine result", es: "Resultado de la rutina", pt_br: "Resultado da rotina", de: "Routine-Ergebnis", fr: "Résultat de la routine", ar: "نتيجة المهمة الدورية", zh_hans: "例行任务结果", ja: "ルーティンの結果" },
     Row { key: Key::BotsReviewPrevious, en: "Previous result", es: "Resultado anterior", pt_br: "Resultado anterior", de: "Vorheriges Ergebnis", fr: "Résultat précédent", ar: "النتيجة السابقة", zh_hans: "上一个结果", ja: "前の結果" },
     Row { key: Key::BotsReviewNext, en: "Next result", es: "Siguiente resultado", pt_br: "Próximo resultado", de: "Nächstes Ergebnis", fr: "Résultat suivant", ar: "النتيجة التالية", zh_hans: "下一个结果", ja: "次の結果" },
     Row { key: Key::BotsReviewComposerPlaceholder, en: "Ask {} about this, or tell it what to do instead", es: "Pregunta a {} sobre esto o dile qué hacer en su lugar", pt_br: "Pergunte a {} sobre isto ou diga o que fazer em vez disso", de: "Frag {} dazu oder sag, was stattdessen zu tun ist", fr: "Interrogez {} à ce sujet ou dites-lui quoi faire à la place", ar: "اسأل \u{2068}{}\u{2069} عن هذا، أو أخبره بما يجب فعله بدلًا من ذلك", zh_hans: "就此询问 {}，或告诉它改做什么", ja: "{} にこれについて質問するか、代わりに何をするか伝えてください" },
     Row { key: Key::BotsReviewComposerKeys, en: "{} {} to move · {} to skip", es: "{} {} para moverte · {} para omitir", pt_br: "{} {} para navegar · {} para pular", de: "{} {} zum Wechseln · {} zum Überspringen", fr: "{} {} pour naviguer · {} pour passer", ar: "\u{2068}{}\u{2069} \u{2068}{}\u{2069} للتنقل · \u{2068}{}\u{2069} للتخطي", zh_hans: "{} {} 切换 · {} 跳过", ja: "{} {} で移動 · {} でスキップ" },
+    Row { key: Key::BotsReviewFullView, en: "Full view", es: "Vista completa", pt_br: "Visualização completa", de: "Vollansicht", fr: "Plein affichage", ar: "عرض كامل", zh_hans: "完整视图", ja: "全体表示" },
+    Row { key: Key::BotsReviewLeaveFullView, en: "Leave full view", es: "Salir de la vista completa", pt_br: "Sair da visualização completa", de: "Vollansicht verlassen", fr: "Quitter le plein affichage", ar: "الخروج من العرض الكامل", zh_hans: "退出完整视图", ja: "全体表示を終了" },
+    Row { key: Key::BotsReviewFullViewKeys, en: "{} {} to move between cards · {} to leave full view", es: "{} {} para pasar de una tarjeta a otra · {} para salir de la vista completa", pt_br: "{} {} para passar entre os cartões · {} para sair da visualização completa", de: "{} {} zum Wechseln zwischen Karten · {} zum Verlassen der Vollansicht", fr: "{} {} pour passer d’une carte à l’autre · {} pour quitter le plein affichage", ar: "\u{2068}{}\u{2069} \u{2068}{}\u{2069} للتنقل بين البطاقات · \u{2068}{}\u{2069} للخروج من العرض الكامل", zh_hans: "{} {} 在卡片间切换 · {} 退出完整视图", ja: "{} {} でカードを移動 · {} で全体表示を終了" },
     Row { key: Key::BotsReviewOk, en: "OK", es: "Aceptar", pt_br: "OK", de: "OK", fr: "OK", ar: "حسنًا", zh_hans: "好的", ja: "OK" },
+    Row { key: Key::BotsReviewAllDone, en: "All caught up", es: "Todo al día", pt_br: "Tudo em dia", de: "Alles erledigt", fr: "Tout est à jour", ar: "لا شيء بانتظارك", zh_hans: "已全部处理", ja: "すべて確認済み" },
+    Row { key: Key::BotsReviewAllDoneBody, en: "Nothing else is waiting.", es: "No queda nada pendiente.", pt_br: "Não há mais nada pendente.", de: "Es wartet nichts mehr.", fr: "Plus rien n’attend.", ar: "لا يوجد شيء آخر بانتظارك.", zh_hans: "没有其他待处理的内容。", ja: "ほかに待機中のものはありません。" },
     Row { key: Key::BotsReviewRunAgain, en: "Run again", es: "Ejecutar de nuevo", pt_br: "Executar de novo", de: "Erneut ausführen", fr: "Relancer", ar: "تشغيل مرة أخرى", zh_hans: "再次运行", ja: "もう一度実行" },
     Row { key: Key::BotsReviewEditDraft, en: "Edit draft", es: "Editar borrador", pt_br: "Editar rascunho", de: "Entwurf bearbeiten", fr: "Modifier le brouillon", ar: "تعديل المسودة", zh_hans: "编辑草稿", ja: "下書きを編集" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },

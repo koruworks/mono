@@ -218,11 +218,44 @@ fn bare_link_in(text: &str, word: Range<usize>) -> Option<Range<usize>> {
         .then_some(start..end)
 }
 
+/// How far a quote's text sits in from its block's edge: the room for its
+/// bar ([`draw_quote_bar`]) and the air after it. Every line of the quote is
+/// set in by it, the wrapped ones too, so the bar runs beside the text and
+/// never through it. The chat's size of the document's `QUOTE_INSET_X`.
+pub const QUOTE_INSET_X: f32 = 20.0;
+/// The bar's width.
+pub const QUOTE_BAR_W: f32 = 3.0;
+/// The bar's distance from the block's edge.
+const QUOTE_BAR_X: f32 = 3.0;
+
+/// **A quote's bar**, `h` tall, beside a quote block whose left edge is
+/// `x` — the rounded rule a document's quote wears, in its colour. A surface
+/// drawing several quote blocks in a row draws one bar over all of them,
+/// through the gaps between them, so a quote of many paragraphs reads as
+/// one passage (Steven, 2026-11-25: "show the quote … continuous").
+pub fn draw_quote_bar(scene: &mut vello::Scene, root: vello::kurbo::Affine, x: f32, y: f32, h: f32) {
+    koru_draw::scene::fill(
+        scene,
+        root,
+        theme::p().panel_border,
+        &koru_draw::scene::rrect(
+            x + QUOTE_BAR_X,
+            y,
+            QUOTE_BAR_W,
+            h.max(QUOTE_BAR_W),
+            QUOTE_BAR_W * 0.5,
+        ),
+    );
+}
+
 pub enum Rendered {
     Text {
         text: String,
         layout: Layout<Brush>,
         links: Vec<LinkSpan>,
+        /// A quote: its text is set in by [`QUOTE_INSET_X`] and in the dim
+        /// ink, and the surface draws its bar ([`draw_quote_bar`]).
+        quote: bool,
     },
     Table(table::TableGrid),
     Image {
@@ -303,9 +336,8 @@ pub fn render_parsed(
             None => "\u{2022} ",
         });
     }
-    if matches!(block.kind, TextKind::Quote) {
-        prefix.push_str("\u{2502} ");
-    }
+    // A quote has no `│` in its text any more: the bar is drawn, beside
+    // every line, and the text is set in to make room for it.
     let prefix_len = prefix.len();
     let text = prefix + &block.text;
     let mut links = block
@@ -360,10 +392,17 @@ fn text_layout(
                 theme::code_font().weight_for(None),
             )
         } else if let Some(level) = block.heading.map(|heading| heading.level()) {
-            let style = theme::role::section_heading();
+            // **A heading is set on the document's ramp** (Steven,
+            // 2026-11-25: "header 2 should be a bit larger ... the card or
+            // reply should use the same font sizes"): the step a document
+            // gives its level, scaled to this surface's body the way a
+            // document scales it to the person's text size. It was one
+            // section-heading size for every level — the body's own size,
+            // only heavier — and a reply's titles did not stand out.
+            let step = theme::type_step_at(Some(level), styles.metrics().size / theme::FONT_SIZE);
             (
-                style.metrics.size,
-                style.metrics.line_height,
+                step.size,
+                step.size * step.line_height,
                 theme::headings_stack(),
                 theme::headings_font().weight_for(Some(level)),
             )
@@ -385,6 +424,9 @@ fn text_layout(
             styles.weight(),
         )
     };
+    let quote = parsed
+        .as_ref()
+        .is_some_and(|(block, _)| matches!(block.kind, TextKind::Quote));
     let mut builder = engine
         .layout_cx
         .ranged_builder(&mut engine.font_cx, &text, 1.0, true);
@@ -395,7 +437,23 @@ fn text_layout(
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(line_height)));
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
     koru_draw::text::push_axes(&mut builder, size, weight);
-    builder.push_default(StyleProperty::Brush(Brush(theme::p().text)));
+    builder.push_default(StyleProperty::Brush(Brush(if quote {
+        theme::p().text_dim
+    } else {
+        theme::p().text
+    })));
+    if quote {
+        // Every line set in by the inset: the first by a box of its width
+        // ahead of the text, the ones after it by a hanging indent, so a
+        // wrapped line lines up under the first rather than under the bar.
+        builder.push_inline_box(parley::InlineBox {
+            id: QUOTE_INDENT_BOX,
+            kind: parley::InlineBoxKind::InFlow,
+            index: 0,
+            width: QUOTE_INSET_X,
+            height: 0.0,
+        });
+    }
     if let Some((block, prefix_len)) = parsed {
         for run in block.runs {
             let range = prefix_len + run.start..prefix_len + run.end;
@@ -429,14 +487,28 @@ fn text_layout(
         );
     }
     let mut layout = builder.build(&text);
+    if quote {
+        layout.set_text_indent(
+            QUOTE_INSET_X,
+            parley::IndentOptions {
+                each_line: false,
+                hanging: true,
+            },
+        );
+    }
     layout.break_all_lines(Some(max_w));
     layout.align(Alignment::Start, AlignmentOptions::default());
     Rendered::Text {
         text,
         layout,
         links,
+        quote,
     }
 }
+
+/// The id of the box that sets a quote's first line in. Not an icon's
+/// packed id (`koru_draw::icons::unpack_box_id`), so nothing is drawn in it.
+const QUOTE_INDENT_BOX: u64 = 0;
 
 #[cfg(test)]
 mod tests {
@@ -453,8 +525,52 @@ mod tests {
         ) else {
             panic!("text")
         };
-        assert_eq!(text, "\u{2502} Koru");
+        assert_eq!(text, "Koru", "a quote's bar is drawn, not written");
         assert_eq!(&text[links[0].range.clone()], "Koru");
+    }
+
+    /// A quote is set in by its inset on every line — the first, and a
+    /// wrapped one under it — so its bar runs beside the text, not
+    /// through it; it is marked a quote and set in the dim ink.
+    #[test]
+    fn a_quote_is_set_in_on_every_line_and_dim() {
+        let mut engine = TextEngine::new();
+        let Rendered::Text { layout, quote, .. } = render_block(
+            &mut engine,
+            "> one two three four five six seven eight nine ten eleven twelve",
+            120.0,
+            &Styles::chat(),
+        ) else {
+            panic!("text")
+        };
+        assert!(quote);
+        let lines: Vec<_> = layout.lines().collect();
+        assert!(lines.len() > 2, "it wraps");
+        for line in &lines {
+            let first_glyph = line.items().find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run.offset()),
+                _ => None,
+            });
+            assert!(
+                first_glyph.unwrap() >= QUOTE_INSET_X - 0.5,
+                "every line starts past the bar: {first_glyph:?}"
+            );
+            assert!(line.metrics().advance + line.metrics().offset <= 120.5);
+        }
+        let brush = lines[0]
+            .items()
+            .find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run.style().brush.0),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(brush, theme::p().text_dim);
+
+        let Rendered::Text { quote, .. } = render_block(&mut engine, "plain", 120.0, &Styles::chat())
+        else {
+            panic!("text")
+        };
+        assert!(!quote);
     }
 
     /// A box's first line leads with its icon, the lines inside it sit in

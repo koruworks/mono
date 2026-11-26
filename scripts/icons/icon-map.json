@@ -1030,6 +1030,13 @@
     "remix_filled": "System/checkbox-multiple-blank-fill",
     "tabler": "arrows-minimize"
   },
+  "CORNERS_OUT": {
+    "filled": null,
+    "lucide": "maximize-2",
+    "remix": "Media/fullscreen-line",
+    "remix_filled": "Media/fullscreen-fill",
+    "tabler": "arrows-maximize"
+  },
   "WRENCH": {
     "filled": null,
     "lucide": "wrench",

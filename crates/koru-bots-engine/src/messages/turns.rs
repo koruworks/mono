@@ -3,7 +3,14 @@ use super::*;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
-type TurnRow = (String, String, String, u64, String, String);
+/// Thread, Bot, state, generation, worker incarnation and session. The
+/// session is absent on a setup failure recorded before one was granted.
+type TurnRow = (String, String, String, u64, String, Option<String>);
+/// **A turn's row, when `turn` names it exactly.** A turn that failed before
+/// it was granted a session — CFO's, whose pages could not be read while
+/// the workspace was starting — is named by the nil session; without that
+/// its *Stop* was refused, and the chat could not offer it (2026-11-25:
+/// "CFO is blocked").
 pub(crate) fn turn_row(connection: &rusqlite::Connection, turn: Turn) -> Result<TurnRow, Error> {
     let row: Option<TurnRow> = connection
         .query_row(
@@ -22,7 +29,11 @@ pub(crate) fn turn_row(connection: &rusqlite::Connection, turn: Turn) -> Result<
         )
         .optional()?;
     row.filter(|r| {
-        r.3 == turn.generation && r.4 == turn.worker.to_string() && r.5 == turn.session.to_string()
+        r.3 == turn.generation
+            && r.4 == turn.worker.to_string()
+            && r.5.as_deref().map_or(turn.session.is_nil(), |session| {
+                session == turn.session.to_string()
+            })
     })
     .ok_or(Error::StaleTurn)
 }

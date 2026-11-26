@@ -1315,6 +1315,18 @@ impl BuiltInDocument {
         self.settle_viewer(out)
     }
 
+    /// A right-click while the viewer is up: on the drawing, the viewer's
+    /// copy-and-save menu; anywhere else it closes one. `false` when no
+    /// viewer is up.
+    pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        let (x, y) = self.viewer_point(x, y);
+        let Some(viewer) = self.viewer.as_mut() else {
+            return false;
+        };
+        let out = viewer.context_menu(&mut self.editor.view.engine, x, y);
+        self.settle_viewer(out)
+    }
+
     /// **Lift the viewer to the window.** A container hosting this view in a
     /// pane says where the pane sits in its window and how big the window
     /// is; the viewer then takes the window — its scrim over the sidebar,
@@ -1382,8 +1394,9 @@ impl BuiltInDocument {
     /// was its own.
     fn settle_viewer(&mut self, outcome: Outcome) -> bool {
         match outcome {
-            // Not offered for a diagram: the drawing is already Koru's own.
-            Outcome::Handled | Outcome::OpenExternally => {}
+            // Not offered for a diagram: the drawing is already Koru's own,
+            // and one drawing is not a gallery.
+            Outcome::Handled | Outcome::OpenExternally | Outcome::Previous | Outcome::Next => {}
             Outcome::Copy => {
                 if let Some(prepared) = self.viewer.as_ref().and_then(MediaViewer::diagram) {
                     self.wants_copy_diagram = Some(prepared.clone());
@@ -3276,10 +3289,10 @@ impl BuiltInDocument {
 
     pub fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
         self.editor.view.pointer = (x, y);
-        // The viewer's actions are on its toolbar; a right-click on it
-        // raises nothing and reaches nothing underneath.
+        // A right-click while the viewer is up is the viewer's: its own
+        // menu on the drawing, and nothing underneath answers.
         if self.viewer.is_some() {
-            return false;
+            return self.viewer_context_menu(x, y);
         }
         if self.editor.view.overlay.is_open() || y < self.chrome_h() {
             let changed = self.menu.take().is_some();

@@ -102,6 +102,7 @@ pub(crate) fn plain_block(
         table: None,
         image: None,
         diagram: None,
+        quote: false,
     }
 }
 

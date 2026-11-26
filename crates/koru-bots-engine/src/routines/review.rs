@@ -137,6 +137,10 @@ pub struct RoutineShare {
     /// When its newest waiting result reached the queue: a clear goes
     /// through it, and leaves what came after.
     pub newest_ms: i64,
+    /// When it runs next, while it is on (2026-11-25): the card says it
+    /// beside the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_ms: Option<i64>,
 }
 
 /// Every Routine of `bot` with something waiting, most waiting first.
@@ -146,7 +150,8 @@ fn shares(c: &Connection, bot: Uuid) -> Result<Vec<RoutineShare>, Error> {
             "SELECT x.id,x.name,x.revision,x.enabled,
              (SELECT count(*) FROM routine_occurrences o WHERE o.routine=x.id AND o.review='pending'),
              (SELECT count(*) {WAITING_QUESTIONS} AND r.id=x.id),
-             (SELECT max(m.accepted_at_ms) FROM routine_occurrences o JOIN messages m ON m.id=o.reply WHERE o.routine=x.id AND o.review='pending')
+             (SELECT max(m.accepted_at_ms) FROM routine_occurrences o JOIN messages m ON m.id=o.reply WHERE o.routine=x.id AND o.review='pending'),
+             CASE WHEN x.enabled=1 THEN x.next_due_ms END
              FROM routines x WHERE x.bot=?1"
         ))?
         .query_map([bot.to_string()], |r| {
@@ -158,6 +163,7 @@ fn shares(c: &Connection, bot: Uuid) -> Result<Vec<RoutineShare>, Error> {
                 r.get::<_, u64>(4)?,
                 r.get::<_, u64>(5)?,
                 r.get::<_, Option<i64>>(6)?,
+                r.get::<_, Option<i64>>(7)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -173,6 +179,7 @@ fn shares(c: &Connection, bot: Uuid) -> Result<Vec<RoutineShare>, Error> {
                 results: row.4,
                 questions: row.5,
                 newest_ms: row.6.unwrap_or(0),
+                next_due_ms: row.7,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;

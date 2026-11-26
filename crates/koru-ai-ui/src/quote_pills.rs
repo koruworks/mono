@@ -40,9 +40,86 @@ const CAP_GAP: f32 = 8.0;
 /// How far the pill keeps from the transcript's edges.
 const ADD_MARGIN: f32 = 4.0;
 
-/// The bar a quoted line wears in the person's own card: the one a reply's
-/// blockquote is drawn with (`koru_markdown`).
+/// The marker a quoted line carries in the person's own card's text. It is
+/// laid out hidden (`layout_cache::display_layout_with_faces`); the bar the
+/// person sees is drawn ([`draw_quote_bars`]).
 pub(crate) const QUOTE_BAR: &str = "\u{2502} ";
+
+/// The byte range of each quoted line of a card's display text — each line
+/// [`quote_bars`] marked — without its line break.
+pub(crate) fn quoted_lines(display: &str) -> Vec<std::ops::Range<usize>> {
+    let marker = QUOTE_BAR.trim_end();
+    let mut quoted = Vec::new();
+    let mut start = 0;
+    for line in display.split_inclusive('\n') {
+        if line.starts_with(marker) {
+            quoted.push(start..start + line.trim_end_matches('\n').len());
+        }
+        start += line.len();
+    }
+    quoted
+}
+
+/// **One bar down each quoted passage** of the person's card, `x` being
+/// the card's left edge and `(text_x, text_y)` where its text is drawn: from
+/// the top of the passage's first line to the foot of its last, wrapped
+/// lines and the blank lines inside it included, in the card's own ink,
+/// faded — continuous, as a reply's quote bar is (Steven, 2026-11-25).
+pub(crate) fn draw_quote_bars(
+    canvas: &mut vello::Scene,
+    root: vello::kurbo::Affine,
+    display: &str,
+    layout: &parley::Layout<koru_draw::theme::Brush>,
+    x: f32,
+    text_y: f32,
+    ink: vello::peniko::Color,
+) {
+    for (top, bottom) in quote_bar_spans(display, layout) {
+        koru_draw::scene::fill(
+            canvas,
+            root,
+            ink,
+            &koru_draw::scene::rrect(
+                x + QUOTE_BAR_X,
+                text_y + top,
+                koru_markdown::QUOTE_BAR_W,
+                bottom - top,
+                koru_markdown::QUOTE_BAR_W * 0.5,
+            ),
+        );
+    }
+}
+
+/// Where each bar of [`draw_quote_bars`] runs, top and bottom, measured
+/// from the layout's top: one span per quoted passage, over every line it
+/// was laid out in.
+pub(crate) fn quote_bar_spans(
+    display: &str,
+    layout: &parley::Layout<koru_draw::theme::Brush>,
+) -> Vec<(f32, f32)> {
+    let quoted = quoted_lines(display);
+    if quoted.is_empty() {
+        return Vec::new();
+    }
+    let mut run: Option<(f32, f32)> = None;
+    let mut bars = Vec::new();
+    for line in layout.lines() {
+        let at = line.text_range().start;
+        let metrics = line.metrics();
+        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+        if quoted.iter().any(|range| range.start <= at && at <= range.end) {
+            run = Some(run.map_or((top, bottom), |(start, _)| (start, bottom)));
+        } else if let Some(done) = run.take() {
+            bars.push(done);
+        }
+    }
+    bars.extend(run);
+    bars
+}
+
+/// The bar's distance from the card's edge: inside the card's padding,
+/// clear of the text.
+const QUOTE_BAR_X: f32 = 3.0;
 
 #[derive(Copy, Clone)]
 pub(crate) enum ResponseMenuItem {
@@ -427,6 +504,9 @@ impl ChatSurface {
     /// response text. Hosts call this from their ordinary `View::context_menu`
     /// path, so the context pane and a chat tab behave alike.
     pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.viewer_context_menu(x, y) {
+            return true;
+        }
         self.pointer = (x, y);
         if !self.response_selection_contains(x, y) {
             self.response_menu_anchor = None;

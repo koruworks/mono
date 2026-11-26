@@ -116,3 +116,47 @@ fn an_unsupported_agent_offers_stop_alone() {
         Some(Command::Engine { command: C::Stop { turn: stopped, .. }, .. }) if stopped.id == turn.id
     ));
 }
+
+/// **A start that failed before it had a session says so too**
+/// (2026-11-25: "CFO is blocked"). CFO's pages could not be read while the
+/// workspace was starting, so no session was granted; the line never
+/// showed, and what the person sent after waited behind it unseen. Its
+/// Stop names the turn by the nil session.
+#[test]
+fn a_start_that_failed_before_its_session_offers_the_same_ways_on() {
+    let (mut view, commands, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    let managed = view.managed.as_mut().unwrap();
+    managed.snapshot.turns[0].session = None;
+    managed.snapshot.turns[0].details = serde_json::json!({"setup_failure": "context"});
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(
+            view.lang,
+            koru_i18n::Key::BotsEngineCouldNotStart
+        ))
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(view.run_failure_action(FailureAction::Stop));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Stop { turn: stopped, .. }, .. })
+            if stopped.id == turn.id && stopped.session.is_nil()
+    ));
+}
+
+/// **The line closes with its ×** (2026-11-25: "I can't close the message
+/// by pressing X"), and a later turn that could not start says so again.
+#[test]
+fn a_failed_starts_line_closes_and_the_next_failure_shows_again() {
+    let (mut view, _, _) = surface();
+    fail(&mut view, "needs_you");
+    let could_not_start = koru_i18n::t(view.lang, koru_i18n::Key::BotsEngineCouldNotStart);
+    assert_eq!(view.footer_line(), Some(could_not_start));
+    assert!(view.dismiss_footer());
+    assert_ne!(view.footer_line(), Some(could_not_start));
+    assert!(view.footer_link_kinds().is_empty());
+    // The same words for another turn are news.
+    fail(&mut view, "needs_you");
+    assert_eq!(view.footer_line(), Some(could_not_start));
+}

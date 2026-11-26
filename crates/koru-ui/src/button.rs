@@ -123,6 +123,23 @@ impl<'a> ActionButton<'a> {
         }
     }
 
+    /// **An icon-only action** (2026-11-25): the glyph alone, centred in a
+    /// square of [`Self::H`] — copy and save beside a card's *OK*. The
+    /// caller names it for accessibility; nothing is painted but the glyph.
+    pub const fn icon(glyph: char, style: ActionStyle) -> Self {
+        Self::new("", style, Some(glyph))
+    }
+
+    /// The air between the label and a trailing icon: none when there is no
+    /// label, so an icon-only action's glyph sits in its middle.
+    fn icon_gap(self) -> f32 {
+        if self.label.is_empty() {
+            0.0
+        } else {
+            Self::GAP
+        }
+    }
+
     /// Content-measured width with the component's horizontal air included.
     pub fn width(self, engine: &mut TextEngine) -> f32 {
         self.width_led(engine, None)
@@ -140,7 +157,9 @@ impl<'a> ActionButton<'a> {
         });
         lead_w
             + text.width()
-            + icon.as_ref().map_or(0.0, |icon| Self::GAP + icon.width())
+            + icon
+                .as_ref()
+                .map_or(0.0, |icon| self.icon_gap() + icon.width())
             + Self::PAD_X * 2.0
     }
 
@@ -270,7 +289,7 @@ impl<'a> ActionButton<'a> {
             .trailing_icon
             .map(|glyph| engine.icon_layout(glyph, Self::ICON_SIZE));
         let icon_w = icon.as_ref().map_or(0.0, |icon| icon.width());
-        let gap = icon.as_ref().map_or(0.0, |_| Self::GAP);
+        let gap = icon.as_ref().map_or(0.0, |_| self.icon_gap());
         let mark = lead.map(|lead| (engine.icon_layout(lead.glyph, Self::ICON_SIZE), lead));
         let lead_w = mark
             .as_ref()
@@ -343,7 +362,7 @@ impl<'a> ActionButton<'a> {
             return;
         };
         let icon_w = self.trailing_icon.map_or(0.0, |glyph| {
-            engine.icon_layout(glyph, Self::ICON_SIZE).width() + Self::GAP
+            engine.icon_layout(glyph, Self::ICON_SIZE).width() + self.icon_gap()
         });
         let label_x = rect.x + (rect.w - text.width() - icon_w) * 0.5;
         let label_y = crate::text_field::baseline_centred_y(&text, rect.y, rect.h);
@@ -456,12 +475,20 @@ impl<'a> ActionButton<'a> {
             },
         );
         let text = engine.simple_layout(self.label, theme::role::row());
+        // The trailing icon keeps its place too, so an inert action is the
+        // same shape as a live one — an icon-only action is nothing else.
+        let icon = self
+            .trailing_icon
+            .map(|glyph| engine.icon_layout(glyph, Self::ICON_SIZE));
+        let icon_w = icon
+            .as_ref()
+            .map_or(0.0, |icon| self.icon_gap() + icon.width());
         let label_x = match lead {
-            None => rect.x + (rect.w - text.width()) * 0.5,
+            None => rect.x + (rect.w - text.width() - icon_w) * 0.5,
             Some(lead) => {
                 let mark = engine.icon_layout(lead.glyph, Self::ICON_SIZE);
                 let lead_w = mark.width() + Self::GAP;
-                let content_x = rect.x + (rect.w - lead_w - text.width()) * 0.5;
+                let content_x = rect.x + (rect.w - lead_w - text.width() - icon_w) * 0.5;
                 scene::draw_layout(
                     canvas,
                     root,
@@ -484,6 +511,16 @@ impl<'a> ActionButton<'a> {
             "theme::role::row()",
             theme::p().text_dim,
         );
+        if let Some(icon) = icon {
+            scene::draw_layout(
+                canvas,
+                root,
+                &icon,
+                label_x + text.width() + self.icon_gap(),
+                rect.y + (rect.h - icon.height()) * 0.5,
+                Some(theme::p().text_dim),
+            );
+        }
     }
 }
 

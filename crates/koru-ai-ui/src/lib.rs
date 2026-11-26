@@ -202,6 +202,43 @@ const MIN_COMPOSER_W: f32 = 80.0;
 const MODEL_VISIBLE_ROWS: usize = 8;
 const ACTION_H: f32 = 28.0;
 const BLOCK_GAP: f32 = 8.0;
+/// How long a Bot's *Waiting to start…* stays above the composer.
+const WAITING_LINE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// How deep the band inside the transcript's top and bottom edges is where
+/// a dragged selection starts to scroll it.
+const SELECTION_SCROLL_EDGE: f32 = 24.0;
+/// How fast it scrolls per pixel the pointer is into that band or past it,
+/// in pixels a second, and its slowest and fastest.
+const SELECTION_SCROLL_GAIN: f32 = 14.0;
+const SELECTION_SCROLL_MIN: f32 = 120.0;
+const SELECTION_SCROLL_MAX: f32 = 2400.0;
+/// A frame, between the drag's scroll steps.
+const SELECTION_SCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+/// The room a `Shift`+arrow keeps between the selection's end and the
+/// transcript's edge when it scrolls it into view.
+const SELECTION_REVEAL_MARGIN: f32 = 12.0;
+
+/// How fast a selection dragged to `y` scrolls `area`: up near or past its
+/// top, down near or past its bottom, faster the further out; `None` well
+/// inside it.
+fn selection_scroll_speed(area: Rect, y: f32) -> Option<f32> {
+    let into_top = area.y + SELECTION_SCROLL_EDGE - y;
+    let into_bottom = y - (area.y + area.h - SELECTION_SCROLL_EDGE);
+    let speed = |depth: f32| (depth * SELECTION_SCROLL_GAIN).clamp(SELECTION_SCROLL_MIN, SELECTION_SCROLL_MAX);
+    if into_top > 0.0 {
+        Some(-speed(into_top))
+    } else if into_bottom > 0.0 {
+        Some(speed(into_bottom))
+    } else {
+        None
+    }
+}
+/// How much of the person's card's ink a quote in it keeps: faded, so what
+/// they quoted reads apart from what they said about it (Steven,
+/// 2026-11-25: "a bit of a fainted color to the primary color").
+const QUOTE_INK_ALPHA: f32 = 0.62;
+/// How much of it the quote's bar keeps: quieter than the words beside it.
+const QUOTE_BAR_ALPHA: f32 = 0.38;
 const USAGE_GAP: f32 = 4.0;
 const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
 const CONVERSATION_SCROLL_SPEED: f32 = 1.8;
@@ -570,6 +607,11 @@ pub struct ChatSurface {
     ended_attempt: Option<InferenceAttemptId>,
     pending_assistant_message_id: Option<MessageId>,
     managed: Option<managed::State>,
+    /// When the Bot's *Waiting to start…* line first showed this time: it
+    /// says so for [`WAITING_LINE_FOR`] and then goes (Steven, 2026-11-25:
+    /// "the status needs to go after 3 seconds or so"). `None` while
+    /// nothing waits.
+    managed_waiting_since: Option<Instant>,
     host_navigation: managed_navigation::State,
     review: managed_review::State,
     /// Uncertain submissions stay with their conversation when this surface
@@ -683,6 +725,11 @@ pub struct ChatSurface {
     live_turn_started_ms: Option<i64>,
     /// When a live work header last ticked.
     work_ticked_at: Option<Instant>,
+    /// **A selection dragged past the transcript's edge** scrolls it, the
+    /// way every text view does (Steven, 2026-11-25: "help me scroll down,
+    /// either with mouse select or shift + down key"): how fast, in pixels
+    /// a second — negative up — and when it last moved.
+    selection_scroll: Option<(f32, Instant)>,
     bot_progress: Option<(InferenceAttemptId, bot_presentation::Progress)>,
     message_width: f32,
     last_rebuild_stats: RebuildStats,
@@ -940,6 +987,14 @@ pub struct ChatSurface {
     /// A picture tile clicked whose bytes are being fetched and decoded:
     /// the chat, the attachment and its name.
     viewer_opening: Option<(ChatId, koru_ai_core::ChatAttachmentId, String)>,
+    /// The viewer's picture the person asked to save, its file name and its
+    /// bytes, for the host's save dialog.
+    picture_save: Option<(String, bytes::Bytes)>,
+    /// **The pictures the viewer steps through** (Steven, 2026-11-25: "go
+    /// back and forward to see the two images"): the pictures of the
+    /// message, or of the composer, the open one came from, and which one
+    /// is shown. Empty for a picture opened on its own.
+    viewer_gallery: (Vec<attachments::GalleryPicture>, usize),
     attachment_open_request: Option<attachments::AttachmentOpenRequest>,
     /// Where the viewer lives when a host lifts it over the window.
     viewer_lift: Option<attachments::ViewerLift>,
@@ -1201,6 +1256,8 @@ impl ChatSurface {
             live_answer: live_markdown::LiveAnswer::default(),
             live_turn_started_ms: None,
             work_ticked_at: None,
+            selection_scroll: None,
+            managed_waiting_since: None,
             bot_progress: None,
             message_width: 0.0,
             last_rebuild_stats: RebuildStats::default(),
@@ -1331,6 +1388,8 @@ impl ChatSurface {
             clipboard_reading: false,
             viewer: None,
             viewer_opening: None,
+            picture_save: None,
+            viewer_gallery: (Vec::new(), 0),
             attachment_open_request: None,
             viewer_lift: None,
             card_tile_hits: Vec::new(),
@@ -1808,6 +1867,11 @@ impl ChatSurface {
             stop_hint,
             self.copy_feedback.maintenance_deadline(),
             self.observe_retry_at,
+            self.selection_scroll
+                .map(|(_, at)| at + SELECTION_SCROLL_TICK),
+            self.managed_waiting_since
+                .map(|since| since + WAITING_LINE_FOR)
+                .filter(|until| *until > Instant::now()),
             self.reply_tooltip.maintenance_deadline(),
             self.link_card.deadline(),
             self.web_search_tooltip.maintenance_deadline(),
@@ -1858,6 +1922,8 @@ impl ChatSurface {
             self.work_ticked_at = Some(_now);
             changed = true;
         }
+        changed |= self.maintain_selection_scroll(_now);
+        changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
         changed |= self.microphone_chevron.advance(_now);
@@ -1919,6 +1985,10 @@ impl ChatSurface {
             || self.skill_tooltip().animating(Instant::now())
             || self.dictation_animating(Instant::now())
             || self.pulse.as_ref().is_some_and(PulsingDots::animating)
+            || self
+                .viewer
+                .as_ref()
+                .is_some_and(|open| open.viewer.animating(Instant::now()))
     }
 
     pub fn cursor_icon(&self) -> CursorIcon {
@@ -1942,6 +2012,10 @@ impl ChatSurface {
             .is_some_and(|menu| menu.contains(p.0, p.1))
         {
             return CursorIcon::Default;
+        }
+        // The card's top edge, which grows it (2026-11-25).
+        if self.review_grip_at(p.0, p.1) {
+            return CursorIcon::NsResize;
         }
         // A link in the card's words: the arrow, as a reply's link has
         // (ADR-215).
@@ -2166,6 +2240,7 @@ impl ChatSurface {
             )
             && self.move_response_selection(key)
         {
+            self.reveal_response_focus();
             self.show_add_pill();
             return true;
         }
@@ -2486,15 +2561,15 @@ impl ChatSurface {
         self.shown_chat_id()
             .and_then(|chat| self.queues.pause_reason(chat))
             // Native command progress shares the existing status footer.
-            .or(self.managed_line())
-            .or(self.status.as_deref().filter(|line| {
-                self.footer
-                    .dismissed
-                    .as_ref()
-                    .is_none_or(|(chat, dismissed)| {
-                        *chat != self.current_chat_id() || dismissed != line
-                    })
-            }))
+            // A Bot's line closes as the status does (2026-11-25: "I can't
+            // close the message by pressing X").
+            .or(self
+                .managed_line()
+                .filter(|line| !self.footer_notice_dismissed(line)))
+            .or(self
+                .status
+                .as_deref()
+                .filter(|line| !self.footer_notice_dismissed(line)))
     }
 
     /// The document *Open* opens (D78): the one just stored, while the
@@ -3134,8 +3209,12 @@ impl ChatSurface {
     fn follow_link(&mut self, url: &str) -> bool {
         if let Some(path) = file_citations::path_from_link(url) {
             if let Some(chat) = self.shown_chat_id() {
-                self.attachment_open_request =
-                    Some(attachments::AttachmentOpenRequest::local_file(chat, path));
+                // A picture opens in the chat's viewer (Steven, 2026-11-25);
+                // any other file in the host's preview.
+                if let Err(path) = self.open_local_picture(chat, path) {
+                    self.attachment_open_request =
+                        Some(attachments::AttachmentOpenRequest::local_file(chat, path));
+                }
             }
             return true;
         }
@@ -3435,7 +3514,8 @@ impl ChatSurface {
         let response_dragged = self.drag_response_selection(x, y);
         // The review card's hover and its words' drag repaint at once.
         let review_changed = self.review_pointer(old_pointer, x, y);
-        let under = (!self.showing_setup())
+        // A link under the Routine card is not under the pointer.
+        let under = (!self.showing_setup() && !self.review_covers(x, y))
             .then(|| self.conversation_link_at(x, y))
             .flatten();
         let link_changed = self.link_card.track(under, (x, y), Instant::now());
@@ -9380,14 +9460,48 @@ impl ChatSurface {
                                 self.pointer,
                             );
                         }
-                        scene::draw_layout(
-                            canvas,
-                            root,
-                            &message.layout,
-                            card.x + message.padding(),
-                            card.y + message.padding(),
-                            (message.role == ChatRole::User).then(|| theme::chat_user_colors().1),
-                        );
+                        if message.role == ChatRole::User {
+                            // The card's own ink, white on black: a quote in
+                            // it faded, its hidden `│` markers not at all, and
+                            // one bar down each quoted passage instead.
+                            let words = theme::chat_user_colors().1;
+                            let quote = words.with_alpha(QUOTE_INK_ALPHA);
+                            let dim = p.text_dim;
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                card.y + message.padding(),
+                                words.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout_inked(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                |ink| {
+                                    if ink.components[3] == 0.0 {
+                                        ink
+                                    } else if ink == dim {
+                                        quote
+                                    } else {
+                                        words
+                                    }
+                                },
+                            );
+                        } else {
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                None,
+                            );
+                        }
                         if message.role == ChatRole::User {
                             draw_user_document_icons(
                                 canvas,
@@ -9402,7 +9516,28 @@ impl ChatSurface {
                     }
                 } else {
                     let mut block_y = card.y + message.padding();
-                    for block in &message.blocks {
+                    for (index, block) in message.blocks.iter().enumerate() {
+                        // **One bar down a quote**, through the gaps between
+                        // its paragraphs: drawn from the first quote block of
+                        // a run to the last, the way a document draws it.
+                        if block.quote
+                            && (index == 0 || !message.blocks[index - 1].quote)
+                        {
+                            let mut h = block.height();
+                            for next in message.blocks[index + 1..]
+                                .iter()
+                                .take_while(|next| next.quote)
+                            {
+                                h += BLOCK_GAP + next.height();
+                            }
+                            koru_markdown::draw_quote_bar(
+                                canvas,
+                                root,
+                                card.x + message.padding(),
+                                block_y,
+                                h,
+                            );
+                        }
                         let highlighted =
                             self.highlight.is_some_and(|(target, _)| target == block.id);
                         if highlighted {
@@ -9497,7 +9632,7 @@ impl ChatSurface {
                                 &block.layout,
                                 card.x + message.padding(),
                                 block_y,
-                                Some(p.text),
+                                Some(if block.quote { p.text_dim } else { p.text }),
                             );
                         }
                         block_y += block.height() + BLOCK_GAP;
@@ -10009,8 +10144,22 @@ impl ChatSurface {
             .filter(|selection| selection.dragging)
             .map(|selection| selection.focus)
         else {
+            self.selection_scroll = None;
             return false;
         };
+        // Past an edge, or close to it, the transcript scrolls under the
+        // drag (`maintain_selection_scroll`), and the selection reaches the
+        // text at that edge — the pointer below the transcript still
+        // selects down to its last visible line.
+        let area = self.conversation_hit_rect;
+        self.selection_scroll = selection_scroll_speed(area, y).map(|speed| {
+            (
+                speed,
+                self.selection_scroll.map_or_else(Instant::now, |(_, at)| at),
+            )
+        });
+        let x = x.clamp(area.x + 1.0, (area.x + area.w - 1.0).max(area.x + 1.0));
+        let y = y.clamp(area.y + 1.0, (area.y + area.h - 1.0).max(area.y + 1.0));
         let Some(hit) = self.response_text_hit(x, y) else {
             return false;
         };
@@ -10023,6 +10172,85 @@ impl ChatSurface {
             }
         }
         changed
+    }
+
+    /// Scroll the transcript under a selection dragged past its edge, by
+    /// the time since the last tick, and carry the selection with it.
+    /// `true` when it moved.
+    fn maintain_selection_scroll(&mut self, now: Instant) -> bool {
+        let Some((speed, at)) = self.selection_scroll else {
+            return false;
+        };
+        if !self
+            .response_selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging)
+        {
+            self.selection_scroll = None;
+            return false;
+        }
+        if now < at + SELECTION_SCROLL_TICK {
+            return false;
+        }
+        // A long stall (a window in the background) is not a long scroll.
+        let elapsed = now.saturating_duration_since(at).as_secs_f32().min(0.1);
+        self.selection_scroll = Some((speed, now));
+        if !self.scroll_conversation_to(self.conversation_scroll + speed * elapsed) {
+            return false;
+        }
+        let (x, y) = self.pointer;
+        self.drag_response_selection(x, y);
+        true
+    }
+
+    /// Put the transcript at `next`, within its extent, as the wheel does:
+    /// scrolling up lets go of the newest message. `true` when it moved.
+    fn scroll_conversation_to(&mut self, next: f32) -> bool {
+        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        let next = next.clamp(0.0, max);
+        if (next - self.conversation_scroll).abs() <= f32::EPSILON {
+            return false;
+        }
+        if next < self.conversation_scroll {
+            self.follow_tail = false;
+        } else if self.bot_chat_flow() && (max - next).abs() < 0.5 {
+            self.follow_tail = true;
+        }
+        self.conversation_scroll = next;
+        // What hung from the text has moved with it.
+        self.add_pill.hide();
+        self.link_card.hide();
+        true
+    }
+
+    /// Scroll just far enough that the selection's moving end is in view
+    /// — a `Shift`+arrow that walks it past the transcript's edge brings
+    /// the transcript along.
+    fn reveal_response_focus(&mut self) -> bool {
+        let Some(focus) = self
+            .response_selection
+            .as_ref()
+            .map(|selection| selection.focus)
+        else {
+            return false;
+        };
+        let Some((layout, origin)) = self.response_layout(focus.message, focus.block) else {
+            return false;
+        };
+        let caret = Selection::from_byte_index(layout, focus.byte, focus.affinity)
+            .focus()
+            .geometry(layout, 1.0);
+        let top = origin.1 + caret.y0 as f32;
+        let bottom = origin.1 + caret.y1 as f32;
+        let area = self.conversation_hit_rect;
+        let delta = if top < area.y + SELECTION_REVEAL_MARGIN {
+            top - (area.y + SELECTION_REVEAL_MARGIN)
+        } else if bottom > area.y + area.h - SELECTION_REVEAL_MARGIN {
+            bottom - (area.y + area.h - SELECTION_REVEAL_MARGIN)
+        } else {
+            return false;
+        };
+        self.scroll_conversation_to(self.conversation_scroll + delta)
     }
 
     fn selected_response_text(&self) -> Option<String> {
@@ -11437,6 +11665,7 @@ fn render_chat_block(
             table: None,
             image: Some(image),
             diagram: None,
+            quote: false,
         };
     }
     // A bare `https://…` in a reply is a link (D95): the chat follows
@@ -11460,6 +11689,7 @@ fn render_chat_block(
             text,
             layout,
             links,
+            quote,
         } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
@@ -11470,6 +11700,7 @@ fn render_chat_block(
             table: None,
             image: None,
             diagram,
+            quote,
         },
         koru_markdown::Rendered::Table(table) => BlockLayout {
             id,
@@ -11481,7 +11712,36 @@ fn render_chat_block(
             table: Some(table),
             image: None,
             diagram: None,
+            quote: false,
         },
+        // **A picture Koru can never read is a line, not an empty box**
+        // (Steven, 2026-11-25: "I'm not able to see the image"): a Bot's
+        // reply named `images/messages-api.png`, relative to a folder only
+        // its agent knew, and the reply showed a tall blank box with the
+        // words in its corner. It says it is not shown, and what it was.
+        koru_markdown::Rendered::Image { url, alt } if !readable_picture(&url) => {
+            let named = if alt.trim().is_empty() {
+                url.clone()
+            } else {
+                format!("{alt} ({url})")
+            };
+            let text = koru_i18n::fill(
+                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::AiPictureNotShown),
+                &[&named],
+            );
+            BlockLayout {
+                id,
+                markdown: markdown.to_owned(),
+                wrap_width: max_w,
+                layout: chat_text_layout(engine, &text, max_w),
+                text,
+                links: Vec::new(),
+                table: None,
+                image: None,
+                diagram: None,
+                quote: false,
+            }
+        }
         koru_markdown::Rendered::Image { url, alt } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
@@ -11492,6 +11752,7 @@ fn render_chat_block(
             table: None,
             image: Some(ImageSpec { url, alt }),
             diagram: None,
+            quote: false,
         },
         koru_markdown::Rendered::Rule => {
             let text = "\u{2500}".repeat(12);
@@ -11505,6 +11766,7 @@ fn render_chat_block(
                 table: None,
                 image: None,
                 diagram: None,
+                quote: false,
             }
         }
     }
@@ -11539,6 +11801,13 @@ fn image_key(url: &str) -> String {
         Some(path) if !is_web_url(url) => path.to_string_lossy().into_owned(),
         _ => url.to_owned(),
     }
+}
+
+/// Whether a reply's picture link is one Koru could ever read: on the web,
+/// or a file by its absolute path. A relative path has no folder to read it
+/// against.
+fn readable_picture(url: &str) -> bool {
+    is_web_url(url) || tool_output::picture::reply_picture_path(url).is_some()
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -13726,9 +13995,10 @@ mod tests {
 
     /// **A reply's picture from a file is asked of the disk loader** (the
     /// user's call, 2026-11-03): a `file:` URL is read through D38's loader
-    /// under its path, in the reply's picture box; a relative path is never
-    /// read, and keeps the alt text as before — as does a file that is not
-    /// there (under test nothing is read, so it reads as not there).
+    /// under its path, in the reply's picture box; a file that is not there
+    /// keeps the alt text in it (under test nothing is read, so it reads as
+    /// not there). A relative path is never read, and is a line that says
+    /// so (2026-11-25).
     #[test]
     fn a_replys_file_picture_is_read_from_the_disk() {
         let mut surface = ChatSurface::new();
@@ -13777,8 +14047,18 @@ mod tests {
             .flat_map(|message| message.blocks.iter())
             .filter_map(|block| block.image.as_ref())
             .collect();
-        assert_eq!(images.len(), 2, "both keep their picture box");
+        // A relative path can never be read: a line says so, with no box
+        // (2026-11-25: "I'm not able to see the image").
+        assert_eq!(images.len(), 1, "only the file keeps its picture box");
         assert_eq!(images[0].alt, "Apple logo");
+        let line = surface
+            .message_layouts
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .find(|block| block.text.contains("pictures/pear.png"))
+            .expect("the relative picture's line");
+        assert!(line.text.contains("Pear"));
+        assert!(line.height() < layout_cache::IMAGE_BOX_H / 2.0);
         let key = image_key(url);
         assert_ne!(key, url, "kept under its path");
         assert_eq!(

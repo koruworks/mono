@@ -18,6 +18,7 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::*;
+use koru_draw::text::TextEngine;
 
 const VIEWPORT: (f32, f32) = (900.0, 600.0);
 /// The stage's height: the window above the toolbar's band.
@@ -699,8 +700,8 @@ fn decoding_reads_a_picture_and_refuses_what_is_not_one() {
 
 // ----------------------------------------------------------- actions
 
-/// A picture's toolbar is zoom, fit, open in external app and close: no
-/// copy or save button, and neither chord answers. A diagram's has no open.
+/// A picture's toolbar is zoom, fit, copy, save, open in external app and
+/// close, and its copy and save chords answer. A diagram's has no open.
 #[test]
 fn the_action_set_decides_the_toolbar_and_the_chords() {
     let mut v = bitmap_viewer(400, 300);
@@ -716,37 +717,168 @@ fn the_action_set_decides_the_toolbar_and_the_chords() {
             Action::ZoomOut,
             Action::ZoomIn,
             Action::Fit,
+            Action::Copy,
+            Action::SaveAs,
             Action::OpenExternally,
             Action::Close
         ]
     );
-    let open = v.buttons().buttons()[3].rect();
+    let open = v.buttons().buttons()[5].rect();
     assert_eq!(
         v.mouse_down(open.x + open.w * 0.5, open.y + open.h * 0.5),
         Outcome::OpenExternally
     );
     assert_eq!(
         v.key(&ch("c"), Some("c"), koru_keys::PRIMARY),
+        Outcome::Copy,
+        "a picture copies"
+    );
+    assert_eq!(v.copy_glyph(), icons::CHECK, "and the copy is confirmed");
+    assert_eq!(v.act(Action::SaveAs), Outcome::SaveAs);
+
+    // A diagram offers no open: one button fewer than a picture's seven.
+    let mut diagram = viewer(400.0, 300.0);
+    assert!(diagram.toolbar_rect().w < v.toolbar_rect().w);
+    assert_eq!(diagram.act(Action::OpenExternally), Outcome::Handled);
+    // A host can still offer less.
+    let mut bare = MediaViewer::open(
+        Stage::Bitmap {
+            image: picture(400, 300),
+        },
+        ViewerOptions {
+            actions: ActionSet::PICTURE
+                .without(Action::Copy)
+                .without(Action::SaveAs),
+            title: String::new(),
+        },
+        VIEWPORT,
+    );
+    assert_eq!(
+        bare.key(&ch("c"), Some("c"), koru_keys::PRIMARY),
         Outcome::Handled,
         "no copy on offer"
     );
-    assert_eq!(v.copy_glyph(), icons::COPY, "and nothing confirmed");
-    assert_eq!(
-        v.key(
-            &ch("x"),
-            Some("x"),
-            koru_keys::PRIMARY | ModifiersState::SHIFT
-        ),
-        Outcome::Handled,
-        "no save on offer"
-    );
-    assert_eq!(v.act(Action::Copy), Outcome::Handled);
-    assert_eq!(v.act(Action::SaveAs), Outcome::Handled);
+    assert_eq!(bare.act(Action::SaveAs), Outcome::Handled);
+}
 
-    // Five buttons, two gaps fewer than a diagram's six and three.
+/// Hovering a button names it in a tooltip once the shared hover delay has
+/// passed — with its chord where it has one — and moving off takes it away.
+#[test]
+fn a_hovered_button_names_itself_in_a_tooltip() {
+    let mut v = bitmap_viewer(400, 300);
+    let copy = v.buttons().buttons()[3].rect();
+    assert!(v.mouse_move(copy.x + copy.w * 0.5, copy.y + copy.h * 0.5));
+    assert_eq!(v.tooltip_label(), Some("Copy"));
+    let shows = v.maintenance_deadline().expect("the tooltip waits its delay");
+    assert!(v.maintain(shows));
+    assert!(v.animating(shows), "and fades in");
+
+    // Straight to the next button: the tooltip follows, warm.
+    let save = v.buttons().buttons()[4].rect();
+    assert!(v.mouse_move(save.x + save.w * 0.5, save.y + save.h * 0.5));
+    assert_eq!(v.tooltip_label(), Some("Save as…"));
+
+    // Every button has words in every language.
+    for lang in Lang::ALL {
+        for (action, _) in v.layout() {
+            assert!(!action.label(lang).trim().is_empty(), "{lang:?} {action:?}");
+        }
+    }
+
+    // Pressing a button dismisses its name at once.
+    assert_eq!(
+        v.mouse_down(save.x + save.w * 0.5, save.y + save.h * 0.5),
+        Outcome::SaveAs
+    );
+    assert_eq!(v.tooltip_label(), None);
+}
+
+/// A right-click on the picture opens a menu of copy and save — the
+/// toolbar's own — at the pointer; choosing a row does what the button
+/// does and closes the menu. A right-click off the picture opens nothing.
+#[test]
+fn a_right_click_on_the_picture_offers_copy_and_save() {
+    let mut engine = TextEngine::new();
+    let mut v = bitmap_viewer(400, 300);
+    let picture = v.picture_rect();
+    let (x, y) = (picture.x + 20.0, picture.y + 20.0);
+
+    assert_eq!(v.context_menu(&mut engine, 5.0, 5.0), Outcome::Handled);
+    assert!(!v.menu_open(), "nothing off the picture");
+
+    assert_eq!(v.context_menu(&mut engine, x, y), Outcome::Handled);
+    let rows: Vec<(Action, Option<char>)> = v
+        .menu_rows_open()
+        .expect("the menu is open")
+        .iter()
+        .map(|row| (row.action, row.icon()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (Action::Copy, Some(icons::COPY)),
+            (Action::SaveAs, Some(icons::DOWNLOAD))
+        ]
+    );
+    let first = v.menu_row_rect(0).unwrap();
+    assert!(first.x >= x - 1.0 && first.y >= y - 1.0, "at the pointer");
+
+    // A press on the copy row copies, as the button would, and closes it.
+    assert_eq!(
+        v.mouse_down(first.x + first.w * 0.5, first.y + first.h * 0.5),
+        Outcome::Copy
+    );
+    assert!(!v.menu_open());
+    assert_eq!(v.copy_glyph(), icons::CHECK);
+
+    // The save row through the keys: down to it, Enter.
+    v.context_menu(&mut engine, x, y);
+    v.key(&named(NamedKey::ArrowDown), None, ModifiersState::empty());
+    v.key(&named(NamedKey::ArrowDown), None, ModifiersState::empty());
+    assert_eq!(
+        v.key(&named(NamedKey::Enter), None, ModifiersState::empty()),
+        Outcome::SaveAs
+    );
+    assert!(!v.menu_open());
+
+    // A diagram's menu is the same two rows.
     let mut diagram = viewer(400.0, 300.0);
-    assert!(v.toolbar_rect().w < diagram.toolbar_rect().w);
-    assert_eq!(diagram.act(Action::OpenExternally), Outcome::Handled);
+    let card = diagram.card_rect();
+    diagram.context_menu(&mut engine, card.x + 10.0, card.y + 10.0);
+    assert_eq!(diagram.menu_rows_open().map(<[MenuRow]>::len), Some(2));
+}
+
+/// The menu is dismissed without taking the viewer with it: `Esc` closes
+/// the menu, not the viewer, and a press outside it closes it and goes no
+/// further — no close on the dimmed window, no drag of the picture.
+#[test]
+fn the_menu_closes_before_the_viewer_does() {
+    let mut engine = TextEngine::new();
+    let mut v = bitmap_viewer(400, 300);
+    let picture = v.picture_rect();
+    let (x, y) = (picture.x + 20.0, picture.y + 20.0);
+
+    v.context_menu(&mut engine, x, y);
+    assert_eq!(
+        v.key(&named(NamedKey::Escape), None, ModifiersState::empty()),
+        Outcome::Handled
+    );
+    assert!(!v.menu_open());
+    assert_eq!(
+        v.key(&named(NamedKey::Escape), None, ModifiersState::empty()),
+        Outcome::Close,
+        "the next Esc closes the viewer"
+    );
+
+    v.context_menu(&mut engine, x, y);
+    assert_eq!(v.mouse_down(5.0, 5.0), Outcome::Handled);
+    assert!(!v.menu_open());
+    assert_eq!(v.mouse_up(), Outcome::Handled, "the scrim press was the menu's");
+
+    // A second right-click moves the menu rather than stacking another.
+    v.context_menu(&mut engine, x, y);
+    v.context_menu(&mut engine, x + 30.0, y + 30.0);
+    assert!(v.menu_row_rect(0).unwrap().x >= x + 29.0);
 }
 
 /// The actual-size action is the zoom readout's; it has no button but
@@ -801,11 +933,71 @@ fn semantics_label_every_button_in_every_language() {
     }
     assert_eq!(diagram.semantics(Lang::En).name, "Diagram");
     assert_eq!(
-        picture_viewer.semantics(Lang::En).buttons[3].label,
+        picture_viewer.semantics(Lang::En).buttons[5].label,
         "Open in external app"
     );
     assert_eq!(
         picture_viewer.semantics(Lang::En).zoom.value.unwrap(),
         "Zoom 39%"
+    );
+}
+
+/// **Among several pictures the viewer steps** (Steven, 2026-11-25: "I
+/// should be able to go back and forward"): the toolbar leads with previous
+/// and next and the count between them, the first has no previous and the
+/// last no next, and → ← step while the picture fits — past its width they
+/// scroll it as before — and Page Down / Page Up step either way.
+#[test]
+fn several_pictures_step_back_and_forward() {
+    let mut v = bitmap_viewer(400, 300);
+    let plain = v.toolbar_rect().w;
+    v.set_gallery(0, 1);
+    assert!(v.gallery().is_none(), "one picture is no gallery");
+
+    v.set_gallery(0, 2);
+    let semantics = v.semantics(Lang::En);
+    assert_eq!(semantics.buttons[0].action, Action::Previous);
+    assert_eq!(semantics.buttons[1].action, Action::Next);
+    assert!(
+        semantics.description.as_deref().unwrap().starts_with("Picture 1 of 2"),
+        "{:?}",
+        semantics.description
+    );
+    assert!(v.toolbar_rect().w > plain);
+    assert!(!v.can(Action::Previous), "no previous");
+    assert_eq!(v.act(Action::Previous), Outcome::Handled);
+    let next = v.buttons().buttons()[1].rect();
+    assert_eq!(
+        v.mouse_down(next.x + next.w * 0.5, next.y + next.h * 0.5),
+        Outcome::Next
+    );
+    assert_eq!(
+        v.key(&named(NamedKey::ArrowRight), None, ModifiersState::empty()),
+        Outcome::Next
+    );
+    assert_eq!(
+        v.key(&named(NamedKey::PageDown), None, ModifiersState::empty()),
+        Outcome::Next
+    );
+
+    v.set_gallery(1, 2);
+    assert_eq!(v.act(Action::Next), Outcome::Handled, "no next on the last");
+    assert_eq!(
+        v.key(&named(NamedKey::ArrowLeft), None, ModifiersState::empty()),
+        Outcome::Previous
+    );
+    // Zoomed past the stage's width, the arrows scroll it again.
+    for _ in 0..12 {
+        v.zoom_in();
+    }
+    let pan = v.pan();
+    assert_eq!(
+        v.key(&named(NamedKey::ArrowLeft), None, ModifiersState::empty()),
+        Outcome::Handled
+    );
+    assert_ne!(v.pan(), pan, "it scrolled");
+    assert_eq!(
+        v.key(&named(NamedKey::PageUp), None, ModifiersState::empty()),
+        Outcome::Previous
     );
 }

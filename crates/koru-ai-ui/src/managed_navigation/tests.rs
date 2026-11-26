@@ -634,6 +634,41 @@ fn outputs_open_native_document_and_partial_pages_keep_the_complete_view() {
     assert!(commands.try_recv().is_err());
 }
 
+/// **A page saved several times between two messages is one card**
+/// (2026-11-25: "Scout keeps storing these artifacts"). Another page, or
+/// the same page after the next message, keeps its own.
+#[test]
+fn a_page_saved_several_times_between_two_messages_is_one_card() {
+    let (mut surface, _, _) = surface();
+    let notes = DocumentId::new();
+    let output = |document: DocumentId, sequence: u64| {
+        let mut card = side();
+        card.kind = "output".into();
+        card.thread = None;
+        card.bot = None;
+        card.document = Some(document);
+        card.sequence = sequence;
+        card
+    };
+    let cards = vec![
+        output(notes, 2),
+        output(notes, 3),
+        output(notes, 4),
+        output(DocumentId::new(), 5),
+    ];
+    let state = &mut surface.managed.as_mut().unwrap().navigation;
+    state.ingest(Page {
+        items: cards.clone(),
+        ..Default::default()
+    });
+    surface.rebuild_managed_navigation(420.0);
+    let rows = &surface.managed.as_ref().unwrap().navigation.rows;
+    let shown = |card: &wire::Card| rows.iter().any(|row| row.id == card.id);
+    assert!(shown(&cards[0]));
+    assert!(!shown(&cards[1]) && !shown(&cards[2]));
+    assert!(shown(&cards[3]), "another page keeps its card");
+}
+
 #[test]
 fn disappearing_join_returns_focus_to_composer_and_reposition_is_stable() {
     let (mut surface, _, _) = surface();

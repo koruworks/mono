@@ -40,6 +40,7 @@ impl Actions<'_> {
                 disabled: self.disabled,
                 focused: self.focused == Some(index),
                 mnemonic: None,
+                icon: None,
             })
             .collect::<Vec<_>>();
         elements::actions_tree(self.heading, self.body, &buttons)

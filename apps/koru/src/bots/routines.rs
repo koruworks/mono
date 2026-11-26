@@ -9,6 +9,7 @@ use koru_i18n::Key as Words;
 use std::rc::Rc;
 pub(crate) mod control;
 pub(crate) mod detail;
+pub(crate) mod seen;
 mod startup;
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,8 @@ pub(crate) struct Routines {
     after: Option<koru_delegate_core::ScheduleId>,
     opening: Option<(u64, ChatId)>,
     opened: Option<ChatId>,
+    /// The Bot's seen lists, read with the list (2026-11-25).
+    pub(crate) seen: seen::Seen,
 }
 impl Routines {
     fn changed(&mut self) {
@@ -138,11 +141,33 @@ impl Routines {
         self.seq = self.seq.wrapping_add(1);
         self.asking = Some((self.seq, self.epoch));
         self.owed = false;
+        // The seen lists are read again with the Routines.
+        self.seen.owe();
         Some(Command::ReadRoutines {
             seq: self.seq,
             bot: self.bot?,
             after: self.after,
         })
+    }
+    /// The seen lists' read, once the list's is on its way.
+    pub(crate) fn seen_read(&mut self) -> Option<Command> {
+        if !self.visible || self.asking.is_some() {
+            return None;
+        }
+        self.seen.read(self.bot?)
+    }
+    /// The owner's answer to the seen lists' read.
+    pub(crate) fn seen_answer(
+        &mut self,
+        seq: u64,
+        bot: BotId,
+        result: Result<koru_api_client::bot_routines::Response, control::Refusal>,
+    ) -> bool {
+        if self.bot != Some(bot) || !self.seen.answer(seq, result) {
+            return false;
+        }
+        self.changed();
+        true
     }
     pub fn unsent(&mut self) {
         self.asking = None;

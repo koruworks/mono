@@ -633,8 +633,8 @@ fn a_sent_folder_pill_opens_on_double_click() {
 }
 
 /// A click on a sent picture fetches and decodes it off the window thread;
-/// the viewer opens when it is ready, offering zoom, fit, *Open in external
-/// app* and close, and `Esc` takes it down.
+/// the viewer opens when it is ready, offering zoom, fit, copy, save,
+/// *Open in external app* and close, and `Esc` takes it down.
 #[test]
 fn a_sent_picture_opens_in_the_viewer() {
     let (mut surface, chat, tile) = surface_with_a_sent_picture();
@@ -661,6 +661,8 @@ fn a_sent_picture_opens_in_the_viewer() {
             ViewerAction::ZoomOut,
             ViewerAction::ZoomIn,
             ViewerAction::Fit,
+            ViewerAction::Copy,
+            ViewerAction::SaveAs,
             ViewerAction::OpenExternally,
             ViewerAction::Close
         ]
@@ -756,6 +758,65 @@ fn a_sent_local_picture_reference_opens_in_the_viewer() {
     });
     assert!(surface.maintain_attachments());
     assert!(surface.viewer_open());
+}
+
+/// The viewer's copy puts the picture on the clipboard through the worker,
+/// and its save hands the host the file as it was sent, under its name, for
+/// the *Save as…* dialog. A right-click on the picture opens the same two as
+/// a menu; one off it opens nothing, and neither closes the viewer.
+#[test]
+fn a_picture_in_the_viewer_copies_saves_and_answers_a_right_click() {
+    let (mut surface, chat, tile) = surface_with_a_sent_picture();
+    surface.open_picture(chat, &tile, None);
+    let (picture, bytes) = viewer_picture(300, 150).unwrap();
+    surface.attachment_work.inject(Event::ViewerReady {
+        chat,
+        id: tile.id,
+        picture: Some((picture, bytes.clone())),
+    });
+    surface.maintain_attachments();
+
+    assert!(surface.viewer_act(ViewerAction::Copy));
+    assert_eq!(surface.attachment_work.copied, vec![(300, 150)]);
+    assert!(surface.take_diagram_copy().is_none(), "not a diagram's copy");
+
+    assert!(surface.viewer_act(ViewerAction::SaveAs));
+    assert_eq!(
+        surface.take_picture_save(),
+        Some(("shot.png".to_string(), bytes))
+    );
+    assert!(surface.take_picture_save().is_none(), "asked once");
+    assert!(surface.take_diagram_save().is_none());
+
+    // A right-click on the picture: the viewer's menu, the viewer still up.
+    let rect = surface.viewer.as_ref().unwrap().viewer.picture_rect();
+    let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    let (sx, sy) = match surface.viewer_lift {
+        Some(lift) => (x - lift.origin.0, y - lift.origin.1),
+        None => (x + surface.viewport.x, y + surface.viewport.y),
+    };
+    assert!(surface.context_menu(sx, sy));
+    let open = &surface.viewer.as_ref().unwrap().viewer;
+    assert!(open.menu_open());
+    assert_eq!(
+        open.menu_rows_open()
+            .unwrap()
+            .iter()
+            .map(|row| row.action)
+            .collect::<Vec<_>>(),
+        vec![ViewerAction::Copy, ViewerAction::SaveAs]
+    );
+    assert!(surface.response_menu.is_none(), "not the reply's menu");
+    // Esc closes the menu first, then the viewer.
+    let esc = KeyPress::Named(winit::keyboard::NamedKey::Escape);
+    assert!(surface.key(&esc, None, ModifiersState::empty()));
+    assert!(surface.viewer_open());
+    assert!(surface.key(&esc, None, ModifiersState::empty()));
+    assert!(!surface.viewer_open());
+    assert!(
+        !surface.viewer_context_menu(sx, sy),
+        "with no viewer the right-click is the chat's"
+    );
 }
 
 /// *Open in external app* hands the original's bytes to a helper thread
@@ -1129,4 +1190,103 @@ fn a_sent_file_requests_an_in_window_preview() {
         .unwrap();
     surface.strip_mouse_down(rect.x + 4.0, rect.y + rect.h - 4.0);
     assert!(surface.take_attachment_open_request().is_none());
+}
+
+/// **A message's pictures step in the viewer** (Steven, 2026-11-25: "go
+/// back and forward to see the two images"): a click on one opens it as
+/// one of the message's pictures; *next* fetches the other the same way,
+/// and it opens in its place, the viewer saying which of the two it is.
+#[test]
+fn a_messages_pictures_step_back_and_forward_in_the_viewer() {
+    let (mut surface, chat, first) = surface_with_a_sent_picture();
+    let second = Tile {
+        id: ChatAttachmentId::new(),
+        name: "second.png".into(),
+        ..first.clone()
+    };
+    // The person's message that carried both.
+    let card = surface.user_card("two shots", vec![first.clone(), second.clone()], 600.0);
+    surface.message_layouts.push(card);
+
+    assert!(surface.mouse_down(150.0, 150.0));
+    surface.attachment_work.inject(Event::ViewerReady {
+        chat,
+        id: first.id,
+        picture: viewer_picture(300, 150),
+    });
+    surface.maintain_attachments();
+    let gallery = |surface: &ChatSurface| surface.viewer.as_ref().unwrap().viewer.gallery();
+    assert_eq!(gallery(&surface), Some((0, 2)));
+
+    assert!(surface.viewer_act(ViewerAction::Next));
+    assert_eq!(
+        surface.attachment_work.viewer_fetched,
+        vec![first.id, second.id],
+        "the next picture is fetched as the first was"
+    );
+    assert!(surface.viewer_open(), "the first stays up until it is ready");
+    surface.attachment_work.inject(Event::ViewerReady {
+        chat,
+        id: second.id,
+        picture: viewer_picture(200, 100),
+    });
+    surface.maintain_attachments();
+    assert_eq!(gallery(&surface), Some((1, 2)));
+    assert_eq!(surface.viewer_semantics(Lang::En).unwrap().name, "second.png");
+    assert!(surface.viewer_act(ViewerAction::Next), "no further: handled");
+    assert_eq!(surface.attachment_work.viewer_fetched.len(), 2);
+
+    assert!(surface.key(
+        &KeyPress::Named(winit::keyboard::NamedKey::ArrowLeft),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(surface.attachment_work.viewer_fetched.last(), Some(&first.id));
+
+    // Closed, the gallery goes with it: a picture opened on its own later
+    // is not one of these.
+    surface.viewer_act(ViewerAction::Close);
+    assert!(surface.viewer_gallery.0.is_empty());
+}
+
+/// **The composer's pictures step too**: a picture opened from the strip is
+/// one of every picture attached there, a folder among them left out, and
+/// *next* opens the one after it from its own file.
+#[test]
+fn the_composers_pictures_step_in_the_viewer() {
+    let (mut surface, chat, _commands) = surface_with_agent_chat();
+    let first = PathBuf::from("C:/Users/someone/Desktop/first.png");
+    let second = PathBuf::from("C:/Users/someone/Desktop/second.png");
+    let a = Draft::reference(first.clone(), AttachmentKind::File);
+    let folder = Draft::reference(PathBuf::from("C:/Users/someone/Desktop"), AttachmentKind::Folder);
+    let b = Draft::reference(second.clone(), AttachmentKind::File);
+    surface.strips.push(chat, a.clone());
+    surface.strips.push(chat, folder);
+    surface.strips.push(chat, b.clone());
+    surface.composer_rect();
+    let composer = surface.composer_hit_rect;
+    let rect = surface
+        .chip_band
+        .chip_rect(0, composer.x + COMPOSER_PAD_X, composer.y + COMPOSER_PAD_TOP)
+        .unwrap();
+    let (x, y) = (rect.x + 4.0, rect.y + rect.h - 4.0);
+    assert!(surface.mouse_down(x, y));
+    assert!(surface.mouse_double_click(x, y));
+    surface.attachment_work.inject(Event::ViewerReady {
+        chat,
+        id: a.id,
+        picture: viewer_picture(300, 150),
+    });
+    surface.maintain_attachments();
+    assert_eq!(
+        surface.viewer.as_ref().unwrap().viewer.gallery(),
+        Some((0, 2)),
+        "two pictures; the folder is not one"
+    );
+    assert!(surface.viewer_act(ViewerAction::Next));
+    assert_eq!(surface.attachment_work.viewer_fetched, vec![a.id, b.id]);
+    assert_eq!(
+        surface.attachment_work.viewer_paths,
+        vec![Some(first), Some(second)]
+    );
 }

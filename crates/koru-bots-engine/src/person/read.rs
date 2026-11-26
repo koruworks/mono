@@ -97,6 +97,8 @@ fn page<T: Serialize>(
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
+        Query::SeenLists { bot } => value(db.seen_lists(who, bot)?),
+        Query::SeenItems { bot, list } => value(db.seen_items(who, bot, &list)?),
         Query::RoutineReviews {
             bot,
             before,

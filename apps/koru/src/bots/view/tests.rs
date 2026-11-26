@@ -64,6 +64,7 @@ impl Fixture {
                 | Command::ReadLibrary { .. }
                 | Command::Artifacts { .. } => continue,
                 Command::List { .. }
+                | Command::Seen { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }
                 | Command::NativeRoutineControl { .. }

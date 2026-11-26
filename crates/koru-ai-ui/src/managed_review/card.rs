@@ -256,8 +256,21 @@ impl ChatSurface {
         if !self.review.open {
             return false;
         }
+        // Dragging the top edge: up grows the card, down shrinks it.
+        if let Some((from, height)) = self.review.resizing {
+            let tallest = self.review.room.max(MIN_PANEL_H);
+            let to = (height + from - y).clamp(MIN_PANEL_H, tallest);
+            let changed = self.review.height != Some(to);
+            self.review.height = Some(to);
+            return changed;
+        }
         let mut changed = false;
+        let (px, py) = self.review.pressed_at;
+        let on_link = self.review.pressed_link.is_some()
+            && (x - px).abs() < LINK_SLOP
+            && (y - py).abs() < LINK_SLOP;
         if self.review.selecting
+            && !on_link
             && let Some(index) = self.review_text_index(x, y, true)
             && let Some((anchor, focus)) = self.review.selection
             && focus != index
@@ -271,6 +284,10 @@ impl ChatSurface {
     /// A drag in the words ended: *Add to chat* is offered over what it
     /// selected, as over a reply's selection.
     pub(crate) fn review_release(&mut self) -> bool {
+        if self.review.resizing.take().is_some() {
+            super::remember_height(self.review.height);
+            return true;
+        }
         let released = std::mem::take(&mut self.review.selecting);
         let link = self.review.pressed_link.take();
         if released && self.review_selected_text().is_some() {
@@ -283,6 +300,17 @@ impl ChatSurface {
             return self.follow_link(&url);
         }
         released
+    }
+
+    /// Whether `(x, y)` is on the card's top edge, which a drag moves —
+    /// or a drag of it is under way.
+    pub(crate) fn review_grip_at(&self, x: f32, y: f32) -> bool {
+        self.review.resizing.is_some()
+            || self.review.open
+                && !self.review.full
+                && self.review.panel.is_some_and(|panel| {
+                    x >= panel.x && x <= panel.x + panel.w && (y - panel.y).abs() <= GRIP
+                })
     }
 
     /// The control drawn under `(x, y)`, enabled or not.
@@ -312,6 +340,9 @@ impl ChatSurface {
                 Some(koru_keys::ShortcutId::ReviewNext),
             ),
             Part::Close => (Words::ViewerClose, None),
+            Part::Expand => (Words::BotsReviewFullView, None),
+            Part::Collapse => (Words::BotsReviewLeaveFullView, None),
+            Part::EditRoutine => (Words::BotsRoutineInstructions, None),
             Part::Copy => (Words::AiReplyCopy, None),
             Part::Save => (Words::AiReplySave, None),
             Part::Skip => (
@@ -330,6 +361,7 @@ impl ChatSurface {
             | Part::More
             | Part::Retry
             | Part::Ok
+            | Part::Finish
             | Part::RunAgain
             | Part::Action(_)
             | Part::Open(_)

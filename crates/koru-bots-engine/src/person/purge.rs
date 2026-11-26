@@ -78,6 +78,7 @@ DELETE FROM chain_bots WHERE bot=?1 OR chain IN (SELECT id FROM purge_threads);
 DELETE FROM thread_chains WHERE thread IN (SELECT id FROM purge_threads) OR chain IN (SELECT id FROM purge_threads);
 DELETE FROM bot_chains WHERE id IN (SELECT id FROM purge_threads);
 DELETE FROM messages WHERE id IN (SELECT id FROM purge_messages);
+DELETE FROM seen_items WHERE bot=?1;
 DELETE FROM workers WHERE bot=?1;
 DELETE FROM threads WHERE id IN (SELECT id FROM purge_threads);
 DELETE FROM bots WHERE id=?1;";

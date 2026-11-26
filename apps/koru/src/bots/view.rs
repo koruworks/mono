@@ -337,7 +337,7 @@ pub(crate) struct BotView {
     routine_request: Option<
         Box<(
             context_routines::RoutineAsk,
-            koru_delegate_core::ScheduleId,
+            Option<koru_delegate_core::ScheduleId>,
             String,
         )>,
     >,
@@ -1361,6 +1361,9 @@ impl BotView {
                 }
                 Answer::Routines { seq, bot, result } => {
                     changed |= self.routines.answer(seq, bot, result);
+                }
+                Answer::Seen { seq, bot, result } => {
+                    changed |= self.routines.seen_answer(seq, bot, result);
                 }
                 // The owner's answer to one Routine control: confirmed, or
                 // refused in a sentence. Never folded for another control.

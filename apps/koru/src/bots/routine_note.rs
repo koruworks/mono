@@ -19,6 +19,11 @@
 //! so.
 //!
 //! Its link is its own: the Bot's tab may be closed while this one is open.
+//!
+//! **A seen list opens the same way** (2026-11-25): what the Bot's Routines
+//! have already reported, one item per line. Its save names only what
+//! changed — the lines removed and the lines added — so items the Bot adds
+//! while the person edits are kept, and read in at the next quiet moment.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -66,19 +71,46 @@ pub(crate) enum NoteState {
     Gone,
 }
 
-/// The Routine as last read: what an edit is sent against.
+/// What the note holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoteSource {
+    /// A Routine's instructions.
+    Instructions(ScheduleId),
+    /// One of the Bot's seen lists, by name: one item per line.
+    Seen(String),
+}
+
+/// The Routine's definition an edit of its instructions is sent against.
 #[derive(Clone)]
-struct Held {
+struct Definition {
     name: ScheduleName,
     recurrence: koru_recurrence::RecurrenceRule,
     revision: u32,
-    /// The instructions the owner holds, as last read or saved.
+}
+
+/// What the owner holds, as last read or saved.
+#[derive(Clone)]
+struct Held {
+    /// Instructions only.
+    definition: Option<Definition>,
+    /// The instructions, or the list's items one per line.
     text: String,
+}
+
+/// A list's items as the page has them: one per line, trimmed, each once.
+fn items(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !out.iter().any(|seen| seen == line) {
+            out.push(line.to_owned());
+        }
+    }
+    out
 }
 
 pub(crate) struct RoutineNoteView {
     pub bot: BotId,
-    pub schedule: ScheduleId,
+    pub source: NoteSource,
     /// The tab's own heading: the Routine's name when it was opened.
     title: String,
     root: Option<PathBuf>,
@@ -100,15 +132,10 @@ pub(crate) struct RoutineNoteView {
 }
 
 impl RoutineNoteView {
-    pub(crate) fn new(
-        bot: BotId,
-        schedule: ScheduleId,
-        title: &str,
-        root: Option<PathBuf>,
-    ) -> Self {
+    pub(crate) fn new(bot: BotId, source: NoteSource, title: &str, root: Option<PathBuf>) -> Self {
         Self {
             bot,
-            schedule,
+            source,
             title: title.to_owned(),
             root,
             link: None,
@@ -130,8 +157,8 @@ impl RoutineNoteView {
 
     /// A note over a link a test holds the other end of.
     #[cfg(test)]
-    pub(crate) fn with_link(bot: BotId, schedule: ScheduleId, title: &str, link: BotsLink) -> Self {
-        let mut view = Self::new(bot, schedule, title, None);
+    pub(crate) fn with_link(bot: BotId, source: NoteSource, title: &str, link: BotsLink) -> Self {
+        let mut view = Self::new(bot, source, title, None);
         view.started = true;
         view.link = Some(link);
         view
@@ -149,9 +176,22 @@ impl RoutineNoteView {
         self.state
     }
 
-    /// The text on the page now, as it would be saved.
+    /// The text on the page now, as it would be saved: the instructions'
+    /// Markdown, or a list's lines as they are typed.
     pub(crate) fn text(&self) -> Option<String> {
-        self.document.as_ref().and_then(ResultDocument::markdown)
+        let document = self.document.as_ref()?;
+        match self.source {
+            NoteSource::Instructions(_) => document.markdown(),
+            NoteSource::Seen(_) => document.plain_text(),
+        }
+    }
+
+    /// The same text, as two copies are compared.
+    fn normal(&self, text: &str) -> String {
+        match self.source {
+            NoteSource::Instructions(_) => text.trim().to_owned(),
+            NoteSource::Seen(_) => items(text).join("\n"),
+        }
     }
 
     fn link(&mut self) -> Option<&BotsLink> {
@@ -173,15 +213,24 @@ impl RoutineNoteView {
             return false;
         }
         let seq = self.next_seq();
-        let (bot, schedule) = (self.bot, self.schedule);
-        let sent = self.link().is_some_and(|link| {
-            link.send(Command::ReadRoutineDetail {
+        let bot = self.bot;
+        let command = match &self.source {
+            NoteSource::Instructions(schedule) => Command::ReadRoutineDetail {
                 seq,
                 bot,
-                schedule,
+                schedule: *schedule,
                 native_before: None,
-            })
-        });
+            },
+            NoteSource::Seen(list) => Command::Seen {
+                seq,
+                bot,
+                command: Box::new(koru_api_client::bot_routines::Command::SeenItems {
+                    bot,
+                    list: list.clone(),
+                }),
+            },
+        };
+        let sent = self.link().is_some_and(|link| link.send(command));
         self.read_at = Some(now);
         if sent {
             self.reading = Some(seq);
@@ -192,17 +241,24 @@ impl RoutineNoteView {
     /// Whether the page holds text the owner does not.
     fn dirty(&self) -> bool {
         match (&self.held, self.text()) {
-            (Some(held), Some(text)) => text.trim() != held.text.trim(),
+            (Some(held), Some(text)) => self.normal(&text) != self.normal(&held.text),
             _ => false,
         }
     }
 
-    /// Build the page over `text`, editable.
+    /// Build the page over `text`, editable: the instructions as Markdown,
+    /// a list as plain lines, so nothing in an item reads as formatting.
     fn rebuild(&mut self, text: &str) {
-        let source = if text.trim().is_empty() { "\n" } else { text };
-        self.document = koru_artifacts_ui::MarkdownDocument::of(source)
-            .ok()
-            .and_then(|document| ResultDocument::of(document.snapshot(), true));
+        let snapshot = match self.source {
+            NoteSource::Instructions(_) => {
+                let source = if text.trim().is_empty() { "\n" } else { text };
+                koru_artifacts_ui::MarkdownDocument::of(source)
+                    .ok()
+                    .map(|document| document.snapshot().to_vec())
+            }
+            NoteSource::Seen(_) => koru_workspace_host::reading_details::plain_snapshot(text).ok(),
+        };
+        self.document = snapshot.and_then(|snapshot| ResultDocument::of(&snapshot, true));
         let (w, h) = self.viewport;
         if let Some(document) = self.document.as_mut() {
             document.set_viewport(w, (h - HEADER_H).max(0.0));
@@ -217,29 +273,53 @@ impl RoutineNoteView {
         let Some(text) = self.text() else {
             return false;
         };
-        if text.trim() == held.text.trim() {
+        if self.normal(&text) == self.normal(&held.text) {
             self.typed_at = None;
             return false;
         }
         let seq = self.next_seq();
-        let (bot, schedule) = (self.bot, self.schedule);
-        let command = BotCommand::EditRoutine {
-            bot_id: bot,
-            schedule_id: schedule,
-            expected_definition_revision: held.revision,
-            expected_name: held.name.clone(),
-            name: held.name,
-            recurrence: held.recurrence,
-            objective: Some(text.clone()),
-        };
-        let sent = self.link().is_some_and(|link| {
-            link.send(Command::RoutineControl {
+        let bot = self.bot;
+        let command = match (&self.source, held.definition) {
+            (NoteSource::Instructions(schedule), Some(definition)) => Command::RoutineControl {
                 seq,
                 bot,
-                schedule,
-                command: Box::new(command),
-            })
-        });
+                schedule: *schedule,
+                command: Box::new(BotCommand::EditRoutine {
+                    bot_id: bot,
+                    schedule_id: *schedule,
+                    expected_definition_revision: definition.revision,
+                    expected_name: definition.name.clone(),
+                    name: definition.name,
+                    recurrence: definition.recurrence,
+                    objective: Some(text.clone()),
+                }),
+            },
+            // Only what changed: a line gone is removed, a new line added.
+            (NoteSource::Seen(list), _) => {
+                let (now_items, held_items) = (items(&text), items(&held.text));
+                Command::Seen {
+                    seq,
+                    bot,
+                    command: Box::new(koru_api_client::bot_routines::Command::EditSeen {
+                        id: uuid::Uuid::new_v4(),
+                        bot,
+                        list: list.clone(),
+                        add: now_items
+                            .iter()
+                            .filter(|item| !held_items.contains(item))
+                            .cloned()
+                            .collect(),
+                        remove: held_items
+                            .iter()
+                            .filter(|item| !now_items.contains(item))
+                            .cloned()
+                            .collect(),
+                    }),
+                }
+            }
+            (NoteSource::Instructions(_), None) => return false,
+        };
+        let sent = self.link().is_some_and(|link| link.send(command));
         self.typed_at = None;
         if sent {
             self.saving = Some((seq, text));
@@ -313,6 +393,16 @@ impl RoutineNoteView {
                     let (_, text) = self.saving.take().expect("checked just above");
                     changed |= self.save_answer(text, result);
                 }
+                Answer::Seen { seq, result, .. } if Some(seq) == self.reading => {
+                    self.reading = None;
+                    changed |= self.seen_read_answer(result);
+                }
+                Answer::Seen { seq, result, .. }
+                    if self.saving.as_ref().is_some_and(|(asked, _)| *asked == seq) =>
+                {
+                    let (_, text) = self.saving.take().expect("checked just above");
+                    changed |= self.seen_save_answer(text, result);
+                }
                 _ => {}
             }
         }
@@ -352,9 +442,11 @@ impl RoutineNoteView {
             return false;
         }
         self.held = Some(Held {
-            name,
-            recurrence,
-            revision: definition_revision,
+            definition: Some(Definition {
+                name,
+                recurrence,
+                revision: definition_revision,
+            }),
             text: text.clone(),
         });
         if first || theirs {
@@ -378,7 +470,9 @@ impl RoutineNoteView {
         match result {
             Ok(BotResponse::RoutineControl { control }) => {
                 if let Some(held) = self.held.as_mut() {
-                    held.revision = control.definition_revision;
+                    if let Some(definition) = held.definition.as_mut() {
+                        definition.revision = control.definition_revision;
+                    }
                     held.text = text;
                 }
                 self.state = if self.dirty() {
@@ -412,6 +506,72 @@ impl RoutineNoteView {
         true
     }
 
+    /// A seen list as read: the Bot's additions come in at a quiet moment
+    /// and are no news, so the line still says *Saved*.
+    fn seen_read_answer(
+        &mut self,
+        result: Result<koru_api_client::bot_routines::Response, super::routines::control::Refusal>,
+    ) -> bool {
+        let Ok(koru_api_client::bot_routines::Response::SeenItems { items, .. }) = result else {
+            if self.held.is_none() {
+                self.state = NoteState::Gone;
+            }
+            return true;
+        };
+        if self.dirty() || self.typed_at.is_some() {
+            return false;
+        }
+        let text = items.join("\n");
+        let first = self.held.is_none();
+        let moved = self
+            .held
+            .as_ref()
+            .is_some_and(|held| self.normal(&held.text) != self.normal(&text));
+        self.held = Some(Held {
+            definition: None,
+            text: text.clone(),
+        });
+        if first || moved {
+            self.rebuild(&text);
+        }
+        if first {
+            self.state = NoteState::Saved;
+        }
+        true
+    }
+
+    fn seen_save_answer(
+        &mut self,
+        text: String,
+        result: Result<koru_api_client::bot_routines::Response, super::routines::control::Refusal>,
+    ) -> bool {
+        match result {
+            Ok(koru_api_client::bot_routines::Response::EditedSeen { .. }) => {
+                if let Some(held) = self.held.as_mut() {
+                    held.text = text;
+                }
+                self.state = if self.dirty() {
+                    self.typed_at = Some(Instant::now() - QUIET);
+                    NoteState::Saving
+                } else {
+                    NoteState::Saved
+                };
+                // What the Bot added meanwhile comes in at the next read.
+                self.read_at = None;
+            }
+            Err(refusal) if refusal.failure != Failure::Unanswered => {
+                // Refused (a line too long, say): it stays on the page,
+                // unsaved, and is not sent again until it is typed again.
+                self.state = NoteState::Unsaved;
+            }
+            _ => {
+                self.state = NoteState::Unsaved;
+                self.retry_at = Some(Instant::now() + RETRY);
+            }
+        }
+        true
+    }
+
     /// The line under the name.
     fn state_words(&self) -> &'static str {
         t(
@@ -422,7 +582,10 @@ impl RoutineNoteView {
                 NoteState::Saving => Words::BotsRoutineNoteSaving,
                 NoteState::Unsaved => Words::BotsRoutineNoteUnsaved,
                 NoteState::ChangedByBot => Words::BotsRoutineNoteChangedByBot,
-                NoteState::Gone => Words::BotsRoutineNoteGone,
+                NoteState::Gone => match self.source {
+                    NoteSource::Instructions(_) => Words::BotsRoutineNoteGone,
+                    NoteSource::Seen(_) => Words::BotsSeenListGone,
+                },
             },
         )
     }
@@ -568,11 +731,11 @@ impl View for RoutineNoteView {
             self.engine
                 .simple_layout_wrapped(&self.title, theme::role::title(), column.max(1.0));
         scene::draw_layout_first_line(scene_out, root, &title, x, 20.0, Some(p.text));
-        let caption = format!(
-            "{} · {}",
-            t(self.lang, Words::BotsRoutineInstructions),
-            self.state_words()
-        );
+        let kind = match self.source {
+            NoteSource::Instructions(_) => Words::BotsRoutineInstructions,
+            NoteSource::Seen(_) => Words::BotsSeenList,
+        };
+        let caption = format!("{} · {}", t(self.lang, kind), self.state_words());
         let caption = self.engine.simple_layout(&caption, theme::role::meta());
         scene::draw_layout(scene_out, root, &caption, x, 46.0, Some(p.text_dim));
         if let Some(document) = self.document.as_mut() {

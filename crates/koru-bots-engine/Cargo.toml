@@ -19,6 +19,7 @@ axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"], optional = true }
 blake3.workspace = true
+chrono.workspace = true
 koru-agent-worker = { path = "../koru-agent-worker" }
 # Shared composer metadata and validation, never the legacy AI repository.
 koru-ai-core = { path = "../koru-ai-core" }

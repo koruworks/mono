@@ -4,7 +4,7 @@
 use super::{MainView, PaneRequest};
 use koru_core::{DocumentId, WorkspaceId};
 use koru_ui::media_viewer::{
-    Action, ActionSet, MediaViewer, Outcome, Stage, ViewerImage, ViewerOptions,
+    ActionSet, MediaViewer, Outcome, Stage, ViewerImage, ViewerOptions,
 };
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ impl MainView {
         self.file_images.viewer = Some(MediaViewer::open(
             Stage::Bitmap { image },
             ViewerOptions {
-                actions: ActionSet::PICTURE.with(Action::SaveAs),
+                actions: ActionSet::PICTURE,
                 title: name,
             },
             self.viewport,
@@ -68,7 +68,16 @@ impl MainView {
                     });
                 }
             }
-            Outcome::Handled | Outcome::Copy => {}
+            Outcome::Copy => {
+                // The suite must not touch the desktop clipboard.
+                if !cfg!(test)
+                    && let Some(image) = self.file_images.viewer.as_ref().and_then(MediaViewer::picture)
+                {
+                    ViewerImage::copy_to_clipboard(image.clone());
+                }
+            }
+            // One workspace file at a time: no gallery is set.
+            Outcome::Handled | Outcome::Previous | Outcome::Next => {}
         }
         true
     }

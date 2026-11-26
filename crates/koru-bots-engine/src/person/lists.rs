@@ -175,6 +175,14 @@ pub struct ArtifactPage {
 
 /// **What a Bot has made** (2026-11-24): its outputs in every conversation
 /// outside Trash, newest first, each with the Routine that made it.
+///
+/// **One row a thing, not one a save** (Steven, 2026-11-25: "Why is scout
+/// producing state artifacts?"). A Bot that keeps a page of its own notes
+/// edits it on every run, and every edit is an output; listing each one
+/// filled the list with fourteen rows of one page. A page is listed once,
+/// at its latest save — its title as that save left it, and the Routine
+/// that saved it last. An output that names no document stays a row of its
+/// own.
 pub(super) fn artifacts(
     c: &Connection,
     who: &Person,
@@ -188,13 +196,19 @@ pub(super) fn artifacts(
     crate::messages::authorize_bot(c, who, bot)?;
     let rows = c
         .prepare(
-            "SELECT o.id,o.kind,CAST(o.reference AS TEXT),
-             COALESCE(json_extract(CAST(o.reference AS TEXT),'$.confirmed_at_ms'),m.accepted_at_ms,0) AS at,
-             (SELECT r.name FROM routines r WHERE r.thread=o.thread)
-             FROM outputs o JOIN threads t ON t.id=o.thread LEFT JOIN messages m ON m.id=o.message
-             WHERE o.bot=?1 AND t.lifecycle<>'trashed'
-             AND (?2 IS NULL OR at<?2 OR (at=?2 AND o.id>?3))
-             ORDER BY at DESC,o.id LIMIT ?4",
+            "WITH saved AS (
+               SELECT o.id,o.kind,CAST(o.reference AS TEXT) AS reference,
+               COALESCE(json_extract(CAST(o.reference AS TEXT),'$.confirmed_at_ms'),m.accepted_at_ms,0) AS at,
+               (SELECT r.name FROM routines r WHERE r.thread=o.thread) AS routine,
+               COALESCE(json_extract(CAST(o.reference AS TEXT),'$.document'),o.id) AS thing
+               FROM outputs o JOIN threads t ON t.id=o.thread LEFT JOIN messages m ON m.id=o.message
+               WHERE o.bot=?1 AND t.lifecycle<>'trashed'
+             ), latest AS (
+               SELECT *,ROW_NUMBER() OVER (PARTITION BY thing ORDER BY at DESC,id) AS rank FROM saved
+             )
+             SELECT id,kind,reference,at,routine FROM latest
+             WHERE rank=1 AND (?2 IS NULL OR at<?2 OR (at=?2 AND id>?3))
+             ORDER BY at DESC,id LIMIT ?4",
         )?
         .query_map(
             params![

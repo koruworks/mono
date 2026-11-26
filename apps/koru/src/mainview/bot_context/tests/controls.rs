@@ -1041,18 +1041,28 @@ fn instructions_open_as_a_note_that_saves_itself() {
     assert!(v.bot_context_action(instructions_key(id)));
     assert_eq!(v.tabs().len(), tabs + 1, "a tab of its own");
     assert!(matches!(&v.tabs().active_tab().view,
-        TabView::RoutineNote(note) if note.schedule == id));
+        TabView::RoutineNote(note)
+            if note.source == crate::bots::routine_note::NoteSource::Instructions(id)));
     assert_eq!(v.tabs().active_tab().label, "Morning reading");
     // Asked again from elsewhere, the same tab comes forward.
     let note_at = v.tabs().active();
     let _ = v.select(0);
-    assert!(v.open_routine_note(bot.id, id, "Morning reading"));
+    assert!(v.open_routine_note(
+        bot.id,
+        crate::bots::routine_note::NoteSource::Instructions(id),
+        "Morning reading"
+    ));
     assert_eq!(v.tabs().len(), tabs + 1, "not a second one");
     assert_eq!(v.tabs().active(), note_at);
 
     // The note itself, over a link the test holds.
     let (link, commands, answers) = crate::bots::link::BotsLink::test_pair();
-    let mut note = RoutineNoteView::with_link(bot.id, id, "Morning reading", link);
+    let mut note = RoutineNoteView::with_link(
+        bot.id,
+        crate::bots::routine_note::NoteSource::Instructions(id),
+        "Morning reading",
+        link,
+    );
     note.set_viewport(800.0, 600.0);
     let now = Instant::now();
     note.background(now);
@@ -1175,4 +1185,180 @@ fn detail_answer_to(
         }),
     })
     .unwrap();
+}
+
+/// **Seen lists, beside the Routines** (2026-11-25): read with the list,
+/// each shown with its count; a name opens the list as a note, one item per
+/// line. The note's save names only what changed, and what the Bot added
+/// meanwhile comes in at the next quiet read, still *Saved*.
+#[test]
+fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
+    use crate::bots::routine_note::{NoteSource, NoteState, RoutineNoteView};
+    use crate::bots::view::context_routines::seen_key;
+    use koru_api_client::bot_routines::{Command as Wire, Response, SeenList};
+    use std::time::{Duration, Instant};
+    let (mut v, mut w) = on_document();
+    let bot = bot();
+    let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
+    let listed = listing(&bot, vec![row]);
+    let (commands, tx) = setup(&mut v, &bot, listed);
+    held(&mut v).shown_pass(None);
+    let seq = commands
+        .try_iter()
+        .find_map(|command| match command {
+            Command::Seen { seq, command, .. } if matches!(*command, Wire::SeenLists { .. }) => {
+                Some(seq)
+            }
+            _ => None,
+        })
+        .expect("the seen lists are read with the Routines");
+    tx.send(Answer::Seen {
+        seq,
+        bot: bot.id,
+        result: Ok(Response::SeenLists {
+            lists: vec![SeenList {
+                name: "reported-handles".into(),
+                count: 2,
+                updated_at_ms: 0,
+            }],
+        }),
+    })
+    .unwrap();
+    held(&mut v).shown_pass(None);
+    v.sync_bot_context();
+    let key = seen_key("reported-handles");
+    assert_eq!(label(&v, key).as_deref(), Some("reported-handles, 2 items"));
+    let tabs = v.tabs().len();
+    assert!(v.bot_context_action(key));
+    assert_eq!(v.tabs().len(), tabs + 1, "a tab of its own");
+    assert!(matches!(&v.tabs().active_tab().view,
+        TabView::RoutineNote(note) if note.source == NoteSource::Seen("reported-handles".into())));
+    assert_eq!(v.tabs().active_tab().label, "reported-handles");
+
+    // The note itself, over a link the test holds.
+    let (link, commands, answers) = crate::bots::link::BotsLink::test_pair();
+    let mut note = RoutineNoteView::with_link(
+        bot.id,
+        NoteSource::Seen("reported-handles".into()),
+        "reported-handles",
+        link,
+    );
+    note.set_viewport(800.0, 600.0);
+    let now = Instant::now();
+    note.background(now);
+    let Some(Command::Seen { seq, command, .. }) = commands.try_iter().next() else {
+        panic!("it reads the list")
+    };
+    assert!(matches!(*command, Wire::SeenItems { ref list, .. } if list == "reported-handles"));
+    let items = |seq, items: &[&str]| Answer::Seen {
+        seq,
+        bot: bot.id,
+        result: Ok(Response::SeenItems {
+            list: "reported-handles".into(),
+            items: items.iter().map(|item| (*item).to_owned()).collect(),
+        }),
+    };
+    answers.send(items(seq, &["@a", "@b_c"])).unwrap();
+    assert!(note.background(now));
+    assert_eq!(note.state(), NoteState::Saved);
+    assert_eq!(
+        note.text().as_deref(),
+        Some("@a\n@b_c"),
+        "plain lines, nothing escaped"
+    );
+
+    // A line changed: one edit that removes the old item and adds the new.
+    let ws = &mut w.ws;
+    for ch in ["@", "d"] {
+        View::key(
+            &mut note,
+            ws,
+            &winit::keyboard::Key::Character(ch.into()),
+            Some(ch),
+            Default::default(),
+        );
+    }
+    let later = Instant::now() + Duration::from_secs(2);
+    note.background(later);
+    let Some(Command::Seen { seq, command, .. }) = commands.try_iter().next() else {
+        panic!("it saves")
+    };
+    let Wire::EditSeen { add, remove, .. } = *command else {
+        panic!("an edit of the list")
+    };
+    assert_eq!(
+        (add, remove),
+        (vec!["@d@a".to_owned()], vec!["@a".to_owned()])
+    );
+    answers
+        .send(Answer::Seen {
+            seq,
+            bot: bot.id,
+            result: Ok(Response::EditedSeen {
+                request: uuid::Uuid::new_v4(),
+                added: 1,
+                removed: 0,
+                replayed: false,
+            }),
+        })
+        .unwrap();
+    assert!(note.background(later));
+    assert_eq!(note.state(), NoteState::Saved);
+
+    // Read again while quiet: the Bot's addition comes in, still *Saved*.
+    note.background(later);
+    let Some(Command::Seen { seq, .. }) = commands.try_iter().next() else {
+        panic!("it reads again for what the Bot added")
+    };
+    answers.send(items(seq, &["@d@a", "@b_c", "@e"])).unwrap();
+    assert!(note.background(later));
+    assert_eq!(note.text().as_deref(), Some("@d@a\n@b_c\n@e"));
+    assert_eq!(note.state(), NoteState::Saved);
+}
+
+/// **The Routines are listed by when they run next** (Steven, 2026-11-25:
+/// "Sort routines by what's running next"): soonest first, whatever order
+/// the service listed them in; a paused Routine, or one whose next run is
+/// not known here, after those.
+#[test]
+fn routines_are_listed_by_when_they_run_next() {
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let paused = paused("Weekly digest");
+    let later = routine(
+        "Evening check",
+        true,
+        RoutineNextObservation::Exact {
+            at_ms: soon() + 7 * 60 * MINUTE,
+        },
+    );
+    let unknown = routine(
+        "Owned elsewhere",
+        true,
+        RoutineNextObservation::OwnerLocal {},
+    );
+    let sooner = routine(
+        "Hourly builders",
+        true,
+        RoutineNextObservation::Exact {
+            at_ms: soon() + 14 * MINUTE,
+        },
+    );
+    setup(
+        &mut v,
+        &bot,
+        listing(&bot, vec![paused, later, unknown, sooner]),
+    );
+    let shown = lines(&v);
+    let at = |name: &str| {
+        shown
+            .find(name)
+            .unwrap_or_else(|| panic!("{name}: {shown}"))
+    };
+    assert!(at("Hourly builders") < at("Evening check"), "{shown}");
+    assert!(at("Evening check") < at("Weekly digest"), "{shown}");
+    assert!(
+        at("Weekly digest") < at("Owned elsewhere"),
+        "the rest keep the service's order: {shown}"
+    );
 }

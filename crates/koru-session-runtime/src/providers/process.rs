@@ -349,7 +349,11 @@ impl JsonRpcTransport for StdioJsonRpc {
                 }
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(SHUTDOWN_POLL),
                 Ok(None) => {
-                    let _ = self.terminate();
+                    // **Timeout means ended by force**: the tree is
+                    // terminated and the primary reaped before it is
+                    // reported ([`ProviderFailure::ended_by_force`]). A
+                    // termination that failed says so instead, as `Io`.
+                    self.terminate()?;
                     return Err(ProviderFailure::new(
                         ErrorCode::ProviderFailed,
                         ProviderStage::Shutdown,

@@ -10,7 +10,10 @@
 //! ([`Stage::Bitmap`]) are zoomed, panned, fitted and closed by the same
 //! geometry, keys and toolbar, so a person learns one viewer. The host
 //! chooses which buttons the toolbar shows ([`ActionSet`]): a diagram can be
-//! copied and saved, a chat's picture opened in an external app.
+//! copied and saved, a picture copied, saved and opened in an external app.
+//! Every button names itself in a tooltip, above it — the toolbar sits at the
+//! window's foot — and a right-click on the picture opens a menu of the same
+//! copy and save the toolbar offers ([`MediaViewer::context_menu`]).
 //!
 //! Opened by its host; closed by `Esc`, the toolbar's `×`, or a click on the
 //! dimmed window. While it is up it is **modal** in the routing sense: every
@@ -68,6 +71,7 @@
 //! and each button with its label, rect and action. The host projects that
 //! into its accessibility tree.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -86,6 +90,8 @@ use winit::window::CursorIcon;
 use crate::CopyAffordance;
 use crate::button_group::ButtonGroup;
 use crate::icon_button::{IconButton, State as ButtonState};
+use crate::menu::{Menu, MenuItem};
+use crate::tooltip::{Tooltip, TooltipContent};
 
 #[cfg(test)]
 mod tests;
@@ -135,6 +141,8 @@ const GROUP_GAP: f32 = 10.0;
 const TOOLBAR_PAD: f32 = 6.0;
 /// The percent label's slot between the zoom-out and zoom-in buttons.
 const PERCENT_W: f32 = 48.0;
+/// The `2 / 5` slot between the previous and next buttons.
+const COUNTER_W: f32 = 44.0;
 /// The toolbar's corner radius.
 const TOOLBAR_RADIUS: f32 = 8.0;
 /// How far a press has to travel before it is a drag rather than a click
@@ -266,6 +274,39 @@ impl ViewerImage {
         self.natural
     }
 
+    /// The base level's pixels as a clipboard bitmap: the picture as the
+    /// viewer holds it — whole, unless it was larger than
+    /// [`MAX_TEXTURE_EDGE`]. **Copies the pixels: call it on a worker.**
+    pub fn clipboard_bitmap(&self) -> koru_clipboard::RgbaBitmap {
+        let base = &self.levels[0].image;
+        koru_clipboard::RgbaBitmap {
+            width: base.width.max(1) as usize,
+            height: base.height.max(1) as usize,
+            bytes: base.data.data().to_vec(),
+        }
+    }
+
+    /// Put the picture on the system clipboard, from a helper thread so a
+    /// large picture's copy never holds the window. Silent, as every copy in
+    /// Koru is: a copy that could not reach the clipboard is logged and
+    /// leaves it as it was. Never in a test of this crate — the suite must
+    /// not touch the desktop clipboard; a host's tests stub their own call.
+    pub fn copy_to_clipboard(image: Arc<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("koru-viewer-copy".into())
+            .spawn(move || {
+                if let Err(error) = koru_clipboard::system().set_bitmap(&image.clipboard_bitmap()) {
+                    tracing::warn!(target: "koru_ui::viewer", %error, "picture copy failed");
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(target: "koru_ui::viewer", %error, "picture copy not started");
+        }
+    }
+
     /// How many levels were built, the base first.
     pub fn levels(&self) -> usize {
         self.levels.len()
@@ -339,19 +380,25 @@ pub enum Action {
     /// *Open in external app*, through the host.
     OpenExternally,
     Close,
+    /// The picture before this one, among the pictures the viewer was
+    /// opened from ([`MediaViewer::set_gallery`]), through the host.
+    Previous,
+    /// The picture after this one.
+    Next,
 }
 
 impl Action {
     /// The toolbar's buttons in their order, a gap between groups: zoom,
     /// fit, copy · save · open, close. Actual size has no button.
-    const TOOLBAR: [&'static [Action]; 4] = [
+    const TOOLBAR: [&'static [Action]; 5] = [
+        &[Action::Previous, Action::Next],
         &[Action::ZoomOut, Action::ZoomIn],
         &[Action::Fit],
         &[Action::Copy, Action::SaveAs, Action::OpenExternally],
         &[Action::Close],
     ];
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         match self {
             Self::ZoomOut => 1 << 0,
             Self::ZoomIn => 1 << 1,
@@ -361,6 +408,8 @@ impl Action {
             Self::SaveAs => 1 << 5,
             Self::OpenExternally => 1 << 6,
             Self::Close => 1 << 7,
+            Self::Previous => 1 << 8,
+            Self::Next => 1 << 9,
         }
     }
 
@@ -377,6 +426,8 @@ impl Action {
                 Self::SaveAs => Key::ViewerSaveAs,
                 Self::OpenExternally => Key::ViewerOpenExternally,
                 Self::Close => Key::ViewerClose,
+                Self::Previous => Key::ViewerPrevious,
+                Self::Next => Key::ViewerNext,
             },
         )
     }
@@ -392,7 +443,47 @@ impl Action {
             Self::SaveAs => icons::DOWNLOAD,
             Self::OpenExternally => icons::POP_OUT,
             Self::Close => icons::WINDOW_CLOSE,
+            Self::Previous => icons::CARET_LEFT,
+            Self::Next => icons::CARET_RIGHT,
         }
+    }
+
+    /// The chord that does the same thing, as `section` prints it — the
+    /// tooltip's second line, the menu's chord column. Only the actions
+    /// whose keys [`MediaViewer::key`] answers.
+    fn chord(self, section: koru_keys::Section) -> Option<String> {
+        let hinted = match self {
+            Self::Copy => koru_keys::Hinted::Id(koru_keys::ShortcutId::Copy),
+            Self::SaveAs => koru_keys::Hinted::Id(koru_keys::ShortcutId::SaveDiagramAs),
+            Self::Close => koru_keys::Hinted::Literal("Esc"),
+            Self::Previous => koru_keys::Hinted::Literal("\u{2190}"),
+            Self::Next => koru_keys::Hinted::Literal("\u{2192}"),
+            _ => return None,
+        };
+        koru_keys::show_hint(hinted, section)
+    }
+}
+
+/// A row of the right-click menu: one of the actions the toolbar offers,
+/// with its glyph, its label and its chord.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuRow {
+    pub action: Action,
+    label: &'static str,
+    chord: Option<String>,
+}
+
+impl MenuItem for MenuRow {
+    fn label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.label)
+    }
+
+    fn icon(&self) -> Option<char> {
+        Some(self.action.glyph())
+    }
+
+    fn shortcut(&self) -> Option<String> {
+        self.chord.clone()
     }
 }
 
@@ -401,7 +492,7 @@ impl Action {
 /// app appear on the toolbar, and answer their keys, only when the host can
 /// carry them out.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub struct ActionSet(u8);
+pub struct ActionSet(u16);
 
 impl ActionSet {
     /// A diagram from a document: copied as a picture, saved through the
@@ -414,12 +505,15 @@ impl ActionSet {
         .with(Action::Copy)
         .with(Action::SaveAs)
         .with(Action::Close);
-    /// A picture from a chat or the Files view: opened in the system's app.
+    /// A picture from a chat or the Files view: copied to the clipboard,
+    /// saved as a file, opened in the system's app.
     pub const PICTURE: Self = Self(0)
         .with(Action::ZoomOut)
         .with(Action::ZoomIn)
         .with(Action::Fit)
         .with(Action::ActualSize)
+        .with(Action::Copy)
+        .with(Action::SaveAs)
         .with(Action::OpenExternally)
         .with(Action::Close);
 
@@ -434,6 +528,8 @@ impl ActionSet {
             Action::SaveAs => 1 << 5,
             Action::OpenExternally => 1 << 6,
             Action::Close => 1 << 7,
+            Action::Previous => 1 << 8,
+            Action::Next => 1 << 9,
         };
         Self(self.0 | bit)
     }
@@ -478,6 +574,10 @@ pub enum Outcome {
     OpenExternally,
     /// Take the viewer down.
     Close,
+    /// Show the picture before this one: the host has it.
+    Previous,
+    /// Show the picture after this one.
+    Next,
 }
 
 /// A press on the picture that may become a drag.
@@ -569,6 +669,13 @@ pub struct MediaViewer {
     pointer: (f32, f32),
     /// The copy button's confirmation: check, hold, back to copy.
     copy: CopyAffordance,
+    /// The hovered button's name, over it, on Koru's shared tooltip clock.
+    tooltip: Tooltip,
+    /// The right-click menu, while it is open.
+    menu: Option<Menu<MenuRow>>,
+    /// Which of how many pictures this is, when it was opened from several
+    /// — a message's, the composer's ([`Self::set_gallery`]).
+    gallery: Option<(usize, usize)>,
 }
 
 impl MediaViewer {
@@ -589,6 +696,9 @@ impl MediaViewer {
             hover: None,
             pointer: (viewport.0 * 0.5, viewport.1 * 0.5),
             copy: CopyAffordance::default(),
+            tooltip: Tooltip::default(),
+            menu: None,
+            gallery: None,
         };
         viewer.zoom = viewer.fit_zoom().clamp(ZOOM_MIN, 1.0);
         viewer.settle();
@@ -605,6 +715,49 @@ impl MediaViewer {
         match &self.stage {
             Stage::Diagram(prepared) => Some(prepared),
             Stage::Bitmap { .. } => None,
+        }
+    }
+
+    /// **One of several pictures** (Steven, 2026-11-25: "I should be able
+    /// to go back and forward"): this is picture `index` of `count`, so the
+    /// toolbar leads with *previous* and *next* and the count between them,
+    /// and the arrow keys step through them. The host owns the pictures:
+    /// [`Outcome::Previous`] and [`Outcome::Next`] ask it for the next one,
+    /// which it opens with its place set again. One picture has no buttons.
+    pub fn set_gallery(&mut self, index: usize, count: usize) {
+        self.gallery = (count > 1).then_some((index.min(count - 1), count));
+    }
+
+    /// Which picture of how many this is, when there are several.
+    pub fn gallery(&self) -> Option<(usize, usize)> {
+        self.gallery
+    }
+
+    /// Whether `action` is on offer: the host's set, and *previous* and
+    /// *next* only among several pictures.
+    fn offers(&self, action: Action) -> bool {
+        match action {
+            Action::Previous | Action::Next => self.gallery.is_some(),
+            other => self.options.actions.contains(other),
+        }
+    }
+
+    /// Whether `action` can be taken now: *previous* not on the first
+    /// picture, *next* not on the last.
+    fn can(&self, action: Action) -> bool {
+        match (action, self.gallery) {
+            (Action::Previous, Some((index, _))) => index > 0,
+            (Action::Next, Some((index, count))) => index + 1 < count,
+            (other, _) => self.offers(other),
+        }
+    }
+
+    /// The picture, when the viewer shows one: what a host's copy puts on
+    /// the clipboard ([`ViewerImage::copy_to_clipboard`]).
+    pub fn picture(&self) -> Option<&Arc<ViewerImage>> {
+        match &self.stage {
+            Stage::Bitmap { image } => Some(image),
+            Stage::Diagram(_) => None,
         }
     }
 
@@ -868,7 +1021,7 @@ impl MediaViewer {
                 group
                     .iter()
                     .copied()
-                    .filter(|action| self.options.actions.contains(*action))
+                    .filter(|action| self.offers(*action))
                     .collect::<Vec<_>>()
             })
             .filter(|group| !group.is_empty())
@@ -891,7 +1044,16 @@ impl MediaViewer {
         } else {
             0.0
         };
-        let w = TOOLBAR_PAD * 2.0 + BUTTON_W * buttons as f32 + percent + GROUP_GAP * gaps as f32;
+        let counter = if self.gallery.is_some() {
+            COUNTER_W
+        } else {
+            0.0
+        };
+        let w = TOOLBAR_PAD * 2.0
+            + BUTTON_W * buttons as f32
+            + percent
+            + counter
+            + GROUP_GAP * gaps as f32;
         Rect::new(
             ((self.viewport.0 - w) * 0.5).round(),
             (self.viewport.1 - TOOLBAR_BOTTOM - TOOLBAR_H).round(),
@@ -921,6 +1083,9 @@ impl MediaViewer {
                 if action == Action::ZoomOut {
                     x += PERCENT_W;
                 }
+                if action == Action::Previous {
+                    x += COUNTER_W;
+                }
             }
         }
         slots
@@ -942,7 +1107,9 @@ impl MediaViewer {
                     .with_state(ButtonState {
                         hovered: self.hover == Some(action),
                         active,
-                        disabled: false,
+                        // The first picture has no previous, the last no
+                        // next: dimmed, not gone, so the other does not move.
+                        disabled: !self.can(action),
                     })
             })
             .collect();
@@ -951,13 +1118,27 @@ impl MediaViewer {
 
     /// Where the percent label sits: between the two zoom buttons.
     fn percent_rect(&self) -> Rect {
+        self.slot_after(Action::ZoomOut, Action::ZoomIn, PERCENT_W)
+    }
+
+    /// Where the `2 / 5` sits: between *previous* and *next*.
+    fn counter_rect(&self) -> Rect {
+        self.slot_after(Action::Previous, Action::Next, COUNTER_W)
+    }
+
+    /// The `w`-wide slot right after `before`'s button, or right before
+    /// `after`'s when `before` is not on offer: the readout between them.
+    fn slot_after(&self, before: Action, after: Action, w: f32) -> Rect {
         let bar = self.toolbar_rect();
-        let lead = if self.options.actions.contains(Action::ZoomOut) {
-            BUTTON_W
-        } else {
-            0.0
+        let slots = self.layout();
+        let x = match slots.iter().find(|(action, _)| *action == before) {
+            Some((_, rect)) => rect.x + rect.w,
+            None => slots
+                .iter()
+                .find(|(action, _)| *action == after)
+                .map_or(bar.x + TOOLBAR_PAD, |(_, rect)| rect.x - w),
         };
-        Rect::new(bar.x + TOOLBAR_PAD + lead, bar.y, PERCENT_W, bar.h)
+        Rect::new(x, bar.y, w, bar.h)
     }
 
     /// The button under `(x, y)`, if any.
@@ -968,7 +1149,7 @@ impl MediaViewer {
     /// Perform an action: a toolbar button, a screen reader's press, or the
     /// host's own. One the host does not offer does nothing.
     pub fn act(&mut self, action: Action) -> Outcome {
-        if !self.options.actions.contains(action) {
+        if !self.can(action) {
             return Outcome::Handled;
         }
         match action {
@@ -980,6 +1161,8 @@ impl MediaViewer {
             Action::SaveAs => return Outcome::SaveAs,
             Action::OpenExternally => return Outcome::OpenExternally,
             Action::Close => return Outcome::Close,
+            Action::Previous => return Outcome::Previous,
+            Action::Next => return Outcome::Next,
         }
         Outcome::Handled
     }
@@ -999,19 +1182,155 @@ impl MediaViewer {
 
     // ---------------------------------------------------------- the clock
 
-    /// Whether a frame is owed for the copy confirmation's morph.
+    /// Whether a frame is owed: the copy confirmation's morph, or a
+    /// tooltip fading in or out.
     pub fn animating(&self, now: Instant) -> bool {
-        self.copy.animating(now)
+        self.copy.animating(now) || self.tooltip.animating(now)
     }
 
-    /// When the copy confirmation next needs a tick: the end of its hold.
+    /// When the viewer next needs a tick: the end of the copy
+    /// confirmation's hold, or the moment a hovered button's tooltip shows.
     pub fn maintenance_deadline(&self) -> Option<Instant> {
-        self.copy.maintenance_deadline()
+        [
+            self.copy.maintenance_deadline(),
+            self.tooltip.maintenance_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
-    /// Advance the copy confirmation. `true` when something drawn changed.
+    /// Advance the copy confirmation and the tooltip. `true` when something
+    /// drawn changed.
     pub fn maintain(&mut self, now: Instant) -> bool {
-        self.copy.maintain(now)
+        self.copy.maintain(now) | self.tooltip.maintain(now)
+    }
+
+    /// What the hovered button's tooltip says, in any phase. For a test.
+    pub fn tooltip_label(&self) -> Option<&str> {
+        self.tooltip.label()
+    }
+
+    /// The tooltip for `action`'s button: its label, its chord, over it.
+    fn tooltip_for(&self, action: Action) -> Option<TooltipContent> {
+        let (_, rect) = self.layout().into_iter().find(|(a, _)| *a == action)?;
+        Some(
+            TooltipContent::new(
+                u64::from(action.bit()),
+                rect,
+                action.label(koru_i18n::current()),
+            )
+            .with_optional_shortcut(action.chord(koru_keys::Section::Tooltip))
+            .above(),
+        )
+    }
+
+    // --------------------------------------------------- right-click menu
+
+    /// The rows the right-click menu holds: copy and save, where the host
+    /// offers them.
+    fn menu_rows(&self) -> Vec<MenuRow> {
+        let lang = koru_i18n::current();
+        [Action::Copy, Action::SaveAs]
+            .into_iter()
+            .filter(|action| self.options.actions.contains(*action))
+            .map(|action| MenuRow {
+                action,
+                label: action.label(lang),
+                chord: action.chord(koru_keys::Section::Menu),
+            })
+            .collect()
+    }
+
+    /// **A right-click at `(x, y)`.** On the picture it opens the menu of
+    /// what can be done with it — copy and save, the toolbar's own — at the
+    /// pointer; anywhere else it only closes a menu already open. Never
+    /// closes the viewer: a right-click is not a dismissal. `engine`
+    /// measures the rows, so the panel is as wide as its words.
+    pub fn context_menu(&mut self, engine: &mut TextEngine, x: f32, y: f32) -> Outcome {
+        self.pointer = (x, y);
+        self.drag = None;
+        self.press_on_scrim = false;
+        self.menu = None;
+        let rows = self.menu_rows();
+        if rows.is_empty() || !self.card_rect().contains(x, y) {
+            return Outcome::Handled;
+        }
+        self.hover = None;
+        self.tooltip.clear();
+        self.menu = Some(Menu::new(engine, (x, y), rows));
+        Outcome::Handled
+    }
+
+    /// Whether the right-click menu is open.
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// The menu's rows, while it is open. For a test, and a host's
+    /// semantics.
+    pub fn menu_rows_open(&self) -> Option<&[MenuRow]> {
+        self.menu.as_ref().map(Menu::items)
+    }
+
+    /// The menu's row `index`'s rect, while it is open.
+    pub fn menu_row_rect(&self, index: usize) -> Option<Rect> {
+        let menu = self.menu.as_ref()?;
+        (index < menu.items().len()).then(|| menu.item_rect(self.viewport, index))
+    }
+
+    /// Choose the menu's row `index`: the menu closes and the row's action
+    /// is done, as its toolbar button does it.
+    fn choose_menu_row(&mut self, index: usize) -> Outcome {
+        let Some(action) = self
+            .menu
+            .take()
+            .and_then(|menu| menu.items().get(index).map(|row| row.action))
+        else {
+            return Outcome::Handled;
+        };
+        self.act(action)
+    }
+
+    /// A press while the menu is open: a row is chosen; anywhere else the
+    /// menu closes and the press goes no further — it does not close the
+    /// viewer behind the menu, or start a drag.
+    fn menu_mouse_down(&mut self, x: f32, y: f32) -> Outcome {
+        let Some(menu) = &self.menu else {
+            return Outcome::Handled;
+        };
+        if menu.panel(self.viewport).contains(x, y) {
+            return match menu.item_at(self.viewport, x, y) {
+                Some(index) => self.choose_menu_row(index),
+                None => Outcome::Handled,
+            };
+        }
+        self.menu = None;
+        Outcome::Handled
+    }
+
+    /// A key while the menu is open: `Esc` closes it, the arrows move along
+    /// its rows, `Enter` chooses one. `None` for any other key, which closes
+    /// the menu and goes on to the viewer.
+    fn menu_key(&mut self, key: &KeyPress) -> Option<Outcome> {
+        let menu = self.menu.as_mut()?;
+        let enabled = vec![true; menu.items().len()];
+        match key {
+            KeyPress::Named(NamedKey::Escape) => {
+                self.menu = None;
+            }
+            KeyPress::Named(NamedKey::ArrowDown) => menu.step(&enabled, 1),
+            KeyPress::Named(NamedKey::ArrowUp) => menu.step(&enabled, -1),
+            KeyPress::Named(NamedKey::Enter) => {
+                let index = menu.hover.unwrap_or(0);
+                return Some(self.choose_menu_row(index));
+            }
+            _ => {
+                self.menu = None;
+                return None;
+            }
+        }
+        Some(Outcome::Handled)
     }
 
     // -------------------------------------------------------------- input
@@ -1023,9 +1342,21 @@ impl MediaViewer {
     /// the registered *Save diagram as…* chord saves, where the host offers
     /// them.
     pub fn key(&mut self, key: &KeyPress, text: Option<&str>, mods: ModifiersState) -> Outcome {
+        if let Some(out) = self.menu_key(key) {
+            return out;
+        }
         if let KeyPress::Named(named) = key {
+            // Among several pictures ← and → step through them, unless
+            // the picture is zoomed past the stage's width, when they
+            // scroll it as they always have; Page Up and Page Down step
+            // either way.
+            let steps = self.gallery.is_some() && self.pan_limits().0 <= 0.0;
             match named {
                 NamedKey::Escape => return Outcome::Close,
+                NamedKey::PageUp => return self.act(Action::Previous),
+                NamedKey::PageDown => return self.act(Action::Next),
+                NamedKey::ArrowLeft if steps => return self.act(Action::Previous),
+                NamedKey::ArrowRight if steps => return self.act(Action::Next),
                 NamedKey::ArrowLeft => {
                     self.pan_by(PAN_KEY, 0.0);
                 }
@@ -1079,7 +1410,12 @@ impl MediaViewer {
     /// not a dismissal.
     pub fn mouse_down(&mut self, x: f32, y: f32) -> Outcome {
         self.pointer = (x, y);
+        if self.menu.is_some() {
+            return self.menu_mouse_down(x, y);
+        }
         if let Some(action) = self.action_at(x, y) {
+            // Pressing the button says its name was read.
+            self.tooltip.clear();
             return self.act(action);
         }
         if self.toolbar_rect().contains(x, y) {
@@ -1116,9 +1452,19 @@ impl MediaViewer {
             // stays put under a drag, and no frame is spent saying so.
             return before == self.pan || self.draggable();
         }
+        if let Some(menu) = self.menu.as_mut() {
+            let hover = menu.item_at(self.viewport, x, y);
+            let changed = hover != menu.hover;
+            menu.hover = hover;
+            return changed;
+        }
         let hover = self.action_at(x, y);
         let changed = hover != self.hover;
         self.hover = hover;
+        if changed {
+            let content = hover.and_then(|action| self.tooltip_for(action));
+            self.tooltip.set_hover(content, Instant::now());
+        }
         changed
     }
 
@@ -1135,7 +1481,10 @@ impl MediaViewer {
     /// A double click on the picture: natural size if it is fitted, fitted
     /// if it is not — the two sizes a person switches between most.
     pub fn double_click(&mut self, x: f32, y: f32) -> Outcome {
-        if self.action_at(x, y).is_some() || self.toolbar_rect().contains(x, y) {
+        if self.menu.is_some()
+            || self.action_at(x, y).is_some()
+            || self.toolbar_rect().contains(x, y)
+        {
             return Outcome::Handled;
         }
         if (self.zoom - 1.0).abs() < 1e-6 {
@@ -1154,6 +1503,13 @@ impl MediaViewer {
     pub fn cursor(&self) -> CursorIcon {
         if self.drag.as_ref().is_some_and(|drag| drag.moved) {
             return CursorIcon::Grabbing;
+        }
+        if let Some(menu) = &self.menu {
+            return if menu.hover.is_some() {
+                crate::cursor::PRESS
+            } else {
+                crate::cursor::IDLE
+            };
         }
         if self.hover.is_some() {
             return crate::cursor::PRESS;
@@ -1184,7 +1540,7 @@ impl MediaViewer {
         } else {
             self.options.title.clone()
         };
-        let description = match &self.stage {
+        let size = match &self.stage {
             Stage::Diagram(_) => None,
             Stage::Bitmap { image } => {
                 let (w, h) = image.natural_size();
@@ -1193,6 +1549,16 @@ impl MediaViewer {
                     &[&w.to_string(), &h.to_string()],
                 ))
             }
+        };
+        let position = self.gallery.map(|(index, count)| {
+            koru_i18n::fill(
+                t(lang, Key::ViewerPosition),
+                &[&(index + 1).to_string(), &count.to_string()],
+            )
+        });
+        let description = match (position, size) {
+            (Some(position), Some(size)) => Some(format!("{position}. {size}")),
+            (position, size) => position.or(size),
         };
         let buttons = self
             .layout()
@@ -1327,6 +1693,26 @@ impl MediaViewer {
                 let ly = slot.y + (slot.h - label.height()) * 0.5;
                 scene::draw_layout_first_line(canvas, root, &label, lx, ly, Some(p.text_dim));
             }
+            if let Some((index, count)) = self.gallery {
+                let label = engine
+                    .simple_layout(&format!("{} / {count}", index + 1), theme::role::hint());
+                let slot = self.counter_rect();
+                let lx = slot.x + (slot.w - label.width()) * 0.5;
+                let ly = slot.y + (slot.h - label.height()) * 0.5;
+                scene::draw_layout_first_line(canvas, root, &label, lx, ly, Some(p.text_dim));
+            }
+            // Over everything: the right-click menu, and a button's name.
+            if let Some(menu) = &self.menu {
+                let enabled = vec![true; menu.items().len()];
+                menu.draw(canvas, root, engine, viewport, &enabled);
+            }
+            self.tooltip.draw(
+                canvas,
+                root,
+                engine,
+                Rect::new(0.0, 0.0, viewport.0, viewport.1),
+                Instant::now(),
+            );
         });
     }
 }

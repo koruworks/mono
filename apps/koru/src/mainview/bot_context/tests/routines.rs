@@ -301,7 +301,9 @@ fn routine_context_reads_only_selected_visible_section() {
     let pending: Vec<_> = commands.try_iter().collect();
     assert!(matches!(
         pending.as_slice(),
-        [Command::RoutineStartup { bot: claimed, .. }] if *claimed == bot.id
+        // The Bot's seen lists are read with its Routines (2026-11-25).
+        [Command::RoutineStartup { bot: claimed, .. }, Command::Seen { bot: seen, .. }]
+            if *claimed == bot.id && *seen == bot.id
     ));
     held(&mut v).shown_pass(None);
     assert!(commands.try_recv().is_err());

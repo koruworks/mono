@@ -31,10 +31,27 @@ struct State {
     published: u64,
 }
 
+/// **The outer bound on one readiness check**: a safety net that turns a
+/// probe that never answers into an honest failure, not an everlasting
+/// *Checking*. Every adapter already bounds its own probe, request by
+/// request, so this has to be longer than the slowest of those, or it fires
+/// first on a probe that is merely slow and throws away what it found.
+///
+/// It was 20 s (four default probe budgets), the same as the 20 s
+/// Antigravity alone is allowed to *start* — its server is a one-file bundle
+/// that unpacks itself on every launch. Started in 17–20 s, Antigravity was
+/// reported as *took too long* with its models discarded, though it came up
+/// (2026-11-25, session host log: `acp.ready startup_ms=17650` and
+/// `20178`, no `catalog.captured` after them). The slowest route's own
+/// bounds are its version print (5 s) and two requests of up to 20 s each;
+/// this is past their sum.
+const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct ProviderReadinessCache {
     registry: Arc<ManagedProviderRegistry>,
     working_directory: PathBuf,
     probes_enabled: bool,
+    /// The outer bound on one readiness check ([`DISCOVERY_TIMEOUT`]).
     discovery_timeout: std::time::Duration,
     state: Mutex<State>,
     catalog: Option<Arc<ProviderCatalogCache>>,
@@ -91,7 +108,7 @@ impl ProviderReadinessCache {
             registry,
             working_directory,
             probes_enabled,
-            discovery_timeout: ProbeLimits::default().timeout.saturating_mul(4),
+            discovery_timeout: DISCOVERY_TIMEOUT,
             state: Mutex::new(State {
                 entries,
                 subscribers: Vec::new(),

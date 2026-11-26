@@ -866,6 +866,13 @@ impl TextEngine {
             if styled.strikethrough {
                 b.push(StyleProperty::Strikethrough(true), styled.range.clone());
             }
+            if styled.hidden {
+                b.push(StyleProperty::FontSize(HIDDEN_SIZE), styled.range.clone());
+                b.push(
+                    StyleProperty::Brush(Brush(peniko::Color::TRANSPARENT)),
+                    styled.range.clone(),
+                );
+            }
         }
         let mut layout = b.build(text);
         layout.break_all_lines(Some(max_w));
@@ -1060,6 +1067,11 @@ fn cap_height_of(layout: &Layout<Brush>) -> f32 {
 /// to the font size is what CSS calls automatic optical sizing. A face without
 /// the axis ignores it and out-of-range values are clamped by the shaper, so
 /// this is safe for every family, bundled or not.
+/// The size a [hidden](RangeStyle::hidden) range is set at: small enough
+/// to take no room a person could see, never zero, which a shaper may
+/// refuse.
+const HIDDEN_SIZE: f32 = 0.01;
+
 /// One styled byte range in a [`TextEngine::styled_layout`] build.
 #[derive(Clone, Debug)]
 pub struct RangeStyle {
@@ -1067,6 +1079,11 @@ pub struct RangeStyle {
     /// Ink for the range; `None` keeps the layout's base colour.
     pub color: Option<peniko::Color>,
     pub strikethrough: bool,
+    /// **Kept in the text, not seen**: no width and no ink. For a marker
+    /// the text has to carry — so what is selected and copied, and every
+    /// byte offset into it, stay what they were — that the surface draws
+    /// another way (the person's quoted lines: their `│` became a bar).
+    pub hidden: bool,
 }
 
 pub fn push_axes(b: &mut RangedBuilder<'_, Brush>, size: f32, weight: f32) {

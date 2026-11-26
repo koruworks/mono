@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use koru_ui::media_viewer::Action;
 use crate::mainview::{LiftedViewer, MenuAction, MenuSubject};
 use koru_core::NodeId;
 use koru_workspace_host::View;

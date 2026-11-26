@@ -514,13 +514,13 @@ impl MainView {
         true
     }
 
-    /// **A Routine's instructions, opened as a note** (2026-11-24): the tab
-    /// already open on them comes forward, or a new one opens beside the
-    /// Bot's.
+    /// **A Routine's instructions, or one of the Bot's seen lists, opened
+    /// as a note** (2026-11-24, 2026-11-25): the tab already open on it
+    /// comes forward, or a new one opens beside the Bot's.
     pub(super) fn open_routine_note(
         &mut self,
         bot: koru_ai_core::bots::BotId,
-        schedule: koru_delegate_core::ScheduleId,
+        source: crate::bots::routine_note::NoteSource,
         name: &str,
     ) -> bool {
         let open = self.panes.iter_groups().find_map(|(path, group)| {
@@ -528,7 +528,7 @@ impl MainView {
                 .iter_tabs()
                 .position(|tab| {
                     matches!(&tab.view, TabView::RoutineNote(note)
-                        if note.bot == bot && note.schedule == schedule)
+                        if note.bot == bot && note.source == source)
                 })
                 .map(|index| (path, index))
         });
@@ -539,7 +539,7 @@ impl MainView {
         }
         let view = crate::bots::routine_note::RoutineNoteView::new(
             bot,
-            schedule,
+            source,
             name,
             crate::search::gateway_root(),
         );
@@ -695,6 +695,26 @@ impl MainView {
             _ => false,
         }
     }
+    /// **A result card's *Edit*** (Steven, 2026-11-25): the Routine's
+    /// instructions open as a note, as the Routines panel's *Instructions*
+    /// open them.
+    pub(super) fn open_pending_routine_edit(&mut self) -> bool {
+        let request = self
+            .active_view()
+            .chat_view_mut()
+            .and_then(|view| view.take_routine_edit_request());
+        let Some((bot, routine, name)) = request else {
+            return false;
+        };
+        self.open_routine_note(
+            koru_ai_core::bots::BotId::from_uuid(bot),
+            crate::bots::routine_note::NoteSource::Instructions(
+                koru_delegate_core::ScheduleId::from_uuid(routine),
+            ),
+            &name,
+        )
+    }
+
     pub(super) fn drain_bot_routine_open(&mut self) -> bool {
         self.sync_bot_context();
         if !self.bot_context_current()

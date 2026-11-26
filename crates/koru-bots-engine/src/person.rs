@@ -69,6 +69,17 @@ pub enum Command {
         id: Uuid,
         bot: Uuid,
     },
+    /// **The person's edit of a seen list** (2026-11-25): what they removed
+    /// goes, what they added counts as seen.
+    EditSeen {
+        id: Uuid,
+        bot: Uuid,
+        list: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
     /// Delete one of a Bot's conversations in Trash forever.
     PurgeThread {
         id: Uuid,
@@ -122,6 +133,15 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    /// The Bot's seen lists, with their counts (2026-11-25).
+    SeenLists {
+        bot: Uuid,
+    },
+    /// Every item of one of the Bot's seen lists, oldest first.
+    SeenItems {
+        bot: Uuid,
+        list: String,
+    },
     /// What the Bot has made, newest first (2026-11-24).
     Artifacts {
         bot: Uuid,
@@ -574,6 +594,13 @@ pub fn handle(
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }
         Command::PurgeBot { id, bot } => value(purge::bot(db, &who, id, bot, now)?),
+        Command::EditSeen {
+            id,
+            bot,
+            list,
+            add,
+            remove,
+        } => value(db.edit_seen(&who, id, bot, &list, &add, &remove, now)?),
         Command::PurgeThread { id, bot, thread } => {
             value(purge::thread(db, &who, id, bot, thread, now)?)
         }

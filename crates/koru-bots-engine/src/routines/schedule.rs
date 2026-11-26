@@ -29,7 +29,9 @@ pub(super) fn enqueue(
     }
     let message = Uuid::new_v4();
     let deadline = (!manual).then(|| at.saturating_add(OCCURRENCE_PRECISION_MS));
-    let mut references = vec![serde_json::json!({"routine":row.id,"occurrence":key})];
+    let mut references = vec![
+        serde_json::json!({"routine":row.id,"occurrence":key,"previous_run":previous_run(c,row.id)?}),
+    ];
     references.extend(row.access.selected_pages.iter().map(|document|serde_json::json!({"kind":"page","workspace":row.access.workspace,"document":document})));
     let content = messages::Content {
         body: row.objective.clone(),
@@ -48,6 +50,33 @@ pub(super) fn enqueue(
     )?;
     Ok(key)
 }
+/// **When this Routine last ran to a result** (Steven, 2026-11-25: "each
+/// run is told when the previous one finished"): the time its previous
+/// answered run was due, which is when it started or a little before, and
+/// when it answered, both UTC. `null` before the first. The Bot reads it as
+/// the window for what is new, instead of guessing one. Due rather than
+/// claimed: a window that starts a little early only sees an item twice,
+/// one that starts late misses it.
+fn previous_run(c: &Connection, routine: Uuid) -> Result<serde_json::Value, Error> {
+    let last: Option<(i64, i64)> = c
+        .query_row(
+            "SELECT occurrence_ms,updated_at_ms FROM routine_occurrences
+             WHERE routine=?1 AND state='answered' ORDER BY occurrence_ms DESC LIMIT 1",
+            [routine.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last.map_or(serde_json::Value::Null, |(started, finished)| {
+        serde_json::json!({"started_at":utc(started),"finished_at":utc(finished)})
+    }))
+}
+
+fn utc(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
 /// **A Routine run that could not start is a failed run, not a request.**
 /// Nobody waits on an automatic firing, so it neither asks the person for a
 /// Retry nor blocks the Routine: its unstarted firings are recorded

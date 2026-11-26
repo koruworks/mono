@@ -29,6 +29,8 @@ struct Plan {
     fail_resume: bool,
     lost: bool,
     fail_retirement: bool,
+    /// Shutdown timed out, and the agent was terminated instead.
+    ended_by_force: bool,
     no_resume: bool,
     hold: bool,
     cancelled: bool,
@@ -287,6 +289,12 @@ impl AgentControl for Agent {
         self.records.lock().unwrap().stopped += 1;
         if self.plan.fail_retirement {
             Err(failure())
+        } else if self.plan.ended_by_force {
+            Err(ProviderFailure::new(
+                koru_session_protocol::ErrorCode::ProviderFailed,
+                ProviderStage::Shutdown,
+                ProviderDiagnostic::Timeout,
+            ))
         } else {
             Ok(())
         }
@@ -1148,6 +1156,37 @@ fn pending_and_running_sessions_keep_worker_awake_and_duplicate_pair_is_refused(
     pool.stop(f.thread);
     assert!(finish(&mut pool).retired);
     assert_eq!(pool.occupied(), 0);
+}
+
+/// **An agent ended by force is retired** (2026-11-25: "not able to start
+/// scout again"). Claude's agent outlives its shutdown wait, is
+/// terminated, and the failure says so: the resume that failed rebuilds,
+/// and a finished conversation frees its slot for the next start.
+#[test]
+fn an_agent_ended_by_force_is_retired_and_its_failed_resume_rebuilds() {
+    let f = Fixture::new();
+    f.run().unwrap();
+    f.plan(Plan {
+        fail_resume: true,
+        ended_by_force: true,
+        ..Default::default()
+    });
+    f.plan(Plan {
+        ended_by_force: true,
+        ..Default::default()
+    });
+    f.run().unwrap();
+    assert_eq!(f.records.lock().unwrap().starts, vec![false, true, false]);
+    let f = Fixture::new();
+    f.plan(Plan {
+        ended_by_force: true,
+        ..Default::default()
+    });
+    let mut pool = Pool::new(f.port.worker, BotDatabase::in_memory().unwrap()).unwrap();
+    pool.admit(f.start()).unwrap();
+    assert!(finish(&mut pool).retired);
+    assert_eq!(pool.occupied(), 0);
+    pool.admit(f.start()).unwrap();
 }
 
 #[test]

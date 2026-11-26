@@ -2218,3 +2218,19 @@ fn m8_ui_team_pause_a_hidden_roster_reads_nothing() {
     );
     assert!(f.roster.keyboard_stops().is_empty());
 }
+
+/// **A Bot asked to be shown before the list holds it lands when the list
+/// arrives** (2026-11-25): `Ctrl+Shift+E` in a Bot tab can come before the
+/// roster's first answer, and the selection is not lost to it.
+#[test]
+fn a_bot_revealed_before_the_listing_is_selected_when_it_arrives() {
+    let mut f = fixture();
+    let (a, b) = (f.bot("A"), f.bot("B"));
+    f.roster.set_shown(true);
+    assert!(f.roster.maintain());
+    let seq = f.asked();
+    assert!(!f.roster.reveal(b.id), "not listed yet");
+    assert!(f.answer(seq, Ok(vec![a.clone(), b.clone()])));
+    assert_eq!(f.roster.selected(), Some(b.id));
+    assert_eq!(f.roster.focus(), Some(row_key(b.id)));
+}

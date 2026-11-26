@@ -36,10 +36,12 @@ fn part(action: Action) -> ControlPart {
         Action::SaveAs => "save-as",
         Action::OpenExternally => "open-externally",
         Action::Close => "close",
+        Action::Previous => "previous",
+        Action::Next => "next",
     })
 }
 
-const ACTIONS: [Action; 8] = [
+const ACTIONS: [Action; 10] = [
     Action::ZoomOut,
     Action::ZoomIn,
     Action::Fit,
@@ -48,6 +50,8 @@ const ACTIONS: [Action; 8] = [
     Action::SaveAs,
     Action::OpenExternally,
     Action::Close,
+    Action::Previous,
+    Action::Next,
 ];
 
 /// The viewer action a client named, if it named one of the viewer's

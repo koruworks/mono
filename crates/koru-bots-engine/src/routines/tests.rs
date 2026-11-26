@@ -423,6 +423,38 @@ fn three_due_routines_create_three_messages_and_cards_atomically() {
         3
     );
 }
+/// **Each run is told when the previous one ran** (2026-11-25): none
+/// before the first; the second names when the first started and answered.
+#[test]
+fn a_run_names_when_the_previous_run_started_and_finished() {
+    let mut f = Fixture::new();
+    let row = f.create();
+    let row = f.enable(&row);
+    let previous = |d: &messages::Delivery| {
+        d.work
+            .iter()
+            .find_map(|m| {
+                m.content
+                    .references
+                    .iter()
+                    .find(|r| r.get("routine").is_some())
+                    .cloned()
+            })
+            .expect("the run's own reference")["previous_run"]
+            .clone()
+    };
+    f.tick(60_000);
+    let first = f.claim(&row, 60_001);
+    assert!(previous(&first).is_null(), "nothing ran before the first");
+    f.publish(&first, 95_000);
+    f.tick(120_000);
+    let second = f.claim(&row, 120_001);
+    assert_eq!(
+        previous(&second),
+        serde_json::json!({"started_at":"1970-01-01T00:01:00Z","finished_at":"1970-01-01T00:01:35Z"})
+    );
+}
+
 #[test]
 fn every_firing_gets_a_card_in_same_routine_thread() {
     let mut f = Fixture::new();

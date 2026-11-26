@@ -218,3 +218,26 @@ fn inverted_button_uses_foreground_ink_and_reports_its_token() {
             .any(|p| p.name == "background token" && p.value == "theme::p().text")
     );
 }
+
+/// **An icon-only action is centred** (2026-11-25: "Make sure the icons are
+/// centered"): no label means no gap before the glyph, so its width is the
+/// glyph and the air alone — the glyph sits in the middle of its square.
+#[test]
+fn an_icon_only_action_has_no_label_gap() {
+    let mut engine = TextEngine::new();
+    let glyph = koru_draw::icons::COPY;
+    let icon_w = engine.icon_layout(glyph, ActionButton::ICON_SIZE).width();
+    let width = ActionButton::icon(glyph, ActionStyle::Secondary).width(&mut engine);
+    assert!(
+        (width - (icon_w + ActionButton::PAD_X * 2.0)).abs() < 0.01,
+        "{width} vs {icon_w}"
+    );
+    let labelled = ActionButton::new("OK", ActionStyle::Primary, Some(glyph)).width(&mut engine);
+    let text_w = engine
+        .simple_layout("OK", koru_draw::theme::role::row())
+        .width();
+    assert!(
+        (labelled - (text_w + ActionButton::GAP + icon_w + ActionButton::PAD_X * 2.0)).abs() < 0.01,
+        "a label keeps its gap"
+    );
+}

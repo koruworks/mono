@@ -25,6 +25,7 @@ mod ownership;
 pub mod person;
 pub mod questions;
 pub mod routines;
+pub mod seen;
 #[cfg(any(test, feature = "provider-runtime"))]
 pub mod sessions;
 pub mod worker;

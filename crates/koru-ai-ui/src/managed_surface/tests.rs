@@ -409,3 +409,33 @@ fn the_setup_role_is_sent_as_the_first_message() {
     );
     assert_eq!(surface.composer.text(), "a draft of my own");
 }
+
+/// **A Bot's *Waiting to start…* says so for three seconds and goes**
+/// (Steven, 2026-11-25): the line shows when words wait and nothing runs,
+/// asks for the tick that takes it down, is gone after it, and a later wait
+/// says so again.
+#[test]
+fn the_waiting_line_goes_after_three_seconds() {
+    let (mut surface, _, _) = surface();
+    let waiting = koru_i18n::t(surface.lang, koru_i18n::Key::BotsEngineWaiting);
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    state.snapshot.waiting_messages = 1;
+    let start = std::time::Instant::now();
+    assert!(surface.maintain_waiting_line(start), "the clock starts");
+    assert_eq!(surface.managed_line(), Some(waiting));
+    let down = surface.maintenance_deadline().expect("a tick to take it down");
+    assert!(down <= start + WAITING_LINE_FOR);
+
+    assert!(surface.maintain_waiting_line(start + WAITING_LINE_FOR));
+    surface.managed_waiting_since = Some(start - WAITING_LINE_FOR);
+    assert_eq!(surface.managed_line(), None, "gone, though it still waits");
+    assert!(!surface.maintain_waiting_line(start + WAITING_LINE_FOR * 2));
+
+    // The wait ends; the next one says so again.
+    surface.managed.as_mut().unwrap().snapshot.waiting_messages = 0;
+    surface.maintain_waiting_line(start + WAITING_LINE_FOR * 2);
+    assert!(surface.managed_waiting_since.is_none());
+    surface.managed.as_mut().unwrap().snapshot.waiting_messages = 1;
+    assert_eq!(surface.managed_line(), Some(waiting));
+}

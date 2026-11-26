@@ -441,6 +441,11 @@ impl ChatSurface {
                 );
             }
         }
+        // **One card a page, where cards meet** (Steven, 2026-11-25: "Scout
+        // keeps storing these artifacts"): a run that saved its notes page
+        // five times stacked five identical cards between the same two
+        // messages. The page's card shows once there.
+        let mut documents_shown = std::collections::HashSet::new();
         for card in &state.navigation.items {
             if !card.dispatches.is_empty() || card.routine.is_some() {
                 continue;
@@ -468,6 +473,9 @@ impl ChatSurface {
                     before,
                 );
             } else if let Some(document) = card.document {
+                if !documents_shown.insert((document, before)) {
+                    continue;
+                }
                 let title = self
                     .document_titles
                     .get(&document)

@@ -10632,6 +10632,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::RescanWorkspaceFiles(workspace) => self.rescan_workspace_files(workspace),
             PaneRequest::SaveDiagram(request) => self.save_diagram(source, request),
             PaneRequest::CopyDiagram(request) => self.copy_diagram(source, &request),
+            PaneRequest::SavePicture { name, bytes } => self.save_picture(name, bytes),
             PaneRequest::OpenFile(id) => {
                 crate::attach_debug!("shell drain PaneRequest::OpenFile id={}", id.to_storage());
                 self.open_file(source, id, false);
@@ -12175,6 +12176,46 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Err(error) = &result {
                     eprintln!("[Koru][diagram] save failed: {error}");
                 }
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination: worker_destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't start saving the file", "Nothing was written.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Save a picture's bytes, already in hand, at a path the person picks:
+    /// the dialog a workspace file's Save raises, the write on a worker, and
+    /// the same notice when it lands or fails.
+    fn save_picture(&mut self, name: String, bytes: std::sync::Arc<[u8]>) {
+        // No parent window — same reason as a workspace file's Save.
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::MenuSaveAs),
+            &name,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(dir) = destination.parent() {
+            self.remember_export_dir(dir.to_path_buf());
+        }
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let worker_destination = destination.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-save-file".into())
+            .spawn(move || {
+                let result = koru_export_markdown::write_bytes_atomic(&worker_destination, &bytes)
+                    .map_err(|error| error.to_string());
                 let _ = tx.send(ImportMessage::FileSaved {
                     name,
                     destination: worker_destination,
