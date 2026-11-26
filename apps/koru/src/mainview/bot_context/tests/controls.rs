@@ -1440,3 +1440,47 @@ fn new_routine_sends_the_model_and_effort_chosen() {
     assert_eq!(run.model.as_deref(), Some("claude-opus"));
     assert_eq!(run.effort.as_deref(), Some("high"));
 }
+
+/// **A Routine's row answers a right-click** (Steven, 2026-11-26: "Allow
+/// me to right click and run"): its menu offers Run now, its Instructions
+/// and Delete, and Run now runs it once.
+#[test]
+fn a_routine_row_right_clicked_offers_run_now_and_runs_it() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    let (mut v, mut w) = on_document();
+    let bot = bot();
+    let on = routine(
+        "Morning reading",
+        true,
+        RoutineNextObservation::Exact {
+            at_ms: soon() + 90 * MINUTE,
+        },
+    );
+    let id = on.schedule_id;
+    let (commands, _tx) = setup(&mut v, &bot, listing(&bot, vec![on]));
+    let row = super::rect(&v, details_key(id));
+    assert!(v.context_menu(&mut w.ws, row.x + row.w / 2.0, row.y + row.h / 2.0));
+    let menu = v.menu.as_ref().expect("the row's menu");
+    assert!(matches!(menu.subject, MenuSubject::Routine { schedule } if schedule == id));
+    assert_eq!(
+        menu.items().to_vec(),
+        vec![
+            MenuAction::RoutineRunNow,
+            MenuAction::RoutineInstructions,
+            MenuAction::Divider,
+            MenuAction::RoutineDelete,
+        ]
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(v.run_menu_action_for_test(
+        MenuSubject::Routine { schedule: id },
+        MenuAction::RoutineRunNow
+    ));
+    assert!(commands.try_iter().any(|command| matches!(
+        command,
+        Command::NativeRoutineControl {
+            command: koru_api_client::bot_routines::Command::RunNow { routine, .. },
+            ..
+        } if routine == id.as_uuid()
+    )));
+}

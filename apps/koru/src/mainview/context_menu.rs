@@ -122,6 +122,12 @@ pub enum MenuSubject {
     BotRoster {
         bot: Option<koru_ai_core::bots::BotId>,
     },
+    /// **A Routine row's menu** in a Bot's Routines panel (Steven,
+    /// 2026-11-26: "Allow me to right click and run"): Run now, its
+    /// Instructions, Delete. By id: the list is a cache of the owner's.
+    Routine {
+        schedule: koru_delegate_core::ScheduleId,
+    },
     /// **A conversation row's menu in a Bot's tab** (S14): one
     /// conversation's Trash. The Bot and the conversation by id, the tab
     /// that asked by its identity.
@@ -376,6 +382,12 @@ pub enum MenuAction {
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
     /// it and nothing else moves.
     TrashBot,
+    /// A Routine row's *Run now* (2026-11-26).
+    RoutineRunNow,
+    /// A Routine row's *Instructions*: they open as a note.
+    RoutineInstructions,
+    /// A Routine row's *Delete*: asks first, as its page's does.
+    RoutineDelete,
     /// **Unarchive a Bot** (S14): the Restore naming the Archive that holds
     /// it. Offered only when the window knows that operation.
     UnarchiveBot,
@@ -1353,6 +1365,24 @@ impl MenuAction {
                     koru_i18n::Key::BotsArchive,
                 ));
             }
+            MenuAction::RoutineRunNow => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineRunNow,
+                ));
+            }
+            MenuAction::RoutineInstructions => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineInstructions,
+                ));
+            }
+            MenuAction::RoutineDelete => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineDelete,
+                ));
+            }
             MenuAction::TrashBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1832,7 +1862,10 @@ impl MenuAction {
             MenuAction::ListDelete
             | MenuAction::DeleteAiChat
             | MenuAction::TrashBot
-            | MenuAction::TrashBotConversation => Some(koru_draw::icons::TRASH),
+            | MenuAction::TrashBotConversation
+            | MenuAction::RoutineDelete => Some(koru_draw::icons::TRASH),
+            MenuAction::RoutineRunNow => Some(koru_draw::icons::PLAY),
+            MenuAction::RoutineInstructions => Some(koru_draw::icons::NOTE),
             MenuAction::Attributes => Some(koru_draw::icons::FADERS),
             MenuAction::AttributeTags => Some(koru_draw::icons::TAG),
             MenuAction::AttributeColor => Some(koru_draw::icons::PALETTE),
@@ -1918,6 +1951,7 @@ impl MenuAction {
                 | MenuAction::DeleteAiChat
                 | MenuAction::TrashBot
                 | MenuAction::TrashBotConversation
+                | MenuAction::RoutineDelete
                 | MenuAction::DeletePermanently
                 | MenuAction::EmptyTrash
                 | MenuAction::SessionTerminate

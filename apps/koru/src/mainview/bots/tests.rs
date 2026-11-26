@@ -1329,6 +1329,10 @@ fn ctrl_shift_arrows_in_a_bots_chat_step_through_the_bots_list() {
     assert_eq!(v.step_chats(), false, "Scout is at the top");
     press(&mut v, ArrowDown);
     assert!(v.step_chats());
-    let opened = v.explore.bots_mut().take_wants_open().expect("CFO asked for");
+    let opened = v
+        .explore
+        .bots_mut()
+        .take_wants_open()
+        .expect("CFO asked for");
     assert_eq!(opened.id, cfo.id);
 }

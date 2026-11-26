@@ -279,6 +279,19 @@ impl MainView {
             self.relayout();
         }
     }
+    /// The Routine whose row is under `(x, y)` in the Bot panel: its name,
+    /// its switch or its run button (2026-11-26).
+    pub(super) fn routine_row_at(&self, x: f32, y: f32) -> Option<koru_delegate_core::ScheduleId> {
+        use crate::bots::view::context_routines::Action as Routine;
+        let key = self.bot_context.hit(x, y)?;
+        match self.bot_context.action(key)? {
+            Action::Routine(Routine::Details(id) | Routine::Toggle(id) | Routine::Test(id)) => {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn bot_context_action(&mut self, key: Key) -> bool {
         self.sync_bot_context();
         if !self.bot_context_current() {

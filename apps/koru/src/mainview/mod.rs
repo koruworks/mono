@@ -4803,6 +4803,15 @@ impl MainView {
 
     fn item_is_enabled(&self, menu: &ContextMenu, action: MenuAction) -> bool {
         match &menu.subject {
+            // Delete as its page offers it; Run now and Instructions always,
+            // the Bot's tab answering for what it cannot do.
+            MenuSubject::Routine { schedule } => match action {
+                MenuAction::RoutineDelete => matches!(
+                    &self.tabs().active_tab().view,
+                    TabView::Bot(view) if view.routines.deletable(*schedule)
+                ),
+                _ => true,
+            },
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
             MenuSubject::NewTab => match action {
@@ -5460,6 +5469,18 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::BotRoster { bot } => self.choose_bot_roster_action(bot, action),
+            MenuSubject::Routine { schedule } => {
+                use crate::bots::view::context_routines::Action as Routine;
+                let routine = match action {
+                    MenuAction::RoutineRunNow => Routine::Test(schedule),
+                    MenuAction::RoutineInstructions => Routine::Instructions(schedule),
+                    MenuAction::RoutineDelete => Routine::Delete(schedule),
+                    _ => return false,
+                };
+                self.apply_bot_context_action(crate::bots::view::context_library::Action::Routine(
+                    routine,
+                ))
+            }
             MenuSubject::Bot { bot, tab } => self.choose_bot_lifecycle(bot, tab, action),
             MenuSubject::BotConversation { bot, chat, tab } => match action {
                 MenuAction::TrashBotConversation => self.ask_trash_bot_conversation(bot, tab, chat),
@@ -12878,6 +12899,24 @@ impl View for MainView {
         if self.bot_context_current()
             && (self.bot_context.floating || self.bot_context.area.contains(x, y))
         {
+            // A Routine's row has its own menu (2026-11-26): Run now, its
+            // Instructions, Delete. Anywhere else in the panel, none.
+            if let Some(schedule) = self.routine_row_at(x, y) {
+                self.menu = None;
+                self.submenu = None;
+                self.nested = None;
+                return self.open_subject_menu_hung(
+                    MenuSubject::Routine { schedule },
+                    vec![
+                        MenuAction::RoutineRunNow,
+                        MenuAction::RoutineInstructions,
+                        MenuAction::Divider,
+                        MenuAction::RoutineDelete,
+                    ],
+                    (x, y),
+                    MenuAnchor::Cursor,
+                );
+            }
             return true;
         }
         let hit = self.hit_at(x, y);
