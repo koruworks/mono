@@ -1309,7 +1309,7 @@ fn ctrl_shift_arrows_in_a_bots_chat_step_through_the_bots_list() {
     } else {
         winit::keyboard::ModifiersState::CONTROL | winit::keyboard::ModifiersState::SHIFT
     };
-    let mut press = |v: &mut MainView, arrow| {
+    let press = |v: &mut MainView, arrow| {
         let TabView::Bot(view) = &mut v.tabs_mut().active_mut().view else {
             panic!("a Bot tab in front");
         };

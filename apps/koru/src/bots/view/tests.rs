@@ -1726,3 +1726,39 @@ fn keys_never_reach_the_composer_under_the_settings() {
         "the conversation, shown, takes typing again"
     );
 }
+
+/// **A Bot that changed has its Routines read again** (Steven, 2026-11-26:
+/// "Why can't I see the routines?"). A Bot's own `create_routine` changes
+/// the Bot; its read used to empty the shown list, say it could not be read
+/// and ask for nothing. Now the list stays until a new read answers; a Bot
+/// that could not be read still lets its Routines go.
+#[test]
+fn a_changed_bot_rereads_its_routines_instead_of_dropping_them() {
+    use koru_ai_core::bots::routines::*;
+    let mut f = fixture();
+    let page = BotRoutineListPage {
+        bot_id: f.bot.id,
+        bot_revision: 1,
+        effective_model: BotRoutineModelObservation::Configured {
+            provider: f.bot.config.model.provider.clone(),
+            requested_model: f.bot.config.model.requested_model.clone(),
+        },
+        items: vec![],
+        next_schedule: None,
+    };
+    f.view.routines.show(Some(f.bot.id), true);
+    f.view.routines.held = Some(std::rc::Rc::new(page.clone()));
+    let mut changed = f.bot.clone();
+    changed.revision += 1;
+    f.view.take(Ok(changed));
+    assert!(f.view.routines.held.is_some(), "what was shown stays");
+    assert_eq!(f.view.routines.notice, None, "no failure is claimed");
+    assert!(
+        matches!(f.view.routines.read(), Some(Command::ReadRoutines { .. })),
+        "the list is read again"
+    );
+
+    f.view.routines.held = Some(std::rc::Rc::new(page));
+    f.view.take(Err(Failure::Unanswered));
+    assert!(f.view.routines.held.is_none(), "an unread Bot lets them go");
+}

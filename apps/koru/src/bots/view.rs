@@ -1516,13 +1516,18 @@ impl BotView {
     }
 
     fn take(&mut self, result: Result<Bot, Failure>) {
-        if self.routines.held.is_some()
-            && result
-                .as_ref()
-                .ok()
-                .is_none_or(|bot| self.settings.bot() != Some(bot))
-        {
-            self.routines.invalidate();
+        // A Bot that could not be read lets its Routines go; one that
+        // changed has them read again, what is shown kept until then. A
+        // Bot's own `create_routine` changes the Bot: this used to empty the
+        // list, say it could not be read and ask nothing, so Growth made
+        // fifteen Routines and showed none (Steven, 2026-11-26: "Why can't I
+        // see the routines?").
+        match &result {
+            Err(_) if self.routines.held.is_some() => self.routines.invalidate(),
+            Ok(bot) if self.routines.held.is_some() && self.settings.bot() != Some(bot) => {
+                self.routines.bot_changed();
+            }
+            _ => {}
         }
         if matches!(&result, Ok(bot) if Some(bot.id) == self.bot &&
             (bot.revision < self.library.known_revision()
