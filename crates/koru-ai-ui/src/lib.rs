@@ -505,6 +505,41 @@ struct ResponsePosition {
     affinity: Affinity,
 }
 
+/// **A selection in a reply's table**, lit under each cell's text
+/// (2026-11-27).
+struct TableSelection<'a> {
+    table: &'a koru_markdown::table::TableGrid,
+    range: std::ops::Range<usize>,
+}
+
+impl koru_markdown::table::CellOverlay for TableSelection<'_> {
+    fn under_text(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        cell: vello::kurbo::Rect,
+        row: usize,
+        column: usize,
+        layout: &Layout<Brush>,
+    ) {
+        let Some(local) = self.table.cell_range(&self.range, row, column) else {
+            return;
+        };
+        let (left, top) = (
+            cell.x0 as f32 + koru_markdown::table::CELL_PAD_X,
+            cell.y0 as f32 + koru_markdown::table::CELL_PAD_Y,
+        );
+        koru_markdown::table::cell_selection(layout, &local, |x, y, w, h| {
+            scene::fill(
+                canvas,
+                root,
+                theme::selection_color(),
+                &scene::rect(left + x, top + y, w, h),
+            );
+        });
+    }
+}
+
 struct ResponseSelection {
     anchor: ResponsePosition,
     focus: ResponsePosition,
@@ -2028,6 +2063,9 @@ impl ChatSurface {
         // (ADR-215).
         if self.review_link_at(p.0, p.1).is_some() {
             return CursorIcon::Default;
+        }
+        if let Some(cursor) = self.review_cursor(p.0, p.1) {
+            return cursor;
         }
         // The open model picker lies over the conversation, whose text
         // would otherwise give its I-beam to the rows (D44).
@@ -3629,20 +3667,40 @@ impl ChatSurface {
             return handled;
         }
         if let Some(mut hit) = self.response_text_hit(x, y) {
-            if let Some((layout, origin)) =
-                self.response_layout(hit.position.message, hit.position.block)
-            {
-                hit.selection = Selection::word_from_point(layout, x - origin.0, y - origin.1);
-            }
-            let anchor = ResponsePosition {
-                byte: hit.selection.anchor().index(),
-                affinity: hit.selection.anchor().affinity(),
-                ..hit.position
-            };
-            let focus = ResponsePosition {
-                byte: hit.selection.focus().index(),
-                affinity: hit.selection.focus().affinity(),
-                ..hit.position
+            let word = self
+                .response_table(hit.position.message, hit.position.block)
+                .and_then(|(table, origin)| table.word_at(x - origin.0, y - origin.1));
+            let (anchor, focus) = if let Some(word) = word {
+                (
+                    ResponsePosition {
+                        byte: word.start,
+                        affinity: Affinity::Downstream,
+                        ..hit.position
+                    },
+                    ResponsePosition {
+                        byte: word.end,
+                        affinity: Affinity::Upstream,
+                        ..hit.position
+                    },
+                )
+            } else {
+                if let Some((layout, origin)) =
+                    self.response_layout(hit.position.message, hit.position.block)
+                {
+                    hit.selection = Selection::word_from_point(layout, x - origin.0, y - origin.1);
+                }
+                (
+                    ResponsePosition {
+                        byte: hit.selection.anchor().index(),
+                        affinity: hit.selection.anchor().affinity(),
+                        ..hit.position
+                    },
+                    ResponsePosition {
+                        byte: hit.selection.focus().index(),
+                        affinity: hit.selection.focus().affinity(),
+                        ..hit.position
+                    },
+                )
             };
             self.response_selection = Some(ResponseSelection {
                 anchor,
@@ -9608,6 +9666,16 @@ impl ChatSurface {
                                 canvas,
                             );
                         } else if let Some(table) = &block.table {
+                            let selected = self
+                                .response_text(message_index, Some(block_index))
+                                .and_then(|text| {
+                                    self.response_selection_range(
+                                        message_index,
+                                        Some(block_index),
+                                        text.len(),
+                                    )
+                                })
+                                .map(|range| TableSelection { table, range });
                             koru_markdown::table::draw_grid(
                                 canvas,
                                 root,
@@ -9615,7 +9683,9 @@ impl ChatSurface {
                                 card.x + message.padding(),
                                 block_y,
                                 0.0,
-                                None,
+                                selected.as_ref().map(|overlay| {
+                                    overlay as &dyn koru_markdown::table::CellOverlay
+                                }),
                             );
                             // Over the grid, which fills its header row.
                             self.draw_response_link_hover(
@@ -10103,20 +10173,36 @@ impl ChatSurface {
                                 link: block.image.as_ref().map(|image| image.url.clone()),
                             });
                         }
-                        // A table is not selected through, but a link in
-                        // one of its cells is pressed and followed as one
-                        // in a sentence is (D95).
-                        if block.table.is_some() && rect.contains(x, y) {
-                            if let Some(link) = block.link_at(x - origin.0, y - origin.1) {
+                        // A link in one of a table's cells is pressed and
+                        // followed as one in a sentence is (D95); anywhere
+                        // else in it, a selection starts in its reading
+                        // text (Steven, 2026-11-27: "I'm not able to select
+                        // text inside a table").
+                        if let Some(table) = &block.table
+                            && rect.contains(x, y)
+                        {
+                            let (bx, by) = (x - origin.0, y - origin.1);
+                            let link = block.link_at(bx, by);
+                            let found = match &link {
+                                Some(link) => {
+                                    let (row, column) = link.cell.unwrap_or((0, 0));
+                                    Some((
+                                        table.cell_start(row, column) + link.range.start,
+                                        Affinity::Downstream,
+                                    ))
+                                }
+                                None => table.byte_at(bx, by),
+                            };
+                            if let Some((byte, affinity)) = found {
                                 return Some(ResponseTextHit {
                                     position: ResponsePosition {
                                         message: message_index,
                                         block: Some(block_index),
-                                        byte: link.range.start,
-                                        affinity: Affinity::Downstream,
+                                        byte,
+                                        affinity,
                                     },
                                     selection: Selection::from_point(&block.layout, 0.0, 0.0),
-                                    link: Some(link.url.to_owned()),
+                                    link: link.map(|link| link.url.to_owned()),
                                 });
                             }
                         }
@@ -10178,6 +10264,23 @@ impl ChatSurface {
                 ))
             }
         }
+    }
+
+    /// The table a reply's block is, with where it is drawn.
+    fn response_table(
+        &self,
+        message: usize,
+        block: Option<usize>,
+    ) -> Option<(&koru_markdown::table::TableGrid, (f32, f32))> {
+        let table = self
+            .message_layouts
+            .get(message)?
+            .blocks
+            .get(block?)?
+            .table
+            .as_ref()?;
+        let (_, origin) = self.response_layout(message, block)?;
+        Some((table, origin))
     }
 
     fn drag_response_selection(&mut self, x: f32, y: f32) -> bool {
@@ -10367,9 +10470,9 @@ impl ChatSurface {
         let message = self.message_layouts.get(message)?;
         match block {
             None if message.blocks.is_empty() => Some(&message.markdown),
+            // A table is selected through its reading text (2026-11-27).
             Some(index) => message.blocks.get(index).and_then(|block| {
-                (block.table.is_none() && block.image.is_none() && !block.diagram_drawn())
-                    .then_some(block.text.as_str())
+                (block.image.is_none() && !block.diagram_drawn()).then_some(block.text.as_str())
             }),
             None => None,
         }
@@ -10389,9 +10492,7 @@ impl ChatSurface {
                         .blocks
                         .iter()
                         .enumerate()
-                        .filter(|(_, block)| {
-                            block.table.is_none() && block.image.is_none() && !block.diagram_drawn()
-                        })
+                        .filter(|(_, block)| block.image.is_none() && !block.diagram_drawn())
                         .map(|(index, _)| (message_index, Some(index))),
                 );
             }
@@ -10449,6 +10550,13 @@ impl ChatSurface {
                 let Some(range) = self.response_selection_range(message, block, text.len()) else {
                     return false;
                 };
+                if let Some((table, origin)) = self.response_table(message, block) {
+                    let mut contains = false;
+                    table.selection_boxes(&range, |bx, by, w, h| {
+                        contains |= Rect::new(origin.0 + bx, origin.1 + by, w, h).contains(x, y);
+                    });
+                    return contains;
+                }
                 let selection = Selection::new(
                     Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
                     Cursor::from_byte_index(layout, range.end, Affinity::Upstream),
@@ -10478,21 +10586,53 @@ impl ChatSurface {
         let Some((layout, _)) = self.response_layout(focus.message, focus.block) else {
             return false;
         };
-        let current = Selection::from_byte_index(layout, focus.byte, focus.affinity);
-        let desired_x = current.focus().geometry(layout, 0.0).x0 as f32;
         let vertical = matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown));
         let backwards = matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
-        let moved = match key {
-            Key::Named(NamedKey::ArrowLeft) => current.previous_visual(layout, false),
-            Key::Named(NamedKey::ArrowRight) => current.next_visual(layout, false),
-            Key::Named(NamedKey::ArrowUp) => current.previous_line(layout, false),
-            Key::Named(NamedKey::ArrowDown) => current.next_line(layout, false),
-            _ => return false,
-        };
-        let mut next = ResponsePosition {
-            byte: moved.focus().index(),
-            affinity: moved.focus().affinity(),
-            ..focus
+        // A table is its reading text: left and right step a character
+        // through it, up and down go on to the block beside it.
+        let table_text = self
+            .response_table(focus.message, focus.block)
+            .and_then(|_| self.response_text(focus.message, focus.block));
+        let (mut next, desired_x) = if let Some(text) = table_text {
+            let at = focus.byte.min(text.len());
+            let byte = match key {
+                Key::Named(NamedKey::ArrowLeft) => text
+                    .get(..at)
+                    .and_then(|before| before.char_indices().next_back())
+                    .map_or(at, |(index, _)| index),
+                Key::Named(NamedKey::ArrowRight) => text
+                    .get(at..)
+                    .and_then(|after| after.chars().next())
+                    .map_or(at, |ch| at + ch.len_utf8()),
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => focus.byte,
+                _ => return false,
+            };
+            (
+                ResponsePosition {
+                    byte,
+                    affinity: Affinity::Downstream,
+                    ..focus
+                },
+                0.0,
+            )
+        } else {
+            let current = Selection::from_byte_index(layout, focus.byte, focus.affinity);
+            let desired_x = current.focus().geometry(layout, 0.0).x0 as f32;
+            let moved = match key {
+                Key::Named(NamedKey::ArrowLeft) => current.previous_visual(layout, false),
+                Key::Named(NamedKey::ArrowRight) => current.next_visual(layout, false),
+                Key::Named(NamedKey::ArrowUp) => current.previous_line(layout, false),
+                Key::Named(NamedKey::ArrowDown) => current.next_line(layout, false),
+                _ => return false,
+            };
+            (
+                ResponsePosition {
+                    byte: moved.focus().index(),
+                    affinity: moved.focus().affinity(),
+                    ..focus
+                },
+                desired_x,
+            )
         };
         if next.byte == focus.byte {
             let fragments = self.response_fragments();
@@ -10525,7 +10665,7 @@ impl ChatSurface {
                     Affinity::Downstream
                 },
             };
-            if vertical {
+            if vertical && self.response_table(message, block).is_none() {
                 // Preserve the visual column when the line step crosses a
                 // Markdown block, just as Parley does within one layout.
                 if let Some((neighbour_layout, _)) = self.response_layout(message, block) {
@@ -11777,7 +11917,8 @@ fn render_chat_block(
             id,
             markdown: markdown.to_owned(),
             wrap_width: max_w,
-            text: String::new(),
+            // What a selection in it indexes and copies (2026-11-27).
+            text: table.reading_text(),
             layout: chat_text_layout(engine, "", max_w),
             links: Vec::new(),
             table: Some(table),

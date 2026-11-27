@@ -221,6 +221,29 @@ impl ChatSurface {
     }
 
     /// A press in the result's words starts a selection there.
+    /// **The card's cursor** where it covers the pointer (Steven,
+    /// 2026-11-27: "hover on ok shows the text cursor. same goes for the
+    /// dropdown chevron"): the I-beam in its words, the arrow on all the
+    /// rest — never the I-beam of the reply it lies over.
+    pub(crate) fn review_cursor(&self, x: f32, y: f32) -> Option<winit::window::CursorIcon> {
+        use winit::window::CursorIcon;
+        if !self.review_covers(x, y) {
+            return None;
+        }
+        let on_target = self
+            .review
+            .targets
+            .iter()
+            .any(|(_, at, _)| at.contains(x, y));
+        Some(
+            if !on_target && self.review_text_index(x, y, false).is_some() {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            },
+        )
+    }
+
     pub(super) fn review_text_press(&mut self, x: f32, y: f32) -> bool {
         let Some(index) = self.review_text_index(x, y, false) else {
             return false;

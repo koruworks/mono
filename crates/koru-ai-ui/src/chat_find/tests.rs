@@ -60,6 +60,11 @@ fn draw(surface: &mut ChatSurface) {
 
 /// A chat on screen with one reply of `paragraphs` paragraphs, at its top.
 fn long_reply_surface(paragraphs: usize) -> ChatSurface {
+    reply_surface(&vec![REPLY; paragraphs])
+}
+
+/// A chat on screen with one reply of these blocks, at its top.
+fn reply_surface(blocks: &[&str]) -> ChatSurface {
     let mut surface = ChatSurface::new();
     surface.lang = koru_i18n::Lang::En;
     surface.set_viewport(Rect::new(0.0, 0.0, 700.0, 520.0));
@@ -80,14 +85,14 @@ fn long_reply_surface(paragraphs: usize) -> ChatSurface {
         created_at: koru_ai_core::Timestamp::from_millis(1),
         completed_at: Some(koru_ai_core::Timestamp::from_millis(2)),
     });
-    for ordinal in 0..paragraphs {
+    for (ordinal, block) in blocks.iter().enumerate() {
         transcript.blocks.push(koru_ai_core::MessageBlock {
             id: MessageBlockId::new(),
             message_id,
             ordinal: ordinal as u32,
             kind: koru_ai_core::MessageBlockKind::Paragraph,
-            markdown: REPLY.into(),
-            plain_text: REPLY.into(),
+            markdown: (*block).into(),
+            plain_text: (*block).into(),
         });
     }
     surface.transcript = Some(transcript);
@@ -171,4 +176,97 @@ fn ctrl_f_finds_in_the_chat_steps_and_closes() {
     assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()));
     assert!(!surface.find.open);
     assert!(surface.find.matches.is_empty());
+}
+
+/// **Text in a reply's table is selected as text is** (Steven, 2026-11-27:
+/// "I'm not able to select text inside a table"): a drag from one cell to
+/// another selects what lies between, read cell by cell — a tab between
+/// cells, a new line between rows — and copies so; a double click takes
+/// the word in its cell; Shift+Right walks on through the table.
+#[test]
+fn text_in_a_reply_table_is_selected_and_copied() {
+    let table = "| Field | Enter |\n| --- | --- |\n| Server Name | Koru |\n| Category | Productivity first |";
+    let mut surface = reply_surface(&["Before the table.", table]);
+    let message = 0;
+    let block = surface.message_layouts[message]
+        .blocks
+        .iter()
+        .position(|block| block.table.is_some())
+        .expect("the table");
+    let (grid, origin) = surface.response_table(message, Some(block)).unwrap();
+    let text = grid.reading_text();
+    assert_eq!(
+        surface.message_layouts[message].blocks[block].text, text,
+        "the block reads as its table"
+    );
+    let point = |row: usize, column: usize, byte: usize| {
+        let layout = &grid.rows[row][column];
+        let caret = Selection::from_byte_index(layout, byte, Affinity::Downstream)
+            .focus()
+            .geometry(layout, 1.0);
+        (
+            origin.0
+                + grid.columns[..column].iter().sum::<f32>()
+                + koru_markdown::table::CELL_PAD_X
+                + caret.x0 as f32,
+            origin.1
+                + grid.row_heights[..row].iter().sum::<f32>()
+                + koru_markdown::table::CELL_PAD_Y
+                + ((caret.y0 + caret.y1) / 2.0) as f32,
+        )
+    };
+    // From before "Name" to after "Ko".
+    let from = point(1, 0, "Server ".len());
+    let to = point(1, 1, "Ko".len());
+    assert!(surface.mouse_down(from.0, from.1));
+    surface.mouse_move(to.0, to.1);
+    surface.mouse_up();
+    assert_eq!(
+        surface.selected_response_text().as_deref(),
+        Some("Name\tKo")
+    );
+    assert!(surface.response_selection_contains(from.0 + 4.0, from.1));
+
+    // Shift+Right takes one more character.
+    assert!(surface.move_response_selection(&Key::Named(NamedKey::ArrowRight)));
+    assert_eq!(
+        surface.selected_response_text().as_deref(),
+        Some("Name\tKor")
+    );
+
+    // A double click takes the word in its cell.
+    let word = point_word(&surface, message, block, 2, 1);
+    assert!(surface.mouse_double_click(word.0, word.1));
+    assert_eq!(
+        surface.selected_response_text().as_deref(),
+        Some("Productivity")
+    );
+    // The I-beam over a cell's words.
+    surface.pointer = word;
+    assert_eq!(surface.cursor_icon(), CursorIcon::Text);
+}
+
+/// The middle of the first word of a table cell, on screen.
+fn point_word(
+    surface: &ChatSurface,
+    message: usize,
+    block: usize,
+    row: usize,
+    column: usize,
+) -> (f32, f32) {
+    let (grid, origin) = surface.response_table(message, Some(block)).unwrap();
+    let layout = &grid.rows[row][column];
+    let caret = Selection::from_byte_index(layout, 2, Affinity::Downstream)
+        .focus()
+        .geometry(layout, 1.0);
+    (
+        origin.0
+            + grid.columns[..column].iter().sum::<f32>()
+            + koru_markdown::table::CELL_PAD_X
+            + caret.x0 as f32,
+        origin.1
+            + grid.row_heights[..row].iter().sum::<f32>()
+            + koru_markdown::table::CELL_PAD_Y
+            + ((caret.y0 + caret.y1) / 2.0) as f32,
+    )
 }

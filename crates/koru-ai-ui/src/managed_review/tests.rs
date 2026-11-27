@@ -2213,3 +2213,48 @@ fn the_show_menu_widens_to_its_longest_name_up_to_a_limit() {
     let menu = view.review_menu(thread.as_uuid());
     assert_eq!(menu.width(&mut view.engine, 280.0), 280.0);
 }
+
+/// **Every press target on the card is the arrow** (Steven, 2026-11-27:
+/// "hover on ok shows the text cursor. same goes for the dropdown
+/// chevron"): its buttons and its count, never the I-beam of the words or
+/// the composer around them.
+#[test]
+fn every_card_button_shows_the_arrow() {
+    let (mut view, _commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let first = item();
+    let shares = vec![share(Uuid::new_v4(), "Morning reading", 10, 0, 50)];
+    queued(&mut view, &first, 15, shares);
+    view.review.selected = Some(wire::ReviewDetail {
+        text: "Rates held steady this morning.".into(),
+        ..detail(bot, &first)
+    });
+    view.viewport = Rect::new(0.0, 0.0, 420.0, 700.0);
+    view.composer_hit_rect = Rect::new(12.0, 600.0, 396.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let targets = view.review.targets.clone();
+    assert!(targets.iter().any(|(part, _, _)| *part == Part::Ok));
+    assert!(targets.iter().any(|(part, _, _)| *part == Part::Count));
+    let mut wrong = vec![];
+    for (part, rect, _) in targets {
+        for (x, y) in [
+            (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+            (rect.x + 2.0, rect.y + 2.0),
+            (rect.x + rect.w - 2.0, rect.y + rect.h - 2.0),
+        ] {
+            view.pointer = (x, y);
+            // The card answers for the point itself, ahead of the reply
+            // it lies over, whose words would give the I-beam.
+            if view.review_cursor(x, y) != Some(CursorIcon::Default)
+                || view.cursor_icon() != CursorIcon::Default
+            {
+                wrong.push((part, x, y, view.cursor_icon()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // Its words keep the I-beam.
+    let words = view.review.words_at.unwrap();
+    let (x, y) = (words.x + 4.0, words.y + 6.0);
+    assert_eq!(view.review_cursor(x, y), Some(CursorIcon::Text));
+}
