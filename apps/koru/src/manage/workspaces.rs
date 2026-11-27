@@ -156,6 +156,22 @@ impl WorkspacesSection {
 }
 
 /// `koru_core`'s ids and the catalog's: the same uuid, two types.
+/// The tag for a role held in a workspace joined by invitation: the same
+/// words the Share panel puts under a member's name. `None` for a role this
+/// build cannot name, which keeps the *Invited* tag.
+fn role_tag(role: koru_api_client::MemberRole) -> Option<&'static str> {
+    use koru_api_client::MemberRole as Role;
+    use koru_i18n::Key;
+    let key = match role {
+        Role::Owner => Key::SharingOwner,
+        Role::Admin => Key::SharingAdmin,
+        Role::Editor => Key::SharingEditor,
+        Role::Viewer => Key::SharingViewer,
+        Role::Unknown => return None,
+    };
+    Some(koru_i18n::t(crate::format::lang(), key))
+}
+
 pub(crate) fn catalog_workspace(id: koru_core::WorkspaceId) -> Wid {
     Wid::from_uuid(id.as_uuid())
 }
@@ -245,6 +261,21 @@ impl ManageView {
         let changed = self.ended_workspace != workspace;
         self.ended_workspace = workspace;
         if changed {
+            self.relayout();
+        }
+        changed
+    }
+
+    /// This member's role in the shared workspaces the window knows the
+    /// standing of. A workspace joined by invitation is tagged with the role
+    /// held now, and with *Invited* only until the window knows it.
+    pub fn set_shared_roles(
+        &mut self,
+        roles: &std::collections::BTreeMap<koru_core::WorkspaceId, koru_api_client::MemberRole>,
+    ) -> bool {
+        let changed = self.shared_roles != *roles;
+        if changed {
+            self.shared_roles = roles.clone();
             self.relayout();
         }
         changed
@@ -802,7 +833,12 @@ impl ManageView {
         {
             tag_names.push(NO_LONGER_SHARED_TAG);
         } else if catalog.invited {
-            tag_names.push(INVITED_TAG);
+            tag_names.push(
+                self.shared_roles
+                    .get(&app_workspace(id))
+                    .and_then(|role| role_tag(*role))
+                    .unwrap_or(INVITED_TAG),
+            );
         }
         if kind == ListKind::Active && self.w.borrow().effective_pinned(catalog) {
             tag_names.push(PINNED_TAG);

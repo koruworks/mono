@@ -113,6 +113,9 @@ pub struct ManageView {
     /// member's membership of it ended: its row says *No longer shared*
     /// rather than how it was joined.
     ended_workspace: Option<koru_core::WorkspaceId>,
+    /// This member's role in each shared workspace the window knows the
+    /// standing of: a workspace joined by invitation is tagged with it.
+    shared_roles: std::collections::BTreeMap<koru_core::WorkspaceId, koru_api_client::MemberRole>,
     /// The page showing. `None` only until the window has said which Profile
     /// is open, when it becomes that Profile's page.
     page: Option<Page>,
@@ -180,6 +183,7 @@ impl ManageView {
             w,
             current_workspace: None,
             ended_workspace: None,
+            shared_roles: Default::default(),
             page: None,
             devices: Default::default(),
             device_rename: None,

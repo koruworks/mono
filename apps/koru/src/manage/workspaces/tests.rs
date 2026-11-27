@@ -573,6 +573,39 @@ fn an_invited_workspace_keeps_its_chip_when_open() {
     assert!(s.row(rows[1].id).unwrap().tags.is_empty());
 }
 
+/// A joined workspace says the role held in it now, not how it was joined;
+/// *Invited* stays only until the window knows the role.
+#[test]
+fn a_joined_workspace_is_tagged_with_the_role_held_now() {
+    use koru_api_client::MemberRole;
+    let (mut view, _, _, rows) = manage_with(|personal, _| {
+        let mut joined = row("Shared", personal, 0);
+        joined.invited = true;
+        vec![joined, row("Mine", personal, 1)]
+    });
+    let tags = |view: &ManageView, at: usize| -> Vec<&'static str> {
+        section(view)
+            .row(rows[at].id)
+            .unwrap()
+            .tags
+            .iter()
+            .map(|(_, tag)| *tag)
+            .collect()
+    };
+    assert_eq!(tags(&view, 0), ["Invited"]);
+    let held = |role| std::collections::BTreeMap::from([(app_workspace(rows[0].id), role)]);
+    assert!(view.set_shared_roles(&held(MemberRole::Admin)));
+    assert_eq!(tags(&view, 0), ["Admin"]);
+    assert!(!view.set_shared_roles(&held(MemberRole::Admin)));
+    assert!(view.set_shared_roles(&held(MemberRole::Viewer)));
+    assert_eq!(tags(&view, 0), ["Viewer"]);
+    // A role held in a workspace this Profile made itself adds no tag.
+    let mut own = held(MemberRole::Viewer);
+    own.insert(app_workspace(rows[1].id), MemberRole::Owner);
+    view.set_shared_roles(&own);
+    assert!(tags(&view, 1).is_empty());
+}
+
 // ------------------------------------------------------------- the sync choice
 
 /// Shared workspace rows keep their explanation and offer no transport choice;

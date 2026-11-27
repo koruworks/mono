@@ -2162,6 +2162,15 @@ impl MainView {
                 self.shared_workspaces.insert(id, shared.role);
             }
         }
+        // The Workspaces page tags a joined workspace with the role held now.
+        let roles = std::mem::take(&mut self.shared_workspaces);
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Settings(crate::settings_view::SettingsView { manage, .. }) => {
+                manage.set_shared_roles(&roles)
+            }
+            _ => false,
+        });
+        self.shared_workspaces = roles;
         self.task_access.clear();
         for &id in self.shared_workspaces.keys() {
             if let Some(shared) = workspace.shared_in(id) {
