@@ -34,6 +34,7 @@ mod delivery;
 mod managed;
 mod orientation;
 mod render;
+mod reply_seam;
 
 pub use agent_stream::AgentEventUpdate;
 use agent_stream::AgentStreamState;
@@ -338,6 +339,9 @@ struct State {
     /// accepted and stamped on the `TurnCancelled` the adapter reports,
     /// which knows nothing of reasons.
     cancel_reasons: BTreeMap<koru_session_protocol::AgentTurnId, CancelReason>,
+    /// Where the running turn's words resume after a tool call, so they
+    /// start a new paragraph rather than running on (2026-11-27).
+    reply_seam: reply_seam::ReplySeam,
     event_subscribers: Vec<EventSubscriber>,
     output_subscribers: Vec<OutputSubscriber>,
     idempotency: VecDeque<MutationRecord>,
@@ -508,6 +512,7 @@ impl SessionOwner {
                 controller: None,
                 had_controller: false,
                 cancel_reasons: BTreeMap::new(),
+                reply_seam: reply_seam::ReplySeam::default(),
                 event_subscribers: Vec::new(),
                 output_subscribers: Vec::new(),
                 idempotency: VecDeque::with_capacity(IDEMPOTENCY_HISTORY),
@@ -666,6 +671,7 @@ impl SessionOwner {
                 controller: None,
                 had_controller: false,
                 cancel_reasons: BTreeMap::new(),
+                reply_seam: reply_seam::ReplySeam::default(),
                 event_subscribers: Vec::new(),
                 output_subscribers: Vec::new(),
                 idempotency: VecDeque::with_capacity(IDEMPOTENCY_HISTORY),
@@ -1736,6 +1742,7 @@ impl Shared {
     fn apply_agent_event(&self, event: AgentEvent) {
         let mut state = self.lock();
         let event = stamp_cancel_reason(&mut state, event);
+        let event = state.reply_seam.join(event);
         let orientation_notice = delivery::observe_orientation(&mut state, &event);
         let mut delivery_report = None;
         let approval_required = match &event {
