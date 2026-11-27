@@ -74,6 +74,35 @@ pub(super) fn offered(status: &WorkspaceSharing, member: &WorkspaceMember) -> Ve
     offered
 }
 
+/// What the avatar menu offers on `target` for a member acting as
+/// `acting`, before the panel has the target's role: each role `acting` may
+/// give, then Remove, told. Nothing for a role that manages nobody.
+pub(super) fn collaborator_offers(
+    acting: Option<MemberRole>,
+    target: koru_store_core::ProfileId,
+) -> Vec<MemberAction> {
+    let Some(acting) = acting.and_then(core) else {
+        return Vec::new();
+    };
+    let manages = [Role::Admin, Role::Editor, Role::Viewer]
+        .into_iter()
+        .any(|held| can_manage_member(acting, held));
+    if !manages {
+        return Vec::new();
+    }
+    let mut offered: Vec<MemberAction> = [
+        (Role::Admin, MemberRole::Admin),
+        (Role::Editor, MemberRole::Editor),
+        (Role::Viewer, MemberRole::Viewer),
+    ]
+    .into_iter()
+    .filter(|(role, _)| can_offer_role(acting, *role))
+    .map(|(_, role)| MemberAction::ChangeRole { target, role })
+    .collect();
+    offered.push(MemberAction::Remove { target, tell: true });
+    offered
+}
+
 /// The button for an action.
 pub(super) fn label(action: MemberAction) -> Words {
     match action {

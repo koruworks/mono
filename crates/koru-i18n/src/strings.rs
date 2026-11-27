@@ -803,6 +803,7 @@ pub enum Key {
     MembersRefusedTargetNotMember,
     MembersRefusedFull,
     SharingNoLongerShared,
+    SharingViewOnlyStrip,
     SharingExportCopy,
     SharingExportLocalAttachments,
     SharingExportFailed,
@@ -4858,7 +4859,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3720] = [
+    pub const ALL: [Key; 3721] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5480,6 +5481,7 @@ impl Key {
         Key::MembersRefusedTargetNotMember,
         Key::MembersRefusedFull,
         Key::SharingNoLongerShared,
+        Key::SharingViewOnlyStrip,
         Key::SharingExportCopy,
         Key::SharingExportLocalAttachments,
         Key::SharingExportFailed,
@@ -13080,6 +13082,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::MembersRefusedTargetNotMember, en: "This person is not a member of this workspace.", es: "Esta persona no es miembro de este espacio.", pt_br: "Esta pessoa não é membro deste espaço.", de: "Diese Person ist kein Mitglied dieses Arbeitsbereichs.", fr: "Cette personne n’est pas membre de cet espace.", ar: "هذا الشخص ليس عضوًا في مساحة العمل هذه.", zh_hans: "此人不是此工作区的成员。", ja: "この人はこのワークスペースのメンバーではありません。" },
     Row { key: Key::MembersRefusedFull, en: "The membership of this workspace can no longer change.", es: "Los miembros de este espacio de trabajo ya no pueden cambiar.", pt_br: "Os membros deste espaço de trabalho não podem mais mudar.", de: "Die Mitglieder dieses Arbeitsbereichs können nicht mehr geändert werden.", fr: "Les membres de cet espace de travail ne peuvent plus changer.", ar: "لم يعد من الممكن تغيير أعضاء مساحة العمل هذه.", zh_hans: "此工作区的成员无法再更改。", ja: "このワークスペースのメンバーはこれ以上変更できません。" },
     Row { key: Key::SharingNoLongerShared, en: "No longer shared with you. This copy is read-only and no longer receives changes.", es: "Ya no se comparte contigo. Esta copia es de solo lectura y ya no recibe cambios.", pt_br: "Não está mais compartilhado com você. Esta cópia é somente leitura e não recebe mais alterações.", de: "Nicht mehr mit dir geteilt. Diese Kopie ist schreibgeschützt und erhält keine Änderungen mehr.", fr: "N’est plus partagé avec vous. Cette copie est en lecture seule et ne reçoit plus de modifications.", ar: "لم تعد مشتركة معك. هذه النسخة للقراءة فقط ولا تتلقى تغييرات بعد الآن.", zh_hans: "已不再与您共享。此副本为只读，并且不再接收更改。", ja: "あなたとの共有は終了しました。このコピーは読み取り専用で、以後の変更は届きません。" },
+    Row { key: Key::SharingViewOnlyStrip, en: "View only. You’re a Viewer in this workspace, so you can read but not change it.", es: "Solo lectura. Eres Lector en este espacio de trabajo: puedes leerlo, pero no cambiarlo.", pt_br: "Somente leitura. Você é Leitor neste espaço de trabalho: pode ler, mas não alterar.", de: "Nur ansehen. Du bist in diesem Arbeitsbereich Betrachter: Du kannst lesen, aber nichts ändern.", fr: "Lecture seule. Vous êtes Lecteur dans cet espace de travail : vous pouvez lire, mais pas modifier.", ar: "للعرض فقط. أنت مشاهد في مساحة العمل هذه، لذا يمكنك القراءة دون التغيير.", zh_hans: "仅查看。你在此工作区中是查看者，可以阅读但不能更改。", ja: "閲覧のみ。このワークスペースでは閲覧者なので、読むことはできますが変更はできません。" },
     Row { key: Key::SharingExportCopy, en: "Export copy…", es: "Exportar copia…", pt_br: "Exportar cópia…", de: "Kopie exportieren…", fr: "Exporter la copie…", ar: "تصدير النسخة…", zh_hans: "导出副本…", ja: "コピーを書き出す…" },
     Row { key: Key::SharingExportLocalAttachments, en: "The backup creates a private workspace and includes complete attachments already saved on this computer.", es: "La copia de seguridad crea un espacio de trabajo privado e incluye los adjuntos completos ya guardados en este equipo.", pt_br: "O backup cria um espaço de trabalho privado e inclui os anexos completos já salvos neste computador.", de: "Die Sicherung erstellt einen privaten Arbeitsbereich und enthält die vollständigen Anhänge, die bereits auf diesem Computer gespeichert sind.", fr: "La sauvegarde crée un espace de travail privé et inclut les pièces jointes complètes déjà enregistrées sur cet ordinateur.", ar: "تنشئ النسخة الاحتياطية مساحة عمل خاصة وتتضمن المرفقات الكاملة المحفوظة على هذا الكمبيوتر.", zh_hans: "备份会创建一个私有工作区，并包含已完整保存在此电脑上的附件。", ja: "バックアップで非公開のワークスペースが作成され、このコンピューターに完全に保存されている添付ファイルが含まれます。" },
     Row { key: Key::SharingExportFailed, en: "Couldn’t prepare the workspace backup.", es: "No se pudo preparar la copia de seguridad del espacio de trabajo.", pt_br: "Não foi possível preparar o backup do espaço de trabalho.", de: "Die Sicherung des Arbeitsbereichs konnte nicht vorbereitet werden.", fr: "Impossible de préparer la sauvegarde de l’espace de travail.", ar: "تعذّر إعداد النسخة الاحتياطية لمساحة العمل.", zh_hans: "无法准备工作区备份。", ja: "ワークスペースのバックアップを準備できませんでした。" },
@@ -18906,7 +18909,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AttachmentChecking, en: "Checking attachment…", es: "Verificando adjunto…", pt_br: "Verificando anexo…", de: "Anhang wird geprüft…", fr: "Vérification de la pièce jointe…", ar: "جارٍ التحقق من المرفق…", zh_hans: "正在验证附件…", ja: "添付ファイルを確認中…" },
     Row { key: Key::AttachmentWaitingPeer, en: "Waiting for a connected peer with this attachment", es: "Esperando a un participante conectado con este adjunto", pt_br: "Aguardando um participante conectado com este anexo", de: "Warten auf einen verbundenen Teilnehmer mit diesem Anhang", fr: "En attente d’un participant connecté disposant de cette pièce jointe", ar: "بانتظار مشارك متصل لديه هذا المرفق", zh_hans: "等待持有此附件的参与者连接", ja: "この添付ファイルを持つ参加者の接続待ち" },
     Row { key: Key::AttachmentReady, en: "Ready · 100%", es: "Listo · 100%", pt_br: "Pronto · 100%", de: "Bereit · 100%", fr: "Prêt · 100%", ar: "جاهز · 100%", zh_hans: "就绪 · 100%", ja: "準備完了 · 100%" },
-    Row { key: Key::AttachmentSaveFirst, en: "This file type must be saved before opening", es: "Este tipo de archivo debe guardarse antes de abrirlo", pt_br: "Este tipo de arquivo precisa ser salvo antes de abrir", de: "Dieser Dateityp muss vor dem Öffnen gespeichert werden", fr: "Ce type de fichier doit être enregistré avant ouverture", ar: "يجب حفظ هذا النوع من الملفات قبل فتحه", zh_hans: "此文件类型需要先保存再打开", ja: "この種類のファイルは保存してから開いてください" },
+    Row { key: Key::AttachmentSaveFirst, en: "Koru can’t open this type of file. Use Save as… and open it from there.", es: "Koru no puede abrir este tipo de archivo. Usa Guardar como… y ábrelo desde allí.", pt_br: "O Koru não consegue abrir este tipo de arquivo. Use Salvar como… e abra-o de lá.", de: "Koru kann diesen Dateityp nicht öffnen. Verwende Speichern unter… und öffne die Datei von dort.", fr: "Koru ne peut pas ouvrir ce type de fichier. Utilisez Enregistrer sous… et ouvrez-le depuis cet emplacement.", ar: "لا يستطيع Koru فتح هذا النوع من الملفات. استخدم حفظ باسم… وافتحه من هناك.", zh_hans: "Koru 无法打开此类文件。请使用“另存为…”，然后从保存位置打开。", ja: "Koru ではこの種類のファイルを開けません。「名前を付けて保存…」で保存してから開いてください。" },
     Row { key: Key::AttachmentLimit, en: "A size or storage limit was reached", es: "Se alcanzó un límite de tamaño o almacenamiento", pt_br: "Um limite de tamanho ou armazenamento foi atingido", de: "Eine Größen- oder Speichergrenze wurde erreicht", fr: "Une limite de taille ou de stockage a été atteinte", ar: "تم بلوغ حد الحجم أو التخزين", zh_hans: "已达到大小或存储限制", ja: "サイズまたは保存容量の上限に達しました" },
     Row { key: Key::AttachmentNoSpace, en: "Not enough free space to download", es: "No hay espacio suficiente para descargar", pt_br: "Espaço livre insuficiente para baixar", de: "Nicht genug freier Speicher für den Download", fr: "Espace libre insuffisant pour télécharger", ar: "لا توجد مساحة كافية للتنزيل", zh_hans: "没有足够的可用空间下载", ja: "ダウンロードに必要な空き容量がありません" },
     Row { key: Key::AttachmentUnavailable, en: "This attachment is no longer available to you", es: "Este adjunto ya no está disponible para ti", pt_br: "Este anexo não está mais disponível para você", de: "Dieser Anhang ist für dich nicht mehr verfügbar", fr: "Cette pièce jointe n’est plus accessible", ar: "لم يعد هذا المرفق متاحًا لك", zh_hans: "你已无法访问此附件", ja: "この添付ファイルにはアクセスできなくなりました" },

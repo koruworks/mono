@@ -129,6 +129,7 @@ mod schedules;
 mod session;
 mod session_backend;
 mod session_lanes;
+mod shared_access;
 mod snapshot_prompt;
 pub mod tab;
 pub mod tab_rules;
@@ -1022,6 +1023,12 @@ pub struct MainView {
     /// a strip there is nothing to type in.
     notice_showing: bool,
     notice_buttons: Vec<Rect>,
+    /// The *View only* / *No longer shared* strips drawn this frame
+    /// ([`shared_access`]), for the pointer.
+    access_bands: Vec<shared_access::AccessBand>,
+    /// The open workspace whose membership the Store stated ended, as last
+    /// handed to the Settings tabs.
+    shared_ended_workspace: Option<WorkspaceId>,
     pending_delete_forever: Option<(Vec<NodeId>, bool)>,
     pending_empty_trash: Option<bool>,
     /// What **this window** binned, so it can tell when somebody else takes one
@@ -1124,6 +1131,10 @@ pub struct MainView {
     /// answers and catalog events wake the window without an idle timer.
     workspaces_poll_due: Option<Instant>,
     shared_workspace_current: bool,
+    /// This member's role in the window's shared workspace while they are
+    /// still a member, as the Store last stated it; `None` when private or
+    /// ended. What the collaborator menu offers is decided from it.
+    shared_role_current: Option<koru_api_client::MemberRole>,
     shared_document_current: bool,
     shared_read_only_current: bool,
     /// Whether the shared document in front belongs to a membership that has
@@ -2195,6 +2206,8 @@ impl MainView {
             pending_save_copy: None,
             notice_showing: false,
             notice_buttons: Vec::new(),
+            access_bands: Vec::new(),
+            shared_ended_workspace: None,
             pending_delete_forever: None,
             pending_empty_trash: None,
             trashed_here: std::collections::HashSet::new(),
@@ -2230,6 +2243,7 @@ impl MainView {
             pane_requests: std::collections::VecDeque::new(),
             workspaces_poll_due: None,
             shared_workspace_current: false,
+            shared_role_current: None,
             shared_document_current: false,
             shared_read_only_current: false,
             shared_lost_current: false,
@@ -4841,6 +4855,7 @@ impl MainView {
                             | MenuAction::CollaboratorName(_)
                             | MenuAction::CollaboratorColor(_)
                             | MenuAction::CollaboratorSwatch { .. }
+                            | MenuAction::CollaboratorMember(_)
                     )
             }
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
@@ -11379,6 +11394,10 @@ impl MainView {
         // before the tab it covers.
         if self.notice_mouse_down(ws, x, y) {
             self.drain_trash_all(ws);
+            return true;
+        }
+        // A shared page's View only / No longer shared strip, over its rows.
+        if self.access_band_mouse_down(x, y) {
             return true;
         }
         if let Some(dialog) = self.new_document.as_mut() {

@@ -3,7 +3,8 @@
 //! File-type and filename policy for bytes received in a shared workspace.
 use crate::shared_download::AttachmentRead;
 use koru_ui::media_viewer::ViewerImage;
-pub(crate) const HEADER_BYTES: usize = 16;
+/// Enough for a WebM EBML header to name its DocType.
+pub(crate) const HEADER_BYTES: usize = 64;
 const MAX_STEM_BYTES: usize = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,9 @@ pub(crate) enum OpenType {
     Bmp,
     Tiff,
     Pdf,
+    Mp4,
+    QuickTime,
+    Webm,
 }
 
 impl OpenType {
@@ -31,6 +35,9 @@ impl OpenType {
             "image/bmp" => Some(Self::Bmp),
             "image/tiff" => Some(Self::Tiff),
             "application/pdf" => Some(Self::Pdf),
+            "video/mp4" => Some(Self::Mp4),
+            "video/quicktime" => Some(Self::QuickTime),
+            "video/webm" => Some(Self::Webm),
             _ => None,
         }
     }
@@ -44,6 +51,9 @@ impl OpenType {
             Self::Bmp => "bmp",
             Self::Tiff => "tiff",
             Self::Pdf => "pdf",
+            Self::Mp4 => "mp4",
+            Self::QuickTime => "mov",
+            Self::Webm => "webm",
         }
     }
 
@@ -61,12 +71,35 @@ impl OpenType {
                 }
                 _ => false,
             },
+            // An ISO base media file opens with its `ftyp` box: a 32-bit
+            // size, the type, then a printable major brand. QuickTime's
+            // brand is `qt  `; every other brand is an MP4 family file.
+            Self::Mp4 | Self::QuickTime => match header.get(..12) {
+                Some([_, _, _, _, b'f', b't', b'y', b'p', brand @ ..]) => {
+                    brand.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+                        && (brand == b"qt  ") == (self == Self::QuickTime)
+                }
+                _ => false,
+            },
+            // An EBML header whose DocType is `webm`, within the header read.
+            Self::Webm => {
+                header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+                    && header
+                        .windows(7)
+                        .any(|w| w == [0x42, 0x82, 0x84, b'w', b'e', b'b', b'm'])
+            }
         }
+    }
+
+    /// Whether Koru shows this type itself; everything else is handed to
+    /// the system's own application.
+    pub(crate) fn is_picture(self) -> bool {
+        !matches!(self, Self::Pdf | Self::Mp4 | Self::QuickTime | Self::Webm)
     }
 }
 
-/// Only fixed raster/PDF associations with matching bounded signatures reach
-/// the operating system. Executable, script, shortcut and unknown types can
+/// Only fixed raster, PDF and video (MP4, QuickTime, WebM) associations with
+/// matching bounded signatures reach the operating system. Executable, script, shortcut and unknown types can
 /// still be saved without being handed to an external application.
 pub(crate) fn open_type(mime: Option<&str>, header: &[u8]) -> Option<OpenType> {
     OpenType::from_mime(mime).filter(|kind| kind.matches(header))
@@ -279,7 +312,7 @@ impl SharedFile {
                 .map_err(|_| storage_failed())?;
             let kind =
                 open_type(mime, &header).ok_or_else(|| Error::bare(Code::UnsupportedMediaType))?;
-            if internal && kind != OpenType::Pdf {
+            if internal && kind.is_picture() {
                 let limit = koru_read::image_decode::INPUT_LIMIT as u64;
                 if staged.size > limit {
                     return Err(Error::bare(Code::PayloadTooLarge));

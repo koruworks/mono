@@ -84,6 +84,7 @@ const RESTORE: &str = "Restore";
 const PINNED_TAG: &str = "Pinned";
 const OPEN_TAG: &str = "Open";
 const INVITED_TAG: &str = "Invited";
+const NO_LONGER_SHARED_TAG: &str = "No longer shared";
 pub(super) const TRASH_NOTE: &str = "Deleted workspaces are removed automatically.";
 const EMPTY: &str = "No workspaces in this profile yet.";
 const LOADING: &str = "Looking for this profile\u{2019}s workspaces\u{2026}";
@@ -236,6 +237,17 @@ impl ManageView {
     pub fn refresh_workspaces(&mut self) {
         self.relayout();
         self.clamp_scroll();
+    }
+
+    /// The open workspace whose membership the Store stated ended, for its
+    /// *No longer shared* tag.
+    pub fn set_ended_workspace(&mut self, workspace: Option<koru_core::WorkspaceId>) -> bool {
+        let changed = self.ended_workspace != workspace;
+        self.ended_workspace = workspace;
+        if changed {
+            self.relayout();
+        }
+        changed
     }
 
     /// The workspace this window has open, for its *Open* tag.
@@ -782,7 +794,14 @@ impl ManageView {
         });
         // Tags, right to left before the row's controls.
         let mut tag_names = Vec::new();
-        if catalog.invited {
+        // How it was joined stops mattering once the membership ended: the
+        // row says what it is now.
+        if self
+            .ended_workspace
+            .is_some_and(|ended| catalog_workspace(ended) == id)
+        {
+            tag_names.push(NO_LONGER_SHARED_TAG);
+        } else if catalog.invited {
             tag_names.push(INVITED_TAG);
         }
         if kind == ListKind::Active && self.w.borrow().effective_pinned(catalog) {

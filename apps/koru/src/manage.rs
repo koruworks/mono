@@ -109,6 +109,10 @@ pub struct ManageView {
     w: SharedWorkspaces,
     /// The workspace this window has open, for its row's *Open* tag.
     current_workspace: Option<koru_core::WorkspaceId>,
+    /// The workspace this window has open when the Store stated this
+    /// member's membership of it ended: its row says *No longer shared*
+    /// rather than how it was joined.
+    ended_workspace: Option<koru_core::WorkspaceId>,
     /// The page showing. `None` only until the window has said which Profile
     /// is open, when it becomes that Profile's page.
     page: Option<Page>,
@@ -175,6 +179,7 @@ impl ManageView {
             c: ProfilesController::new(),
             w,
             current_workspace: None,
+            ended_workspace: None,
             page: None,
             devices: Default::default(),
             device_rename: None,

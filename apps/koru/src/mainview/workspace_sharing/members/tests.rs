@@ -276,3 +276,26 @@ fn the_copy_is_rechecked_when_the_answer_says_the_membership_ended() {
         }
     }
 }
+
+/// The avatar menu, which does not know the collaborator's role, offers
+/// every role the acting person may give and Remove, told; nothing for a
+/// role that manages nobody, or for someone who is not a member any more.
+#[test]
+fn the_avatar_menu_offers_what_the_acting_role_may_ever_do() {
+    use MemberAction::*;
+    use MemberRole::*;
+    let target = ProfileId::new();
+    let change = |role| ChangeRole { target, role };
+    let remove = Remove { target, tell: true };
+    assert_eq!(
+        collaborator_offers(Some(Owner), target),
+        vec![change(Admin), change(Editor), change(Viewer), remove]
+    );
+    assert_eq!(
+        collaborator_offers(Some(Admin), target),
+        vec![change(Editor), change(Viewer), remove]
+    );
+    for acting in [Some(Editor), Some(Viewer), Some(Unknown), None] {
+        assert!(collaborator_offers(acting, target).is_empty(), "{acting:?}");
+    }
+}

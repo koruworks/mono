@@ -218,6 +218,9 @@ pub enum MenuAction {
         color: &'static str,
         selected: bool,
     },
+    /// Change this collaborator's role, or remove them: opens the Share
+    /// panel on them with this action waiting for confirmation.
+    CollaboratorMember(koru_api_client::MemberAction),
     RailView {
         mode: crate::panes::explore::NavigatorMode,
         slot: usize,
@@ -1175,6 +1178,15 @@ impl MenuAction {
             }
             MenuAction::CollaboratorColor(_) => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::A11yTaskColorPicker)
+            }
+            MenuAction::CollaboratorMember(action) => {
+                return Cow::Owned(format!(
+                    "{}\u{2026}",
+                    koru_i18n::t(
+                        crate::format::lang(),
+                        super::workspace_sharing::member_label(action)
+                    )
+                ));
             }
             MenuAction::CollaboratorSwatch { color, selected } => {
                 return koru_ui::MenuItem::label(&crate::tasks_view::ColorPick::Color {

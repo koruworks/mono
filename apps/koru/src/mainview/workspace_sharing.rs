@@ -74,6 +74,10 @@ pub(super) struct SharePanel {
     selected: Option<koru_store_core::ProfileId>,
     /// The action waiting for the person's confirmation.
     confirming: Option<koru_api_client::MemberAction>,
+    /// An action chosen from a collaborator's avatar menu before this panel
+    /// had the sharing status: it becomes `confirming` once the status
+    /// offers it, and is dropped otherwise.
+    requested: Option<koru_api_client::MemberAction>,
     /// The Leave whose answer has already asked the host to recheck this
     /// member's standing, so it is asked once.
     leave_rechecked: bool,
@@ -350,6 +354,7 @@ impl SharePanel {
             invite_scroll_grab: None,
             selected: None,
             confirming: None,
+            requested: None,
             leave_rechecked: false,
             scope_refused: false,
             membership_ended: false,
@@ -357,6 +362,39 @@ impl SharePanel {
             join_copy_owner: None,
             delivery_due: None,
         }
+    }
+
+    /// Turn an avatar-menu request into the waiting confirmation once the
+    /// status says what this person may do to that member: the same offer
+    /// the panel would show, with the removal told by default. A request
+    /// the status does not offer (the role is already held, or this person
+    /// may not manage them) is dropped, and the member stays selected.
+    fn settle_requested(&mut self, draft: &ShareDraft) {
+        use koru_api_client::MemberAction as A;
+        let Some(requested) = self.requested else {
+            return;
+        };
+        let Some(status) = draft.status.as_ref() else {
+            return;
+        };
+        self.requested = None;
+        let Some(member) = status
+            .members
+            .iter()
+            .find(|member| Some(member.profile) == self.selected)
+        else {
+            return;
+        };
+        self.confirming =
+            members::offered(status, member)
+                .into_iter()
+                .find(|offer| match (offer, requested) {
+                    (A::Remove { .. }, A::Remove { .. }) => true,
+                    (A::ChangeRole { role, .. }, A::ChangeRole { role: wanted, .. }) => {
+                        *role == wanted
+                    }
+                    _ => false,
+                });
     }
 
     /// The selected member and what this person may do to them.
@@ -1520,6 +1558,31 @@ impl MainView {
         true
     }
 
+    /// A role change or removal chosen from a collaborator's avatar menu:
+    /// the Share panel opens on that member with the action waiting for the
+    /// same confirmation the panel asks for itself.
+    pub(super) fn manage_member_from_avatar(
+        &mut self,
+        action: koru_api_client::MemberAction,
+    ) -> bool {
+        use koru_api_client::MemberAction as A;
+        let (A::ChangeRole { target, .. } | A::Remove { target, .. }) = action else {
+            return false;
+        };
+        let Some(workspace) = self.current_workspace() else {
+            return false;
+        };
+        self.menu = None;
+        if !self.start_workspace_sharing(workspace) {
+            return false;
+        }
+        if let Some(panel) = self.workspace_share.as_mut() {
+            panel.selected = Some(target);
+            panel.requested = Some(action);
+        }
+        true
+    }
+
     pub(super) fn start_workspace_sharing(&mut self, id: WorkspaceId) -> bool {
         let Some(facts) = self.workspace_facts(id) else {
             return false;
@@ -1608,6 +1671,7 @@ impl MainView {
         let scope_refused = self.sharing_scope_refused();
         if let (Some(panel), Some(draft)) = (self.workspace_share.as_mut(), draft) {
             panel.scope_refused = scope_refused;
+            panel.settle_requested(&draft);
             if panel.inviting {
                 panel.invite_retained = retained;
                 if let Some(invite) = invite {
@@ -2072,6 +2136,15 @@ impl MainView {
                 });
         }
         self.shared_workspace_current = workspace.shared().is_some();
+        self.shared_role_current = workspace
+            .shared()
+            .filter(|shared| {
+                !matches!(
+                    shared.state,
+                    koru_workspace::shared::SharedState::Refused { .. }
+                )
+            })
+            .map(|shared| shared.role);
         self.explore
             .set_unavailable_resources(workspace.unavailable_listed_resources().collect());
         if let Some(shared) = workspace.shared()
@@ -2145,20 +2218,26 @@ impl MainView {
             let (_, owner) = tab.workspace(workspace);
             document.is_some_and(|id| {
                 owner.shared_for_document(id).is_some() && !owner.may_edit_quietly(id)
+            }) || owner.shared().is_some_and(|shared| {
+                matches!(shared.state, koru_workspace::shared::SharedState::ReadOnly)
             })
         };
         let lost = {
             let tab = self.tabs_mut().active_mut();
             let document = tab.document;
             let (_, owner) = tab.workspace(workspace);
+            let ended = |shared: &koru_workspace::shared::Shared| {
+                matches!(
+                    shared.state,
+                    koru_workspace::shared::SharedState::Refused { ended: true, .. }
+                )
+            };
+            // The window's own workspace too, not only the page in front: a
+            // removal that arrived while Settings was in front said nothing.
             document
                 .and_then(|id| owner.shared_for_document(id))
-                .is_some_and(|shared| {
-                    matches!(
-                        shared.state,
-                        koru_workspace::shared::SharedState::Refused { ended: true, .. }
-                    )
-                })
+                .is_some_and(ended)
+                || owner.shared().is_some_and(ended)
         };
         // Said on either edge: the page turning read-only, or the membership
         // ending. A Viewer is read-only already, so a removal that only
@@ -2179,6 +2258,23 @@ impl MainView {
         }
         self.shared_read_only_current = read_only;
         self.shared_lost_current = lost;
+        let ended = self.current_workspace().filter(|_| {
+            workspace.shared().is_some_and(|shared| {
+                matches!(
+                    shared.state,
+                    koru_workspace::shared::SharedState::Refused { ended: true, .. }
+                )
+            })
+        });
+        if ended != self.shared_ended_workspace {
+            self.shared_ended_workspace = ended;
+            self.each_tab_mut(|tab| match &mut tab.view {
+                TabView::Settings(crate::settings_view::SettingsView { manage, .. }) => {
+                    manage.set_ended_workspace(ended)
+                }
+                _ => false,
+            });
+        }
         self.shared_read_only_kind = {
             let tab = self.tabs_mut().active_mut();
             let document = tab.document;
@@ -2267,4 +2363,21 @@ impl MainView {
         }
         self.retire_blocked_mini_app_task_menu();
     }
+}
+
+/// The words for a member action, for the collaborator avatar menu.
+pub(super) fn member_label(action: koru_api_client::MemberAction) -> Words {
+    members::label(action)
+}
+
+/// What a collaborator's avatar menu offers on `target`, given this
+/// member's own role: each role this role may give, then Remove (told by
+/// default). The menu does not know `target`'s role, so it offers what the
+/// acting role may ever do; the Share panel it opens checks against the
+/// Store's status before anything is confirmed, and the Store decides.
+pub(super) fn collaborator_offers(
+    acting: Option<koru_api_client::MemberRole>,
+    target: koru_store_core::ProfileId,
+) -> Vec<koru_api_client::MemberAction> {
+    members::collaborator_offers(acting, target)
 }

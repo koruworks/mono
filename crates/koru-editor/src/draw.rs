@@ -2113,7 +2113,8 @@ pub fn frame_with_content(
         images,
         view.image_resize.map(|r| r.node),
         view.scroll,
-        f.caret_on,
+        // A read-only page has nowhere to type, so it shows no caret.
+        f.caret_on && !view.read_only,
         view.hover,
         view.selected_pill,
         entity_query.or_else(|| {

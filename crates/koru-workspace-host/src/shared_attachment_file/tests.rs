@@ -66,3 +66,29 @@ fn retained_viewer_bytes_include_mips_and_are_released_on_close() {
     drop(open);
     assert!(budget.admit(&next));
 }
+
+#[test]
+fn shared_video_opens_only_with_its_container_signature() {
+    let mp4 = b"\0\0\0\x20ftypisom\0\0\x02\0";
+    let mov = b"\0\0\0\x14ftypqt  \0\0\0\0";
+    let mut webm = vec![0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01];
+    webm.extend_from_slice(&[0x42, 0x82, 0x84]);
+    webm.extend_from_slice(b"webm");
+    assert_eq!(open_type(Some("video/mp4"), mp4), Some(OpenType::Mp4));
+    assert_eq!(
+        open_type(Some("video/quicktime"), mov),
+        Some(OpenType::QuickTime)
+    );
+    assert_eq!(open_type(Some("video/webm"), &webm), Some(OpenType::Webm));
+    // The type names the container, and the bytes must be that container.
+    assert_eq!(open_type(Some("video/mp4"), mov), None);
+    assert_eq!(open_type(Some("video/quicktime"), mp4), None);
+    assert_eq!(
+        open_type(Some("video/mp4"), b"MZ\x90\0\x03\0\0\0ftypisom"),
+        None
+    );
+    assert_eq!(open_type(Some("video/webm"), &webm[..9]), None);
+    assert_eq!(open_type(Some("video/x-msvideo"), mp4), None);
+    assert!(!OpenType::Mp4.is_picture() && OpenType::Png.is_picture());
+    assert_eq!(safe_filename("clip.exe", Some("video/mp4")), "clip.mp4");
+}

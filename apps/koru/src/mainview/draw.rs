@@ -286,6 +286,7 @@ impl MainView {
             koru_workspace_host::collaboration_prefs::set_notice_explained(true);
         }
         let mut presence_fed = Vec::new();
+        let mut access_bands = Vec::new();
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
         } else {
@@ -405,6 +406,17 @@ impl MainView {
                         View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
                     }
                     TabView::Leaf(l) => {
+                        // A page of a shared workspace this member may not
+                        // change wears its strip and is the read-only page.
+                        if let Some(shared) = document.and_then(|id| ws.shared_for_document(id)) {
+                            let kind = super::accessibility::persistence::SharedReadOnly::of(
+                                &shared.state,
+                            );
+                            super::shared_access::apply(koru_editor::Editing::view_mut(l), kind);
+                            if let Some(kind) = kind {
+                                access_bands.push((view_rect, kind));
+                            }
+                        }
                         if l.body().rows.is_empty() {
                             crate::mainview::nav_debug::nav_debug!(
                                 "[koru:nav] draw rows=0 content={}x{}",
@@ -426,6 +438,7 @@ impl MainView {
             }
         }
         self.withdraw_stale_presence(presence_fed);
+        self.draw_access_bands(scene, root, access_bands);
         self.capture_focused_presence(workspace);
         // Mouse input can precede a zoom/resize reflow. Resolve it again from
         // the prepared layout; the controller suppresses unchanged packets.
