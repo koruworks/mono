@@ -1985,6 +1985,7 @@ impl ChatSurface {
             self.skill_tooltip().maintenance_deadline(),
             self.composer.maintenance_deadline(),
             self.dictation_deadline(),
+            self.new_divider_deadline(),
             self.attachment_deadline(),
             self.work_tick_deadline(),
             self.modes_deadline(),
@@ -2019,6 +2020,7 @@ impl ChatSurface {
         }
         changed |= self.maintain_images();
         changed |= self.maintain_link_previews(_now);
+        changed |= self.maintain_new_divider(_now);
         // A running reply's *Working for 6s* moves on once a second, and
         // its light sweeps at the status frame (D83).
         if self
@@ -18716,6 +18718,85 @@ mod tests {
         assert!(!surface.show_new_from(chat, None), "already gone");
         surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
         assert!(surface.new_divider_index().is_none());
+    }
+
+    /// **The NEW divider goes by itself** (2026-11-27: "Remove the new tag
+    /// after two seconds"): its two seconds start when it is drawn on
+    /// screen, it fades, and its band closes with the first new message
+    /// left where it was read.
+    #[test]
+    fn the_new_divider_goes_two_seconds_after_it_shows() {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        for ordinal in 0..24 {
+            transcript.messages.push(koru_ai_core::Message {
+                id: MessageId::new(),
+                chat_id: transcript.chat.id,
+                ordinal,
+                role: if ordinal % 2 == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                state: MessageState::Complete,
+                markdown: format!("message {ordinal}"),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: None,
+                created_at: koru_ai_core::Timestamp::from_millis(ordinal as i64 + 1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(ordinal as i64 + 1)),
+            });
+        }
+        let chat = transcript.chat.id;
+        let seen = transcript.messages[11].id;
+        let first_new = transcript.messages[12].id;
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 480.0, 360.0);
+        surface.scroll_loaded_chat_to_bottom = true;
+        surface.show_new_from(chat, Some(seen));
+        assert!(surface.new_divider_deadline().is_none(), "not shown yet");
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        let shown = surface
+            .new_divider
+            .as_ref()
+            .and_then(|divider| divider.seen_at)
+            .expect("drawn on screen, its time starts");
+        assert_eq!(
+            surface.new_divider_deadline(),
+            Some(shown + new_divider::NEW_DIVIDER_FOR),
+            "a wake for when it fades"
+        );
+        let on_screen = |surface: &ChatSurface| {
+            let layout = surface
+                .message_layouts
+                .iter()
+                .find(|message| message.id == Some(first_new))
+                .expect("laid out");
+            layout.top - surface.conversation_scroll
+        };
+        let before = on_screen(&surface);
+
+        assert!(!surface.maintain_new_divider(shown + Duration::from_millis(1900)));
+        assert!(
+            surface.new_divider.is_some(),
+            "still within its two seconds"
+        );
+        assert!(
+            surface.maintain_new_divider(shown + Duration::from_millis(2100)),
+            "fading: a frame"
+        );
+        assert!(surface.new_divider.is_some());
+        assert!(surface.maintain_new_divider(shown + Duration::from_secs(3)));
+        assert!(surface.new_divider.is_none(), "gone");
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(
+            (on_screen(&surface) - before).abs() < 0.5,
+            "the first new message has not moved: {before} then {}",
+            on_screen(&surface)
+        );
+        assert!(surface.new_divider_deadline().is_none(), "no more wakes");
     }
 
     /// A divider over the last message has nothing to go above.
