@@ -139,6 +139,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("SetVoiceGesture"),
                         literal("SetSpellcheckEnabled"),
                         literal("SetSpellcheckLanguage"),
+                        literal("SetLinkPreviews"),
                         literal("ClearPersonalDictionary"),
                         literal("DownloadDictionary"),
                         literal("InstallVoiceModels"),

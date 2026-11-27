@@ -85,7 +85,28 @@ struct Hovered {
     /// that shows the card is asked for exactly once.
     shown: bool,
     drawn: Option<LinkCardGeom>,
+    /// Where the page's preview hangs from the card, once drawn
+    /// (2026-11-27). Part of the card: the pointer may rest on it, and a
+    /// press on it opens the link.
+    panel: Option<Rect>,
 }
+
+/// **The page a link leads to**, as its card shows it above the address:
+/// its picture (once loaded), site, title and description.
+pub(crate) struct PagePreview<'a> {
+    pub preview: &'a crate::link_preview::Preview,
+    /// The page's picture once it has loaded; `None` while it is on its
+    /// way, when its room is kept.
+    pub image: Option<&'a crate::LoadedImage>,
+    /// Whether the page names a picture at all.
+    pub has_image: bool,
+}
+
+/// The preview panel's narrowest and widest.
+const PANEL_MIN_W: f32 = 280.0;
+const PANEL_MAX_W: f32 = 360.0;
+const PANEL_PAD: f32 = 12.0;
+const PANEL_GAP: f32 = 4.0;
 
 /// How long the pointer rests before the card comes up — the document's
 /// wait (`theme::motion::tooltip`).
@@ -133,6 +154,7 @@ impl LinkCard {
             since: now,
             shown: false,
             drawn: None,
+            panel: None,
         });
         true
     }
@@ -145,11 +167,35 @@ impl LinkCard {
             .is_some_and(|hovered| now.duration_since(hovered.since) > wait())
     }
 
-    /// Where the card is, once it is up and has been drawn.
-    pub fn card_rect(&self, now: Instant) -> Option<Rect> {
+    /// The address of the link whose card is up.
+    pub fn shown_url(&self, now: Instant) -> Option<&str> {
         self.visible(now)
-            .then(|| self.hovered.as_ref()?.drawn.map(|card| card.rect))
+            .then(|| {
+                self.hovered
+                    .as_ref()
+                    .map(|hovered| hovered.link.url.as_str())
+            })
             .flatten()
+    }
+
+    /// Where the card is, once it is up and has been drawn — its page's
+    /// preview with it, and what lies between the two.
+    pub fn card_rect(&self, now: Instant) -> Option<Rect> {
+        let hovered = self.visible(now).then_some(self.hovered.as_ref()?)?;
+        let card = hovered.drawn?.rect;
+        Some(match hovered.panel {
+            Some(panel) => {
+                let x = card.x.min(panel.x);
+                let y = card.y.min(panel.y);
+                Rect::new(
+                    x,
+                    y,
+                    (card.x + card.w).max(panel.x + panel.w) - x,
+                    (card.y + card.h).max(panel.y + panel.h) - y,
+                )
+            }
+            None => card,
+        })
     }
 
     /// When the card should come up, while the pointer is still waiting.
@@ -192,7 +238,14 @@ impl LinkCard {
             return None;
         }
         let hovered = self.hovered.as_ref()?;
+        // The page's preview opens the link, as its *Open* does.
+        if hovered.panel.is_some_and(|panel| panel.contains(x, y)) {
+            return Some((LinkCardHit::Action, &hovered.link));
+        }
         let hit = hovered.drawn?.hit(x, y);
+        if hit == LinkCardHit::None && self.card_rect(now).is_some_and(|all| all.contains(x, y)) {
+            return Some((LinkCardHit::Body, &hovered.link));
+        }
         (hit != LinkCardHit::None).then_some((hit, &hovered.link))
     }
 
@@ -212,7 +265,9 @@ impl LinkCard {
         ]
     }
 
-    /// Draw the card, once it is up, inside `bounds`.
+    /// Draw the card, once it is up, inside `bounds` — with its page's
+    /// `preview` when there is one.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         scene: &mut Scene,
@@ -221,6 +276,7 @@ impl LinkCard {
         bounds: Rect,
         pointer: (f32, f32),
         now: Instant,
+        preview: Option<PagePreview<'_>>,
     ) {
         if !self.visible(now) {
             return;
@@ -247,6 +303,153 @@ impl LinkCard {
             LinkCardAction::Open,
             pointer,
         );
+        hovered.panel = preview.and_then(|preview| {
+            draw_page_preview(
+                scene,
+                root,
+                engine,
+                &preview,
+                card.rect,
+                hovered.link.anchor,
+                bounds,
+                pointer,
+            )
+        });
+    }
+}
+
+/// **The page's preview**, hung from the card at `card`: below it where
+/// there is room, else above the link. Where it was drawn, or `None` for a
+/// page that says nothing about itself.
+#[allow(clippy::too_many_arguments)]
+fn draw_page_preview(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    page: &PagePreview<'_>,
+    card: Rect,
+    anchor: Rect,
+    bounds: Rect,
+    pointer: (f32, f32),
+) -> Option<Rect> {
+    use koru_draw::scene;
+    use koru_draw::theme::role;
+    let preview = page.preview;
+    if preview.title.is_none() && preview.description.is_none() && !page.has_image {
+        return None;
+    }
+    let w = card
+        .w
+        .clamp(PANEL_MIN_W, PANEL_MAX_W)
+        .min((bounds.w - 16.0).max(1.0));
+    let inner = (w - PANEL_PAD * 2.0).max(1.0);
+    let image_h = if page.has_image {
+        (w * 0.52).min(180.0)
+    } else {
+        0.0
+    };
+    let site = engine.elided(&preview.site, role::meta(), inner);
+    let site = engine.simple_layout(&site, role::meta());
+    let title = preview
+        .title
+        .as_deref()
+        .map(|title| engine.simple_layout_wrapped(title, role::row(), inner));
+    let description = preview.description.as_deref().map(|text| {
+        // Three lines' worth, about.
+        let short: String = if text.chars().count() > 180 {
+            let mut cut: String = text.chars().take(179).collect();
+            cut.push('…');
+            cut
+        } else {
+            text.to_owned()
+        };
+        engine.simple_layout_wrapped(&short, role::meta(), inner)
+    });
+    let mut h = image_h + PANEL_PAD + site.height();
+    if let Some(title) = &title {
+        h += 4.0 + title.height();
+    }
+    if let Some(description) = &description {
+        h += 4.0 + description.height();
+    }
+    h += PANEL_PAD;
+    let x = card
+        .x
+        .min(bounds.x + bounds.w - w - 8.0)
+        .max(bounds.x + 8.0);
+    let below = card.y + card.h + PANEL_GAP;
+    let y = if below + h <= bounds.y + bounds.h - 8.0 {
+        below
+    } else {
+        (card.y.min(anchor.y) - PANEL_GAP - h).max(bounds.y + 8.0)
+    };
+    let rect = Rect::new(x, y, w, h);
+    let radius = 8.0;
+    let _panel = scene::floating_panel_scope(
+        scene,
+        root,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        &scene::Panel::popover(radius),
+    );
+    if rect.contains(pointer.0, pointer.1) {
+        scene::fill(
+            scene,
+            root,
+            theme::p().hover_tint,
+            &scene::rrect(rect.x, rect.y, rect.w, rect.h, radius),
+        );
+    }
+    let mut top = rect.y;
+    if page.has_image {
+        let picture = Rect::new(rect.x, rect.y, rect.w, image_h);
+        scene.push_clip_layer(
+            vello::peniko::Fill::NonZero,
+            root,
+            &scene::rrect(picture.x, picture.y, picture.w, picture.h + radius, radius),
+        );
+        scene::fill(
+            scene,
+            root,
+            theme::p().code_bg,
+            &scene::rect(picture.x, picture.y, picture.w, picture.h),
+        );
+        if let Some(image) = page.image {
+            crate::draw_image_covered(scene, root, image, picture);
+        }
+        scene.pop_layer();
+        top += image_h;
+    }
+    top += PANEL_PAD;
+    let left = rect.x + PANEL_PAD;
+    scene::draw_layout(scene, root, &site, left, top, Some(theme::p().text_dim));
+    top += site.height();
+    if let Some(title) = &title {
+        top += 4.0;
+        scene::draw_layout(scene, root, title, left, top, Some(theme::p().text));
+        top += title.height();
+    }
+    if let Some(description) = &description {
+        top += 4.0;
+        scene::draw_layout(
+            scene,
+            root,
+            description,
+            left,
+            top,
+            Some(theme::p().text_dim),
+        );
+    }
+    Some(rect)
+}
+
+impl LinkCard {
+    /// The page preview's rect, while it is drawn.
+    #[cfg(test)]
+    pub fn panel_rect(&self) -> Option<Rect> {
+        self.hovered.as_ref()?.panel
     }
 }
 

@@ -1626,6 +1626,12 @@ pub(super) const CRATES: &[Crate] = &[
             ("footer", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("layout_cache", Module::Records(&["C-AI-CONVERSATION"])),
             ("link_card", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            (
+                "link_preview",
+                Module::Excluded(
+                    "Bots branch: a web link's page title, site icon and card preview, read from the page; UI Lab record pending",
+                ),
+            ),
             ("live_markdown", Module::Records(&["C-AI-CONVERSATION"])),
             (
                 "managed",

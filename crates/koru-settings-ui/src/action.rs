@@ -144,6 +144,8 @@ pub(crate) enum Action {
     VoiceGesture(DictationGesture),
     SpellcheckEnabled(bool),
     SpellcheckLanguage(LanguageChoice),
+    /// *Link previews*: the value the switch moves to.
+    LinkPreviews(bool),
     ClearPersonalDictionary,
     DownloadDictionary,
     /// *Install…* or *Remove*, whichever the reading calls for.
@@ -244,6 +246,9 @@ pub enum Request {
     /// (`koru-workspace-host`'s `spelling`), the voice route exactly.
     SetSpellcheckEnabled(bool),
     SetSpellcheckLanguage(LanguageChoice),
+    /// *Link previews* in chat replies, on or off. The host holds the value
+    /// with the window's preferences and hands it to every chat it owns.
+    SetLinkPreviews(bool),
     /// Clear the active Profile's synced personal spelling dictionary.
     ClearPersonalDictionary,
     /// Download the spelling dictionary the check would use; see

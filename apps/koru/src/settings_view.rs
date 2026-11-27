@@ -323,6 +323,17 @@ impl SettingsView {
         self.surface.set_bots_capacity(value)
     }
 
+    /// *Link previews* as the window holds it. Answers whether the switch
+    /// moved.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        self.surface.set_link_previews(on)
+    }
+
+    #[cfg(test)]
+    pub fn link_previews(&self) -> bool {
+        self.surface.link_previews()
+    }
+
     /// Where a new chat starts, as *Agent providers* shows it. Answers
     /// whether it moved.
     pub fn set_agent_defaults(&mut self, defaults: koru_settings_ui::AgentDefaults) -> bool {
@@ -817,6 +828,9 @@ impl View for SettingsView {
             settings.pinned_show_title,
             close_behavior_to(settings.close_behavior),
         );
+        // Not captured back: the window holds it, and its press reaches the
+        // window as a request.
+        self.surface.set_link_previews(settings.link_previews);
         self.push_voice_preferences();
     }
 

@@ -3512,6 +3512,9 @@ pub enum Key {
     SettingsPrivacy,
     SettingsShareUsageData,
     SettingsShareUsageDataHint,
+    // Link previews in Bot and AI replies (2026-11-27).
+    SettingsLinkPreviews,
+    SettingsLinkPreviewsHint,
     SettingsPreferences,
     SettingsCoding,
     SettingsAgentProviders,
@@ -5827,7 +5830,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4183] = [
+    pub const ALL: [Key; 4185] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8238,6 +8241,8 @@ impl Key {
         Key::SettingsPrivacy,
         Key::SettingsShareUsageData,
         Key::SettingsShareUsageDataHint,
+        Key::SettingsLinkPreviews,
+        Key::SettingsLinkPreviewsHint,
         Key::SettingsPreferences,
         Key::SettingsCoding,
         Key::SettingsAgentProviders,
@@ -23490,6 +23495,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SettingsPrivacy, en: "Privacy", es: "Privacidad", pt_br: "Privacidade", de: "Datenschutz", fr: "Confidentialité", ar: "الخصوصية", zh_hans: "隐私", ja: "プライバシー" },
     Row { key: Key::SettingsShareUsageData, en: "Share anonymous usage data", es: "Compartir datos de uso anónimos", pt_br: "Compartilhar dados de uso anônimos", de: "Anonyme Nutzungsdaten teilen", fr: "Partager des données d'utilisation anonymes", ar: "مشاركة بيانات الاستخدام المجهولة", zh_hans: "共享匿名使用数据", ja: "匿名の使用状況データを共有" },
     Row { key: Key::SettingsShareUsageDataHint, en: "Which features are used and how well Koru runs on this device. Never your documents or anything you type. Turning it off also deletes anything not yet sent.", es: "Qué funciones se usan y cómo funciona Koru en este dispositivo. Nunca tus documentos ni nada de lo que escribes. Al desactivarlo también se borra lo que aún no se ha enviado.", pt_br: "Quais recursos são usados e como o Koru funciona neste dispositivo. Nunca seus documentos nem nada que você digita. Ao desativar, também é apagado o que ainda não foi enviado.", de: "Welche Funktionen genutzt werden und wie gut Koru auf diesem Gerät läuft. Niemals Ihre Dokumente oder etwas, das Sie eingeben. Beim Ausschalten wird auch alles gelöscht, was noch nicht gesendet wurde.", fr: "Les fonctions utilisées et le bon fonctionnement de Koru sur cet appareil. Jamais vos documents ni ce que vous tapez. Le désactiver supprime aussi ce qui n'a pas encore été envoyé.", ar: "الميزات المستخدمة ومدى جودة عمل Koru على هذا الجهاز. لا يشمل أبدًا مستنداتك أو أي شيء تكتبه. يؤدي إيقافه أيضًا إلى حذف كل ما لم يُرسل بعد.", zh_hans: "使用了哪些功能，以及 Koru 在此设备上的运行情况。绝不包含你的文档或你输入的任何内容。关闭后，尚未发送的内容也会被删除。", ja: "どの機能が使われているか、この端末で Koru がどの程度快適に動いているか。文書や入力した内容は一切含みません。オフにすると、まだ送信されていないデータも削除されます。" },
+    Row { key: Key::SettingsLinkPreviews, en: "Link previews", es: "Vistas previas de enlaces", pt_br: "Prévias de links", de: "Linkvorschauen", fr: "Aperçus des liens", ar: "معاينات الروابط", zh_hans: "链接预览", ja: "リンクのプレビュー" },
+    Row { key: Key::SettingsLinkPreviewsHint, en: "Show the title, icon and a preview card for web links in replies. Koru fetches each linked page from this computer, so the site can see your IP address.", es: "Muestra el título, el icono y una tarjeta de vista previa de los enlaces web en las respuestas. Koru descarga cada página enlazada desde este equipo, así que el sitio puede ver tu dirección IP.", pt_br: "Mostra o título, o ícone e um cartão de prévia dos links da web nas respostas. O Koru busca cada página vinculada a partir deste computador, então o site pode ver seu endereço IP.", de: "Zeigt Titel, Symbol und eine Vorschaukarte für Weblinks in Antworten. Koru ruft jede verlinkte Seite von diesem Computer ab, daher kann die Website Ihre IP-Adresse sehen.", fr: "Affiche le titre, l'icône et une carte d'aperçu des liens web dans les réponses. Koru récupère chaque page liée depuis cet ordinateur : le site peut donc voir votre adresse IP.", ar: "عرض العنوان والأيقونة وبطاقة معاينة لروابط الويب في الردود. يجلب Koru كل صفحة مرتبطة من هذا الكمبيوتر، لذا يمكن للموقع رؤية عنوان IP الخاص بك.", zh_hans: "在回复中显示网页链接的标题、图标和预览卡片。Koru 会从这台电脑获取每个链接的页面，因此该网站可以看到你的 IP 地址。", ja: "返信内のウェブリンクにタイトル、アイコン、プレビューカードを表示します。Koru はリンク先の各ページをこのコンピューターから取得するため、そのサイトにはあなたの IP アドレスが見えます。" },
     Row { key: Key::SettingsPreferences, en: "Preferences", es: "Preferencias", pt_br: "Preferências", de: "Einstellungen", fr: "Préférences", ar: "التفضيلات", zh_hans: "偏好设置", ja: "環境設定" },
     Row { key: Key::SettingsCoding, en: "Coding", es: "Programación", pt_br: "Programação", de: "Programmieren", fr: "Programmation", ar: "البرمجة", zh_hans: "编程", ja: "コーディング" },
     Row { key: Key::SettingsAgentProviders, en: "Agent runtimes", es: "Entornos de agentes", pt_br: "Ambientes de agentes", de: "Agent-Laufzeiten", fr: "Environnements d’agents", ar: "بيئات تشغيل الوكلاء", zh_hans: "智能体运行时", ja: "エージェントランタイム" },

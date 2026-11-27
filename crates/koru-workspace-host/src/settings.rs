@@ -1019,6 +1019,10 @@ pub struct Settings {
     /// The spelling language, or `None` for automatic — the profile's locale.
     /// Stored as its BCP 47 tag, or `auto`.
     pub spellcheck_language: Option<koru_spell::SpellLang>,
+    /// **Link previews in chat replies** — on by default. While on, a web
+    /// link in a Bot or AI reply shows the page's title, icon and a hover
+    /// card, fetched from this computer; off, nothing is fetched.
+    pub link_previews: bool,
     /// **Which quality of model a dictation asks for**, which is never a model
     /// name — see [`ModelTier`].
     ///
@@ -1522,6 +1526,7 @@ impl Default for Settings {
             dictation_language: Requested::Auto,
             spellcheck_enabled: true,
             spellcheck_language: None,
+            link_previews: true,
             dictation_tier: ModelTier::default(),
             dictation_input: InputChoice::SystemDefault,
             zoom: 1.0,

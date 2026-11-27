@@ -233,6 +233,14 @@ pub struct GlobalSettings {
     /// `#[serde(default)]` so a section from a build without it still reads.
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// **Link previews in chat replies**: a web link in a Bot or AI reply
+    /// shows the linked page's title and site icon, and a hover card with
+    /// its image and description. Koru fetches those pages from this
+    /// computer, so the site sees the person's IP address; off fetches
+    /// nothing and links read as written. On by default. Absent from a
+    /// section written before it existed, which reads as on.
+    #[serde(default = "default_link_previews")]
+    pub link_previews: bool,
     // Device-local — `desktop-v1.json`.
     pub close_behavior: CloseBehaviorChoice,
     pub global_shortcut: GlobalShortcut,
@@ -357,6 +365,7 @@ impl Default for GlobalSettings {
             spellcheck_language: LanguageChoice::Automatic,
             // No favorites until one is starred.
             favorite_models: Vec::new(),
+            link_previews: true,
             close_behavior: CloseBehaviorChoice::default(),
             global_shortcut: GlobalShortcut::default(),
             global_dictation_enabled: None,
@@ -490,6 +499,8 @@ pub struct GlobalPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favorite_models: Option<Vec<FavoriteModel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_previews: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub close_behavior: Option<CloseBehaviorChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_shortcut: Option<GlobalShortcut>,
@@ -585,6 +596,7 @@ impl GlobalPatch {
             || self.spellcheck_enabled.is_some()
             || self.spellcheck_language.is_some()
             || self.favorite_models.is_some()
+            || self.link_previews.is_some()
     }
 
     /// Whether this patch touches anything in `desktop-v1.json`.
@@ -814,6 +826,7 @@ impl GlobalPatch {
             dictation_gesture,
             dictation_tier,
             spellcheck_enabled,
+            link_previews,
             close_behavior,
             start_on_login,
             reminder_start_on_login_explained,
@@ -868,6 +881,11 @@ impl GlobalPatch {
             current.favorite_models = ordered_favorites(favorites);
         }
     }
+}
+
+/// What a section without `link_previews` reads as: on.
+fn default_link_previews() -> bool {
+    true
 }
 
 /// Favorites as they are kept: each pair once, at its first place.

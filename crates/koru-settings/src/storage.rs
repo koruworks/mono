@@ -119,6 +119,7 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "canvas_bg",
     "emoji_skin_tone",
     "favorite_models",
+    "link_previews",
 ];
 
 /// What a read of `preferences.conf` recovered, plus what it must carry back.
@@ -260,6 +261,7 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
             "canvas_bg" => into.default_canvas_background = CanvasBackground::parse(value),
             "emoji_skin_tone" => into.emoji_skin_tone = value.to_owned(),
             "favorite_models" => into.favorite_models = parse_favorites(value),
+            "link_previews" => into.link_previews = value != "0" && value != "false",
             // Somebody else's. `emoji_recents`, `last_export_dir`, `opened.*`,
             // `docpref.*`, `hide_completed`, `show_archived` all land here and
             // survive every write this crate makes.
@@ -423,6 +425,10 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
             &render_favorites(&settings.favorite_models),
         );
     }
+    line(
+        "link_previews",
+        if settings.link_previews { "1" } else { "0" },
+    );
 
     for (key, value) in &file.carried {
         line(key, value);

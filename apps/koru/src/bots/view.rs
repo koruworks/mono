@@ -944,6 +944,18 @@ impl BotView {
         self.conversation.as_mut().filter(|_| live)
     }
 
+    /// *Link previews* for the embedded chat — **live or let go**: a Bot
+    /// restored from Trash shows its replies as the setting is now, not as
+    /// it was when the Bot went. `true` when the shown chat moved and the
+    /// tab is owed a redraw.
+    pub(crate) fn set_link_previews(&mut self, on: bool) -> bool {
+        let live = self.conversation_live();
+        self.conversation
+            .as_mut()
+            .is_some_and(|view| view.set_link_previews(on))
+            && live
+    }
+
     /// What the tab strip calls it: the Bot's name, or *Bot* until the Bot
     /// service has said.
     pub(crate) fn label(&self) -> String {

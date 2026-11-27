@@ -16788,6 +16788,10 @@
               }
             ]
           },
+          "link_previews": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "pinned_show_title": {
             "nullable": true,
             "type": "boolean"
@@ -17196,6 +17200,11 @@
             ],
             "default": null,
             "description": "`None` follows the build's default artwork, now and later; it is\npersisted as no key, like a font role that follows the app."
+          },
+          "link_previews": {
+            "default": true,
+            "description": "**Link previews in chat replies**: a web link in a Bot or AI reply\nshows the linked page's title and site icon, and a hover card with\nits image and description. Koru fetches those pages from this\ncomputer, so the site sees the person's IP address; off fetches\nnothing and links read as written. On by default. Absent from a\nsection written before it existed, which reads as on.",
+            "type": "boolean"
           },
           "pinned_show_title": {
             "type": "boolean"

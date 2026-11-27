@@ -601,6 +601,26 @@ fn the_favorite_models_round_trip_through_the_roaming_file() {
     }
 }
 
+/// **Link previews** are on by default, so a file from before the key read as
+/// on; off is written as `0` and read back, and the key is owned, not carried.
+#[test]
+fn link_previews_default_on_and_round_trip_off() {
+    let mut absent = GlobalSettings::default();
+    apply_preferences("theme=dark\n", &mut absent);
+    assert!(absent.link_previews, "a file without the key reads as on");
+
+    let settings = GlobalSettings {
+        link_previews: false,
+        ..GlobalSettings::default()
+    };
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    assert!(written.contains("link_previews=0"), "{written}");
+    let mut again = GlobalSettings::default();
+    let file = apply_preferences(&written, &mut again);
+    assert!(!again.link_previews);
+    assert!(file.carried.is_empty(), "the key is owned, not carried");
+}
+
 /// **The default agent** (D40): absent is *Auto* and writes no key, a key is
 /// written and read back, and anything that is not an agent key reads as
 /// *Auto*.

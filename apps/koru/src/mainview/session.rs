@@ -248,6 +248,8 @@ impl MainView {
         // until the authority fans it back out. The container has already
         // handled the latest click, so its copy wins over those tab captures.
         settings.pinned_show_title = self.preferences.pinned_show_title;
+        // Link previews have no other holder: no Settings tab captures them.
+        settings.link_previews = self.preferences.link_previews;
         // The global defaults are process-globals Settings sets live, so sync
         // them here regardless of whether a Settings tab is still open — a
         // choice made there and then closed before save must still persist.

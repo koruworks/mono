@@ -788,6 +788,10 @@ pub struct MainView {
     /// lifetime.
     ai_panel: Panel,
     ai_chat: ChatSurface,
+    /// *Link previews* moved under a chat outside a press — another window's
+    /// choice arriving through the authority — and the next maintenance pass
+    /// owes the window a frame for it.
+    link_previews_moved: bool,
     ai_diagrams: crate::chat_diagrams::ChatDiagrams,
     file_preview: Option<file_preview::FilePreview>,
     /// The chat whose folder pick is out with the shell, and which surface
@@ -2077,6 +2081,7 @@ impl MainView {
                 chat.offer_microphone_choice(koru_dictation::available());
                 chat
             },
+            link_previews_moved: false,
             file_preview: None,
             ai_focused: false,
             document_history: {
@@ -4686,6 +4691,24 @@ impl MainView {
             self.mark_tab_widths_stale();
             self.ensure_tab_visible(self.tabs().active());
         }
+    }
+
+    /// **Link previews on or off, in every chat this window owns** — the
+    /// side pane's, every chat tab's and every Bot tab's — in every Settings
+    /// tab's switch, and for chats opened later. Held in the window's
+    /// preferences, which `capture` hands to the authority. `true` when a
+    /// chat moved and is owed a frame.
+    fn apply_link_previews(&mut self, on: bool) -> bool {
+        self.preferences.link_previews = on;
+        crate::ai_chat_view::set_link_previews(on);
+        let pane = self.ai_chat.set_link_previews(on);
+        let tabs = self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::AiChat(view) => view.set_link_previews(on),
+            TabView::Bot(view) => view.set_link_previews(on),
+            TabView::Settings(view) => view.set_link_previews(on),
+            _ => false,
+        });
+        pane || tabs
     }
 
     fn pop_out(&mut self, i: usize) -> bool {
@@ -10910,6 +10933,10 @@ impl MainView {
         match request {
             Request::ApplyLayoutToAllDocuments => self.apply_layout_to_all_documents(),
             Request::SetPinnedShowTitle(show) => self.apply_pinned_title_preference(show),
+            // The press redraws the window, so what moved needs no flag.
+            Request::SetLinkPreviews(on) => {
+                self.apply_link_previews(on);
+            }
             Request::MoreFonts(role) => {
                 self.open_role_font_picker(role);
             }
@@ -12351,6 +12378,9 @@ impl MainView {
         if update_pins && self.preferences.pinned_show_title != settings.pinned_show_title {
             self.apply_pinned_title_preference(settings.pinned_show_title);
         }
+        // Every chat, whatever the window last held: a chat made before the
+        // first answer started from the default.
+        self.link_previews_moved |= self.apply_link_previews(settings.link_previews);
         // Held as well as fanned out, because a Settings tab opened *later*
         // has to start from the same place the open ones were just moved to.
         self.preferences = settings.clone();
@@ -17304,6 +17334,8 @@ impl View for MainView {
             &settings.emoji_skin_tone,
         ));
         self.preferences = settings.clone();
+        // Before the tabs are rebuilt, which read it as each chat is made.
+        self.link_previews_moved |= self.apply_link_previews(settings.link_previews);
         // A token, so a third mode is a name rather than a second flag. One
         // this build does not know reopens on Documents.
         match crate::panes::explore::NavigatorMode::parse(&settings.navigator_mode) {
@@ -17505,6 +17537,7 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
         self.refresh_help();
@@ -18076,6 +18109,7 @@ impl View for MainView {
             || telemetry_changed
             || refresh_stats
             || root_sync_changed
+            || link_previews_moved
     }
 }
 impl MainView {

@@ -134,6 +134,7 @@ mod file_citations;
 mod footer;
 mod layout_cache;
 mod link_card;
+mod link_preview;
 mod live_markdown;
 mod managed;
 mod managed_attention;
@@ -913,6 +914,12 @@ pub struct ChatSurface {
     /// Pictures by where they come from: a reply's web address, or the
     /// resolved path of a picture a call read (D38).
     images: HashMap<String, ImageLoad>,
+    /// **Whether web links show their page's title, icon and card**
+    /// (2026-11-27), as the host's setting says. On until it says otherwise.
+    link_previews: bool,
+    /// The previews' generation the replies were last laid out with: a newer
+    /// one means a title or icon has arrived since.
+    link_previews_seen: u64,
     diagrams: diagrams::Diagrams,
     pending_model_prefetch: Option<AiProviderId>,
     retry_link: Option<Rect>,
@@ -1120,6 +1127,42 @@ impl ChatSurface {
         self.composer
             .take_place_request()
             .or_else(|| self.place_document_request.take())
+    }
+
+    /// **Turn link previews on or off** (2026-11-27), from the host's
+    /// setting. Off, nothing is fetched for a link and every link reads as
+    /// the reply wrote it. `true` when it changed.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        if self.link_previews == on {
+            return false;
+        }
+        self.link_previews = on;
+        self.messages_dirty = true;
+        self.link_card.hide();
+        true
+    }
+
+    /// A page that answered lays the replies out again; the card that is up
+    /// loads its page's picture. `true` when something will look different.
+    fn maintain_link_previews(&mut self, now: Instant) -> bool {
+        if !self.link_previews {
+            return false;
+        }
+        let mut changed = false;
+        if link_preview::generation() != self.link_previews_seen && !self.messages_dirty {
+            self.messages_dirty = true;
+            changed = true;
+        }
+        if let Some(image) = self
+            .link_card
+            .shown_url(now)
+            .and_then(|url| link_preview::lookup(url)?.image)
+            && !self.images.contains_key(&image)
+        {
+            self.ensure_remote_image(&image);
+            changed = true;
+        }
+        changed
     }
 
     pub fn set_mods(&mut self, mods: ModifiersState) {
@@ -1382,6 +1425,8 @@ impl ChatSurface {
             response_selection: None,
             response_menu: None,
             images: HashMap::new(),
+            link_previews: true,
+            link_previews_seen: 0,
             diagrams: Default::default(),
             pending_model_prefetch: None,
             retry_link: None,
@@ -1888,12 +1933,16 @@ impl ChatSurface {
             .values()
             .any(|image| image.pending.is_some())
             .then(|| Instant::now() + Duration::from_millis(100));
+        // A page read for a link's preview lands while nothing else moves.
+        let preview = (self.link_previews && link_preview::pending())
+            .then(|| Instant::now() + Duration::from_millis(150));
         // The stop hint goes away when its window closes.
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
         [
             poll,
+            preview,
             self.managed
                 .as_ref()
                 .filter(|_| self.reader.is_some())
@@ -1955,6 +2004,7 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.maintain_images();
+        changed |= self.maintain_link_previews(_now);
         // A running reply's *Working for 6s* moves on once a second, and
         // its light sweeps at the status frame (D83).
         if self
@@ -8345,13 +8395,29 @@ impl ChatSurface {
         self.draw_add_pill(canvas, root, true);
         // A link's card (D95): over the transcript and the composer, under
         // the pickers and panes that float over both.
+        let now = Instant::now();
+        let page = self
+            .link_previews
+            .then(|| self.link_card.shown_url(now))
+            .flatten()
+            .and_then(link_preview::lookup);
+        let preview = page.as_ref().map(|preview| link_card::PagePreview {
+            preview,
+            has_image: preview.image.is_some(),
+            image: preview
+                .image
+                .as_ref()
+                .and_then(|image| self.images.get(image))
+                .and_then(|image| image.ready.as_ref()),
+        });
         self.link_card.draw(
             canvas,
             root,
             &mut self.engine,
             self.viewport,
             self.pointer,
-            Instant::now(),
+            now,
+            preview,
         );
         self.draw_model_picker(canvas, root);
         self.draw_tool_mode_picker(canvas, root);
@@ -8939,6 +9005,25 @@ impl ChatSurface {
                 })
             })
             .map(|index| old.swap_remove(index));
+        // **Web links read as their pages** (2026-11-27): a finished reply's
+        // blocks are rewritten before the cache compares them, so a block
+        // is laid out again only when one of its titles has arrived.
+        let previews_seen = link_preview::generation();
+        if self.link_previews {
+            for input in &mut inputs {
+                if input.role != ChatRole::Assistant || !input.state.is_terminal() {
+                    continue;
+                }
+                for (_, markdown) in &mut input.blocks {
+                    if let std::borrow::Cow::Owned(titled) =
+                        link_preview::project(markdown, &mut |url| link_preview::lookup(url))
+                    {
+                        *markdown = titled;
+                    }
+                }
+            }
+        }
+        self.link_previews_seen = previews_seen;
         let (mut messages, stats) = layout_cache::reconcile_with_faces(
             &mut self.engine,
             old,
@@ -9097,6 +9182,23 @@ impl ChatSurface {
         }
         for path in wanted_pictures {
             self.ensure_disk_image(path);
+        }
+        if self.link_previews {
+            let icons = self
+                .message_layouts
+                .iter()
+                .flat_map(|message| message.blocks.iter())
+                .flat_map(|block| {
+                    block
+                        .links
+                        .iter()
+                        .filter(|link| has_preview_lead(&block.text, link))
+                })
+                .filter_map(|link| link_preview::lookup(&link.url)?.icon)
+                .collect::<Vec<_>>();
+            for icon in icons {
+                self.ensure_remote_image(&icon);
+            }
         }
         tracing::debug!(
             target: "koru_ai::ui",
@@ -9747,6 +9849,17 @@ impl ChatSurface {
                                 block_y,
                                 Some(if block.quote { p.text_dim } else { p.text }),
                             );
+                            if self.link_previews {
+                                draw_link_icons(
+                                    canvas,
+                                    root,
+                                    &mut self.engine,
+                                    &self.images,
+                                    block,
+                                    card.x + message.padding(),
+                                    block_y,
+                                );
+                            }
                         }
                         block_y += block.height() + BLOCK_GAP;
                     }
@@ -11653,6 +11766,69 @@ fn draw_user_web_link_underlines(
     }
 }
 
+/// Whether `link` in `text` begins with the room a preview's icon is
+/// drawn in.
+fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
+    text.get(link.range.start..link.range.start + link_preview::LEAD.len())
+        == Some(link_preview::LEAD)
+        && doc_links::is_web(link)
+}
+
+/// **A web link's site icon**, over the room its text keeps for it
+/// (2026-11-27): the page's icon once it has loaded, a globe until then
+/// or when the site has none that can be drawn.
+fn draw_link_icons(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    images: &HashMap<String, ImageLoad>,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+) {
+    for link in &block.links {
+        if !has_preview_lead(&block.text, link) {
+            continue;
+        }
+        let end = link.range.start + link_preview::LEAD.len();
+        let selection = Selection::new(
+            Cursor::from_byte_index(&block.layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(&block.layout, end, Affinity::Upstream),
+        );
+        let mut first = None;
+        selection.geometry_with(&block.layout, |bb, _| {
+            first.get_or_insert(bb);
+        });
+        let Some(bb) = first else {
+            continue;
+        };
+        let side = 14.0_f32.min((bb.y1 - bb.y0) as f32 - 2.0).max(1.0);
+        let rect = Rect::new(
+            ox + bb.x0 as f32 + ((bb.x1 - bb.x0) as f32 - side) * 0.5 - 1.0,
+            oy + (bb.y0 + bb.y1) as f32 * 0.5 - side * 0.5,
+            side,
+            side,
+        );
+        let loaded = link_preview::lookup(&link.url)
+            .and_then(|preview| preview.icon)
+            .and_then(|icon| images.get(&icon)?.ready.as_ref());
+        match loaded {
+            Some(loaded) => draw_image_fitted(canvas, root, loaded, rect),
+            None => {
+                let globe = engine.icon_layout(icons::GLOBE, side);
+                scene::draw_layout(
+                    canvas,
+                    root,
+                    &globe,
+                    rect.x + (side - globe.width()) * 0.5,
+                    rect.y + (side - globe.height()) * 0.5,
+                    Some(theme::p().accent),
+                );
+            }
+        }
+    }
+}
+
 fn draw_user_document_icons(
     canvas: &mut Scene,
     root: Affine,
@@ -12101,6 +12277,18 @@ fn decode_image(bytes: &[u8]) -> ImageResult {
 
 /// `loaded` drawn as large as fits in `rect`, keeping its shape, centered:
 /// a reply's picture in its box, and a call's in a rect already its size.
+/// A picture filling `rect`, cut to it where its shape differs — a page's
+/// card picture (2026-11-27). The caller clips.
+fn draw_image_covered(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rect: Rect) {
+    let scale = (rect.w / loaded.width.max(1) as f32).max(rect.h / loaded.height.max(1) as f32);
+    let width = loaded.width as f32 * scale;
+    let height = loaded.height as f32 * scale;
+    let x = rect.x + (rect.w - width) * 0.5;
+    let y = rect.y + (rect.h - height) * 0.5;
+    let transform = root * Affine::translate((x as f64, y as f64)) * Affine::scale(scale as f64);
+    canvas.draw_image(&loaded.brush, transform);
+}
+
 fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rect: Rect) {
     let scale = (rect.w / loaded.width.max(1) as f32).min(rect.h / loaded.height.max(1) as f32);
     let width = loaded.width as f32 * scale;

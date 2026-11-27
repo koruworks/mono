@@ -905,6 +905,27 @@ fn the_spelling_switch_asks_the_host_and_hides_the_language_while_off() {
     );
 }
 
+/// **Link previews** are on until the person turns them off, and the switch
+/// asks the host rather than writing anything itself: the host feeds every
+/// chat it owns.
+#[test]
+fn the_link_previews_switch_starts_on_and_asks_the_host() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = koru();
+    assert!(surface.link_previews(), "on by default");
+    assert!(flip(&mut surface, "Link previews"));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetLinkPreviews(false)]
+    );
+    assert!(!surface.link_previews());
+    assert!(surface.set_link_previews(true), "the host's value moves it");
+    assert!(
+        !surface.set_link_previews(true),
+        "and the same value does not"
+    );
+}
+
 // -------------------------------------------------------------------- voice
 
 #[test]

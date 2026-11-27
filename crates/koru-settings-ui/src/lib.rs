@@ -354,6 +354,9 @@ pub struct SettingsSurface {
     spelling_languages: Vec<(LanguageChoice, String)>,
     /// The D6 sentence when "automatic" resolves to no dictionary.
     spelling_note: Option<String>,
+    /// *Link previews* in chat replies, host-mirrored like spelling: the
+    /// host holds the value with its preferences and feeds its chats.
+    link_previews: bool,
     /// The row offering a missing dictionary's download, when one is missing.
     dictionary: Option<DictionaryRow>,
     /// The *Recognize text and images in PDFs* card (OCR Plan 2.5), host-fed.
@@ -443,6 +446,7 @@ impl SettingsSurface {
             voice_gesture: DictationGesture::default(),
             spelling_enabled: true,
             spelling_language: LanguageChoice::default(),
+            link_previews: true,
             spelling_languages: Vec::new(),
             spelling_note: None,
             dictionary: None,
@@ -556,6 +560,18 @@ impl SettingsSurface {
         self.spelling_language = language;
         self.spelling_languages = languages;
         self.spelling_note = note;
+    }
+
+    /// *Link previews* as the host holds it. Answers whether it moved.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        let moved = self.link_previews != on;
+        self.link_previews = on;
+        moved
+    }
+
+    /// What the *Link previews* switch shows.
+    pub fn link_previews(&self) -> bool {
+        self.link_previews
     }
 
     /// The missing-dictionary row, or `None` when the files are here.
@@ -1069,6 +1085,7 @@ impl SettingsSurface {
             spelling_language,
             spelling_languages,
             spelling_note,
+            link_previews,
             dictionary,
             reader,
             personal_words,
@@ -1115,6 +1132,7 @@ impl SettingsSurface {
             spelling_language,
             spelling_languages,
             spelling_note: spelling_note.as_deref(),
+            link_previews: *link_previews,
             dictionary: dictionary.as_ref(),
             reader: reader.as_ref(),
             personal_words: *personal_words,
@@ -2533,6 +2551,10 @@ impl SettingsSurface {
                 self.spelling_language = language.clone();
                 self.requests.push(Request::SetSpellcheckLanguage(language));
             }
+            Action::LinkPreviews(on) => {
+                self.link_previews = on;
+                self.requests.push(Request::SetLinkPreviews(on));
+            }
             Action::ClearPersonalDictionary => self.requests.push(Request::ClearPersonalDictionary),
             Action::DownloadDictionary => self.requests.push(Request::DownloadDictionary),
             Action::ReaderTurnOn => self.requests.push(Request::TurnOnReader),
@@ -2801,6 +2823,7 @@ fn clone_action(action: &Action) -> Action {
         Action::VoiceGesture(v) => Action::VoiceGesture(*v),
         Action::SpellcheckEnabled(v) => Action::SpellcheckEnabled(*v),
         Action::SpellcheckLanguage(v) => Action::SpellcheckLanguage(v.clone()),
+        Action::LinkPreviews(v) => Action::LinkPreviews(*v),
         Action::ClearPersonalDictionary => Action::ClearPersonalDictionary,
         Action::DownloadDictionary => Action::DownloadDictionary,
         Action::ReaderTurnOn => Action::ReaderTurnOn,

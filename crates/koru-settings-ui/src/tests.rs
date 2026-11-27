@@ -163,6 +163,7 @@ fn clone_surface(surface: &SettingsSurface) -> SettingsSurface {
     copy.spelling_language = surface.spelling_language.clone();
     copy.spelling_languages = surface.spelling_languages.clone();
     copy.spelling_note = surface.spelling_note.clone();
+    copy.link_previews = surface.link_previews;
     copy.dictionary = surface.dictionary.clone();
     copy.reader = surface.reader.clone();
     copy.voice = surface.voice.clone();

@@ -13963,6 +13963,38 @@ fn pinned_title_choice_reaches_new_pins_without_welcome_or_settings_open() {
     assert!(saved.pinned_show_title);
 }
 
+/// **Link previews** are the window's: the switch's press reaches the
+/// window's preferences, which `capture` hands on, and another window's
+/// choice arriving through the authority moves every Settings tab's switch.
+#[test]
+fn link_previews_reach_the_window_and_every_settings_tab() {
+    let (mut view, _) = on_document();
+    assert!(view.preferences.link_previews, "on by default");
+    assert!(view.open_settings_tab());
+    view.perform_settings_request(koru_settings_ui::Request::SetLinkPreviews(false));
+    assert!(!view.preferences.link_previews);
+    let mut saved = Settings::default();
+    View::capture(&view, &mut saved);
+    assert!(!saved.link_previews, "capture carries the window's value");
+    let TabView::Settings(settings) = &view.tabs().active_tab().view else {
+        panic!("Settings is active");
+    };
+    assert!(!settings.link_previews());
+
+    View::adopt_preferences(
+        &mut view,
+        &Settings {
+            link_previews: true,
+            ..Settings::default()
+        },
+    );
+    assert!(view.preferences.link_previews);
+    let TabView::Settings(settings) = &view.tabs().active_tab().view else {
+        panic!("Settings is active");
+    };
+    assert!(settings.link_previews(), "another window's choice arrived");
+}
+
 #[test]
 fn an_external_pinned_title_preference_reaches_new_pins_without_welcome() {
     let (mut view, mut workspace) = on_document();

@@ -132,6 +132,8 @@ fn every_preference_round_trips_through_the_section() {
         view_mode: ViewMode::Page,
         canvas_bg: Some([0x12, 0x34, 0x56, 0xFF]),
         pinned_show_title: true,
+        // Off, against a default of on: the round trip has to carry it.
+        link_previews: false,
         popout_close: crate::settings::PopoutClose::RestoreTab,
         emoji_skin_tone: "medium-dark".into(),
         close_behavior: koru_window::CloseBehavior::Quit,

@@ -56,6 +56,7 @@ impl AiChatView {
         surface.set_agent_defaults(agent_defaults());
         surface.set_agent_order(agent_order());
         surface.set_favorite_models(favorite_models());
+        surface.set_link_previews(link_previews());
         // Koru has a Settings tab: the picker's + opens *Agent providers*.
         surface.offer_agent_settings(true);
         // A changed file's path shows the file in Explorer or Finder (D62).
@@ -635,6 +636,12 @@ impl AiChatView {
         self.surface.set_favorite_models(favorites)
     }
 
+    /// *Link previews* in this chat's replies (Settings, Editor). `true`
+    /// when it moved, and the chat is owed a redraw.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        self.surface.set_link_previews(on)
+    }
+
     /// A star was pressed in this chat's picker: the whole list to store.
     pub fn take_favorite_models_request(&mut self) -> Option<Vec<koru_ai_ui::FavoriteModel>> {
         self.surface.take_favorite_models_request()
@@ -732,6 +739,19 @@ fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
+}
+
+/// **Link previews, for chat tabs opened later** — the same arrangement
+/// again; one value per process, because the setting is one per person. On
+/// until the window's preferences say otherwise, as the setting's default is.
+static LINK_PREVIEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_link_previews(on: bool) {
+    LINK_PREVIEWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn link_previews() -> bool {
+    LINK_PREVIEWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl AiChatView {

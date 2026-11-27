@@ -396,3 +396,67 @@ fn surface_url(surface: &ChatSurface, path: &str) -> String {
         })
         .unwrap_or_else(|| panic!("no link to {path}"))
 }
+
+/// **A web link reads as its page, and its card shows the page** (Steven,
+/// 2026-11-27: "show the links in chats similar to what chatgpt and grok
+/// do"): a bare address reads as its page's title with room for the site's
+/// icon; a link written in words keeps them; resting on it, the card shows
+/// the page's preview, which opens the link when pressed. Off, the
+/// address reads as written and the card has no preview.
+#[test]
+fn a_bare_address_reads_as_its_page_and_its_card_shows_the_page() {
+    use crate::link_preview::{LEAD, Preview, insert_for_test};
+    let url = "https://preview-card.test/start";
+    let worded = "https://preview-words.test/guide";
+    insert_for_test(
+        url,
+        Preview {
+            title: Some("Koru notes".into()),
+            description: Some("Local-first notes that stay yours.".into()),
+            site: "preview-card.test".into(),
+            image: Some("https://preview-card.test/card.png".into()),
+            icon: Some("https://preview-card.test/favicon.ico".into()),
+        },
+    );
+    let markdown = format!("Read {url} first, then [the guide]({worded}).");
+    let mut surface = surface_with(&markdown);
+    let text = surface.message_layouts[0].blocks[0].text.clone();
+    assert!(text.contains(&format!("{LEAD}Koru notes")), "{text:?}");
+    assert!(
+        !text.contains(url),
+        "the address reads as its title: {text:?}"
+    );
+    assert!(
+        text.contains("the guide") && !text.contains(&format!("{LEAD}the guide")),
+        "a page that has not answered gets no icon room: {text:?}"
+    );
+
+    // Resting on it: the card, with the page under its address.
+    let point = point_on(&surface, url);
+    let card = show_card(&mut surface, point);
+    let panel = surface.link_card.panel_rect().expect("the page's preview");
+    assert!(
+        card.contains(middle(panel).0, middle(panel).1),
+        "part of the card"
+    );
+    // The pointer crosses onto it and the card stays; a press opens.
+    let (px, py) = middle(panel);
+    surface.mouse_move(px, py);
+    assert_eq!(surface.cursor_icon(), CursorIcon::Default);
+    assert!(surface.link_card.card_rect(Instant::now()).is_some());
+    let before = opened().len();
+    assert!(surface.mouse_down(px, py));
+    surface.mouse_up();
+    assert_eq!(opened().len(), before + 1);
+    assert_eq!(opened().last().map(String::as_str), Some(url));
+
+    // Off: as written, and a card without the page.
+    assert!(surface.set_link_previews(false));
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    let text = surface.message_layouts[0].blocks[0].text.clone();
+    assert!(text.contains(url) && !text.contains(LEAD), "{text:?}");
+    let point = point_on(&surface, url);
+    show_card(&mut surface, point);
+    assert_eq!(surface.link_card.panel_rect(), None);
+}

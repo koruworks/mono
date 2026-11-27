@@ -476,6 +476,17 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the person. An agent turned off on a machine keeps its favorites \
               and the picker hides them there.",
     },
+    SettingSpec {
+        field: "link_previews",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Flag,
+        doc: "Whether web links in Bot and AI replies show the linked page's title, \
+              site icon and a hover preview card. Koru fetches each linked page from \
+              this computer, so the site sees the person's IP address; off fetches \
+              nothing and links read as written. On by default.",
+    },
     // ------------------------------ Global, device-local: desktop-v1.json
     SettingSpec {
         field: "close_behavior",

@@ -128,7 +128,7 @@ impl PageId {
                 "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
             }
             Self::Editor => {
-                "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary voice dictation microphone speech model quality shortcut consent"
+                "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy voice dictation microphone speech model quality shortcut consent"
             }
             Self::Reminders => {
                 "reminder notification notifications sound tone week day end of day deliver test"
@@ -191,6 +191,7 @@ impl PageId {
                 Key::SpellingSectionTitle,
                 Key::SpellingCheckWhileTyping,
                 Key::SpellingPersonalDictionary,
+                Key::SettingsLinkPreviews,
             ],
             Self::Reminders => &[
                 Key::ReminderTitle,

@@ -47,6 +47,8 @@ pub(crate) struct Rows<'a> {
     pub(crate) spelling_language: &'a LanguageChoice,
     pub(crate) spelling_languages: &'a [(LanguageChoice, String)],
     pub(crate) spelling_note: Option<&'a str>,
+    /// *Link previews* in chat replies.
+    pub(crate) link_previews: bool,
     pub(crate) dictionary: Option<&'a DictionaryRow>,
     /// The *Recognize text and images in PDFs* card; `None` draws none.
     pub(crate) reader: Option<&'a crate::ReaderRow>,
@@ -469,6 +471,7 @@ pub(crate) fn editor(b: &mut Builder<'_>, rows: &Rows<'_>) {
     document_font_rows(b, rows);
     documents(b, lang, rows.layout_applied);
     spelling(b, rows);
+    links(b, rows);
     voice(b, rows);
     // Beside the other downloads — the dictionaries and voice's model
     // (OCR EXPERIENCE §4).
@@ -531,6 +534,20 @@ fn documents(b: &mut Builder<'_>, lang: Lang, applied: bool) {
                 .collect(),
         );
     }
+}
+
+/// *Link previews* in Bot and AI replies, beside spelling: the other
+/// setting about what Koru does to text it shows. The hint says what turning
+/// it on costs — the linked sites see this computer's address.
+fn links(b: &mut Builder<'_>, rows: &Rows<'_>) {
+    let lang = rows.lang;
+    b.card(None);
+    b.row_toggle(
+        koru_i18n::t(lang, Key::SettingsLinkPreviews),
+        Some(koru_i18n::t(lang, Key::SettingsLinkPreviewsHint)),
+        rows.link_previews,
+        Action::LinkPreviews(!rows.link_previews),
+    );
 }
 
 /// Spell-check. Keyed wording, because it had none to carry across.

@@ -71,6 +71,7 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.dictation_input = crate::voice_prefs::parse_input(section.dictation_input.token());
     into.spellcheck_enabled = section.spellcheck_enabled;
     into.spellcheck_language = crate::spelling::parse_language(section.spellcheck_language.token());
+    into.link_previews = section.link_previews;
     snapshot(into) != before
 }
 
@@ -270,6 +271,9 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     if spellcheck != authoritative.spellcheck_language {
         patch.spellcheck_language = Some(spellcheck);
     }
+    if settings.link_previews != authoritative.link_previews {
+        patch.link_previews = Some(settings.link_previews);
+    }
     let close_behavior = close_behavior_to(settings.close_behavior);
     if close_behavior != authoritative.close_behavior {
         patch.close_behavior = Some(close_behavior);
@@ -328,7 +332,7 @@ type Preferences = (
         koru_voice_models::ModelTier,
         koru_voice::InputChoice,
     ),
-    (bool, Option<koru_spell::SpellLang>, bool),
+    (bool, Option<koru_spell::SpellLang>, bool, bool),
     (Option<u32>, Option<u32>, u8),
     (Option<u32>, Option<u32>),
     koru_settings::TextRenderingPreferences,
@@ -375,6 +379,7 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.spellcheck_enabled,
             settings.spellcheck_language,
             settings.tabs_per_workspace,
+            settings.link_previews,
         ),
         (
             settings.base_color_light,
