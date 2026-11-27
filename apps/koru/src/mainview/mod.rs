@@ -4855,6 +4855,7 @@ impl MainView {
                             | MenuAction::CollaboratorName(_)
                             | MenuAction::CollaboratorColor(_)
                             | MenuAction::CollaboratorSwatch { .. }
+                            | MenuAction::CollaboratorRole { .. }
                             | MenuAction::CollaboratorMember(_)
                     )
             }

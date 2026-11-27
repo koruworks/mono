@@ -958,6 +958,7 @@ impl Workspace {
             changed |= self.tick_standing(workspace);
         }
         self.reconcile_publications();
+        changed |= self.finish_recoveries();
         // A system room adopted since the last turn is held too.
         let writable = self.may_write();
         let recovering = self
@@ -1792,6 +1793,9 @@ impl Workspace {
             for document in held {
                 if self.active == Some(document) || self.others.contains_key(&document) {
                     self.start_restore(Some(document), workspace, true);
+                    // The restore may not start now, or may fetch nothing:
+                    // the release it owes is kept until it happens.
+                    self.awaiting_release.insert(document);
                 } else if let Some(session) = self.doc_sessions.get_mut(&document) {
                     session.release();
                 }
@@ -1828,6 +1832,54 @@ impl Workspace {
         }
         self.entries_changed = true;
         true
+    }
+
+    /// **Finish the way back to writable for an open document the restore
+    /// never reached.** `leave_for_writable` asks for each held document's
+    /// Store copy and lifts the hold when the copy is swapped in. That swap
+    /// is not certain: the restore starts only for a branch the Store
+    /// reports held and preserved, and a fetch can fail. A replica with
+    /// nothing of its own that the Store lets publish again (a member made
+    /// Viewer and then given a writing role, with the page open throughout)
+    /// has no restore coming at all: its branch is answered *pending*, not
+    /// *held*, and nothing else lifted the hold. The workspace then said
+    /// writable while that page refused every edit until it was reopened
+    /// (acceptance round 2, 2026-11-27).
+    ///
+    /// Each turn, for each such document still held in a workspace still
+    /// writable: wait while a restore is in flight or due (a held branch is
+    /// restored by `reconcile_publications`), while it holds work the Store
+    /// never confirmed, and while the Store has not answered for its branch;
+    /// otherwise lift the hold. A replica read-only for another reason (a
+    /// purged document held until its tab closes) is never listed here.
+    fn finish_recoveries(&mut self) -> bool {
+        if self.awaiting_release.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for document in std::mem::take(&mut self.awaiting_release) {
+            let Some(session) = self.doc_sessions.get(&document) else {
+                continue;
+            };
+            let workspace = session.workspace();
+            // Released by its restore, or held again by a newer statement,
+            // which starts its own recovery when it ends.
+            if !session.is_held() || !self.writable_in(workspace) {
+                continue;
+            }
+            let restoring = self.restores.iter().any(|restore| {
+                restore.document == Some(document) && restore.workspace == workspace
+            });
+            let unanswered =
+                session.pending_registration().is_some() && !session.branch_may_publish();
+            if restoring || session.needs_clean_restore() || session.is_stranded() || unanswered {
+                self.awaiting_release.insert(document);
+                continue;
+            }
+            self.release_document(workspace, document);
+            changed = true;
+        }
+        changed
     }
 
     /// Let one held document write again, and start its room once more if it

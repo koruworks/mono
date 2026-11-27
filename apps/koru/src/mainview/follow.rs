@@ -637,17 +637,14 @@ impl MainView {
             super::MenuAction::CollaboratorName(style.show_name),
             super::MenuAction::CollaboratorColor(style.color),
         ];
-        let member = super::workspace_sharing::collaborator_offers(
-            self.shared_role_current,
-            koru_store_core::ProfileId::from_uuid(uuid::Uuid::from_u128(profile)),
-        );
-        if !member.is_empty() {
+        // *Role*, for a member who manages someone: its flyout holds the
+        // roles they may give and Remove.
+        let target = koru_store_core::ProfileId::from_uuid(uuid::Uuid::from_u128(profile));
+        if let Some(acting) = self.shared_role_current
+            && !super::workspace_sharing::collaborator_offers(Some(acting), target).is_empty()
+        {
             items.push(super::MenuAction::Divider);
-            items.extend(
-                member
-                    .into_iter()
-                    .map(super::MenuAction::CollaboratorMember),
-            );
+            items.push(super::MenuAction::CollaboratorRole { acting, target });
         }
         self.submenu = None;
         self.nested = None;

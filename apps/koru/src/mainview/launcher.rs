@@ -55,6 +55,8 @@ impl NewKind {
     /// The tiles this build offers, in the grid's order. Tasks and agents
     /// answer to their product flags (koru-features), the doors they open by
     /// would refuse them anyway; a document and a shell are always there.
+    /// *Tasks and document* is hidden for now
+    /// (`koru_features::MINI_APP_ENTRY_SHOWN`).
     pub(crate) fn offered() -> Vec<Self> {
         let mut kinds = vec![Self::Document];
         if koru_features::tasks() {
@@ -68,7 +70,7 @@ impl NewKind {
         }
         kinds.push(Self::Shell);
         kinds.push(Self::Import);
-        if koru_features::tasks() {
+        if koru_features::tasks() && koru_features::mini_app_entry() {
             kinds.push(Self::MiniApp);
         }
         kinds

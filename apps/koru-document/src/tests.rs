@@ -48,6 +48,44 @@ fn shared_read_only_cannot_clear_an_existing_document_restriction() {
     assert!(!view.editor.view().read_only);
 }
 
+/// **A replica that refuses an edit does not take the window down.** A held
+/// read-only replica (a member whose Store copy is being put back after a
+/// role change) answers an error to the insert and leaves the row as it was.
+/// The editor then looked back from a caret past the row's end for a `#tag`
+/// and sliced out of bounds: acceptance round 2, 2026-11-27, a Viewer made
+/// Admin, the first key typed.
+#[test]
+fn typing_into_a_replica_that_refuses_edits_leaves_the_row_and_does_not_panic() {
+    let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+    let doc = ws
+        .insert(Parent::Root, Node::document("spec.md").unwrap())
+        .unwrap();
+    let row = ws
+        .insert(Parent::Node(doc), Node::paragraph("second").unwrap())
+        .unwrap();
+    let mut view = BuiltInDocument::open(&ws, doc);
+    View::set_viewport(&mut view, 1200.0, 700.0);
+    assert!(Editing::reveal(&mut view, row));
+    view.key(
+        &mut ws,
+        &Key::Named(NamedKey::End),
+        None,
+        ModifiersState::empty(),
+    );
+    // The replica refuses; the view was not told (that is the window's job).
+    ws.set_read_only(true);
+    assert!(!view.editor.view().read_only);
+    for letter in ["a", "b"] {
+        view.key(
+            &mut ws,
+            &Key::Character(letter.into()),
+            Some(letter),
+            ModifiersState::empty(),
+        );
+    }
+    assert_eq!(ws.read(row).unwrap().content.as_text(), Some("second"));
+}
+
 #[test]
 fn document_tabs_do_not_reserve_a_status_bar() {
     let (ws, view) = document();

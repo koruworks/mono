@@ -321,6 +321,14 @@ pub const PRIVATE_CHAT_BUTTON_SHOWN: bool = false;
 /// Tasks; nothing has a shortcut of its own to open it.
 pub const CONTEXT_TASKS_SHOWN: bool = false;
 
+/// **The *Tasks and document* entry** — the row under **+ → Documents** and
+/// the tile in the New launcher (`Ctrl+N`) that open the bounded
+/// task/document fixture as a tab. Hidden (the user, 2026-11-27): it is an
+/// A2UI-generated app, not something a person makes from the New menu. An
+/// app an agent makes in a chat, a saved one opened from its pin, and the
+/// tab itself are untouched; only these two ways in go.
+pub const MINI_APP_ENTRY_SHOWN: bool = false;
+
 /// Whether Home is shown ([`HOME_SHOWN`]).
 pub fn home() -> bool {
     HOME_SHOWN
@@ -330,6 +338,12 @@ pub fn home() -> bool {
 /// ([`PRIVATE_CHAT_BUTTON_SHOWN`]).
 pub fn private_chat_button() -> bool {
     PRIVATE_CHAT_BUTTON_SHOWN
+}
+
+/// Whether the New menu and the launcher offer *Tasks and document*
+/// ([`MINI_APP_ENTRY_SHOWN`]). Asked beside [`tasks`]: the entry needs both.
+pub fn mini_app_entry() -> bool {
+    MINI_APP_ENTRY_SHOWN
 }
 
 /// Whether the context column offers its Tasks section

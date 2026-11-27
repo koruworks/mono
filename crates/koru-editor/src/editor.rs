@@ -5809,10 +5809,15 @@ pub trait Editing {
             // `:` alone is quiet. The first valid query character opens the
             // compact completion panel, provided the colon begins a token.
             let caret = at + text.len();
+            // Only when the typed text is where it was put. A document that
+            // refused the insert (a replica held read-only) leaves the row as
+            // it was, and looking back from a caret past its end sliced out
+            // of bounds and took the window down.
             let content = ws
                 .read(node)
                 .ok()
-                .and_then(|node| node.content.as_text().map(str::to_owned));
+                .and_then(|node| node.content.as_text().map(str::to_owned))
+                .filter(|content| content.get(at..caret) == Some(text));
             if let Some(content) = content {
                 let colon = at
                     .checked_sub(1)

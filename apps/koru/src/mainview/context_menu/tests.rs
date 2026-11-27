@@ -351,10 +351,13 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
     let mut flyout = agents;
     flyout.extend([MenuAction::Divider, MenuAction::ManageAgents]);
     assert_eq!(submenu(MenuAction::NewAgent), Some(flyout));
+    // *Tasks and document* is hidden for now
+    // (`koru_features::MINI_APP_ENTRY_SHOWN`).
     assert_eq!(
         submenu(MenuAction::Documents),
-        Some(vec![MenuAction::NewDocument, MenuAction::MiniApp])
+        Some(vec![MenuAction::NewDocument])
     );
+    assert!(!MenuAction::MiniApp.shown_in_product());
     assert_eq!(
         submenu(MenuAction::Chats),
         Some(vec![MenuAction::NewAiChat])
@@ -424,7 +427,6 @@ fn plus_flyouts_list_recents_and_running_sessions_under_new() {
         document_plus_items(),
         vec![
             MenuAction::NewDocument,
-            MenuAction::MiniApp,
             MenuAction::Divider,
             MenuAction::OpenRecentDocument(doc),
             // Moved here from the Welcome page, and only offered when there
@@ -478,17 +480,49 @@ fn plus_flyouts_list_recents_and_running_sessions_under_new() {
     let eleventh = many[PLUS_RECENT_MAX].0;
     set_plus_snapshots(many, vec![], vec![], vec![]);
     let docs = document_plus_items();
-    assert_eq!(docs.len(), 2 + 1 + PLUS_RECENT_MAX + 2);
+    assert_eq!(docs.len(), 1 + 1 + PLUS_RECENT_MAX + 2);
     assert_eq!(docs.last(), Some(&MenuAction::ClearRecents));
     assert!(!docs.contains(&MenuAction::OpenRecentDocument(eleventh)));
 
     set_plus_snapshots(vec![], vec![], vec![], vec![]);
-    assert_eq!(
-        document_plus_items(),
-        vec![MenuAction::NewDocument, MenuAction::MiniApp]
-    );
+    assert_eq!(document_plus_items(), vec![MenuAction::NewDocument]);
     assert_eq!(chat_plus_items(), vec![MenuAction::NewAiChat]);
     assert_eq!(shell_plus_items(), shell_profile_items());
+}
+
+/// A collaborator's *Role* flyout: the roles the acting member may give, as
+/// their own names, then a rule and *Remove from workspace*. Each asks first,
+/// so each wears the ellipsis.
+#[test]
+fn the_role_flyout_lists_roles_then_remove_under_a_rule() {
+    use koru_api_client::{MemberAction as A, MemberRole as R};
+    let target = koru_store_core::ProfileId::new();
+    let change = |role| MenuAction::CollaboratorMember(A::ChangeRole { target, role });
+    let remove = MenuAction::CollaboratorMember(A::Remove { target, tell: true });
+    let role = |acting| MenuAction::CollaboratorRole { acting, target };
+    assert_eq!(role(R::Owner).label(), "Role");
+    assert_eq!(
+        submenu(role(R::Owner)),
+        Some(vec![
+            change(R::Admin),
+            change(R::Editor),
+            change(R::Viewer),
+            MenuAction::Divider,
+            remove,
+        ])
+    );
+    assert_eq!(
+        submenu(role(R::Admin)),
+        Some(vec![
+            change(R::Editor),
+            change(R::Viewer),
+            MenuAction::Divider,
+            remove
+        ])
+    );
+    assert_eq!(change(R::Admin).label(), "Admin\u{2026}");
+    assert_eq!(change(R::Viewer).label(), "Viewer\u{2026}");
+    assert_eq!(remove.label(), "Remove from workspace\u{2026}");
 }
 
 /// The Tasks flyout: *New list* first, then a rule and each list, nested and
@@ -1643,7 +1677,6 @@ fn the_canvases_flyout_offers_new_canvas_then_recent_canvases() {
         document_plus_items(),
         vec![
             MenuAction::NewDocument,
-            MenuAction::MiniApp,
             MenuAction::Divider,
             MenuAction::OpenRecentDocument(page),
             MenuAction::Divider,

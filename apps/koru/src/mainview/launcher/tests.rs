@@ -32,45 +32,37 @@ fn the_launcher_opens_as_a_modal() {
     let ask = v.launcher.as_ref().unwrap();
     assert_eq!(
         ask.kinds.iter().map(|k| k.letter()).collect::<String>(),
-        "dtcasi\0"
+        "dtcasi"
     );
 }
 
+/// ***Tasks and document* is hidden for now**
+/// (`koru_features::MINI_APP_ENTRY_SHOWN`): the launcher has no tile for it
+/// and **+ → Documents** no row. The tile's own words and the door it opened
+/// by stay, so flipping the constant puts both ways in back.
 #[test]
-fn task_document_tile_opens_the_declared_host_from_the_live_launcher() {
-    use crate::mainview::context_menu::{ContextMenu, MenuAction, MenuSubject};
-    let (mut v, mut w) = container();
+fn the_launcher_and_the_plus_menu_offer_no_tasks_and_document() {
+    use crate::mainview::context_menu::{self, ContextMenu, MenuAction, MenuSubject};
+    let (mut v, _w) = container();
     let count = v.tabs().len();
     v.open_launcher();
-    let ask = v.launcher.as_ref().unwrap();
-    let index = ask
-        .kinds
-        .iter()
-        .position(|kind| *kind == NewKind::MiniApp)
-        .unwrap();
+    assert!(
+        !v.launcher
+            .as_ref()
+            .unwrap()
+            .kinds
+            .contains(&NewKind::MiniApp)
+    );
+    v.launcher = None;
+    assert!(!context_menu::document_plus_items().contains(&MenuAction::MiniApp));
     let tile = NewKind::MiniApp.tile(crate::format::lang());
     assert_eq!(
         tile.label,
         koru_i18n::t(crate::format::lang(), koru_i18n::Key::MiniAppTitle)
     );
     assert_eq!(tile.letter, '\0', "no additional mnemonic");
-    // Reach the third row with ordinary launcher navigation, then activate.
-    for _ in 0..2 {
-        assert!(v.key(
-            &mut w.ws,
-            &Key::Named(NamedKey::ArrowDown),
-            None,
-            ModifiersState::empty()
-        ));
-    }
-    assert_eq!(v.launcher.as_ref().unwrap().launcher.highlight(), index);
-    assert!(v.key(
-        &mut w.ws,
-        &Key::Named(NamedKey::Enter),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(v.launcher.is_none());
+    // The door itself still opens the declared host as one tab.
+    assert!(v.open_mini_app_fixture());
     assert!(matches!(v.tabs().active_tab().view, TabView::MiniApp(_)));
     assert_eq!(v.tabs().len(), count + 1);
     assert!(
@@ -124,8 +116,9 @@ fn the_tab_plus_opens_the_anchored_menu_and_its_flyouts() {
         assert!(v.open_submenu(index));
         assert!(!v.submenu.as_ref().unwrap().1.items().is_empty());
         if parent == MenuAction::Documents {
+            // Hidden for now (`koru_features::MINI_APP_ENTRY_SHOWN`).
             assert!(
-                v.submenu
+                !v.submenu
                     .as_ref()
                     .unwrap()
                     .1
@@ -399,15 +392,7 @@ fn every_tile_and_the_footer_read_their_own_words() {
             .iter()
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>(),
-        [
-            "Document",
-            "Task",
-            "Chat",
-            "Agent",
-            "Shell",
-            "Import",
-            "Tasks and document"
-        ]
+        ["Document", "Task", "Chat", "Agent", "Shell", "Import"]
     );
     assert!(
         launcher

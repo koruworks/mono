@@ -116,6 +116,19 @@ pub(super) fn label(action: MemberAction) -> Words {
     }
 }
 
+/// The row for an action under the avatar menu's *Role* flyout, where the
+/// parent already says what is being changed: the role's own name.
+pub(super) fn menu_label(action: MemberAction) -> Words {
+    match action {
+        MemberAction::ChangeRole { role, .. } => match role {
+            MemberRole::Admin => Words::SharingAdmin,
+            MemberRole::Editor => Words::SharingEditor,
+            _ => Words::SharingViewer,
+        },
+        other => label(other),
+    }
+}
+
 /// The confirmation the person reads before the action is sent. A removal
 /// not told leaves the removed person's copy editable on their device, so it
 /// does not say they keep a read-only copy.

@@ -1143,6 +1143,61 @@ fn a_viewer_promoted_while_a_document_is_open_can_edit_it_without_reopening() {
     );
 }
 
+/// **A promoted member's open page is let write again even when no restore
+/// comes for it.** The way back to writable lifts a hold when the Store's
+/// copy is swapped in, and the copy is fetched only for a branch the Store
+/// reports *held*. A replica with nothing of its own, whose branch the Store
+/// answers *pending* under the new authority, gets no restore: the workspace
+/// said writable while the page refused every edit until it was reopened.
+/// Found in acceptance, 2026-11-27: a member made Viewer and then Admin with
+/// a page open; the first key typed into that page crashed the window.
+#[test]
+fn a_promoted_members_open_page_is_released_when_no_restore_comes() {
+    use koru_store_core::local_pending::{LocalPendingBranchState, LocalPendingStatus};
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    assert!(tab.window.ws.is_read_only());
+
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(with_basis(
+        standing(governance, genesis, true),
+        workspace,
+    )));
+    assert!(tab.window.shared().unwrap().state.is_writable());
+    // No restore started, and the Store has not answered for the branch
+    // yet: the page stays held rather than being let write on a guess.
+    tab.window.tick();
+    assert!(tab.window.restores.is_empty());
+    assert!(tab.window.ws.is_read_only());
+    assert!(!tab.window.may_edit_quietly(tab.id));
+
+    // The Store answers that the branch may publish under the new authority.
+    let branch = tab.window.doc_sessions[&tab.id]
+        .pending_registration()
+        .expect("the standing configured a branch")
+        .branch_id;
+    tab.window
+        .doc_sessions
+        .get_mut(&tab.id)
+        .unwrap()
+        .observe_branch_states(&[LocalPendingBranchState {
+            branch_id: branch,
+            status: LocalPendingStatus::Pending,
+        }]);
+    tab.window.tick();
+
+    assert!(
+        tab.window.may_edit_quietly(tab.id),
+        "the promoted member's open page stayed read-only"
+    );
+    assert!(!tab.window.ws.is_read_only());
+    assert!(!tab.window.doc_sessions[&tab.id].is_held());
+    assert!(tab.window.awaiting_release.is_empty());
+    tab.type_line("the promoted member writes").unwrap();
+}
+
 /// **An Editor demoted while a document is open turns read-only** without
 /// typing and being refused first. What was typed and not yet confirmed is
 /// not thrown away when the document flips: it stays in the replica, the

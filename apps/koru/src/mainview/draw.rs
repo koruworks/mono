@@ -407,7 +407,8 @@ impl MainView {
                     }
                     TabView::Leaf(l) => {
                         // A page of a shared workspace this member may not
-                        // change wears its strip and is the read-only page.
+                        // change wears its strip. The strip only takes room:
+                        // the page is locked by `set_shared_read_only`.
                         if let Some(shared) = document.and_then(|id| ws.shared_for_document(id)) {
                             let kind = super::accessibility::persistence::SharedReadOnly::of(
                                 &shared.state,

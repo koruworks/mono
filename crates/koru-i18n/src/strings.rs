@@ -790,6 +790,7 @@ pub enum Key {
     MembersMakeEditor,
     MembersMakeViewer,
     MembersRemove,
+    MembersRoleMenu,
     MembersLeave,
     MembersConfirmRole,
     MembersConfirmRemove,
@@ -2861,6 +2862,8 @@ pub enum Key {
     AttachmentRetry,
     CollaboratorGoToLocation,
     CollaboratorFollow,
+    CollaboratorStopFollowing,
+    CollaboratorResumeFollowing,
     CollaboratorShowName,
     ImageOpen,
     DoubleClickHint,
@@ -4859,7 +4862,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3721] = [
+    pub const ALL: [Key; 3724] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5468,6 +5471,7 @@ impl Key {
         Key::MembersMakeEditor,
         Key::MembersMakeViewer,
         Key::MembersRemove,
+        Key::MembersRoleMenu,
         Key::MembersLeave,
         Key::MembersConfirmRole,
         Key::MembersConfirmRemove,
@@ -6879,6 +6883,8 @@ impl Key {
         Key::AttachmentRetry,
         Key::CollaboratorGoToLocation,
         Key::CollaboratorFollow,
+        Key::CollaboratorStopFollowing,
+        Key::CollaboratorResumeFollowing,
         Key::CollaboratorShowName,
         Key::ImageOpen,
         Key::DoubleClickHint,
@@ -13069,6 +13075,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::MembersMakeEditor, en: "Make Editor", es: "Hacer editor", pt_br: "Tornar editor", de: "Zum Bearbeiter machen", fr: "Nommer éditeur", ar: "تعيين محررًا", zh_hans: "设为编辑者", ja: "編集者にする" },
     Row { key: Key::MembersMakeViewer, en: "Make Viewer", es: "Hacer lector", pt_br: "Tornar leitor", de: "Zum Betrachter machen", fr: "Nommer lecteur", ar: "تعيين مشاهدًا", zh_hans: "设为查看者", ja: "閲覧者にする" },
     Row { key: Key::MembersRemove, en: "Remove from workspace", es: "Quitar del espacio", pt_br: "Remover do espaço", de: "Aus dem Arbeitsbereich entfernen", fr: "Retirer de l’espace", ar: "إزالة من مساحة العمل", zh_hans: "从工作区移除", ja: "ワークスペースから削除" },
+    Row { key: Key::MembersRoleMenu, en: "Role", es: "Rol", pt_br: "Função", de: "Rolle", fr: "Rôle", ar: "الدور", zh_hans: "角色", ja: "役割" },
     Row { key: Key::MembersLeave, en: "Leave workspace", es: "Salir del espacio", pt_br: "Sair do espaço", de: "Arbeitsbereich verlassen", fr: "Quitter l’espace", ar: "مغادرة مساحة العمل", zh_hans: "退出工作区", ja: "ワークスペースを退出" },
     Row { key: Key::MembersConfirmRole, en: "Change this member’s role? It applies here at once, and on other members’ devices when they connect.", es: "¿Cambiar el rol de este miembro? Se aplica aquí de inmediato y en los dispositivos de los demás miembros cuando se conecten.", pt_br: "Alterar a função deste membro? Aplica-se aqui imediatamente e nos dispositivos dos outros membros quando se conectarem.", de: "Rolle dieses Mitglieds ändern? Das gilt hier sofort und auf den Geräten der anderen Mitglieder, sobald sie sich verbinden.", fr: "Changer le rôle de ce membre ? Le changement s’applique ici tout de suite, et sur les appareils des autres membres quand ils se connectent.", ar: "تغيير دور هذا العضو؟ يسري هنا فورًا، وعلى أجهزة الأعضاء الآخرين عند اتصالهم.", zh_hans: "更改此成员的角色？此更改会立即在此生效，并在其他成员的设备连接时生效。", ja: "このメンバーの役割を変更しますか？この端末ではすぐに、ほかのメンバーの端末では接続時に反映されます。" },
     Row { key: Key::MembersConfirmRemove, en: "Remove this member? They keep a read-only copy of what they received and no longer receive changes.", es: "¿Quitar a este miembro? Conserva una copia de solo lectura de lo que recibió y deja de recibir cambios.", pt_br: "Remover este membro? Ele mantém uma cópia somente leitura do que recebeu e deixa de receber alterações.", de: "Dieses Mitglied entfernen? Es behält eine schreibgeschützte Kopie dessen, was es erhalten hat, und erhält keine Änderungen mehr.", fr: "Retirer ce membre ? Il garde une copie en lecture seule de ce qu’il a reçu et ne reçoit plus de modifications.", ar: "إزالة هذا العضو؟ يحتفظ بنسخة للقراءة فقط مما استلمه ولا يتلقى تغييرات بعد ذلك.", zh_hans: "移除此成员？对方会保留已收到内容的只读副本，并且不再接收更改。", ja: "このメンバーを削除しますか？受け取った内容の読み取り専用コピーは残り、以後の変更は届かなくなります。" },
@@ -18916,6 +18923,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AttachmentRetry, en: "Could not open the attachment. Try again", es: "No se pudo abrir el adjunto. Inténtalo de nuevo", pt_br: "Não foi possível abrir o anexo. Tente novamente", de: "Der Anhang konnte nicht geöffnet werden. Versuche es erneut", fr: "Impossible d’ouvrir la pièce jointe. Réessayez", ar: "تعذر فتح المرفق. حاول مرة أخرى", zh_hans: "无法打开附件，请重试", ja: "添付ファイルを開けませんでした。再試行してください" },
     Row { key: Key::CollaboratorGoToLocation, en: "Go to location", es: "Ir a su ubicación", pt_br: "Ir para o local", de: "Zum Standort wechseln", fr: "Aller à cet emplacement", ar: "الانتقال إلى الموقع", zh_hans: "转到所在位置", ja: "現在の場所に移動" },
     Row { key: Key::CollaboratorFollow, en: "Follow", es: "Seguir", pt_br: "Seguir", de: "Folgen", fr: "Suivre", ar: "متابعة", zh_hans: "跟随", ja: "フォロー" },
+    Row { key: Key::CollaboratorStopFollowing, en: "Stop following", es: "Dejar de seguir", pt_br: "Parar de seguir", de: "Nicht mehr folgen", fr: "Ne plus suivre", ar: "إيقاف المتابعة", zh_hans: "停止跟随", ja: "フォローを停止" },
+    Row { key: Key::CollaboratorResumeFollowing, en: "Resume following", es: "Volver a seguir", pt_br: "Voltar a seguir", de: "Wieder folgen", fr: "Reprendre le suivi", ar: "استئناف المتابعة", zh_hans: "继续跟随", ja: "フォローを再開" },
     Row { key: Key::CollaboratorShowName, en: "Show name", es: "Mostrar nombre", pt_br: "Mostrar nome", de: "Namen anzeigen", fr: "Afficher le nom", ar: "إظهار الاسم", zh_hans: "显示姓名", ja: "名前を表示" },
     Row { key: Key::ImageOpen, en: "Open image", es: "Abrir imagen", pt_br: "Abrir imagem", de: "Bild öffnen", fr: "Ouvrir l’image", ar: "فتح الصورة", zh_hans: "打开图片", ja: "画像を開く" },
     Row { key: Key::DoubleClickHint, en: "Double-click", es: "Doble clic", pt_br: "Clique duplo", de: "Doppelklick", fr: "Double-clic", ar: "نقر مزدوج", zh_hans: "双击", ja: "ダブルクリック" },

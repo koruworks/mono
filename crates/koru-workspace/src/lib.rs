@@ -279,6 +279,10 @@ pub struct Workspace {
     standings: std::collections::HashMap<koru_store_core::ids::WorkspaceId, shared::Standing>,
     /// Documents being put back to the Store's copy off the event loop.
     restores: Vec<shared::Restore>,
+    /// Open documents the way back to writable promised to let write again
+    /// once their Store copy is in, and has not yet (`shared.rs`,
+    /// `finish_recoveries`).
+    awaiting_release: std::collections::HashSet<koru_core::DocumentId>,
     document_purges: document_purge::Reconciliation,
     /// The `SystemStore` a test wants the lazy open to use, in place of the
     /// Store client production builds. `system.rs`'s `new_system_session` is
@@ -424,6 +428,7 @@ impl Workspace {
             lists_changed: false,
             standings: std::collections::HashMap::new(),
             restores: Vec::new(),
+            awaiting_release: std::collections::HashSet::new(),
             #[cfg(test)]
             system_store_for_tests: None,
             #[cfg(test)]
@@ -481,6 +486,7 @@ impl Workspace {
             lists_changed: false,
             standings: std::collections::HashMap::new(),
             restores: Vec::new(),
+            awaiting_release: std::collections::HashSet::new(),
             #[cfg(test)]
             system_store_for_tests: None,
             #[cfg(test)]

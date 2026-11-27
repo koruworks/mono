@@ -218,6 +218,13 @@ pub enum MenuAction {
         color: &'static str,
         selected: bool,
     },
+    /// *Role*: the flyout of what this member may do to this collaborator's
+    /// membership, each a [`Self::CollaboratorMember`]. Offered only to a
+    /// role that manages someone.
+    CollaboratorRole {
+        acting: koru_api_client::MemberRole,
+        target: koru_store_core::ProfileId,
+    },
     /// Change this collaborator's role, or remove them: opens the Share
     /// panel on them with this action waiting for confirmation.
     CollaboratorMember(koru_api_client::MemberAction),
@@ -1092,6 +1099,8 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
+            // Hidden for now (`koru_features::MINI_APP_ENTRY_SHOWN`).
+            Self::MiniApp => f::tasks() && f::mini_app_entry(),
             // A project is a row of the Agents view's tree.
             Self::DeleteProject => f::agent_views(),
             Self::TerminalProfile(index) => {
@@ -1161,10 +1170,18 @@ impl MenuAction {
     pub fn label(self) -> Cow<'static, str> {
         match self {
             MenuAction::CollaboratorFollow { following, paused } => {
+                // The chip beside *Following Ana* can say *Stop*; a menu row
+                // has no such sentence beside it, so it names what stops.
                 return Cow::Borrowed(if paused {
-                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::FollowResume)
+                    koru_i18n::t(
+                        crate::format::lang(),
+                        koru_i18n::Key::CollaboratorResumeFollowing,
+                    )
                 } else if following {
-                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::FollowStop)
+                    koru_i18n::t(
+                        crate::format::lang(),
+                        koru_i18n::Key::CollaboratorStopFollowing,
+                    )
                 } else {
                     koru_i18n::t(crate::format::lang(), koru_i18n::Key::CollaboratorFollow)
                 });
@@ -1179,12 +1196,17 @@ impl MenuAction {
             MenuAction::CollaboratorColor(_) => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::A11yTaskColorPicker)
             }
+            MenuAction::CollaboratorRole { .. } => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::MembersRoleMenu)
+            }
+            // Under *Role* a role is its own name; each asks first, in the
+            // Share panel, so each wears the ellipsis.
             MenuAction::CollaboratorMember(action) => {
                 return Cow::Owned(format!(
                     "{}\u{2026}",
                     koru_i18n::t(
                         crate::format::lang(),
-                        super::workspace_sharing::member_label(action)
+                        super::workspace_sharing::member_menu_label(action)
                     )
                 ));
             }
@@ -2369,10 +2391,31 @@ pub fn agent_profile_items() -> Vec<MenuAction> {
     profile_items_of_kind(ProfileKind::Agent)
 }
 
+/// *Role* flyout of a collaborator's avatar menu: each role the acting
+/// member may give, then — after a rule — *Remove from workspace*.
+pub fn collaborator_role_items(
+    acting: koru_api_client::MemberRole,
+    target: koru_store_core::ProfileId,
+) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    for action in super::workspace_sharing::collaborator_offers(Some(acting), target) {
+        if matches!(action, koru_api_client::MemberAction::Remove { .. }) && !items.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        items.push(MenuAction::CollaboratorMember(action));
+    }
+    items
+}
+
 /// Documents flyout: New, then up to ten recents and *Clear recents* under
-/// them — offered only when there is something to clear.
+/// them — offered only when there is something to clear. *Tasks and
+/// document* sits under New when it is shown; it is hidden for now
+/// (`koru_features::MINI_APP_ENTRY_SHOWN`).
 pub fn document_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewDocument, MenuAction::MiniApp];
+    let mut items = vec![MenuAction::NewDocument];
+    if MenuAction::MiniApp.shown_in_product() {
+        items.push(MenuAction::MiniApp);
+    }
     PLUS_RECENTS.with(|cell| {
         let recents = cell.borrow();
         if recents.is_empty() {
@@ -3111,6 +3154,9 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
     }
     if self_ == MenuAction::Attributes {
         return Some(attribute_items());
+    }
+    if let MenuAction::CollaboratorRole { acting, target } = self_ {
+        return Some(collaborator_role_items(acting, target));
     }
     if let MenuAction::CollaboratorColor(current) = self_ {
         return Some(

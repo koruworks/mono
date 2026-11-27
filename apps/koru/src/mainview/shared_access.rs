@@ -8,10 +8,18 @@
 //! and goes when the state does, the way the *In Trash* band does
 //! ([`super::trash`]). It sits at the top of the page, in the editor's own
 //! chrome band (`ViewState::chrome_h`), so the rows start below it rather
-//! than under it. While it shows the page is the editor's read-only page:
-//! no caret, no `+`, no drag grip, no selection bubble. A state that may
-//! still pass (an unconfirmed answer) shows nothing here and keeps typing,
-//! because a wanted edit is what asks the Store again.
+//! than under it. A state that may still pass (an unconfirmed answer) shows
+//! nothing here.
+//!
+//! **The strip does not decide whether the page can be typed into.** That is
+//! the document view's shared read-only flag, set every turn from
+//! `Workspace::may_edit_quietly` (`refresh_shared_read_only`), which also
+//! covers what the standing alone does not: a page still held while its
+//! Store copy is put back after a promotion. Setting the editor's
+//! `read_only` from the standing here unlocked exactly that page, and the
+//! first key typed into it crashed the window (acceptance round 2,
+//! 2026-11-27). While the flag is on the page is the editor's read-only
+//! page: no caret, no `+`, no drag grip, no selection bubble.
 //!
 //! Decided by the user in acceptance, 2026-11-27: a persistent strip rather
 //! than a chip, and the caret hidden.
@@ -51,11 +59,10 @@ fn words(key: Words) -> &'static str {
     koru_i18n::t(crate::format::lang(), key)
 }
 
-/// The view's read-only page and its chrome band for `kind`: set on a page
-/// of a shared workspace only, so a page that is read-only for another
-/// reason (rendered help) keeps its own.
+/// The room the strip takes above the rows for `kind`. Only the room:
+/// whether the page may be typed into is not decided here (see the module
+/// docs).
 pub(super) fn apply(view: &mut koru_editor::view_state::ViewState, kind: Option<SharedReadOnly>) {
-    view.read_only = kind.is_some();
     view.chrome_h = if kind.is_some() { BAND_H } else { 0.0 };
 }
 
@@ -198,16 +205,22 @@ impl MainView {
 mod tests {
     use super::*;
 
-    /// A shared page that may not be changed is the editor's read-only page
-    /// with room above its rows for the strip; when it may again, both go.
+    /// The strip takes room above the rows and gives it back, and never
+    /// touches the page's read-only flag in either direction: a page held
+    /// while its Store copy is put back stays locked with no strip showing,
+    /// and a page read-only for its own reason stays so under one.
     #[test]
-    fn the_strip_takes_the_chrome_band_and_the_page_goes_read_only() {
+    fn the_strip_takes_the_chrome_band_and_leaves_read_only_alone() {
         let mut view = koru_editor::view_state::ViewState::default();
         apply(&mut view, Some(SharedReadOnly::ViewOnly));
-        assert!(view.read_only);
-        assert_eq!(view.chrome_h, BAND_H);
-        apply(&mut view, None);
         assert!(!view.read_only);
+        assert_eq!(view.chrome_h, BAND_H);
+        view.read_only = true;
+        apply(&mut view, None);
+        assert!(
+            view.read_only,
+            "a held page was unlocked by the strip going"
+        );
         assert_eq!(view.chrome_h, 0.0);
     }
 }

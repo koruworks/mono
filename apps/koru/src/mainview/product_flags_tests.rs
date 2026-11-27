@@ -249,10 +249,11 @@ fn socials_does_not_open() {
     });
 }
 
-/// The control: with every surface on, the launcher offers all seven, and
-/// Socials still opens.
+/// The control: with every surface on, the launcher offers all six (*Tasks
+/// and document* is hidden for now, `koru_features::MINI_APP_ENTRY_SHOWN`),
+/// and Socials still opens.
 #[test]
-fn with_every_surface_on_the_launcher_offers_all_seven() {
+fn with_every_surface_on_the_launcher_offers_all_six() {
     use crate::mainview::launcher::NewKind;
     let (mut v, _workspace) = on_document();
     assert!(v.open_launcher());
@@ -264,8 +265,7 @@ fn with_every_surface_on_the_launcher_offers_all_seven() {
             NewKind::Chat,
             NewKind::Agent,
             NewKind::Shell,
-            NewKind::Import,
-            NewKind::MiniApp
+            NewKind::Import
         ]
     );
     v.launcher = None;

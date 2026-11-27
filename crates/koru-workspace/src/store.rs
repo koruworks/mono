@@ -812,6 +812,15 @@ impl StoreSession {
         self.reconnected.replace(false)
     }
 
+    /// Whether the Store answered that this session's branch may publish
+    /// under the authority it now holds: not held, and not still waiting on
+    /// the answer.
+    pub(crate) fn branch_may_publish(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.auth().is_some())
+    }
+
     pub(crate) fn pending_registration(&self) -> Option<koru_api_client::LocalPendingRegistration> {
         self.pending
             .as_ref()

@@ -2365,9 +2365,10 @@ impl MainView {
     }
 }
 
-/// The words for a member action, for the collaborator avatar menu.
-pub(super) fn member_label(action: koru_api_client::MemberAction) -> Words {
-    members::label(action)
+/// The words for a member action under the collaborator avatar menu's
+/// *Role* flyout: a role is its own name there, not *Make …*.
+pub(super) fn member_menu_label(action: koru_api_client::MemberAction) -> Words {
+    members::menu_label(action)
 }
 
 /// What a collaborator's avatar menu offers on `target`, given this
