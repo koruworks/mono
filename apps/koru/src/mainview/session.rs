@@ -56,6 +56,8 @@ impl MainView {
         );
         self.context
             .set_immediately(settings.context_open && !ai_open);
+        // The Routine card's height, as last dragged (2026-11-27).
+        koru_ai_ui::set_routine_card_height(settings.routine_card_h);
         self.resolve_regions();
         self.explore_stale = true;
         // What somebody deliberately shut, **in this workspace**. Restored
@@ -215,6 +217,7 @@ impl MainView {
         settings.ai_open = self.ai_panel.is_open();
         settings.ai_w = self.ai_panel.full();
         settings.context_w = self.context.full();
+        settings.routine_card_h = koru_ai_ui::routine_card_height();
 
         // Each view writes its own presentation prefs: documents their
         // per-document view-mode/canvas override, Settings the global

@@ -84,13 +84,6 @@ pub(crate) struct State {
     confirm: Option<Option<Uuid>>,
     /// The Routine to pause once its clear lands, at its revision.
     pause_after: Option<(Uuid, u32)>,
-    /// **The height the person dragged the card to** (Steven, 2026-11-25:
-    /// "Allow me to grow the card vertically"): the tallest it grows before
-    /// its result scrolls, in place of [`MAX_PANEL_H`]. Kept for every card
-    /// while the chat is open; never more than the room above the composer.
-    /// A chat that has not had its card dragged takes the last height any
-    /// was dragged to ([`remembered_height`]).
-    height: Option<f32>,
     /// A drag of the card's top edge: where it started, and the card's
     /// height then.
     resizing: Option<(f32, f32)>,
@@ -122,22 +115,33 @@ pub(crate) struct State {
 const MENU_ROUTINES: usize = 8;
 
 thread_local! {
-    /// **The last height a card was dragged to** (Steven, 2026-11-25:
-    /// "Remember the last high position"): every chat's card opens at it
-    /// until its own is dragged, so leaving a Bot's chat, or another Bot's,
-    /// keeps it. Per thread, so the UI's own and each test's apart.
+    /// **The height the person dragged the card to** (Steven, 2026-11-25:
+    /// "Allow me to grow the card vertically", "Remember the last high
+    /// position"; 2026-11-27: "Remember the height of the card the user
+    /// selected"): the tallest every Routine card grows before its result
+    /// scrolls, in place of [`MAX_PANEL_H`] — one height, the last chosen,
+    /// in every chat. The window saves it with its layout and gives it back
+    /// at the next start ([`crate::set_routine_card_height`]).
+    ///
+    /// **Kept as chosen, cut where drawn.** A card never stands taller than
+    /// the room above the composer in the window it is drawn in, but the
+    /// chosen height is not lowered to it: a height chosen in a tall window
+    /// fits a short one, and comes back when the window does. Per thread,
+    /// so the UI's own and each test's apart.
     static REMEMBERED_HEIGHT: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
 
-/// The last height any card was dragged to on this thread.
+/// The height the person last dragged a card to on this thread.
 pub(crate) fn remembered_height() -> Option<f32> {
     REMEMBERED_HEIGHT.with(std::cell::Cell::get)
 }
 
-/// Remember `height` as the last a card was dragged to.
+/// Remember `height` as the one chosen. `None`, and a height no drag could
+/// have made — not a number, or shorter than [`MIN_PANEL_H`] — change
+/// nothing, so a damaged saved value never shapes the card.
 pub(crate) fn remember_height(height: Option<f32>) {
-    if height.is_some() {
-        REMEMBERED_HEIGHT.with(|cell| cell.set(height));
+    if let Some(height) = height.filter(|h| h.is_finite() && *h >= MIN_PANEL_H) {
+        REMEMBERED_HEIGHT.with(|cell| cell.set(Some(height)));
     }
 }
 
@@ -1921,12 +1925,7 @@ impl ChatSurface {
             // The card fits its result, up to the height the person dragged
             // it to and the room above the composer; a long result scrolls
             // inside it.
-            let available = self
-                .review
-                .height
-                .or_else(remembered_height)
-                .unwrap_or(MAX_PANEL_H)
-                .min(room);
+            let available = remembered_height().unwrap_or(MAX_PANEL_H).min(room);
             let panel_h = (header_h + content_h + footer_h).min(available);
             Rect::new(
                 column_x,

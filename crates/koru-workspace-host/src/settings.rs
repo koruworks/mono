@@ -1082,6 +1082,12 @@ pub struct Settings {
     /// Remembered logical width of the context column (2026-11-24: it
     /// widens by its grip, 268 to 450).
     pub context_w: f32,
+    /// **The height the person dragged a Routine card to** (2026-11-27:
+    /// "Remember the height of the card the user selected"), in logical
+    /// pixels; `None` until one has been. Kept as chosen: each card is cut
+    /// to the room above its composer where it is drawn, so a height from a
+    /// taller window never overflows a shorter one.
+    pub routine_card_h: Option<f32>,
     /// Which workspace this window had open. `None` on a first run, and on a
     /// settings file written before there was more than one.
     ///
@@ -1538,6 +1544,7 @@ impl Default for Settings {
             ai_open: false,
             ai_w: 480.0,
             context_w: 268.0,
+            routine_card_h: None,
             profile_mru: Vec::new(),
             tabs: Vec::new(),
             tab: 0,
@@ -2423,6 +2430,14 @@ impl Settings {
                         s.context_w = w;
                     }
                 }
+                // A height a drag could have made, and no taller than any
+                // screen: anything else reopens at the card's usual height.
+                "routine_card_h" => {
+                    s.routine_card_h = value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|h| (100.0..=8000.0).contains(h));
+                }
                 // `welcome`, `workspace` or a uuid, each optionally `:<scroll>`.
                 // An entry that will not parse is skipped on its own — losing
                 // one tab is survivable, losing the session is not.
@@ -2692,6 +2707,9 @@ impl Settings {
             self.ai_w,
             self.context_w,
         ));
+        if let Some(height) = self.routine_card_h {
+            out.push_str(&format!("routine_card_h={height}\n"));
+        }
         if !self.profile_mru.is_empty() {
             out.push_str("profile_mru=");
             out.push_str(
@@ -3296,6 +3314,7 @@ mod tests {
             ai_open: true,
             ai_w: 712.0,
             context_w: 402.0,
+            routine_card_h: Some(512.5),
             tabs: vec![
                 (TabRef::Welcome, 0.0),
                 (TabRef::Node(a), 120.0),

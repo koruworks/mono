@@ -283,8 +283,8 @@ impl ChatSurface {
         if let Some((from, height)) = self.review.resizing {
             let tallest = self.review.room.max(MIN_PANEL_H);
             let to = (height + from - y).clamp(MIN_PANEL_H, tallest);
-            let changed = self.review.height != Some(to);
-            self.review.height = Some(to);
+            let changed = super::remembered_height() != Some(to);
+            super::remember_height(Some(to));
             return changed;
         }
         let mut changed = false;
@@ -308,7 +308,6 @@ impl ChatSurface {
     /// selected, as over a reply's selection.
     pub(crate) fn review_release(&mut self) -> bool {
         if self.review.resizing.take().is_some() {
-            super::remember_height(self.review.height);
             return true;
         }
         let released = std::mem::take(&mut self.review.selecting);

@@ -602,6 +602,20 @@ struct GrantKey {
     current: Option<WorkspaceId>,
 }
 
+/// **The height the person chose for the Routine card** (2026-11-27), for
+/// the window to save with its layout. `None` until a card has been
+/// dragged.
+pub fn routine_card_height() -> Option<f32> {
+    managed_review::remembered_height()
+}
+
+/// Give back a saved Routine card height at start. A value no drag could
+/// have made is ignored; a tall one is kept, and each card is cut to the
+/// room above its composer where it is drawn.
+pub fn set_routine_card_height(height: Option<f32>) {
+    managed_review::remember_height(height);
+}
+
 /// One AI conversation surface, usable as a window body or in Koru's context
 /// column. Constructing it in tests starts no service client.
 pub struct ChatSurface {

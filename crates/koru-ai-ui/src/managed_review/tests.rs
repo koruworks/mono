@@ -2258,3 +2258,58 @@ fn every_card_button_shows_the_arrow() {
     let (x, y) = (words.x + 4.0, words.y + 6.0);
     assert_eq!(view.review_cursor(x, y), Some(CursorIcon::Text));
 }
+
+/// **A saved height comes back, and never overflows** (Steven, 2026-11-27:
+/// "Remember the height of the card the user selected but be careful when
+/// restoring so we don't overflow"): the window gives back the height
+/// chosen last time; in a shorter window the card is cut to the room above
+/// the composer, and the chosen height is not lowered to it, so a taller
+/// window shows it again. A value no drag could make changes nothing.
+#[test]
+fn a_saved_card_height_comes_back_cut_to_the_room_it_has() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    view.review.open = true;
+    view.review.selected = Some(wire::ReviewDetail {
+        text: (0..120)
+            .map(|i| format!("Line {i} of a long result."))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        ..detail(bot, &item())
+    });
+    crate::set_routine_card_height(Some(700.0));
+    assert_eq!(crate::routine_card_height(), Some(700.0));
+
+    // A tall window: the card stands as tall as chosen.
+    view.viewport = Rect::new(0.0, 0.0, 760.0, 1000.0);
+    view.composer_hit_rect = Rect::new(12.0, 900.0, 736.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let tall = view.review.panel.unwrap();
+    assert!((tall.h - 700.0).abs() < 0.5, "{}", tall.h);
+
+    // A short one: inside the window, over the composer, the choice kept.
+    view.viewport = Rect::new(0.0, 0.0, 760.0, 520.0);
+    view.composer_hit_rect = Rect::new(12.0, 420.0, 736.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let short = view.review.panel.unwrap();
+    assert!(short.y >= view.viewport.y, "inside the window: {short:?}");
+    assert!(
+        short.y + short.h <= view.composer_hit_rect.y,
+        "over the composer"
+    );
+    assert!((short.h - view.review.room).abs() < 0.5);
+    assert_eq!(crate::routine_card_height(), Some(700.0), "kept as chosen");
+
+    // Tall again: as chosen.
+    view.viewport = Rect::new(0.0, 0.0, 760.0, 1000.0);
+    view.composer_hit_rect = Rect::new(12.0, 900.0, 736.0, 80.0);
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    assert!((view.review.panel.unwrap().h - 700.0).abs() < 0.5);
+
+    // Damaged values change nothing.
+    for bad in [f32::NAN, f32::INFINITY, 3.0, -50.0] {
+        crate::set_routine_card_height(Some(bad));
+        assert_eq!(crate::routine_card_height(), Some(700.0), "{bad}");
+    }
+}
