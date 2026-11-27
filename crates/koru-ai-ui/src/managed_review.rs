@@ -2045,7 +2045,7 @@ impl ChatSurface {
                 return;
             };
             let menu = self.review_menu(thread.as_uuid());
-            let w = controls::MENU_W.min(panel.w);
+            let w = menu.width(&mut self.engine, panel.w);
             let h = menu.height(w);
             let x = count.x.min(panel.x + panel.w - w).max(panel.x);
             // Inside the window (Steven, 2026-11-24: "It can go out of the

@@ -2175,3 +2175,41 @@ fn ok_moves_on_previous_goes_back_and_the_last_card_closes_on_enter() {
     assert!(view.review.done.is_empty());
     assert!(commands.try_recv().is_err(), "going back asks for nothing");
 }
+
+/// **The menu widens to its longest Routine name** (Steven, 2026-11-26:
+/// "Design doesn't look good" — names ran into their counts): as wide as
+/// the longest row, from its narrowest up to its widest; past that the
+/// name gives way, never its count.
+#[test]
+fn the_show_menu_widens_to_its_longest_name_up_to_a_limit() {
+    let (mut view, _commands, _) = surface();
+    let first = item();
+    let wide = |view: &mut ChatSurface, names: &[&str]| {
+        let shares: Vec<_> = names
+            .iter()
+            .map(|name| share(Uuid::new_v4(), name, 7, 0, 50))
+            .collect();
+        queued(view, &first, 30, shares);
+        let (_, thread, _) = view.review_subject().unwrap();
+        let menu = view.review_menu(thread.as_uuid());
+        menu.width(&mut view.engine, 900.0)
+    };
+    assert_eq!(wide(&mut view, &["Short"]), controls::MENU_W);
+    let medium = wide(
+        &mut view,
+        &["Market scout: agent-first services (Koru Weave)"],
+    );
+    assert!(
+        medium > controls::MENU_W && medium < controls::MENU_MAX_W,
+        "{medium}"
+    );
+    let long = wide(
+        &mut view,
+        &["Market scout: a name far longer than any menu should ever grow to fit"],
+    );
+    assert_eq!(long, controls::MENU_MAX_W);
+    // Never wider than the room it has.
+    let (_, thread, _) = view.review_subject().unwrap();
+    let menu = view.review_menu(thread.as_uuid());
+    assert_eq!(menu.width(&mut view.engine, 280.0), 280.0);
+}

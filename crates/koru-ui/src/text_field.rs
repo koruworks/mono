@@ -1246,6 +1246,18 @@ pub struct TextArea {
     style: koru_draw::theme::TextStyle,
     dragging: bool,
     scroll_y: f32,
+    /// The visible height as last drawn, padding included.
+    last_view_h: Option<f32>,
+    /// **Whether the view follows the caret** (2026-11-26): after typing or
+    /// a press, yes; after the wheel or the scrollbar, no — a focused field
+    /// that pulled its caret back into view every frame undid every scroll
+    /// ("The scroll is not working").
+    follow_caret: bool,
+    /// The content's height as last drawn, padding included: what the
+    /// scrollbar and the wheel clamp to.
+    content_h: f32,
+    /// A drag of the scrollbar's thumb: where on it it was taken.
+    thumb_grab: Option<f32>,
 }
 
 impl TextArea {
@@ -1255,6 +1267,10 @@ impl TextArea {
             style,
             dragging: false,
             scroll_y: 0.0,
+            last_view_h: None,
+            follow_caret: true,
+            content_h: 0.0,
+            thumb_grab: None,
         }
     }
 
@@ -1324,6 +1340,8 @@ impl TextArea {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> Typed {
+        // Typing brings the caret back into view.
+        self.follow_caret = true;
         if koru_keys::is_chord(mods) && crate::keys::ctrl_letter(key, text) == Some('v') {
             if let Some(pasted) = crate::clipboard::plain() {
                 self.field.insert_text(engine, &pasted);
@@ -1372,6 +1390,7 @@ impl TextArea {
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .move_to_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
         self.dragging = true;
+        self.follow_caret = true;
         true
     }
 
@@ -1395,11 +1414,63 @@ impl TextArea {
 
     pub fn release(&mut self) {
         self.dragging = false;
+        self.thumb_grab = None;
     }
 
-    /// Scroll overflowing content. Draw clamps to the laid-out height.
-    pub fn scroll_by(&mut self, dy: f32) {
+    /// Scroll overflowing content by `dy`, as far as it goes in `rect`; the
+    /// view then stays where it was put rather than following the caret.
+    /// `true` when it moved.
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let before = self.scroll_y;
         self.scroll_y = (self.scroll_y + dy).max(0.0);
+        if self.content_h > 0.0 {
+            self.scroll_y = self.scroll_y.min(self.max_scroll_hint());
+        }
+        self.follow_caret = false;
+        (self.scroll_y - before).abs() > f32::EPSILON
+    }
+
+    /// How far it scrolls, as last drawn.
+    fn max_scroll_hint(&self) -> f32 {
+        self.last_view_h
+            .map_or(f32::MAX, |view| (self.content_h - view).max(0.0))
+    }
+
+    /// Whether its content overflows `rect`, as last drawn: a wheel over it
+    /// is its own.
+    pub fn overflows(&self, rect: koru_draw::geometry::Rect) -> bool {
+        self.content_h > rect.h + 0.5
+    }
+
+    /// **A press on its scrollbar** takes the thumb (or jumps it there):
+    /// `true` when the press was the scrollbar's.
+    pub fn scrollbar_press(&mut self, rect: koru_draw::geometry::Rect, x: f32, y: f32) -> bool {
+        let Some(geom) =
+            crate::scrollbar::ScrollbarGeom::for_content(rect, self.content_h, self.scroll_y)
+        else {
+            return false;
+        };
+        if !geom.in_gutter(x, y) {
+            return false;
+        }
+        let grab = geom.grab_at(x, y);
+        self.thumb_grab = Some(grab);
+        self.scroll_y = geom.scroll_for_pointer(y, grab);
+        self.follow_caret = false;
+        true
+    }
+
+    /// The thumb follows the pointer while it is held. `true` while it is.
+    pub fn scrollbar_drag(&mut self, rect: koru_draw::geometry::Rect, y: f32) -> bool {
+        let Some(grab) = self.thumb_grab else {
+            return false;
+        };
+        if let Some(geom) =
+            crate::scrollbar::ScrollbarGeom::for_content(rect, self.content_h, self.scroll_y)
+        {
+            self.scroll_y = geom.scroll_for_pointer(y, grab);
+        }
+        true
     }
 
     fn prepare(&mut self, engine: &mut TextEngine, width: f32) {
@@ -1474,7 +1545,7 @@ impl TextArea {
             .editor
             .try_layout()
             .map_or(0.0, |layout| layout.height());
-        if focused {
+        if focused && self.follow_caret {
             if let Some(cursor) = self.field.editor.cursor_geometry(theme::caret_w()) {
                 self.scroll_y = self
                     .scroll_y
@@ -1533,6 +1604,8 @@ impl TextArea {
         }
         scene.pop_layer();
         let content_h = layout_height + PAD * 2.0;
+        self.content_h = content_h;
+        self.last_view_h = Some(rect.h);
         if let Some(geom) =
             crate::scrollbar::ScrollbarGeom::for_content(rect, content_h, self.scroll_y)
         {
@@ -2552,5 +2625,62 @@ mod tests {
         area.commit_composition(&mut engine, "First line\nSecond line.");
         assert_eq!(area.raw_text(), "First line\nSecond line.");
         assert_eq!(area.field.history.past.len(), 1);
+    }
+
+    /// **A focused field keeps the scroll it is given** (Steven, 2026-11-26:
+    /// "The scroll is not working, press and scroll or scroll mouse don't
+    /// work"): the wheel moves it and the next frame does not pull it back
+    /// to the caret; typing does; the scrollbar's thumb drags it.
+    #[test]
+    fn a_focused_area_keeps_a_wheel_scroll_until_typing_and_its_thumb_drags() {
+        let mut engine = TextEngine::new();
+        let mut area = TextArea::new(&mut engine, koru_draw::theme::role::body());
+        let text = (0..40)
+            .map(|i| format!("Line {i}"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        area.set_text(&mut engine, &text);
+        let rect = koru_draw::geometry::Rect::new(0.0, 0.0, 300.0, 90.0);
+        let mut draw = |area: &mut TextArea, engine: &mut TextEngine| {
+            area.draw_in(
+                &mut vello::Scene::new(),
+                vello::kurbo::Affine::IDENTITY,
+                engine,
+                rect,
+                None,
+                true,
+                crate::text_input::InputStyle::form(true),
+            );
+        };
+        draw(&mut area, &mut engine);
+        assert!(area.overflows(rect));
+        let at_caret = area.scroll_y;
+        assert!(area.scroll_by(-60.0), "the wheel moves it");
+        draw(&mut area, &mut engine);
+        assert!(
+            (area.scroll_y - (at_caret - 60.0).max(0.0)).abs() < 0.5,
+            "and the next frame keeps it: {} vs {at_caret}",
+            area.scroll_y
+        );
+        area.key(&mut engine, &Key::Named(NamedKey::End), None, NONE);
+        draw(&mut area, &mut engine);
+        assert!(
+            (area.scroll_y - at_caret).abs() < 0.5,
+            "typing follows the caret"
+        );
+
+        // The thumb: pressed at the gutter's top, dragged to its foot.
+        let geom =
+            crate::scrollbar::ScrollbarGeom::for_content(rect, area.content_h, area.scroll_y)
+                .unwrap();
+        assert!(area.scrollbar_press(rect, geom.gutter_x + 1.0, geom.track_top + 1.0));
+        assert!(area.scrollbar_drag(rect, geom.track_top + 1.0));
+        draw(&mut area, &mut engine);
+        assert!(area.scroll_y < 1.0, "dragged to the top");
+        area.release();
+        assert!(!area.scrollbar_drag(rect, geom.track_bottom));
     }
 }

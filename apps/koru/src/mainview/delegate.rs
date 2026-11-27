@@ -895,10 +895,22 @@ impl MainView {
     }
 
     pub(crate) fn delegation_scroll(&mut self, delta: f32) -> bool {
+        let viewport = self.viewport;
+        let (x, y) = self.pointer;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
-        paint::scroll_by(&mut self.engine, modal, self.viewport, delta);
+        // **The wheel over the task scrolls the task** (Steven, 2026-11-26:
+        // "The scroll is not working"), while it has more than shows; the
+        // form scrolls only once it is at an end.
+        if let Some(rect) = paint::objective_rect(&mut self.engine, modal, viewport)
+            && rect.contains(x, y)
+            && modal.objective.overflows(rect)
+            && modal.objective.scroll_by(delta)
+        {
+            return true;
+        }
+        paint::scroll_by(&mut self.engine, modal, viewport, delta);
         true
     }
 
@@ -962,6 +974,10 @@ impl MainView {
         if let Some(rect) = paint::objective_rect(&mut self.engine, modal, viewport)
             && rect.contains(x, y)
         {
+            // Its scrollbar is pressed and dragged, as a list's is.
+            if modal.objective.scrollbar_press(rect, x, y) {
+                return true;
+            }
             let engine = &mut self.engine;
             modal.dragging = modal.objective.click(engine, rect, x, y);
             modal.activate_with_engine(&mut self.engine, Hit::Objective);
@@ -1008,6 +1024,11 @@ impl MainView {
         {
             let tx = x - rect.x - koru_ui::text_field::PAD + field.scroll();
             field.drag_to(&mut self.engine, tx);
+            return true;
+        }
+        if let Some(rect) = paint::objective_rect(&mut self.engine, modal, viewport)
+            && modal.objective.scrollbar_drag(rect, y)
+        {
             return true;
         }
         if modal.dragging

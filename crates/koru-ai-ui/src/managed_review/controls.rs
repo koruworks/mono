@@ -769,13 +769,18 @@ pub(super) struct MenuSpec<'a> {
 }
 
 const MENU: &str = "Routine review menu";
-/// The menu's widest: a Routine's name and its count side by side.
+/// The menu's narrowest: it widens to its longest Routine name.
 pub(super) const MENU_W: f32 = 300.0;
+/// And its widest (2026-11-26: "Design doesn't look good"): past this a
+/// name ends in an ellipsis, its count still beside it.
+pub(super) const MENU_MAX_W: f32 = 440.0;
 
 pub(super) struct Menu {
     tree: El,
     keys: Vec<(Part, Key)>,
     focused: Option<Key>,
+    /// Each row's words, for the width the menu asks for.
+    words: Vec<(String, String)>,
 }
 
 impl Menu {
@@ -824,10 +829,15 @@ impl Menu {
             keys.push((*part, key));
             menu = menu.child(item(
                 key,
+                // The name gives way to its count, never the other way
+                // round: it fills what is left and ends in an ellipsis.
                 vec![
                     tick(*checked),
-                    text(label).role(roles::ROW).ink(Ink::Primary).truncate(),
-                    spacer(),
+                    text(label)
+                        .role(roles::ROW)
+                        .ink(Ink::Primary)
+                        .fill()
+                        .truncate(),
                     text(count).role(roles::META).ink(Ink::Secondary),
                 ],
                 &format!("{label}, {count}"),
@@ -845,11 +855,37 @@ impl Menu {
                 label,
             ));
         }
+        let mut words: Vec<(String, String)> = spec
+            .rows
+            .iter()
+            .map(|(_, label, count, _)| (label.clone(), count.clone()))
+            .collect();
+        if let Some((_, label)) = &spec.clear {
+            words.push((label.clone(), String::new()));
+        }
         Self {
             tree: col("Routine review menu slot").child(menu),
             keys,
             focused: spec.focused.map(|part| key(spec.id, part)),
+            words,
         }
+    }
+    /// **As wide as its longest row**, between [`MENU_W`] and
+    /// [`MENU_MAX_W`], and never wider than `room`.
+    pub fn width(&self, engine: &mut TextEngine, room: f32) -> f32 {
+        let px = |space: Space| space.px(Profile::Desktop);
+        // The tick, the gaps on either side of the name, the row's and the
+        // menu's padding.
+        let chrome = 16.0 + px(Space::S2) * 2.0 + px(Space::S2) * 2.0 + px(Space::S1) * 2.0;
+        let widest = self
+            .words
+            .iter()
+            .map(|(label, count)| {
+                engine.simple_layout(label, roles::ROW.style()).width()
+                    + engine.simple_layout(count, roles::META.style()).width()
+            })
+            .fold(0.0, f32::max);
+        (widest + chrome).ceil().clamp(MENU_W, MENU_MAX_W).min(room)
     }
     pub fn height(&self, width: f32) -> f32 {
         measure(&self.tree, MENU, width)

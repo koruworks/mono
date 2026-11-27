@@ -23,7 +23,10 @@ pub(crate) const COLUMN_FRACTION: f32 = 0.8;
 pub(crate) const BUBBLE_FRACTION: f32 = 0.8;
 const FACE: f32 = Space::S5.px(Profile::Desktop);
 const GAP: f32 = Space::S2.px(Profile::Desktop);
-const CARET: f32 = Space::S3.px(Profile::Desktop);
+/// **Air inside the status's box**, at each side (2026-11-26: "That active
+/// box is not wrapping well"): the focus ring hugged the face at one end
+/// and left a caret's room empty at the other.
+const INSET: f32 = Space::S2.px(Profile::Desktop);
 
 pub(crate) fn wrap_width(role: ChatRole, width: f32, bot: bool) -> f32 {
     if bot {
@@ -65,7 +68,7 @@ pub(crate) fn status_label(
     label: &str,
 ) -> Layout<Brush> {
     let lead = if live { FACE + GAP } else { 0.0 };
-    let label = engine.elided(label, role::ui(), (width - lead - CARET - GAP).max(1.0));
+    let label = engine.elided(label, role::ui(), (width - lead - INSET * 2.0).max(1.0));
     engine.simple_layout(&label, role::ui())
 }
 
@@ -78,7 +81,7 @@ pub(crate) fn status_rect(work: &WorkLayout, x: f32, y: f32, width: f32) -> Rect
     Rect::new(
         x,
         y,
-        (lead + work.header.width() + GAP + CARET).min(width),
+        (INSET + lead + work.header.width() + INSET).min(width),
         STATUS_H,
     )
 }
@@ -88,6 +91,8 @@ fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: O
     let mut tree = row("Bot activity status")
         .h(Space::S8)
         .w(Length::Runtime(rect.w, "measured status and disclosure"))
+        .pad_x(Space::S2)
+        .items_center()
         .gap(Space::S2)
         .id(status_key(work))
         .semantics(Role::Group)
