@@ -383,7 +383,6 @@ impl ChatSurface {
             | Part::More
             | Part::Retry
             | Part::Ok
-            | Part::Finish
             | Part::RunAgain
             | Part::Action(_)
             | Part::Open(_)

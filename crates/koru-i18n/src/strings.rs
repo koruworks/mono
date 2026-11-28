@@ -4438,10 +4438,6 @@ pub enum Key {
     BotsReviewFullViewKeys,
     /// The Routine result card's OK: seen, nothing to do; the result is handled. Non-English columns machine-written, awaiting a native read.
     BotsReviewOk,
-    /// Heading of the Routine result card once nothing waits any more. Non-English columns machine-written, awaiting a native read.
-    BotsReviewAllDone,
-    /// Body of the Routine result card once nothing waits any more. Non-English columns machine-written, awaiting a native read.
-    BotsReviewAllDoneBody,
     /// Button on a Routine result card: run the Routine once more; this result is settled once the new run starts. Non-English columns machine-written, awaiting a native read.
     BotsReviewRunAgain,
     /// Tooltip on a Routine result card's pencil: move the Bot's draft into the message box to edit it. Non-English columns machine-written, awaiting a native read.
@@ -5830,7 +5826,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4185] = [
+    pub const ALL: [Key; 4183] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8822,8 +8818,6 @@ impl Key {
         Key::BotsReviewLeaveFullView,
         Key::BotsReviewFullViewKeys,
         Key::BotsReviewOk,
-        Key::BotsReviewAllDone,
-        Key::BotsReviewAllDoneBody,
         Key::BotsReviewRunAgain,
         Key::BotsReviewEditDraft,
         Key::BotsReviewOpenDocument,
@@ -24486,8 +24480,6 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsReviewLeaveFullView, en: "Leave full view", es: "Salir de la vista completa", pt_br: "Sair da visualização completa", de: "Vollansicht verlassen", fr: "Quitter le plein affichage", ar: "الخروج من العرض الكامل", zh_hans: "退出完整视图", ja: "全体表示を終了" },
     Row { key: Key::BotsReviewFullViewKeys, en: "{} {} to move between cards · {} to leave full view", es: "{} {} para pasar de una tarjeta a otra · {} para salir de la vista completa", pt_br: "{} {} para passar entre os cartões · {} para sair da visualização completa", de: "{} {} zum Wechseln zwischen Karten · {} zum Verlassen der Vollansicht", fr: "{} {} pour passer d’une carte à l’autre · {} pour quitter le plein affichage", ar: "\u{2068}{}\u{2069} \u{2068}{}\u{2069} للتنقل بين البطاقات · \u{2068}{}\u{2069} للخروج من العرض الكامل", zh_hans: "{} {} 在卡片间切换 · {} 退出完整视图", ja: "{} {} でカードを移動 · {} で全体表示を終了" },
     Row { key: Key::BotsReviewOk, en: "OK", es: "Aceptar", pt_br: "OK", de: "OK", fr: "OK", ar: "حسنًا", zh_hans: "好的", ja: "OK" },
-    Row { key: Key::BotsReviewAllDone, en: "All caught up", es: "Todo al día", pt_br: "Tudo em dia", de: "Alles erledigt", fr: "Tout est à jour", ar: "لا شيء بانتظارك", zh_hans: "已全部处理", ja: "すべて確認済み" },
-    Row { key: Key::BotsReviewAllDoneBody, en: "Nothing else is waiting.", es: "No queda nada pendiente.", pt_br: "Não há mais nada pendente.", de: "Es wartet nichts mehr.", fr: "Plus rien n’attend.", ar: "لا يوجد شيء آخر بانتظارك.", zh_hans: "没有其他待处理的内容。", ja: "ほかに待機中のものはありません。" },
     Row { key: Key::BotsReviewRunAgain, en: "Run again", es: "Ejecutar de nuevo", pt_br: "Executar de novo", de: "Erneut ausführen", fr: "Relancer", ar: "تشغيل مرة أخرى", zh_hans: "再次运行", ja: "もう一度実行" },
     Row { key: Key::BotsReviewEditDraft, en: "Edit draft", es: "Editar borrador", pt_br: "Editar rascunho", de: "Entwurf bearbeiten", fr: "Modifier le brouillon", ar: "تعديل المسودة", zh_hans: "编辑草稿", ja: "下書きを編集" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },

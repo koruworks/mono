@@ -195,13 +195,13 @@ fn a_long_answer_wraps_the_line_rather_than_eliding() {
     );
 }
 
-/// **The last card's *Close* keeps its word** (Steven, 2026-11-25: "Still
+/// **A lone primary action keeps its word** (Steven, 2026-11-25: "Still
 /// not showing the full string"): alone in the footer, beside no tools,
 /// it is as wide as its label and its Enter glyph.
 #[test]
-fn the_last_cards_close_keeps_its_word() {
+fn a_lone_primary_action_keeps_its_word() {
     let (mut view, _, _) = crate::managed_surface::tests::surface();
-    let actions = vec![(Part::Finish, "Close".to_owned(), true)];
+    let actions = vec![(Part::Ok, "Close".to_owned(), true)];
     for width in [240.0, 360.0, 720.0] {
         let mut spec = spec(&actions, false, true);
         spec.tools = &[];
@@ -214,7 +214,7 @@ fn the_last_cards_close_keeps_its_word() {
             Some(icons::KEY_RETURN),
         )
         .width(&mut view.engine);
-        let close = chrome.rect_of(Part::Finish, header, Some(footer)).unwrap();
+        let close = chrome.rect_of(Part::Ok, header, Some(footer)).unwrap();
         assert!(
             close.w >= needed - 0.5,
             "at {width}: Close is {} wide, needs {needed}",

@@ -297,7 +297,7 @@ impl Chrome {
             };
             // *OK* wears the Enter key that answers it from an empty
             // composer (Steven, 2026-11-25).
-            let glyph = matches!(part, Part::Ok | Part::Finish).then_some(icons::KEY_RETURN);
+            let glyph = (*part == Part::Ok).then_some(icons::KEY_RETURN);
             let measured = ActionButton::new(label, style, glyph)
                 .width(engine)
                 .min(available);

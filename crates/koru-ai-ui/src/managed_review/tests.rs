@@ -1281,7 +1281,7 @@ fn a_waiting_question_is_answered_from_the_card() {
         }
     ));
     assert_eq!(view.review.count, 0);
-    assert!(view.review.finished, "the last card says nothing waits");
+    assert!(!view.review.open, "nothing waits: the card shuts");
 }
 
 /// A question the card cannot answer — its Bot no longer listening, or
@@ -1772,10 +1772,7 @@ fn a_reply_to_a_card_moves_it_on_to_the_next_and_shuts_after_the_last() {
     view.review.selected = Some(detail(bot, &second));
     let replied = view.attached_review().unwrap();
     view.accepted_review_context(&replied);
-    assert!(
-        view.review.open && view.review.finished,
-        "none is left: the last card says so"
-    );
+    assert!(!view.review.open, "none is left: the card shuts");
     assert!(view.attached_review().is_none());
 }
 
@@ -2070,82 +2067,83 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
 /// **Back to a card OK'd too soon** (Steven, 2026-11-25: "I messed up and
 /// pressed enter without fully going over a card ... allow me to go back"):
 /// OK settles the card and the count drops, but *Previous* shows it again
-/// while the card is open. Once nothing waits the last card says so, and its
-/// Enter closes it.
+/// while the card is open. **There is no last card** (Steven, 2026-11-27:
+/// "Let's remove the last screen"): once nothing waits, the card shuts and
+/// forgets what it settled.
 #[test]
-fn ok_moves_on_previous_goes_back_and_the_last_card_closes_on_enter() {
+fn ok_moves_on_previous_goes_back_and_the_card_shuts_when_nothing_waits() {
     let (mut view, commands, _) = surface();
     let (bot, thread, _) = view.review_subject().unwrap();
     view.review.pending = None;
-    let only = item();
-    view.review.items = vec![only.clone()];
-    view.review.count = 1;
+    let (first, second) = (item(), item());
+    view.review.items = vec![first.clone(), second.clone()];
+    view.review.count = 2;
     view.review.open = true;
-    view.review.selected = Some(detail(bot, &only));
+    view.review.selected = Some(detail(bot, &first));
     assert!(!view.review_can_step(false), "nothing settled yet");
 
-    assert!(view.review_action(Part::Ok));
-    let Command::RoutineReview {
-        request,
-        command: wire::Command::SkipReview { id, .. },
-        ..
-    } = commands.try_recv().unwrap()
-    else {
-        panic!()
+    // OK, as the server answers it, and the refresh after it.
+    let ok = |view: &mut ChatSurface, settled: &wire::ReviewItem, left: Vec<wire::ReviewItem>| {
+        assert!(view.review_action(Part::Ok));
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::SkipReview { id, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        let mut handled = settled.clone();
+        handled.review = Some("handled".into());
+        assert!(view.review_response(
+            thread,
+            request,
+            Ok(wire::Response::SkippedReview {
+                request: id,
+                item: handled,
+                replayed: false,
+            })
+        ));
+        let _ = view.take_activity();
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::Reviews { before: None, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert!(view.review_response(
+            thread,
+            request,
+            Ok(wire::Response::Reviews {
+                page: wire::ReviewPage {
+                    bot: bot.as_uuid(),
+                    count: left.len() as u64,
+                    items: left,
+                    next: None,
+                    routines: vec![],
+                }
+            })
+        ));
     };
-    let mut handled = only.clone();
-    handled.review = Some("handled".into());
-    assert!(view.review_response(
-        thread,
-        request,
-        Ok(wire::Response::SkippedReview {
-            request: id,
-            item: handled,
-            replayed: false,
-        })
-    ));
-    let _ = view.take_activity();
-    let Command::RoutineReview {
-        request,
-        command: wire::Command::Reviews { before: None, .. },
-        ..
-    } = commands.try_recv().unwrap()
-    else {
-        panic!()
+    // The next card, as its read answers.
+    let shown = |view: &mut ChatSurface, item: &wire::ReviewItem| {
+        while commands.try_recv().is_ok() {}
+        view.review.pending = None;
+        view.review.selected = Some(detail(bot, item));
+        view.review.shown = view.review.selected.clone();
     };
-    assert!(view.review_response(
-        thread,
-        request,
-        Ok(wire::Response::Reviews {
-            page: wire::ReviewPage {
-                bot: bot.as_uuid(),
-                count: 0,
-                items: vec![],
-                next: None,
-                routines: vec![],
-            }
-        })
-    ));
-    assert!(view.review.open, "the last card stays open");
-    assert!(view.review.finished);
-    assert_eq!(view.review_label(), None, "nothing counts any more");
-    let (_, words) = view.review_words();
-    assert_eq!(words, "Nothing else is waiting.");
-    assert_eq!(
-        view.review_actions()
-            .into_iter()
-            .map(|(part, _, _)| part)
-            .collect::<Vec<_>>(),
-        vec![Part::Finish]
-    );
-    assert!(view.review_send_ready(), "the last card holds no send");
+
+    ok(&mut view, &first, vec![second.clone()]);
+    assert!(view.review.open, "one more waits");
+    shown(&mut view, &second);
 
     // Back: the card as it was, no longer waiting.
     assert!(view.review_action(Part::Previous));
-    let shown = view.review_displayed().unwrap();
-    assert_eq!(shown.item.occurrence, only.occurrence);
-    assert_eq!(shown.item.review.as_deref(), Some("handled"));
-    assert!(!view.review.finished);
+    let back = view.review_displayed().unwrap();
+    assert_eq!(back.item.occurrence, first.occurrence);
+    assert_eq!(back.item.review.as_deref(), Some("handled"));
     assert!(
         !view
             .review_actions()
@@ -2153,27 +2151,27 @@ fn ok_moves_on_previous_goes_back_and_the_last_card_closes_on_enter() {
             .any(|(part, _, _)| matches!(part, Part::Ok | Part::Skip)),
         "a settled card is not settled again"
     );
-    assert!(
-        !view.review_parts().contains(&Part::Count),
-        "no number, no menu"
-    );
+    assert!(commands.try_recv().is_err(), "going back asks for nothing");
 
-    // On again, by Enter in an empty composer: the last card.
+    // On again, by Enter in an empty composer: the one still waiting.
     view.focus = Focus::Composer;
     let enter = Key::Named(NamedKey::Enter);
     assert_eq!(
         view.review_key(&enter, None, ModifiersState::empty()),
         Some(true)
     );
-    assert!(view.review.finished);
-    // And its Enter closes it, forgetting what was settled.
+    shown(&mut view, &second);
     assert_eq!(
-        view.review_key(&enter, None, ModifiersState::empty()),
-        Some(true)
+        view.review_displayed().map(|d| d.item.occurrence),
+        Some(second.occurrence)
     );
-    assert!(!view.review.open);
-    assert!(view.review.done.is_empty());
-    assert!(commands.try_recv().is_err(), "going back asks for nothing");
+
+    // Its OK leaves nothing waiting: the card shuts, with no last screen.
+    ok(&mut view, &second, vec![]);
+    assert!(!view.review.open, "nothing waits: the card shuts");
+    assert!(view.review.done.is_empty(), "what it settled goes with it");
+    assert_eq!(view.review_label(), None, "nothing counts any more");
+    assert!(view.review_send_ready());
 }
 
 /// **The menu widens to its longest Routine name** (Steven, 2026-11-26:

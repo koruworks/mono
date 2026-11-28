@@ -107,8 +107,6 @@ pub(crate) struct State {
     /// settled. *Previous* from the first waiting card steps back into them;
     /// they go when the card closes.
     done: Vec<wire::ReviewDetail>,
-    /// Nothing waits any more: the card says so, and Enter or Esc closes it.
-    finished: bool,
 }
 
 /// The most Routines the count's menu lists, most waiting first.
@@ -208,8 +206,6 @@ pub(crate) enum Part {
     Collapse,
     /// The result line's *Edit*: the Routine's instructions (2026-11-25).
     EditRoutine,
-    /// The last card's *Close*, once nothing waits (2026-11-25).
-    Finish,
 }
 
 impl Part {
@@ -264,14 +260,13 @@ impl Part {
             Self::Expand => "review-expand",
             Self::Collapse => "review-collapse",
             Self::EditRoutine => "review-edit-routine",
-            Self::Finish => "review-finish",
         }
     }
     /// The footer's actions that lead it rather than keep its end.
     pub(crate) fn leads(self) -> bool {
         matches!(
             self,
-            Self::Ok | Self::Finish | Self::Action(_) | Self::ConfirmClear | Self::CancelClear
+            Self::Ok | Self::Action(_) | Self::ConfirmClear | Self::CancelClear
         )
     }
     /// A number of its own for each part, for tooltip identities.
@@ -299,7 +294,6 @@ impl Part {
             Self::Expand => 19,
             Self::Collapse => 20,
             Self::EditRoutine => 21,
-            Self::Finish => 22,
             Self::Action(i) => 0x100 | u64::from(i),
             Self::Open(i) => 0x200 | u64::from(i),
             Self::Show(i) => 0x300 | u64::from(i),
@@ -336,7 +330,7 @@ impl ChatSurface {
         self.review.scroll = 0.0;
     }
     pub(crate) fn review_send_ready(&self) -> bool {
-        !self.review.open || self.review.finished || self.review.selected.is_some()
+        !self.review.open || self.review.selected.is_some()
     }
     pub(crate) fn review_context_changed(&self, old: Option<&Attachment>) -> bool {
         self.review.open && old.is_none_or(|a| a.token != self.review.token)
@@ -378,7 +372,7 @@ impl ChatSurface {
         self.review.selecting = false;
         if self.review.items.is_empty() && self.review.count == 0 {
             self.review.resume_at = None;
-            self.finish_review();
+            self.close_review();
             return;
         }
         self.review.resume_at = Some(at);
@@ -418,7 +412,6 @@ impl ChatSurface {
         let Some(detail) = self.review.done.get(at).cloned() else {
             return false;
         };
-        self.review.finished = false;
         self.review.token = Uuid::new_v4();
         self.review.scroll = 0.0;
         self.review.selection = None;
@@ -427,23 +420,29 @@ impl ChatSurface {
         self.review.selected = Some(detail);
         true
     }
-    /// **The last card** (Steven, 2026-11-25: "the final card shows no more
-    /// open notifications and enter closes it or esc closes it"): nothing
-    /// waits; *Previous* still goes back.
-    fn finish_review(&mut self) -> bool {
-        self.review.finished = true;
+    /// **Shut the card** — by its ✕, or because nothing waits any more
+    /// (Steven, 2026-11-27: "Let's remove the last screen": the card no
+    /// longer ends on *All caught up*). What it showed and settled goes with
+    /// it; the composer keeps the keys it held.
+    fn close_review(&mut self) -> bool {
+        self.forget_review();
+        self.review.full = false;
+        self.review.open = false;
         self.review.selected = None;
         self.review.shown = None;
         self.review.selection = None;
         self.review.selecting = false;
-        self.review.scroll = 0.0;
-        self.review.token = Uuid::new_v4();
+        self.review.resume_at = None;
+        self.review.menu = false;
+        self.review.confirm = None;
+        if self.focus == Focus::RoutineReview {
+            self.focus = Focus::Composer;
+        }
         true
     }
     /// The card is shut: what it showed and settled goes with it.
     fn forget_review(&mut self) {
         self.review.done.clear();
-        self.review.finished = false;
     }
     pub(crate) fn suspend_reviews(&mut self) {
         self.review.stamp = None;
@@ -508,7 +507,6 @@ impl ChatSurface {
             return false;
         }
         self.review.open = true;
-        self.review.finished = false;
         self.review.token = Uuid::new_v4();
         self.review.scroll = 0.0;
         if let Some(item) = self
@@ -618,9 +616,8 @@ impl ChatSurface {
                     if let Some(item) = self.review.items.get(index) {
                         self.open_routine_result(bot, item.occurrence);
                     } else if self.review.selected.is_none() {
-                        // Nothing is waiting any more: the last card says
-                        // so.
-                        self.finish_review();
+                        // Nothing is waiting any more: the card shuts.
+                        self.close_review();
                     }
                 }
             }
@@ -1053,7 +1050,7 @@ impl ChatSurface {
                 self.open_routine_result(bot, occurrence);
             }
             None => {
-                self.finish_review();
+                self.close_review();
             }
         }
         self.note_activity();
@@ -1061,9 +1058,6 @@ impl ChatSurface {
     }
     fn review_can_step(&self, forward: bool) -> bool {
         let settled = !self.review.done.is_empty();
-        if self.review.finished {
-            return !forward && settled;
-        }
         // A settled card: back to the one before it; on to the next, the
         // first waiting one, or the last card.
         if let Some(i) = self.review_done_position() {
@@ -1081,9 +1075,6 @@ impl ChatSurface {
     /// The footer's labelled actions: *Show more* reads on, *Retry* repeats
     /// a failed request, *Skip* dismisses a waiting result.
     fn review_actions(&self) -> Vec<(Part, String, bool)> {
-        if self.review.finished {
-            return vec![(Part::Finish, t(self.lang, Words::ViewerClose).into(), true)];
-        }
         let mut actions = vec![];
         if let Some(routine) = self.review.confirm {
             let results: u64 = self.clear_shares(routine).map(|s| s.results).sum();
@@ -1254,9 +1245,7 @@ impl ChatSurface {
         footer_width: Option<f32>,
     ) -> controls::Chrome {
         let pending = self.review_selected_pending();
-        let heading = if self.review.finished {
-            t(self.lang, Words::BotsReviewAllDone)
-        } else if self.review_displayed().is_none() || pending {
+        let heading = if self.review_displayed().is_none() || pending {
             t(self.lang, Words::DelegateRunNeedsYou)
         } else {
             t(self.lang, Words::BotsReviewResult)
@@ -1374,12 +1363,6 @@ impl ChatSurface {
     fn review_words(&self) -> (String, String) {
         if let Some(routine) = self.review.confirm {
             return (String::new(), self.clear_words(routine));
-        }
-        if self.review.finished {
-            return (
-                String::new(),
-                t(self.lang, Words::BotsReviewAllDoneBody).into(),
-            );
         }
         let Some(detail) = self.review_displayed() else {
             return (String::new(), t(self.lang, Words::SupportLoading).into());
@@ -1589,14 +1572,8 @@ impl ChatSurface {
             };
             return true;
         }
-        if matches!(part, Part::Close | Part::Finish) {
-            self.forget_review();
-            self.review.full = false;
-            self.review.open = false;
-            self.review.selected = None;
-            self.review.resume_at = None;
-            self.review.menu = false;
-            self.review.confirm = None;
+        if part == Part::Close {
+            self.close_review();
             self.focus = Focus::Composer;
             return true;
         }
@@ -1729,10 +1706,10 @@ impl ChatSurface {
                     }
                     return match self.review.items.first().map(|item| item.occurrence) {
                         Some(occurrence) => self.open_routine_result(bot, occurrence),
-                        None => self.finish_review(),
+                        None => self.close_review(),
                     };
                 }
-                if !forward && (self.review.finished || self.review_position() == Some(0)) {
+                if !forward && self.review_position() == Some(0) {
                     return self.show_done(self.review.done.len() - 1);
                 }
                 let next = match (part, self.review_position()) {
@@ -1818,8 +1795,7 @@ impl ChatSurface {
             | Part::CancelClear
             | Part::Expand
             | Part::Collapse
-            | Part::EditRoutine
-            | Part::Finish => false,
+            | Part::EditRoutine => false,
         }
     }
     /// The full view's arrows, one at each side of the result, halfway down
@@ -2244,13 +2220,13 @@ impl ChatSurface {
                 && !self.composer_has_content()
                 && self.shown_queue().is_none()
             {
-                // The last card's Enter closes it; a card stepped back to
+                // A waiting card's Enter is its OK; a card stepped back to
                 // goes on to the next.
                 if let Some(part) = self
                     .review_actions()
                     .iter()
                     .map(|(part, _, _)| *part)
-                    .find(|part| matches!(part, Part::Ok | Part::Finish))
+                    .find(|part| *part == Part::Ok)
                 {
                     return Some(self.review_action(part));
                 }
