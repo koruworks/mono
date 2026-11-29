@@ -1861,8 +1861,7 @@ pub trait Editing {
         // sit under chrome, so measuring against `MARGIN_TOP` alone leaves the
         // caret "in view" while it is still under the caption — which is what
         // a large paste looked like before the end of the paste scrolled in.
-        let band_top = view.chrome_h + theme::MARGIN_TOP;
-        let band_bottom = view.viewport.1 - view.status_h - 8.0;
+        let (band_top, band_bottom) = view.scroll_band();
         let geo = rowlayout::caret_geometry(row, &view.engine.pills, 1.0);
         let top = row.y + geo.y0 as f32;
         let bottom = row.y + geo.y1 as f32;
@@ -1907,8 +1906,7 @@ pub trait Editing {
         // rows begin `chrome_h` down, under its toolbar, so measuring the target
         // against `MARGIN_TOP` alone would scroll the row up behind the strip
         // and call it visible.
-        let band_top = view.chrome_h + theme::MARGIN_TOP;
-        let band_bottom = view.viewport.1 - view.status_h - 8.0;
+        let (band_top, band_bottom) = view.scroll_band();
         let content_h = rowlayout::content_height(body);
         let max = (content_h - view.content_viewport_h()).max(0.0);
         // Adjust the animation target rather than cancelling, as
@@ -2207,8 +2205,7 @@ pub trait Editing {
     fn scroll_search_band_into_view(&mut self, top: f32, bottom: f32) {
         let content_h = rowlayout::content_height(self.body());
         let view = self.view_mut();
-        let band_top = view.chrome_h + theme::MARGIN_TOP;
-        let band_bottom = view.viewport.1 - view.status_h - 8.0;
+        let (band_top, band_bottom) = view.scroll_band();
         let max = (content_h - view.content_viewport_h()).max(0.0);
         let visible_top = top - view.scroll;
         let visible_bottom = bottom - view.scroll;

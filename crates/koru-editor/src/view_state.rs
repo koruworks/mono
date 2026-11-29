@@ -1361,6 +1361,28 @@ impl ViewState {
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
+    /// **The band a caret or a row is scrolled into**, top and bottom in
+    /// window space.
+    ///
+    /// A document keeps it clear of its chrome and a little above its status
+    /// line. An embedded editor's margins lie *outside* its host's box
+    /// ([`Embedded`]), so nothing in them can be seen: there the band ends
+    /// where the bottom margin begins, as it starts where the top one ends.
+    /// Stopping a little above the viewport's own edge, as a document does,
+    /// left the line being typed in a chat composer half under the box's
+    /// lower edge once the box had stopped growing and begun to scroll.
+    pub fn scroll_band(&self) -> (f32, f32) {
+        let below = if self.embedded.is_some() {
+            koru_draw::theme::MARGIN_TOP
+        } else {
+            8.0
+        };
+        (
+            self.chrome_h + koru_draw::theme::MARGIN_TOP,
+            self.viewport.1 - self.status_h - below,
+        )
+    }
+
     /// Put a smooth scroll in flight where it was heading, at once: the page
     /// a wheel notch or a page key asked for, without the frames in between.
     pub fn finish_scroll(&mut self) {

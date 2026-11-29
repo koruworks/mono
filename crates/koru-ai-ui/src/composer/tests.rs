@@ -1100,3 +1100,56 @@ fn bot_mention_recalled_message_brings_the_chip_back() {
         .expect("the mention's record");
     assert_eq!(chip.value, AttrValue::Text(CFO.to_owned()), "by id");
 }
+
+/// **The line being typed stays whole once the box scrolls** (Steven,
+/// 2026-11-29: "fix that multiline clipping when typing"). The box grows to
+/// eight lines and then scrolls; the editor's viewport is the box plus its
+/// own margins, which lie outside the box, and the caret was kept only
+/// inside the viewport, so the line under it hung below the box's lower
+/// edge. It rests where the last line of a box that does not scroll rests.
+#[test]
+fn the_line_being_typed_stays_inside_a_scrolling_composer() {
+    let mut surface = crate::ChatSurface::new();
+    let (reader, _commands, _updates) = crate::reader::Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.setup_open = false;
+    surface.validated_ready = true;
+    surface.focus = crate::Focus::Composer;
+    surface.set_viewport(Rect::new(0.0, 0.0, 520.0, 600.0));
+    surface.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, true);
+
+    // How far the last line's bottom is from the box's lower edge, after a
+    // frame: negative inside the box.
+    let below_the_box = |surface: &mut crate::ChatSurface| {
+        surface.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, true);
+        let composer = &surface.composer;
+        let row = composer.editor.body.rows.last().expect("a row");
+        let bottom = composer.origin.1 + row.y + row.height - composer.editor.view.scroll;
+        bottom - (composer.text.y + composer.text.h)
+    };
+    typed(&mut surface.composer, "one line");
+    let resting = below_the_box(&mut surface);
+    assert!(resting < 0.0, "a short message sits inside its box");
+
+    let sentence = "Throughout my career the one thing that made a difference was care. ";
+    let mut scrolled = false;
+    for _ in 0..12 {
+        for ch in sentence.chars() {
+            let s = ch.to_string();
+            surface.key(
+                &Key::Character(s.as_str().into()),
+                Some(&s),
+                ModifiersState::empty(),
+            );
+            let below = below_the_box(&mut surface);
+            assert!(
+                (below - resting).abs() < 0.5,
+                "the typed line is {below} from the lower edge, {resting} at rest, \
+                 scrolled {}",
+                surface.composer.editor.view.scroll
+            );
+            scrolled |= surface.composer.editor.view.scroll > 0.0;
+        }
+    }
+    assert!(scrolled, "the message outgrew the box and scrolled");
+}
