@@ -1679,6 +1679,8 @@ const DRAWING_RECORDS: [Entry; 19] = [
         DESKTOP_NOT_ON_PHONES,
         &[
             plain("koru_draw::tween::Tween", Story::Nonvisual),
+            plain("koru_draw::tween::Glide", Story::Nonvisual),
+            plain("koru_draw::tween::is_notch", Story::Nonvisual),
             plain("koru_draw::anim::ease_out_cubic", Story::Nonvisual),
             plain("koru_draw::anim::loop_phase", Story::Nonvisual),
         ],

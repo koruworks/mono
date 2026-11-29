@@ -112,5 +112,80 @@ impl Tween {
     }
 }
 
+/// How long a wheel notch, or a page, takes to arrive, in milliseconds. Short
+/// enough that the page is where the hand expects it by the next notch, long
+/// enough to read as travel and not as a jump.
+pub const GLIDE_MS: f32 = 150.0;
+
+/// Whether a wheel delta, in lines, is **a notch of a wheel** and not the
+/// fine movement of a touchpad or a free-spinning wheel.
+///
+/// A notch is a whole line or more and arrives a few times a second, so
+/// applied at once the page jumps: it is glided. A fine movement is a
+/// fraction of a line and arrives every few milliseconds, already following
+/// the hand: gliding it would make the page trail the finger.
+pub fn is_notch(lines: f32) -> bool {
+    lines.abs() >= 1.0
+}
+
+/// **A distance paid out over [`GLIDE_MS`]**: what a wheel notch becomes when
+/// the page should travel and not jump.
+///
+/// It holds a distance and no position, so it suits a view whose scroll
+/// offset is written from many places: the owner adds each
+/// [`advance`](Self::advance) to wherever the offset is now. A view with one
+/// animated offset of its own can keep a target instead.
+///
+/// Like [`Tween`], it runs on elapsed time against a fixed duration, so a
+/// dropped frame cannot strand it short of the end.
+#[derive(Clone, Debug, Default)]
+pub struct Glide {
+    /// When the run began, what it set out to cover, and how much of that
+    /// has been handed out. `None` at rest, which is what
+    /// [`animating`](Self::animating) reports.
+    run: Option<(Instant, f32, f32)>,
+}
+
+impl Glide {
+    pub fn animating(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// What is still to be handed out.
+    pub fn owed(&self) -> f32 {
+        self.run.map_or(0.0, |(_, total, paid)| total - paid)
+    }
+
+    /// Add `distance` to what is owed and start the clock again from `now`.
+    ///
+    /// A second notch joins the first instead of waiting behind it, and one
+    /// the other way turns the page round on the spot.
+    pub fn push(&mut self, distance: f32, now: Instant) {
+        let total = self.owed() + distance;
+        self.run = (total.abs() > f32::EPSILON).then_some((now, total, 0.0));
+    }
+
+    /// The distance to move for the time up to `now`. Zero at rest.
+    pub fn advance(&mut self, now: Instant) -> f32 {
+        let Some((started, total, paid)) = self.run else {
+            return 0.0;
+        };
+        let t = (now.saturating_duration_since(started).as_secs_f32() / (GLIDE_MS / 1000.0))
+            .clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.run = None;
+            return total - paid;
+        }
+        let due = total * crate::anim::ease_out_cubic(t);
+        self.run = Some((started, total, due));
+        due - paid
+    }
+
+    /// Drop what is owed: the page stops where it is.
+    pub fn stop(&mut self) {
+        self.run = None;
+    }
+}
+
 #[cfg(test)]
 mod tests;

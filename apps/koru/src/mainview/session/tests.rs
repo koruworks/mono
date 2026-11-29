@@ -288,6 +288,7 @@ fn a_tabs_scroll_position_survives() {
     let c = v.content();
     v.mouse_move(c.centre().0, c.centre().1);
     v.scroll_by(MouseScrollDelta::LineDelta(0.0, -8.0));
+    v.settle_scroll();
 
     let mut settings = Settings::default();
     v.capture(&mut settings);

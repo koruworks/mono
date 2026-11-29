@@ -1310,6 +1310,12 @@ impl ChatComposer {
         changed
     }
 
+    /// Whether the composer's own lines are still travelling to where a
+    /// wheel notch or a page key sent them, and need frames to get there.
+    pub(crate) fn scroll_animating(&self) -> bool {
+        self.editor.is_scroll_animating()
+    }
+
     /// When the next poll is due: only while a search answer, an outline or
     /// the catalog is still owed to an open picker. An idle picker costs no
     /// ticks.

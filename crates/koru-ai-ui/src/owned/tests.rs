@@ -201,6 +201,7 @@ fn bot_chat_follows_the_reply_without_lifting_the_question_and_respects_reading(
     assert!((surface.conversation_scroll - bottom).abs() < 0.01);
 
     surface.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, 3.0));
+    surface.settle_glide();
     let reading = surface.conversation_scroll;
     assert!(!surface.follow_tail);
     surface.draft.push_str(&"More words.\n\n".repeat(20));
@@ -208,6 +209,7 @@ fn bot_chat_follows_the_reply_without_lifting_the_question_and_respects_reading(
     surface.draw_messages(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
     assert!((surface.conversation_scroll - reading).abs() < 0.01);
     surface.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, -1000.0));
+    surface.settle_glide();
     assert!(
         surface.follow_tail,
         "scrolling back to the bottom resumes following"

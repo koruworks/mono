@@ -45,7 +45,7 @@ use koru_draw::geometry::Rect;
 use koru_draw::icons;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Brush};
-use koru_draw::tween::Tween;
+use koru_draw::tween::{Glide, Tween, is_notch};
 use koru_draw::{scene, theme::role};
 use koru_ui::button::{ActionButton, ActionStyle, ButtonRole};
 use koru_ui::choice::{Choice, ChoiceOutcome};
@@ -790,6 +790,13 @@ pub struct ChatSurface {
     conversation_scroll: f32,
     conversation_extent: f32,
     conversation_scroll_drag: Option<f32>,
+    /// **A notch of the wheel, still travelling** (Steven, 2026-11-29:
+    /// "scrolling feels very rigid"): the distance the transcript has yet
+    /// to move, upward positive as the wheel gives it. A distance and not a
+    /// place, because the transcript's position is written from many hands
+    /// — a streaming reply, a question walked to, a find — and each of
+    /// them stays right while this pays out on top.
+    conversation_glide: Glide,
     /// **Following the newest message** (D77): set by ↓ or `Ctrl+End`,
     /// so a reply that streams in keeps the transcript at its end; any
     /// scroll the person makes upward, a question walked to or a highlight
@@ -1364,6 +1371,7 @@ impl ChatSurface {
             conversation_scroll: 0.0,
             conversation_extent: 0.0,
             conversation_scroll_drag: None,
+            conversation_glide: Glide::default(),
             follow_tail: false,
             scroll_to_pending_question: false,
             scroll_loaded_chat_to_bottom: false,
@@ -2031,6 +2039,7 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.maintain_selection_scroll(_now);
+        changed |= self.maintain_conversation_glide(_now);
         changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
@@ -2092,6 +2101,8 @@ impl ChatSurface {
             || self.queue_tooltip.animating(Instant::now())
             || self.skill_tooltip().animating(Instant::now())
             || self.dictation_animating(Instant::now())
+            || self.conversation_glide.animating()
+            || self.composer.scroll_animating()
             || self.pulse.as_ref().is_some_and(PulsingDots::animating)
             || self
                 .viewer
@@ -2233,6 +2244,9 @@ impl ChatSurface {
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        // A key may send the transcript somewhere; a glide must not carry
+        // it on from there.
+        self.conversation_glide.stop();
         if self.bot_work_open() {
             return self.bot_work_key(key, mods);
         }
@@ -2988,6 +3002,8 @@ impl ChatSurface {
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
         self.reply_tooltip.clear();
+        // What was pressed stays under the pointer.
+        self.conversation_glide.stop();
         if self.bot_work_open() {
             let (x, y) = self.bot_work_point(x, y);
             return self.bot_work_pointer(x, y, true);
@@ -3874,17 +3890,63 @@ impl ChatSurface {
             MouseScrollDelta::LineDelta(_, y) => y * 38.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         } * CONVERSATION_SCROLL_SPEED;
-        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
-        let next = (self.conversation_scroll - dy).clamp(0.0, max);
-        let changed = (next - self.conversation_scroll).abs() > f32::EPSILON;
-        // Scrolling up lets go of the newest message (D77).
-        if next < self.conversation_scroll {
-            self.follow_tail = false;
-        } else if self.bot_chat_flow() && (max - next).abs() < 0.5 {
-            self.follow_tail = true;
+        // **A notch of the wheel travels; it does not jump.** A fine
+        // movement — a touchpad, a free-spinning wheel — already follows
+        // the hand and is applied as it comes, unless it lands inside a
+        // glide, which it then joins.
+        let glides = match delta {
+            MouseScrollDelta::LineDelta(_, lines) => {
+                self.conversation_glide.animating() || is_notch(lines)
+            }
+            MouseScrollDelta::PixelDelta(_) => false,
+        };
+        if glides && !self.reduced_motion {
+            // Against an edge there is nowhere to travel, and a glide left
+            // running there would ask for frames that draw nothing new.
+            let heading = self.conversation_glide.owed() + dy;
+            if self.conversation_at_edge(heading) {
+                self.conversation_glide.stop();
+                return false;
+            }
+            self.conversation_glide.push(dy, Instant::now());
+            return true;
         }
-        self.conversation_scroll = next;
-        changed
+        self.conversation_glide.stop();
+        // Scrolling up lets go of the newest message (D77).
+        self.scroll_conversation_to(self.conversation_scroll - dy)
+    }
+
+    /// Whether the transcript is already as far as `upward` would take it:
+    /// at its top for a positive distance, at its end for a negative one.
+    fn conversation_at_edge(&mut self, upward: f32) -> bool {
+        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        if upward > 0.0 {
+            self.conversation_scroll <= 0.0
+        } else {
+            self.conversation_scroll >= max
+        }
+    }
+
+    /// Move the transcript by what the wheel's glide owes for the time up
+    /// to `now`. `true` when it moved.
+    fn maintain_conversation_glide(&mut self, now: Instant) -> bool {
+        let step = self.conversation_glide.advance(now);
+        if step == 0.0 {
+            return false;
+        }
+        let moved = self.scroll_conversation_to(self.conversation_scroll - step);
+        // Stopped by the edge, and not by a step too small to register:
+        // the last steps of a glide are, and they must not end it early.
+        if self.conversation_at_edge(step) {
+            self.conversation_glide.stop();
+        }
+        moved
+    }
+
+    /// Run the glide of the wheel to its end, as the frames after a notch do.
+    #[cfg(test)]
+    pub(crate) fn settle_glide(&mut self) {
+        self.maintain_conversation_glide(Instant::now() + std::time::Duration::from_secs(1));
     }
 
     /// **↓, back to the newest message** (D77): a round button centred over
@@ -15056,6 +15118,125 @@ mod tests {
         assert!(!surface.scroll_loaded_chat_to_bottom);
     }
 
+    /// A transcript long enough to scroll, laid out and resting at its end.
+    fn chat_scrolled_to_its_end() -> ChatSurface {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        transcript.tool_policy.chat_id = transcript.chat.id;
+        let chat = transcript.chat.id;
+        for ordinal in 0..24u32 {
+            transcript.messages.push(koru_ai_core::Message {
+                id: MessageId::new(),
+                chat_id: chat,
+                ordinal,
+                role: if ordinal % 2 == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                state: MessageState::Complete,
+                markdown: format!("message {ordinal}"),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: None,
+                created_at: koru_ai_core::Timestamp::from_millis(i64::from(ordinal) + 1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(i64::from(ordinal) + 1)),
+            });
+        }
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 480.0, 360.0);
+        surface.messages_dirty = true;
+        surface.scroll_loaded_chat_to_bottom = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(surface.conversation_scroll > 200.0, "long enough to scroll");
+        surface
+    }
+
+    /// **A notch of the wheel travels; it does not jump** (Steven,
+    /// 2026-11-29): nothing has moved when the wheel returns, the transcript
+    /// is partway a moment later, and it arrives a notch up and stops asking
+    /// for frames. A second notch joins the first.
+    #[test]
+    fn a_wheel_notch_glides_the_transcript() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        let notch = 38.0 * CONVERSATION_SCROLL_SPEED;
+        let now = Instant::now();
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        assert_eq!(surface.conversation_scroll, end, "no frame yet");
+        assert!(surface.animating(), "it asks for the frames it needs");
+
+        assert!(surface.maintain_conversation_glide(now + std::time::Duration::from_millis(60)));
+        let partway = surface.conversation_scroll;
+        assert!(partway < end && partway > end - notch, "{partway}");
+
+        // A second notch while the first is still travelling.
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        surface.settle_glide();
+        assert!(
+            (surface.conversation_scroll - (end - notch * 2.0)).abs() < 0.01,
+            "{} from {end}",
+            surface.conversation_scroll
+        );
+        assert!(!surface.conversation_glide.animating(), "and it rests");
+    }
+
+    /// Against an edge there is nowhere to travel: no glide, no frames.
+    #[test]
+    fn a_wheel_notch_against_the_end_starts_nothing() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+
+        assert!(!surface.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0)));
+        assert!(!surface.conversation_glide.animating());
+        assert_eq!(surface.conversation_scroll, end);
+
+        // And one that reaches the top stops there, owing nothing.
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1000.0));
+        surface.settle_glide();
+        assert_eq!(surface.conversation_scroll, 0.0);
+        assert!(!surface.conversation_glide.animating());
+    }
+
+    /// A fine movement — a touchpad, a free-spinning wheel — follows the
+    /// hand, and a press holds what is under the pointer where it is.
+    #[test]
+    fn a_fine_wheel_movement_is_direct_and_a_press_stops_a_glide() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        let notch = 38.0 * CONVERSATION_SCROLL_SPEED;
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 0.25)));
+        assert!(!surface.conversation_glide.animating());
+        assert!((surface.conversation_scroll - (end - notch * 0.25)).abs() < 0.01);
+
+        let reading = surface.conversation_scroll;
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert!(surface.conversation_glide.animating());
+        let area = surface.conversation_hit_rect;
+        surface.mouse_down(area.x + 4.0, area.y + area.h * 0.5);
+        assert!(!surface.conversation_glide.animating());
+        surface.settle_glide();
+        assert_eq!(surface.conversation_scroll, reading);
+    }
+
+    /// Reduced motion keeps the jump.
+    #[test]
+    fn reduced_motion_scrolls_the_transcript_a_notch_at_once() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        surface.set_reduced_motion(true);
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        assert!(!surface.conversation_glide.animating());
+        assert!(
+            (surface.conversation_scroll - (end - 38.0 * CONVERSATION_SCROLL_SPEED)).abs() < 0.01
+        );
+    }
+
     /// **↓ and Ctrl+End jump to the newest message** (D77): the button shows
     /// only while the transcript is scrolled up from its end, centred above
     /// the composer; a press or Ctrl+End scrolls to the end and follows a
@@ -15104,6 +15285,7 @@ mod tests {
         // Scrolled up: the button, centred over the transcript, above the
         // composer.
         surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 3.0));
+        surface.settle_glide();
         assert!(surface.conversation_scroll < max(&surface));
         let button = surface.jump_button().expect("scrolled up: the button");
         let area = surface.conversation_hit_rect;
@@ -15135,6 +15317,7 @@ mod tests {
 
         // Scrolling up lets go: the next growth stays where the reader is.
         surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 2.0));
+        surface.settle_glide();
         let reading = surface.conversation_scroll;
         grow(&mut surface, 27);
         assert_eq!(surface.conversation_scroll, reading, "not pulled down");

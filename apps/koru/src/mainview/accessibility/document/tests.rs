@@ -1256,6 +1256,7 @@ fn a_scroll_publishes_the_band_and_not_the_document() {
         &mut screen.v,
         winit::event::MouseScrollDelta::LineDelta(0.0, -30.0),
     );
+    screen.v.settle_scroll();
     let scope = screen.service();
     let published = screen.last_publish();
     let shaped = screen.counters().shapings - before;

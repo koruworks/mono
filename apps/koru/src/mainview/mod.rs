@@ -19790,6 +19790,20 @@ fn would_type(key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
 }
 
 #[cfg(test)]
+impl MainView {
+    /// Let a wheel notch arrive in every shown document, as the frames
+    /// after it do: a notch glides, so a test that reads where the page
+    /// went has to let it get there first.
+    pub(crate) fn settle_scroll(&mut self) {
+        for (_, group) in self.panes.iter_groups_mut() {
+            if let TabView::Leaf(leaf) = group.active_view() {
+                Editing::view_mut(leaf).finish_scroll();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod account_startup_tests;
 #[cfg(test)]
 mod manage_tests;

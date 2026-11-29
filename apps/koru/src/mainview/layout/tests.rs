@@ -408,6 +408,7 @@ fn the_wheel_scrolls_the_hovered_pane_without_focusing_it() {
         "hovering must not move focus — typing goes where you clicked"
     );
     v.scroll_by(MouseScrollDelta::LineDelta(0.0, -5.0));
+    v.settle_scroll();
     assert!(
         scroll(&v, &right) > 0.0,
         "the wheel scrolled the pane under the pointer"

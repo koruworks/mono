@@ -1294,6 +1294,7 @@ pub(crate) mod tests {
         // With nothing over the page, the wheel scrolls it.
         leaf.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0));
         let Leaf::Document(document) = &mut leaf;
+        document.editor.view.finish_scroll();
         let scrolled = document.editor.view.scroll;
         assert!(scrolled > 0.0, "the page scrolls when nothing is over it");
         assert!(document.open_diagram_viewer(node));
@@ -1305,7 +1306,8 @@ pub(crate) mod tests {
         ));
         assert!(leaf.diagram_viewer_open());
         leaf.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0));
-        let Leaf::Document(document) = &leaf;
+        let Leaf::Document(document) = &mut leaf;
+        document.editor.view.finish_scroll();
         assert_eq!(
             document.editor.view.scroll, scrolled,
             "the page under the viewer stays put"

@@ -48,10 +48,11 @@ use koru_draw::theme;
 use koru_draw::theme::ViewMode;
 use koru_workspace::{self, Workspace};
 
-/// How long a smooth page scroll takes to settle. Short enough that typing
-/// after a page-down does not wait, long enough to read as motion rather than
-/// a jump.
-const SCROLL_ANIM_SECS: f32 = 0.15;
+/// How long a smooth scroll takes to settle: a page, or a notch of the wheel.
+/// Short enough that typing after a page-down does not wait, long enough to
+/// read as motion rather than a jump. The one number every scrolling view
+/// glides by, so a document and a chat beside it move alike.
+const SCROLL_ANIM_SECS: f32 = koru_draw::tween::GLIDE_MS / 1000.0;
 
 /// Prepare the editor's final geometry without shaping rows. Both resize and
 /// combined catch-up use the same effective-width invalidation rule.
@@ -1601,11 +1602,11 @@ pub trait Editing {
 
     // -------------------------------------------------------- smooth scroll
     //
-    // Page Up/Down animates the scroll rather than jumping. `view.scroll` *is*
-    // the animated value: it starts at `from` and is advanced toward `target`
-    // each frame by `advance_scroll_anim`, which the container calls from its
-    // draw loop — the frame the shell asked for because `is_scroll_animating`
-    // said so (ADR-26).
+    // Page Up/Down and a notch of the wheel animate the scroll rather than
+    // jumping. `view.scroll` *is* the animated value: it starts at `from` and
+    // is advanced toward `target` each frame by `advance_scroll_anim`, which
+    // the container calls from its draw loop — the frame the shell asked for
+    // because `is_scroll_animating` said so (ADR-26).
 
     /// Begin a smooth scroll toward `target`, clamped to the content. A scroll
     /// already in flight is replaced — the new animation starts from wherever
@@ -7976,6 +7977,25 @@ pub trait Editing {
                 }
             }
         }
+        // **A notch of the wheel travels; it does not jump** (Steven,
+        // 2026-11-29: "scrolling feels very rigid"). It is added to where the
+        // page is already heading, so a second notch joins the first and one
+        // the other way turns it round. A fine movement — a touchpad, a
+        // free-spinning wheel — already follows the hand and is applied as it
+        // comes, unless it lands inside a glide, which it then joins: applied
+        // directly it would cancel the distance the glide still owed.
+        let heading = self.view().scroll_anim.as_ref().map(|anim| anim.target);
+        let glides = match delta {
+            MouseScrollDelta::LineDelta(_, lines) => {
+                heading.is_some() || koru_draw::tween::is_notch(lines)
+            }
+            MouseScrollDelta::PixelDelta(_) => false,
+        };
+        if glides && !self.view().reduced_motion {
+            let from = heading.unwrap_or(self.view().scroll);
+            self.begin_scroll_to(from - dy);
+            return;
+        }
         let content_h = rowlayout::content_height(self.body());
         let view = self.view_mut();
         view.scroll_anim = None;
@@ -12560,6 +12580,101 @@ mod tests {
             !e.is_scroll_animating(),
             "the wheel cancelled the animation"
         );
+    }
+
+    /// A notch of the wheel travels to its place: nothing has moved when the
+    /// wheel returns, the page is partway there a moment later, and it
+    /// arrives three lines down and stops asking for frames.
+    #[test]
+    fn a_wheel_notch_glides_to_three_lines_down() {
+        let (_ws, mut e) = overflowing_editor();
+        let step = e.body().metrics().line * 3.0;
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -1.0));
+        assert!(e.is_scroll_animating(), "the notch began a glide");
+        assert_eq!(e.view.scroll, 0.0, "no frame yet, no movement yet");
+        let started = e.view.scroll_anim.as_ref().expect("in flight").started;
+
+        e.advance_scroll_anim(started + std::time::Duration::from_millis(50));
+        assert!(
+            e.view.scroll > 0.0 && e.view.scroll < step,
+            "partway: {} of {step}",
+            e.view.scroll
+        );
+
+        e.advance_scroll_anim(started + std::time::Duration::from_millis(500));
+        assert!(!e.is_scroll_animating(), "the glide ended");
+        assert!((e.view.scroll - step).abs() < 0.01, "{}", e.view.scroll);
+    }
+
+    /// A second notch joins the first: the page ends two notches down, not
+    /// one notch from wherever the first had reached.
+    #[test]
+    fn a_second_wheel_notch_joins_the_first() {
+        let (_ws, mut e) = overflowing_editor();
+        let step = e.body().metrics().line * 3.0;
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -1.0));
+        let started = e.view.scroll_anim.as_ref().expect("in flight").started;
+        e.advance_scroll_anim(started + std::time::Duration::from_millis(40));
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -1.0));
+
+        let target = e.view.scroll_anim.as_ref().expect("in flight").target;
+        assert!((target - step * 2.0).abs() < 0.01, "{target}");
+    }
+
+    /// A notch the other way turns the page round from where it is.
+    #[test]
+    fn a_wheel_notch_the_other_way_turns_the_glide_round() {
+        let (_ws, mut e) = overflowing_editor();
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -2.0));
+        let started = e.view.scroll_anim.as_ref().expect("in flight").started;
+        e.advance_scroll_anim(started + std::time::Duration::from_millis(40));
+        let reached = e.view.scroll;
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, 3.0));
+
+        let target = e.view.scroll_anim.as_ref().map(|anim| anim.target);
+        assert!(target.is_none_or(|target| target < reached), "{target:?}");
+    }
+
+    /// A fine movement — a touchpad, a free-spinning wheel — follows the
+    /// hand: it is applied as it comes, with no glide.
+    #[test]
+    fn a_fraction_of_a_line_moves_at_once() {
+        let (_ws, mut e) = overflowing_editor();
+        let step = e.body().metrics().line * 3.0;
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -0.25));
+        assert!(!e.is_scroll_animating());
+        assert!(
+            (e.view.scroll - step * 0.25).abs() < 0.01,
+            "{}",
+            e.view.scroll
+        );
+    }
+
+    /// Nothing glides against the top: a notch up there asks for no frames.
+    #[test]
+    fn a_wheel_notch_against_the_top_starts_nothing() {
+        let (_ws, mut e) = overflowing_editor();
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert!(!e.is_scroll_animating());
+        assert_eq!(e.view.scroll, 0.0);
+    }
+
+    /// Reduced motion keeps the jump: the page is there when the wheel
+    /// returns.
+    #[test]
+    fn reduced_motion_scrolls_a_notch_at_once() {
+        let (_ws, mut e) = overflowing_editor();
+        let step = e.body().metrics().line * 3.0;
+        e.view.reduced_motion = true;
+
+        Editing::scroll_by(&mut e, MouseScrollDelta::LineDelta(0.0, -1.0));
+        assert!(!e.is_scroll_animating());
+        assert!((e.view.scroll - step).abs() < 0.01, "{}", e.view.scroll);
     }
 
     // ----------------------------------------------------------- auto-link

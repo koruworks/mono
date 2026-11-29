@@ -2794,11 +2794,13 @@ fn the_wheel_only_reaches_the_view_it_is_over() {
     let down = MouseScrollDelta::LineDelta(0.0, -5.0);
     v.mouse_move(v.regions.caption.centre().0, v.regions.caption.centre().1);
     v.scroll_by(down);
+    v.settle_scroll();
     assert_eq!(scroll(&v), 0.0, "the wheel over the caption did nothing");
 
     let c = v.content();
     v.mouse_move(c.centre().0, c.centre().1);
     v.scroll_by(down);
+    v.settle_scroll();
     assert!(scroll(&v) > 0.0, "over the content it scrolled");
 }
 

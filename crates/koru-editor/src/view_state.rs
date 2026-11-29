@@ -1361,6 +1361,14 @@ impl ViewState {
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
+    /// Put a smooth scroll in flight where it was heading, at once: the page
+    /// a wheel notch or a page key asked for, without the frames in between.
+    pub fn finish_scroll(&mut self) {
+        if let Some(anim) = self.scroll_anim.take() {
+            self.scroll = anim.target;
+        }
+    }
+
     /// Offer only what `policy` allows. The composer policy turns every block
     /// capability off with it, so a flag left on cannot reopen a door the
     /// policy closed; a document view sets its capabilities itself, as before.

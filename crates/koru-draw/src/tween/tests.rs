@@ -103,3 +103,106 @@ fn a_zero_duration_arrives_on_the_first_advance() {
     assert_eq!(t.progress(), 1.0);
     assert!(!t.animating());
 }
+
+#[test]
+fn a_glide_pays_out_exactly_what_was_pushed() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    assert!(!glide.animating());
+    assert_eq!(glide.advance(now), 0.0);
+
+    glide.push(60.0, now);
+    assert!(glide.animating());
+    let mut moved = 0.0;
+    let mut last = 0.0;
+    for ms in [0, 16, 32, 48, 64, 80, 96, 112, 128, 144] {
+        let step = glide.advance(now + Duration::from_millis(ms));
+        assert!(step >= 0.0, "it never moves backwards");
+        if ms > 16 {
+            assert!(step <= last, "it slows as it arrives");
+        }
+        last = step;
+        moved += step;
+    }
+    assert!(moved > 0.0 && moved < 60.0);
+    assert!(glide.animating());
+
+    moved += glide.advance(now + Duration::from_millis(150));
+    assert!((moved - 60.0).abs() < 0.001, "moved {moved}");
+    assert!(
+        !glide.animating(),
+        "`View::animating` must return to false or the loop spins at frame rate"
+    );
+}
+
+/// A frame that never came does not leave distance unpaid: the next one
+/// hands over all of it.
+#[test]
+fn a_glide_that_missed_its_frames_arrives_in_one() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    glide.push(-40.0, now);
+    assert_eq!(glide.advance(now + Duration::from_secs(5)), -40.0);
+    assert!(!glide.animating());
+}
+
+#[test]
+fn a_second_notch_joins_the_first() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    glide.push(60.0, now);
+    let first = glide.advance(now + Duration::from_millis(50));
+    assert!(first > 0.0);
+
+    let again = now + Duration::from_millis(50);
+    glide.push(60.0, again);
+    assert!((glide.owed() - (120.0 - first)).abs() < 0.001);
+    let rest = glide.advance(again + Duration::from_millis(150));
+    assert!((first + rest - 120.0).abs() < 0.001);
+}
+
+#[test]
+fn a_notch_the_other_way_turns_the_glide_round() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    glide.push(60.0, now);
+    let first = glide.advance(now + Duration::from_millis(30));
+    glide.push(-100.0, now + Duration::from_millis(30));
+    assert!(glide.owed() < 0.0);
+    let step = glide.advance(now + Duration::from_millis(60));
+    assert!(
+        step < 0.0,
+        "it moves the new way at once, not after the old distance"
+    );
+    assert!(first > 0.0);
+}
+
+#[test]
+fn opposite_notches_that_cancel_leave_it_at_rest() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    glide.push(60.0, now);
+    glide.push(-60.0, now);
+    assert!(!glide.animating());
+    assert_eq!(glide.advance(now + Duration::from_millis(16)), 0.0);
+}
+
+#[test]
+fn a_stopped_glide_owes_nothing() {
+    let now = Instant::now();
+    let mut glide = Glide::default();
+    glide.push(60.0, now);
+    glide.stop();
+    assert!(!glide.animating());
+    assert_eq!(glide.owed(), 0.0);
+    assert_eq!(glide.advance(now + Duration::from_millis(16)), 0.0);
+}
+
+#[test]
+fn a_whole_line_is_a_notch_and_a_fraction_is_not() {
+    assert!(is_notch(1.0));
+    assert!(is_notch(-3.0));
+    assert!(!is_notch(0.25));
+    assert!(!is_notch(-0.9));
+    assert!(!is_notch(0.0));
+}
