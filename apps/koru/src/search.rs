@@ -140,6 +140,14 @@ impl SearchSurface {
         self.1.take()
     }
 
+    /// A Bot chosen among the results, as Enter or a click on its row
+    /// leaves it. `cfg(test)`: the container's tests have no index to find
+    /// a row in, and what they check is what the container does with one.
+    #[cfg(test)]
+    pub(crate) fn choose_bot_for_test(&mut self, bot: uuid::Uuid) {
+        self.1 = Some(bot);
+    }
+
     /// In-app search offers result navigation, with its keyboard hints below.
     pub(crate) fn configure_modal(&mut self, chips: Vec<koru_search_ui::FooterChip>) {
         self.0.set_footer_chips(chips);

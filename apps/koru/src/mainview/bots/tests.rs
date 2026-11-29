@@ -1259,6 +1259,40 @@ fn roster_rows_scrolled_out_of_view_are_published_inside_the_list() {
     });
 }
 
+/// **A Bot chosen in search closes the search** (Steven, 2026-11-29:
+/// "close the search when I press enter"): its tab opens and the search is
+/// put away, kept for the next time as it is after a document or a list.
+/// A Bot that is no longer there opens nothing and leaves the search up.
+#[test]
+fn a_bot_chosen_in_search_opens_its_tab_and_closes_the_search() {
+    let (mut v, _w) = container();
+    let scout = scout();
+    v.explore.bots_mut().listed_for_test(vec![scout.clone()]);
+    assert!(v.open_search());
+
+    v.search
+        .as_mut()
+        .expect("search is open")
+        .choose_bot_for_test(scout.id.as_uuid());
+    v.service_search_outputs();
+
+    assert!(
+        matches!(&v.tabs().active_tab().view, TabView::Bot(view) if view.bot() == Some(scout.id)),
+        "the Bot's tab is in front"
+    );
+    assert!(v.search.is_none(), "and the search is closed");
+    assert!(v.retained_search.is_some(), "kept for the next time");
+
+    // A Bot that has gone since the row was listed.
+    assert!(v.open_search());
+    v.search
+        .as_mut()
+        .expect("search is open")
+        .choose_bot_for_test(uuid::Uuid::new_v4());
+    v.service_search_outputs();
+    assert!(v.search.is_some(), "nothing opened, so nothing closed");
+}
+
 /// **`Ctrl+Shift+E` in a Bot tab shows its Bot in the Bots roster**
 /// (Steven, 2026-11-25: "ctrl + shift + e on the bot chat is not opening
 /// the bot on the left, it is going somewhere else") — not the Chats view

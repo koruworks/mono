@@ -2934,13 +2934,24 @@ impl MainView {
         }
         // A Bot chosen in search opens as its tab, as its link does.
         if let Some(bot) = bot {
-            self.open_ai_document_link(
+            let opened = self.open_ai_document_link(
                 koru_link::KoruLink::Bot {
                     bot,
                     name: String::new(),
                 },
                 false,
             );
+            // **Choosing a result closes search** (Steven, 2026-11-29:
+            // "close the search when I press enter"), as it does for a
+            // document, a file and a task list: the surface is kept, not
+            // dropped, so reopening it is where it was. A Bot was the one
+            // result that opened behind a search still standing over it. A
+            // Bot that is gone opens nothing, and the search stays to say
+            // so by still being there. A search window has nothing under
+            // it to show and is left as it is.
+            if opened && !self.search_only {
+                self.retained_search = self.search.take();
+            }
         }
         if let Some(request) = window_request {
             if self.search_only {
