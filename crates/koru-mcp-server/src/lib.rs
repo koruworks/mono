@@ -3179,7 +3179,7 @@ impl LocalBackend {
             .parent_document_id
             .as_deref()
             .map(|value| {
-                StoreDocumentId::parse(value)
+                parse_document_ref(value)
                     .ok_or_else(|| ToolError::invalid("parent_document_id is not a UUID"))
             })
             .transpose()?;
@@ -6671,8 +6671,20 @@ fn run_json(run: &koru_core::TextRun) -> Value {
 fn workspace(s: &str) -> Result<StoreWorkspaceId, ToolError> {
     StoreWorkspaceId::parse(s).ok_or_else(|| ToolError::invalid("workspace_id is not a UUID"))
 }
+fn parse_document_ref(s: &str) -> Option<StoreDocumentId> {
+    if let Some(id) = StoreDocumentId::parse(s) {
+        return Some(id);
+    }
+    match koru_link::parse(s) {
+        Ok(koru_link::KoruLink::Document { document, .. }) => {
+            Some(StoreDocumentId::from_uuid(document))
+        }
+        _ => None,
+    }
+}
+
 fn document(s: &str) -> Result<StoreDocumentId, ToolError> {
-    StoreDocumentId::parse(s).ok_or_else(|| ToolError::invalid("document_id is not a UUID"))
+    parse_document_ref(s).ok_or_else(|| ToolError::invalid("document_id is not a UUID"))
 }
 fn history(s: &str) -> Result<HistoryEntryId, ToolError> {
     HistoryEntryId::parse(s).ok_or_else(|| ToolError::invalid("entry_id is not a UUID"))
@@ -14769,5 +14781,49 @@ mod tests {
         let unknown = update(line, json!({"done": true, "title": "Renamed"})).unwrap_err();
         assert!(unknown.message.contains("unknown field"), "{unknown}");
         assert!(store.state() == before, "a refused update wrote");
+    }
+
+    #[test]
+    fn read_document_accepts_koru_doc_urls_as_document_id() {
+        let store = MemoryStore::new();
+        let backend = store.backend();
+        let page = store.add_document(koru_core::explore::KIND_DOCUMENT, "Roadmap", "Ship it");
+        let (_, body) = store.stored(page);
+
+        let url = koru_link::document_link(page.as_uuid(), None);
+        let read = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": url,
+            }),
+        )
+        .expect("koru://doc/<uuid> resolves to the document");
+        assert_eq!(read["document_id"], page.to_storage());
+
+        let with_fragment = koru_link::document_link(page.as_uuid(), Some(body.as_uuid()));
+        let read_fragment = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": with_fragment,
+            }),
+        )
+        .expect("koru://doc/<uuid>#<node> resolves to the document");
+        assert_eq!(read_fragment["document_id"], page.to_storage());
+
+        let chat_url = koru_link::chat_link(uuid::Uuid::new_v4(), None);
+        let refused = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": chat_url,
+            }),
+        )
+        .expect_err("a chat URL is not a document_id");
+        assert_eq!(refused.code, "invalid_request");
     }
 }

@@ -1503,6 +1503,11 @@ pub struct MainView {
     /// their command channels here instead.
     #[cfg(test)]
     lane_commands: Vec<std::sync::mpsc::Receiver<koru_session_backend::BackendCommand>>,
+    /// Captures the last `koru://` URL copied by `CopyUrl` in tests so unit
+    /// tests verify the exact clipboard payload without touching the desktop
+    /// clipboard.
+    #[cfg(test)]
+    last_copied_url: Option<String>,
     /// The session tab whose controller lease is in flight; the host's
     /// `Attached` answer names a session onto it. The tab, not "the active
     /// one" — the person may have switched away before the answer lands.
@@ -2271,6 +2276,8 @@ impl MainView {
             closed_tabs: Vec::new(),
             #[cfg(test)]
             lane_commands: Vec::new(),
+            #[cfg(test)]
+            last_copied_url: None,
             session_attaching: None,
             session_attached: None,
             session_settled: None,
@@ -3718,6 +3725,35 @@ impl MainView {
         true
     }
 
+    /// Put one or more canonical `koru://doc/<id>` URLs on the system
+    /// clipboard (one per line) and confirm with a brief toast.
+    fn copy_document_urls(&mut self, documents: &[koru_core::DocumentId]) -> bool {
+        if documents.is_empty() {
+            return false;
+        }
+        let text = documents
+            .iter()
+            .map(|id| koru_link::document_link(id.as_uuid(), None))
+            .collect::<Vec<_>>()
+            .join("\n");
+        #[cfg(test)]
+        {
+            self.last_copied_url = Some(text);
+        }
+        #[cfg(not(test))]
+        {
+            if !koru_editor::clipboard::put_system_text(&text) {
+                return false;
+            }
+        }
+        let notice = if documents.len() == 1 {
+            "URL copied".to_owned()
+        } else {
+            format!("{} URLs copied", documents.len())
+        };
+        self.show_notice(notice)
+    }
+
     /// Hand the Cloud section's lines to chrome. **One place**, because three
     /// call sites that each listed the things to push is three places for a
     /// new one to be forgotten.
@@ -4808,9 +4844,10 @@ impl MainView {
                     MenuAction::CloseAll => {
                         self.tabs().main_count() > usize::from(self.tabs().pinned_count() == 0)
                     }
-                    MenuAction::RevealInExplore | MenuAction::Rename | MenuAction::MoveToTrash => {
-                        document.is_some()
-                    }
+                    MenuAction::RevealInExplore
+                    | MenuAction::CopyUrl
+                    | MenuAction::Rename
+                    | MenuAction::MoveToTrash => document.is_some(),
                     MenuAction::NewSocialPost => {
                         document.is_some_and(|id| self.social_source_title(id).is_some())
                     }
@@ -4929,7 +4966,9 @@ impl MainView {
                 }
                 matches!(
                     action,
-                    MenuAction::OpenInNewTab | MenuAction::OpenDocumentInNewWindow
+                    MenuAction::OpenInNewTab
+                        | MenuAction::OpenDocumentInNewWindow
+                        | MenuAction::CopyUrl
                         if !nodes.is_empty()
                 ) || matches!(action, MenuAction::Rename if nodes.len() == 1)
                     || matches!(
@@ -5054,6 +5093,7 @@ impl MainView {
                     | MenuAction::MoveToTrash
                     | MenuAction::OpenInNewTab
                     | MenuAction::OpenDocumentInNewWindow
+                    | MenuAction::CopyUrl
             ),
             // Emptying nothing is not an action, it is a no-op wearing a label.
             MenuSubject::Trash => {
@@ -5232,6 +5272,12 @@ impl MainView {
                 MenuAction::ShowTabTitle => self.set_pinned_title(tab, true),
                 MenuAction::HideTabTitle => self.set_pinned_title(tab, false),
                 MenuAction::RevealInExplore => self.reveal_tab_in_explore(tab),
+                MenuAction::CopyUrl => {
+                    let Some(document) = self.tabs().get(tab).and_then(|tab| tab.document) else {
+                        return false;
+                    };
+                    self.copy_document_urls(&[document])
+                }
                 MenuAction::CloseOthers => self.close_others(tab),
                 MenuAction::CloseLeft => self.close_left(tab),
                 MenuAction::CloseRight => self.close_right(tab),
@@ -5389,6 +5435,13 @@ impl MainView {
                 }
                 MenuAction::OpenDocumentInNewWindow if !nodes.is_empty() => {
                     self.request_documents_in_new_window(nodes)
+                }
+                MenuAction::CopyUrl if !nodes.is_empty() => {
+                    let ids: Vec<_> = nodes
+                        .into_iter()
+                        .map(|n| koru_core::DocumentId::from_uuid(n.as_uuid()))
+                        .collect();
+                    self.copy_document_urls(&ids)
                 }
                 MenuAction::Rename if nodes.len() == 1 => {
                     self.pending_document_rename = Some((

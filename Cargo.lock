@@ -6755,6 +6755,7 @@ dependencies = [
  "koru-core",
  "koru-diagram",
  "koru-history",
+ "koru-link",
  "koru-store-core",
  "koru-store-wire",
  "koru-title",
