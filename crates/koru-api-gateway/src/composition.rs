@@ -91,9 +91,22 @@ pub(crate) fn open(
         Some(auth) => koru_store_server::auth::Source::Given(Arc::clone(auth)),
         None => koru_store_server::auth::Source::Unavailable,
     };
+    // The one writer of auth's identity state (which Profiles this device
+    // speaks for, and the device identity) is the gateway's, beside auth:
+    // the Store worker's control session publishes through it and its fence
+    // reads what it wrote, and the device identity is fetched here.
+    let identity_feed = opened.as_ref().map(|auth| {
+        koru_store_server::identity_feed::IdentityFeed::new(Arc::clone(auth.identity()))
+    });
     // Configuration selects the mode before looking at live bridge state.
     // A configured but absent/disconnected issuer can never become legacy.
     let creation = creation::composition(config.bootstrap.is_some(), bridge.clone());
+    if let Some(feed) = &identity_feed {
+        tokio::spawn(koru_store_server::identity_feed::refresh(
+            Arc::clone(feed),
+            creation.clone(),
+        ));
+    }
 
     let (worker_config, bridge_forwarders) = match bridge {
         Some(bridge) => {
@@ -184,6 +197,10 @@ pub(crate) fn open(
     };
     let worker_config = match events.clone() {
         Some(events) => worker_config.with_events(events),
+        None => worker_config,
+    };
+    let worker_config = match identity_feed {
+        Some(feed) => worker_config.with_identity_feed(feed),
         None => worker_config,
     };
     let worker =

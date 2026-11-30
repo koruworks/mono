@@ -48,6 +48,7 @@ pub use daemon::invitations::protocol as invitation_protocol;
 /// caller that could name `LocalBindings` could install a permissive policy.
 #[cfg(feature = "test-support")]
 pub use daemon::local_authority;
+pub mod identity_feed;
 pub use daemon::memory;
 pub use daemon::shared_blobs;
 /// The supervised collaboration composition in memory, for a host's start-up

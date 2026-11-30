@@ -158,7 +158,7 @@ pub(crate) fn open_session(
         Err(_) => false,
     };
     if opened && let Some(local) = local {
-        local.begin(hello.session_id);
+        local.feed().begin(hello.session_id);
     }
     opened
 }
@@ -175,7 +175,7 @@ pub(crate) fn close_session(
         state.end_session(session);
     }
     if let Some(local) = local {
-        local.end(session);
+        local.feed().end(session);
     }
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn answer(
         // withdraws the session's list, draining, before the refusal is
         // written, rather than waiting for the Agent to end the session.
         if let (RuntimeAction::Bind(_), Some(local)) = (&runtime_action, local) {
-            local.withdraw_bindings(session);
+            local.feed().withdraw_bindings(session);
         }
     } else {
         // The control-state lock is already released. Live callbacks may
@@ -810,14 +810,14 @@ impl RuntimeAction {
                 // admitted under the previous evidence is still running".
                 runtime.replace_authorization(snapshot.clone());
                 if let Some(local) = local {
-                    local.authorized(&snapshot);
+                    local.feed().authorized(&snapshot);
                 }
             }
             Self::Bind(snapshot) => {
                 // A changed list drains what was admitted under the old one
                 // before `LocalBindingsApplied` is written.
                 if let Some(local) = local {
-                    local.bindings_replaced(&snapshot);
+                    local.feed().bindings_replaced(&snapshot);
                 }
             }
             Self::Connect(peer) => {

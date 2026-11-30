@@ -20,6 +20,11 @@
 //! completion ([`retention_settled`]).
 
 use super::*;
+use koru_device::DeviceId;
+
+fn device_bytes(device: DeviceId) -> [u8; 16] {
+    *device.as_uuid().as_bytes()
+}
 use crate::daemon::{StoreWorkerClient, WorkerCommand};
 use crate::sync_control::{self, ReplicationRuntime};
 use koru_device::DeviceSigningKey;
@@ -154,11 +159,11 @@ impl CreationIssuer for Issuer {
             let call = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(local) = self.probe.get() {
                 assert!(
-                    local.state.barrier().try_write().is_ok(),
+                    local.feed.state.barrier().try_write().is_ok(),
                     "the bridge fetch ran inside the fence"
                 );
                 assert!(
-                    local.state.leaf().try_lock().is_ok(),
+                    local.feed.state.leaf().try_lock().is_ok(),
                     "the bridge fetch ran under the leaf lock"
                 );
             }
@@ -520,7 +525,7 @@ fn writer_queued<T>(
         if let Ok(early) = returned.try_recv() {
             return Err(early);
         }
-        match local.state.barrier().try_read() {
+        match local.feed.state.barrier().try_read() {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
             Err(std::sync::TryLockError::Poisoned(_)) => panic!("the barrier is poisoned"),
             Ok(_) => {}
@@ -1277,13 +1282,15 @@ fn the_production_composition_installs_the_published_policy() {
     let f = served(staging, false);
     let local = f
         .runtime
-        .run(async { install(&f.state, None) })
+        .run(async { install(&f.state, None, None) })
         .expect("installed on a fresh state");
     assert!(f.state.collaboration_authority().is_some());
     assert!(f.state.workspace_admission().is_none());
     assert!(f.state.admission_authority().is_none());
     assert!(
-        f.runtime.run(async { install(&f.state, None) }).is_none(),
+        f.runtime
+            .run(async { install(&f.state, None, None) })
+            .is_none(),
         "a fence that was not installed was handed out"
     );
     let device = f.control.device;
@@ -1372,6 +1379,7 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
     let (state, local) = runtime.run(async {
         super::super::compose_state(
             Some(koru_auth_server::in_memory()),
+            None,
             memory_store(),
             "<memory>".into(),
             "test".into(),
@@ -1538,7 +1546,7 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
         });
     }));
     assert!(
-        local.state.barrier().read().is_ok(),
+        local.feed.state.barrier().read().is_ok(),
         "a read guard's unwind poisoned the barrier"
     );
     let revoker = Arc::clone(&control);
@@ -1547,13 +1555,13 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
     control.publish(VOUCHED);
     control.refetch();
     assert!(allowed(&local, &actor));
-    assert!(!local.state.poison_reported());
+    assert!(!local.feed.state.poison_reported());
 
     // A poisoned barrier refuses every effect, says so once, a revocation
     // still completes, and nothing is ever admitted again.
     let poisoner = Arc::clone(&local);
     assert!(panics(move || {
-        let _write = poisoner.state.barrier().write().unwrap();
+        let _write = poisoner.feed.state.barrier().write().unwrap();
         panic!("a writer panicked holding the barrier");
     }));
     let mut ran = false;
@@ -1565,7 +1573,7 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
             })
             .is_err()
     );
-    assert!(local.state.poison_reported());
+    assert!(local.feed.state.poison_reported());
     assert!(
         local
             .with_batch(
@@ -1590,11 +1598,11 @@ fn failures_refuse_and_a_panicking_effect_releases_the_fence() {
     let (control, _issuer, actor) = armed();
     let poisoner = Arc::clone(&control.local);
     assert!(panics(move || {
-        let _leaf = poisoner.state.leaf().lock().unwrap();
+        let _leaf = poisoner.feed.state.leaf().lock().unwrap();
         panic!("a swap panicked holding the leaf");
     }));
     assert!(!allowed(&control.local, &actor));
-    assert!(control.local.state.poison_reported());
+    assert!(control.local.feed.state.poison_reported());
     assert!(
         control
             .local
@@ -2420,6 +2428,7 @@ fn a_fingerprint_change_rearms_the_previous_binding_list() {
     assert!(
         control
             .local
+            .feed
             .state
             .load()
             .unwrap()
@@ -2548,7 +2557,7 @@ fn a_missing_identity_is_retried_on_a_backoff_and_when_a_list_arrives() {
 /// Wait, bounded, until the retention task has finished a pass for every
 /// change made so far: its own completion signal, not a poll.
 fn retention_settled(runtime: &TestRuntime, local: &LocalAuthority) {
-    let target = *local.retention.borrow();
+    let target = *local.feed.retention.borrow();
     let mut done = local.retained.subscribe();
     runtime
         .run(async move { done.wait_for(|seen| *seen >= target).await.map(|_| ()) })
@@ -2900,4 +2909,30 @@ fn reads_named(
         .unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].name.as_deref(), Some(name));
+}
+
+/// The fence reads exactly what the host's feed writes: one writer of auth's
+/// identity state, and a fence that writes nothing of its own.
+#[test]
+fn the_fence_reads_what_a_hosted_feed_writes() {
+    let feed = crate::identity_feed::IdentityFeed::new(Arc::new(koru_auth_server::Identity::new()));
+    let local = LocalAuthority::reading(Arc::clone(&feed), Arc::new(Published));
+    assert!(Arc::ptr_eq(local.auth(), feed.identity()));
+    assert!(local.control_epoch().is_none());
+    let session = ControlSessionId::new();
+    let changes = local.changes();
+    feed.begin(session);
+    feed.authorized(&AuthorizationSnapshot {
+        evidence_fingerprint: [9; 32],
+        session_id: session,
+        sequence: 1,
+        local_device: DeviceId::new(),
+        peers: vec![],
+        local_build: None,
+    });
+    assert_eq!(local.control_epoch().map(|(live, _)| live), Some(session));
+    assert!(local.is_live());
+    feed.end(session);
+    assert!(local.control_epoch().is_none());
+    drop(changes);
 }

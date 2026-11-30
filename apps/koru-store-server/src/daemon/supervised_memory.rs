@@ -60,6 +60,7 @@ impl SupervisedMemoryStore {
         let client = StoreWorkerClient { requests };
         let (state, local) = super::compose_state(
             Some(koru_auth_server::in_memory()),
+            None,
             store,
             "<supervised memory>".into(),
             "supervised-memory".into(),

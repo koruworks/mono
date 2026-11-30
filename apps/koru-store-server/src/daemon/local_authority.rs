@@ -7,8 +7,9 @@
 //! [`koru_auth_server::Identity`] holds the control session, the Agent's
 //! snapshot and binding list, the confirmed device identity, and the barrier
 //! every effect is admitted through. This module is the Store's adapter over
-//! it: it turns control publications into auth's values, fetches the device
-//! identity from the bridge, answers the Store's `TrustedBindings`,
+//! it, and it only reads it: the control publications and the device
+//! identity are written by the one [`crate::identity_feed::IdentityFeed`]
+//! the host owns. It answers the Store's `TrustedBindings`,
 //! `CurrentEvidence` and `LocalMember` ports in Store's error vocabulary,
 //! adds the activation verdict (which needs what the Store read from its own
 //! catalog), and runs the Store's retention task. The rules below are
@@ -103,12 +104,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::identity_feed::IdentityFeed;
 use koru_auth_server::Identity;
-use koru_auth_server::identity::{
-    Authorization, BindingList, Denied, SessionId, Signals, decode_bindings, fetched_for,
-};
+use koru_auth_server::identity::Denied;
+use koru_device::DevicePublicKey;
 use koru_device::collaboration::TrustedBindings;
-use koru_device::{DeviceId, DevicePublicKey};
 use koru_store_api::AppState;
 use koru_store_api::creation::Composition;
 use koru_store_core::admission::Target;
@@ -116,7 +116,6 @@ use koru_store_core::admission::workspace::{CurrentEvidence, Standing};
 use koru_store_core::collaboration::{
     ActivationBasis, ActivationEvidence, Actor, BindingEvidenceId,
 };
-use koru_store_core::creation::{Context, Mode};
 use koru_store_core::model::Timestamp;
 use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
@@ -126,11 +125,6 @@ use koru_sync_control::{AuthorizationSnapshot, ControlSessionId, LocalBindingsSn
 /// Profiles this device speaks for, and one decoded entry of it: auth's
 /// values ([`koru_auth_server::identity`]).
 pub use koru_auth_server::identity::{Bindings, Inputs, PublishedBinding};
-
-/// Auth's name for a control session.
-fn session_id(session: ControlSessionId) -> SessionId {
-    SessionId(*session.as_uuid().as_bytes())
-}
 
 /// Which device may act for which Profile, and which activation is uniquely
 /// authorized. **Pure**: no lock, no I/O, no wait — it runs inside the fence,
@@ -181,28 +175,18 @@ impl LocalBindings for Published {
 }
 
 pub struct LocalAuthority {
-    /// Auth's identity state and its fence. Shared with every other consumer
-    /// of the same root's auth (see the module header).
-    state: Arc<Identity>,
-    /// The identity refresh epoch auth last asked a fetch for. Sent after
-    /// the swap that needs a fresh identity, so the refresher never wakes to
-    /// inputs it has already seen.
-    refresh: tokio::sync::watch::Sender<u64>,
+    /// The writer of auth's identity state, which this adapter only reads
+    /// (`feed.state`) and follows (`feed.retention`). Shared with every other
+    /// consumer of the same root's auth (see the module header).
+    feed: Arc<IdentityFeed>,
     bindings: Arc<dyn LocalBindings>,
-    /// Bumped after every swap that may give the retention task something to
-    /// retain: a new binding list, or a newly installed identity.
-    retention: tokio::sync::watch::Sender<u64>,
-    /// The `retention` count the retention task last finished a pass for:
+    /// The feed's change count the retention task last finished a pass for:
     /// its own completion signal.
     retained: tokio::sync::watch::Sender<u64>,
 }
 
 fn refused() -> Error {
     Error::bare(Code::Forbidden)
-}
-
-fn device_bytes(device: DeviceId) -> [u8; 16] {
-    *device.as_uuid().as_bytes()
 }
 
 impl LocalAuthority {
@@ -212,33 +196,43 @@ impl LocalAuthority {
         Self::over(Arc::new(Identity::new()), bindings)
     }
 
-    /// The Store's adapter over the identity state auth owns.
+    /// The Store's adapter over the identity state auth owns, with a feed of
+    /// its own: for a Store with no host above it, and for tests.
     pub fn over(state: Arc<Identity>, bindings: Arc<dyn LocalBindings>) -> Self {
+        Self::reading(IdentityFeed::new(state), bindings)
+    }
+
+    /// The Store's adapter over the identity state `feed` writes.
+    pub fn reading(feed: Arc<IdentityFeed>, bindings: Arc<dyn LocalBindings>) -> Self {
         Self {
-            state,
-            refresh: tokio::sync::watch::channel(0).0,
+            feed,
             bindings,
-            retention: tokio::sync::watch::channel(0).0,
             retained: tokio::sync::watch::channel(0).0,
         }
     }
 
     /// Auth's identity state this adapter reads.
     pub fn auth(&self) -> &Arc<Identity> {
-        &self.state
+        &self.feed.state
+    }
+
+    /// The one writer of that state.
+    pub fn feed(&self) -> &Arc<IdentityFeed> {
+        &self.feed
     }
 
     /// The device identity installed for the live session, if any. For tests
     /// and the joint bridge test; it authorizes nothing.
     #[cfg(any(test, feature = "test-support"))]
     pub fn identity(&self) -> Option<DeviceIdentity> {
-        self.state.load()?.inputs?.identity
+        self.feed.state.load()?.inputs?.identity
     }
 
     /// Exact published origin binding for the placement the Store read. No
     /// caller-selected actor and no Store, bridge or network work here.
     pub fn member_reference(&self, placement: ProfileId) -> Result<BindingReference> {
-        self.state
+        self.feed
+            .state
             .member_reference(placement)
             .map_err(|denied| match denied {
                 Denied::Unavailable => refused(),
@@ -252,148 +246,50 @@ impl LocalAuthority {
     /// The counter is notification only: it is not an authority generation
     /// or proof of readiness, and does not cover every bridge drain/end.
     pub(in crate::daemon) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.retention.subscribe()
+        self.feed.changes()
     }
 
-    /// A new control session: everything admitted under the last one drains,
-    /// and nothing is admitted until this session's snapshot and identity.
+    // The writes are the feed's; tests drive them through the adapter they
+    // already hold.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin(&self, session: ControlSessionId) {
-        self.state.begin(session_id(session));
+        self.feed.begin(session);
     }
-
-    /// The control session ended. A session that is not the current one is
-    /// ignored, so a late end cannot revoke its successor.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn end(&self, session: ControlSessionId) {
-        self.state.end(session_id(session));
+        self.feed.end(session);
     }
-
-    /// The Agent's authorization publication for the live session, after the
-    /// `ControlHost` validated it and released its mutex. Another session or
-    /// a sequence that is not newer is ignored. An unchanged fingerprint and
-    /// local device only advance the sequence, with no drain, and keep the
-    /// identity; if there is none it is asked for again. Anything else
-    /// revokes, clears the identity and asks for it again.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn authorized(&self, snapshot: &AuthorizationSnapshot) {
-        let signals = self.state.authorized(&Authorization {
-            session: session_id(snapshot.session_id),
-            sequence: snapshot.sequence,
-            fingerprint: snapshot.evidence_fingerprint,
-            local_device: device_bytes(snapshot.local_device),
-        });
-        self.raise(signals);
+        self.feed.authorized(snapshot);
     }
-
-    /// One identity fetch for the inputs currently waiting for one. The
-    /// bridge call runs outside every lock; the result installs only if the
-    /// epoch it was fetched under is still current and the issuer is this
-    /// snapshot's local device. Any error, LegacyUnsealed and a missing
-    /// issuer leave the identity absent until the next publication. The swap
-    /// itself drains, so it runs on a blocking task, never on a Tokio worker.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn refresh_identity(self: &Arc<Self>, creation: &Composition) {
-        let Some(waiting) = self.waiting() else {
-            return;
-        };
-        let identity = match creation.context().await {
-            Ok(Context {
-                mode: Mode::RequiredIssuer,
-                issuer: Some(identity),
-            }) if identity.device == waiting.local_device => identity,
-            Ok(Context {
-                mode: Mode::RequiredIssuer,
-                issuer: Some(_),
-            }) => {
-                tracing::warn!("local authority: the bridge names another device; none installed");
-                return;
-            }
-            Ok(_) => {
-                tracing::debug!("local authority: no supervised issuer; no identity installed");
-                return;
-            }
-            Err(error) => {
-                tracing::info!(
-                    code = error.code().as_str(),
-                    "local authority: the device identity is unavailable until the next publication"
-                );
-                return;
-            }
-        };
-        // Cheaply first, so a stale fetch does not even reach a blocking
-        // task; auth checks again under the write side.
-        if !self
-            .waiting()
-            .is_some_and(|now| fetched_for(&now, &waiting))
-        {
-            return;
-        }
-        let state = Arc::clone(&self.state);
-        let installed =
-            tokio::task::spawn_blocking(move || state.install_identity(&waiting, identity)).await;
-        if installed.is_err() {
-            tracing::warn!("local authority: the identity swap did not complete");
-        }
-        self.retention.send_modify(|count| *count += 1);
+        self.feed.refresh_identity(creation).await;
     }
-
-    /// The Agent's binding list for the live session, after the
-    /// `ControlHost` validated it and released its mutex, and before the
-    /// response is written. Another session, no authorization yet, or a
-    /// sequence that is not newer is ignored. An unchanged list only advances
-    /// the sequence, with no drain; any other list (a Profile added, removed
-    /// or given another reference) revokes, drains what was admitted, and
-    /// installs it. A list for another device than the snapshot's binds
-    /// nothing.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn bindings_replaced(&self, snapshot: &LocalBindingsSnapshot) {
-        let signals = self.state.bindings_replaced(&BindingList {
-            session: session_id(snapshot.session_id),
-            sequence: snapshot.sequence,
-            local_device: device_bytes(snapshot.local_device),
-            bindings: Arc::new(decode_bindings(
-                snapshot
-                    .bindings
-                    .iter()
-                    .map(|binding| (binding.profile, binding.reference.as_slice())),
-            )),
-        });
-        self.raise(signals);
+        self.feed.bindings_replaced(snapshot);
     }
-
-    /// A binding list the `ControlHost` refused for `session`: nothing it
-    /// published stays bound while the Agent is told so. Drains when there
-    /// was anything to withdraw; another session is ignored.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn withdraw_bindings(&self, session: ControlSessionId) {
-        self.state.withdraw_bindings(session_id(session));
-    }
-
-    /// After a publication was applied and auth released every lock: wake
-    /// the identity fetch and the retention task, as auth asks.
-    fn raise(&self, signals: Signals) {
-        if let Some(epoch) = signals.refresh {
-            self.refresh.send_replace(epoch);
-        }
-        if signals.published {
-            self.retention.send_modify(|count| *count += 1);
-        }
+        self.feed.withdraw_bindings(session);
     }
 
     /// The references the retention task may keep: exactly those that bind
     /// this device now, in the live session's inputs.
     fn retainable(&self) -> Vec<BindingReference> {
-        self.state.bound_references()
-    }
-
-    /// The inputs of the live session that still need an identity.
-    fn waiting(&self) -> Option<Arc<Inputs>> {
-        self.state.waiting()
+        self.feed.state.bound_references()
     }
 
     /// The read side, once per effect. A poisoned barrier refuses.
     fn admit(&self) -> Result<std::sync::RwLockReadGuard<'_, ()>> {
-        self.state.admit().ok_or_else(refused)
+        self.feed.state.admit().ok_or_else(refused)
     }
 
     /// The live inputs, only while the fence is up.
     fn live(&self) -> Option<Arc<Inputs>> {
-        self.state.live()
+        self.feed.state.live()
     }
 
     /// Whether a local authority is installed and live right now. When it is
@@ -406,7 +302,7 @@ impl LocalAuthority {
     /// Identity of the live control evidence, for invalidating status
     /// observations. It grants no permission to use an actor or a key.
     pub(super) fn control_epoch(&self) -> Option<(ControlSessionId, u64)> {
-        let (session, epoch) = self.state.control_epoch()?;
+        let (session, epoch) = self.feed.state.control_epoch()?;
         Some((
             ControlSessionId::from_uuid(uuid::Uuid::from_bytes(session.0)),
             epoch,
@@ -468,6 +364,7 @@ impl TrustedBindings for LocalAuthority {
     /// published list, and that is where historical verification belongs.
     fn historical_key(&self, _: WorkspaceId, actor: &Actor) -> Result<DevicePublicKey> {
         let inputs = self
+            .feed
             .state
             .load()
             .and_then(|leaf| leaf.inputs)
@@ -537,62 +434,26 @@ impl CurrentEvidence for LocalAuthority {
     }
 }
 
-/// The first wait before the identity refresher retries a missing identity
-/// on its own, and the longest: it doubles in between.
-const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
-const RETRY_LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The identity refresher: one fetch per epoch, restarted when the epoch
-/// moves mid-fetch, and retried with a bounded backoff (1 s doubling to 30 s)
-/// while a session holds inputs that still have no identity. One fetch at a
-/// time, outside every fence lock, on the runtime, never from a Store worker
-/// turn; the install itself runs on a blocking task. Runs for the life of the
-/// Store's runtime.
+/// The identity refresher over `local`'s feed, with the Store's own
+/// creation context: for a Store that owns its feed (no host above it).
 pub async fn refresh(state: Arc<AppState>, local: Arc<LocalAuthority>) {
-    refresh_with_backoff(state, local, RETRY_FIRST, RETRY_LONGEST).await
+    crate::identity_feed::refresh(Arc::clone(&local.feed), state.creation.clone()).await
 }
 
+#[cfg(test)]
 async fn refresh_with_backoff(
     state: Arc<AppState>,
     local: Arc<LocalAuthority>,
     first: std::time::Duration,
     longest: std::time::Duration,
 ) {
-    let mut epochs = local.refresh.subscribe();
-    let mut backoff = first;
-    loop {
-        epochs.borrow_and_update();
-        tokio::select! {
-            () = local.refresh_identity(&state.creation) => {}
-            changed = epochs.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                backoff = first;
-                continue;
-            }
-        }
-        if local.waiting().is_some() {
-            // Still none for a live session: retry after the backoff, or at
-            // once when a publication moves the epoch first.
-            tokio::select! {
-                changed = epochs.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    backoff = first;
-                }
-                () = tokio::time::sleep(backoff) => {
-                    backoff = (backoff * 2).min(longest);
-                }
-            }
-            continue;
-        }
-        backoff = first;
-        if epochs.changed().await.is_err() {
-            return;
-        }
-    }
+    crate::identity_feed::refresh_with_backoff(
+        Arc::clone(&local.feed),
+        state.creation.clone(),
+        first,
+        longest,
+    )
+    .await
 }
 
 /// Keeps each binding this device is bound by in its Profile's identity unit
@@ -603,7 +464,7 @@ async fn refresh_with_backoff(
 /// and retried on the next change; it never authorizes or deauthorizes
 /// anything, because the fence decides from the published list alone.
 pub async fn retain(state: Arc<AppState>, local: Arc<LocalAuthority>) {
-    let mut changes = local.retention.subscribe();
+    let mut changes = local.feed.retention.subscribe();
     let mut retained: BTreeSet<BindingEvidenceId> = BTreeSet::new();
     loop {
         let change = *changes.borrow_and_update();
@@ -693,12 +554,18 @@ fn retain_now(state: &AppState, pending: &[BindingReference]) -> Vec<BindingEvid
 pub(crate) fn install(
     state: &Arc<AppState>,
     auth: Option<&koru_auth_server::RootAuth>,
+    feed: Option<Arc<IdentityFeed>>,
 ) -> Option<Arc<LocalAuthority>> {
-    // Over auth's identity state when auth is there, so every worker of this
-    // root reads one; a fence of its own otherwise.
-    let local = Arc::new(match auth {
-        Some(auth) => LocalAuthority::over(Arc::clone(auth.identity()), Arc::new(Published)),
-        None => LocalAuthority::new(Arc::new(Published)),
+    // The host's feed when it gave one: it runs that feed's refresher. Else
+    // over auth's identity state when auth is there, so every worker of this
+    // root reads one, or a fence of its own; this Store runs the refresher.
+    let hosted = feed.is_some();
+    let local = Arc::new(match (feed, auth) {
+        (Some(feed), _) => LocalAuthority::reading(feed, Arc::new(Published)),
+        (None, Some(auth)) => {
+            LocalAuthority::over(Arc::clone(auth.identity()), Arc::new(Published))
+        }
+        (None, None) => LocalAuthority::new(Arc::new(Published)),
     });
     if !state.set_collaboration_authority(Arc::new(koru_device::collaboration::Verified(
         Arc::clone(&local),
@@ -712,7 +579,9 @@ pub(crate) fn install(
         tracing::warn!("local authority: the local member seam could not be installed");
         return None;
     }
-    tokio::spawn(refresh(Arc::clone(state), Arc::clone(&local)));
+    if !hosted {
+        tokio::spawn(refresh(Arc::clone(state), Arc::clone(&local)));
+    }
     tokio::spawn(retain(Arc::clone(state), Arc::clone(&local)));
     Some(local)
 }

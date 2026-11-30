@@ -189,6 +189,10 @@ pub struct WorkerConfig {
     /// Where the shared workspaces held offline are told (auth's membership
     /// session), from a host that runs one.
     offline_sink: Option<koru_store_api::state::OfflineSink>,
+    /// The one writer of auth's identity state, from a host that owns it
+    /// (the gateway, which runs its refresher). Without one the worker
+    /// makes its own and runs the refresher itself.
+    identity_feed: Option<Arc<crate::identity_feed::IdentityFeed>>,
     #[cfg(test)]
     panic_after_claim: bool,
 }
@@ -253,6 +257,7 @@ impl WorkerConfig {
             events: None,
             reader: crate::readings::ReaderLaunch::None,
             offline_sink: None,
+            identity_feed: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -278,6 +283,7 @@ impl WorkerConfig {
             events: None,
             reader: crate::readings::ReaderLaunch::Sibling,
             offline_sink: None,
+            identity_feed: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -304,6 +310,13 @@ impl WorkerConfig {
     /// the empty set when it stops.
     pub fn with_offline_sink(mut self, sink: koru_store_api::state::OfflineSink) -> Self {
         self.offline_sink = Some(sink);
+        self
+    }
+
+    /// The host's writer of auth's identity state: the worker's control
+    /// session and fence use it, and the host runs its refresher.
+    pub fn with_identity_feed(mut self, feed: Arc<crate::identity_feed::IdentityFeed>) -> Self {
+        self.identity_feed = Some(feed);
         self
     }
 
@@ -1130,6 +1143,7 @@ async fn run(
         events,
         reader,
         offline_sink,
+        identity_feed,
         #[cfg(test)]
         panic_after_claim,
     } = config;
@@ -1259,6 +1273,7 @@ async fn run(
     let follow_auth = auth.clone();
     let (state, local_authority) = compose_state(
         auth,
+        identity_feed,
         store,
         root.display().to_string(),
         channel_name.clone(),
@@ -1788,6 +1803,7 @@ impl koru_store_core::service::DuplicatePlacement for BackupPlacement {
 /// so it runs inside the Store's runtime.
 fn compose_state(
     auth: Option<Arc<koru_auth_server::RootAuth>>,
+    identity_feed: Option<Arc<crate::identity_feed::IdentityFeed>>,
     mut store: crate::WorkerStore,
     root: String,
     channel: String,
@@ -1809,7 +1825,7 @@ fn compose_state(
         AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
             .with_creation(creation),
     );
-    let local = local_authority::install(&state, auth.as_deref());
+    let local = local_authority::install(&state, auth.as_deref(), identity_feed);
     assert!(state.set_scoped_blob_service(Arc::new(client.clone())));
     if let Some(local) = &local {
         let admission = first_share::install(&state, client.clone(), local.clone());
