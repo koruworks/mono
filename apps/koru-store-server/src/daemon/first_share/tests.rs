@@ -1309,7 +1309,7 @@ struct Fixture {
     state: Arc<AppState>,
     /// This root's auth: the Store's governance ledger and the identity
     /// state the local authority reads, composed as the daemon composes them.
-    auth: Arc<crate::auth::RootAuth>,
+    auth: Arc<koru_auth_server::RootAuth>,
     local: Arc<LocalAuthority>,
     signer: Arc<Signer>,
     admission: Arc<LocalAdmission>,
@@ -1368,7 +1368,7 @@ impl Fixture {
         workspace: WorkspaceId,
         record_signer: Option<Arc<dyn RecordSigner>>,
     ) -> Self {
-        let auth = crate::auth::in_memory();
+        let auth = koru_auth_server::in_memory();
         store.set_governance_ledger(Arc::new(crate::auth::Ledger::new(auth.clone())));
         let state = Arc::new(
             AppState::new(store, "<memory>".into(), "sharing-test".into(), 1000)
@@ -1623,7 +1623,7 @@ async fn first_share_commits_pinned_genesis_name_and_both_fences_and_retries_exa
     assert_eq!(members[0].view.name.as_deref(), Some("Work"));
     assert!(matches!(
         f.auth.local_standing(f.workspace, f.profile),
-        koru_auth_worker::LocalStanding::Member {
+        koru_auth_server::LocalStanding::Member {
             role: koru_store_core::collaboration::Role::Owner,
             ..
         }

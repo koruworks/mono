@@ -75,7 +75,7 @@ pub(crate) fn open(
     // value per root, opened here so they all hold the same one. A database
     // that will not open is said once and handed down as unavailable: shared
     // workspaces refuse, private ones never ask.
-    let auth = match koru_store_server::auth::open(&koru_channel::auth_root_beside(store_root)) {
+    let auth = match koru_auth_server::open(&koru_channel::auth_root_beside(store_root)) {
         Ok(auth) => koru_store_server::auth::Source::Given(auth),
         Err(error) => {
             tracing::error!(

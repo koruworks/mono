@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! One root's auth, as this process opens it: the membership worker over
-//! `auth.db` and the identity state, and the Store's ledger adapter over
-//! them.
-//!
-//! **Where it lives.** `<root>/auth/auth.db`
-//! ([`koru_channel::auth_root_beside`]): beside the Store's directory under
-//! a channel or `--root` stack, inside a bare test root. Two roots never
-//! share auth state. Opened once per process, by the gateway when there is
-//! one (so its other workers hold the same value), by the Store worker
-//! itself otherwise ([`Source::Own`]).
+//! The Store's side of auth: where a Store worker gets its root's auth
+//! from, and the Store's governance ledger over it. Auth itself is
+//! `koru_auth_server`'s; nothing here opens a database or decides.
 //!
 //! **What the Store asks of it.** [`Ledger`] is the Store's
-//! [`GovernanceLedger`]: every governance write is decided here first, and
-//! every load of the Store's copy is reconciled here
+//! [`GovernanceLedger`]: every governance write is decided by auth first, and
+//! every load of the Store's copy is reconciled with auth
 //! (`koru_store_core::collaboration::ledger`). The Store's local authority
 //! fence reads the same value's identity state
 //! ([`crate::local_authority::LocalAuthority::over`]).
@@ -24,22 +17,17 @@
 //! Private workspaces never ask. Nothing falls back to the Store deciding
 //! alone.
 
-use std::path::Path;
 use std::sync::Arc;
 
-use koru_auth_worker::worker::Refusal;
-use koru_auth_worker::{Auth, Offer};
+use koru_auth_server::{Offer, Refusal, RootAuth};
 use koru_store_core::collaboration::{GovernanceLedger, Held, Missing, SignedGenesis};
 use koru_store_core::{Code, Error, Result};
-
-/// One root's auth over its SQLite repository.
-pub type RootAuth = Auth<koru_auth_sqlite::Repository>;
 
 /// Where a Store worker gets its root's auth from.
 #[derive(Clone, Default)]
 pub enum Source {
-    /// Open it beside the Store's own root. For a Store with no gateway
-    /// above it.
+    /// Open it beside the Store's own root ([`koru_auth_server::open`]).
+    /// For a Store with no gateway above it.
     #[default]
     Own,
     /// The value the host opened, shared with its other workers.
@@ -47,22 +35,6 @@ pub enum Source {
     /// The host tried and could not open it: closed, never opened again by
     /// the Store behind the host's back.
     Unavailable,
-}
-
-/// Open `<dir>/auth.db` and start auth over it: every stored governance is
-/// read, verified and projected before this returns.
-pub fn open(dir: &Path) -> std::result::Result<Arc<RootAuth>, String> {
-    let repository = koru_auth_sqlite::Repository::open(dir).map_err(|error| error.to_string())?;
-    let auth = Auth::start(repository).map_err(|error| error.to_string())?;
-    tracing::info!(incarnation = ?auth.incarnation(), "auth: started");
-    Ok(Arc::new(auth))
-}
-
-/// Auth over a database in memory: for compositions with no disk.
-pub fn in_memory() -> Arc<RootAuth> {
-    let repository =
-        koru_auth_sqlite::Repository::open_in_memory().expect("an in-memory auth database opens");
-    Arc::new(Auth::start(repository).expect("an empty auth database starts"))
 }
 
 /// The Store's governance ledger: auth, or closed.

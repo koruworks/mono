@@ -1,0 +1,29 @@
+[package]
+rust-version.workspace = true
+name = "koru-auth-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The Koru auth server: who is a member of each shared workspace and which Profiles this device speaks for, opened once per root and held by every worker that needs an authority answer."
+
+# The one crate a host names to hold auth. It opens a root's auth over its
+# repository and re-exports the service's surface, so the Store, Chat and
+# the gateway depend on this and not on the worker, the storage adapter or
+# each other. Auth's state and rules are koru-auth-worker's and
+# koru-auth-core's; this crate adds no policy of its own.
+#
+# Store-free by rule: no Store, Chat, gateway, device, transport or async
+# runtime crate belongs here. A Store-specific adapter (the Store's
+# governance ledger) lives with the Store.
+[features]
+# The identity fence's own locks, for a host's tests that assert nothing slow
+# runs under them. Turned on only by dev-dependencies.
+test-support = ["koru-auth-worker/test-support"]
+
+[dependencies]
+koru-auth-core = { path = "../../crates/koru-auth-core" }
+koru-auth-worker = { path = "../../crates/koru-auth-worker" }
+# `auth.db`: the repository a local root's auth runs over.
+koru-auth-sqlite = { path = "../../crates/koru-auth-sqlite" }
+tracing.workspace = true

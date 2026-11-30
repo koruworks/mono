@@ -8,8 +8,8 @@
 //! with the governance a real first share produced.
 
 use super::*;
-use crate::auth::{Ledger, in_memory};
-use koru_auth_worker::{LocalStanding, Standing};
+use crate::auth::Ledger;
+use koru_auth_server::{LocalStanding, Standing, in_memory};
 use koru_store_core::collaboration::{GovernanceLedger, Held, Role, SignedGenesis};
 
 /// The Store's committed copy of the fixture workspace's governance.

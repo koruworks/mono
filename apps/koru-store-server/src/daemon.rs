@@ -1209,7 +1209,7 @@ async fn run(
         crate::auth::Source::Given(auth) => Some(auth),
         crate::auth::Source::Unavailable => None,
         crate::auth::Source::Own => {
-            match crate::auth::open(&koru_channel::auth_root_beside(&root)) {
+            match koru_auth_server::open(&koru_channel::auth_root_beside(&root)) {
                 Ok(auth) => Some(auth),
                 Err(error) => {
                     tracing::error!(
@@ -1717,7 +1717,7 @@ impl koru_store_core::service::DuplicatePlacement for BackupPlacement {
 /// first; then no fence reaches sync control. Spawns the identity refresher,
 /// so it runs inside the Store's runtime.
 fn compose_state(
-    auth: Option<Arc<crate::auth::RootAuth>>,
+    auth: Option<Arc<koru_auth_server::RootAuth>>,
     mut store: crate::WorkerStore,
     root: String,
     channel: String,

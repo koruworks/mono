@@ -1371,7 +1371,7 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
     let issuer = Issuer::answering(Err(Code::CreationUnavailable));
     let (state, local) = runtime.run(async {
         super::super::compose_state(
-            Some(crate::auth::in_memory()),
+            Some(koru_auth_server::in_memory()),
             memory_store(),
             "<memory>".into(),
             "test".into(),

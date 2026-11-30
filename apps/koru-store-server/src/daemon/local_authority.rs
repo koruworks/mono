@@ -4,7 +4,7 @@
 //! local collaboration effect, revoked by the Agent's own control publication.
 //!
 //! **The state and the fence are auth's** (identity-access P3.3):
-//! [`koru_auth_worker::Identity`] holds the control session, the Agent's
+//! [`koru_auth_server::Identity`] holds the control session, the Agent's
 //! snapshot and binding list, the confirmed device identity, and the barrier
 //! every effect is admitted through. This module is the Store's adapter over
 //! it: it turns control publications into auth's values, fetches the device
@@ -103,8 +103,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use koru_auth_worker::Identity;
-use koru_auth_worker::identity::{
+use koru_auth_server::Identity;
+use koru_auth_server::identity::{
     Authorization, BindingList, Denied, SessionId, Signals, decode_bindings, fetched_for,
 };
 use koru_device::collaboration::TrustedBindings;
@@ -124,8 +124,8 @@ use koru_sync_control::{AuthorizationSnapshot, ControlSessionId, LocalBindingsSn
 
 /// What one admitted effect was admitted under, the Agent's list of the
 /// Profiles this device speaks for, and one decoded entry of it: auth's
-/// values ([`koru_auth_worker::identity`]).
-pub use koru_auth_worker::identity::{Bindings, Inputs, PublishedBinding};
+/// values ([`koru_auth_server::identity`]).
+pub use koru_auth_server::identity::{Bindings, Inputs, PublishedBinding};
 
 /// Auth's name for a control session.
 fn session_id(session: ControlSessionId) -> SessionId {
@@ -692,7 +692,7 @@ fn retain_now(state: &AppState, pending: &[BindingReference]) -> Vec<BindingEvid
 /// control to revoke pointlessly.
 pub(crate) fn install(
     state: &Arc<AppState>,
-    auth: Option<&crate::auth::RootAuth>,
+    auth: Option<&koru_auth_server::RootAuth>,
 ) -> Option<Arc<LocalAuthority>> {
     // Over auth's identity state when auth is there, so every worker of this
     // root reads one; a fence of its own otherwise.

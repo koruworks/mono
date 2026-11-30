@@ -59,7 +59,7 @@ impl SupervisedMemoryStore {
         let (requests, receiver) = tokio::sync::mpsc::channel(WORKER_COMMAND_CAPACITY);
         let client = StoreWorkerClient { requests };
         let (state, local) = super::compose_state(
-            Some(crate::auth::in_memory()),
+            Some(koru_auth_server::in_memory()),
             store,
             "<supervised memory>".into(),
             "supervised-memory".into(),

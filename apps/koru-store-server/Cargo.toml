@@ -35,11 +35,11 @@ koru-network-iroh = { path = "../../crates/koru-network-iroh" }
 koru-network-edge = { path = "../../crates/koru-network-edge" }
 koru-pairing = { path = "../../crates/koru-pairing" }
 koru-device = { path = "../../crates/koru-device" }
-# Auth's identity state and fence: which Profiles this device speaks for.
-# `local_authority` is the Store's adapter over it.
-koru-auth-worker = { path = "../../crates/koru-auth-worker" }
-# `auth.db`: the repository auth's worker runs over.
-koru-auth-sqlite = { path = "../../crates/koru-auth-sqlite" }
+# Auth: who is a member of each shared workspace and which Profiles this
+# device speaks for. `auth` (the Store's governance ledger) and
+# `local_authority` (the Store's fence over auth's identity state) are the
+# Store's adapters over it.
+koru-auth-server = { path = "../koru-auth-server" }
 koru-ipc = { path = "../../crates/koru-ipc" }
 koru-api-discovery = { path = "../../crates/koru-api-discovery", features = ["server"] }
 koru-api-wire = { path = "../../crates/koru-api-wire" }
@@ -150,7 +150,7 @@ windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus"] }
 [dev-dependencies]
 # The identity fence's locks, for the tests that assert nothing slow runs
 # under them.
-koru-auth-worker = { path = "../../crates/koru-auth-worker", features = ["test-support"] }
+koru-auth-server = { path = "../koru-auth-server", features = ["test-support"] }
 koru-network-iroh = { path = "../../crates/koru-network-iroh", features = ["test-support"] }
 koru-network-bridge = { path = "../../crates/koru-network-bridge" }
 koru-relay-test-support = { path = "../../crates/koru-relay-test-support" }
