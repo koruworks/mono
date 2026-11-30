@@ -317,48 +317,52 @@ fn asks_check_work_identity_owner_workspace_permission_and_roll_back() {
     assert_eq!(f.count("SELECT count(*) FROM turn_recipients"), 0);
 }
 
+/// **No cap on how many Bots** (Steven, 2026-11-29: "Are we capping the
+/// number of bots? If yes, let's not."): one turn asks eight Bots, and a
+/// chain of asks through new threads reaches all of them.
 #[test]
-fn three_recipients_per_turn_and_eight_bots_across_new_threads() {
-    let mut f = Fixture::new(9);
+fn any_number_of_bots_in_one_turn_and_across_new_threads() {
+    let mut f = Fixture::new(10);
     f.send("begin".into());
     let a = f.bots[0];
     let first = f.claim(a.0, a.1);
-    for i in 1..=3 {
+    for i in 1..=9 {
         let to = f.bots[i].0;
-        assert_eq!(f.ask(&first, a, to).1["status"], "accepted");
+        assert_eq!(f.ask(&first, a, to).1["status"], "accepted", "Bot {i}");
     }
-    let to = f.bots[4].0;
-    assert_eq!(f.ask(&first, a, to).1["code"], "bot_chain_limit");
-    // A fresh chain of asks, each in a newly created thread, still admits
-    // only eight distinct Bots rather than resetting on each new thread.
-    let mut f = Fixture::new(9);
+    let mut f = Fixture::new(10);
     f.send("begin".into());
     let mut current = f.bots[0];
-    for index in 1..=8 {
+    for index in 1..=9 {
         let d = f.claim(current.0, current.1);
         let to = f.bots[index].0;
         let sent = f.ask(&d, current, to).1;
-        if index == 8 {
-            assert_eq!(sent["code"], "bot_chain_limit");
-        } else {
-            current = (to, serde_json::from_value(sent["thread"].clone()).unwrap());
-        }
+        assert_eq!(sent["status"], "accepted", "Bot {index}");
+        current = (to, serde_json::from_value(sent["thread"].clone()).unwrap());
     }
     assert_eq!(f.count("SELECT count(*) FROM bot_chains"), 1);
 }
 
 #[test]
 fn twenty_bot_messages_survive_new_threads_and_person_intervention_resets() {
-    let mut f = Fixture::new(2);
+    let mut f = Fixture::new(3);
     f.send("begin".into());
     let a = f.bots[0];
     let b = f.bots[1];
     let first = f.claim(a.0, a.1);
+    let mut side = None;
     for _ in 0..20 {
-        assert_eq!(f.ask(&first, a, b.0).1["status"], "accepted");
+        let sent = f.ask(&first, a, b.0).1;
+        assert_eq!(sent["status"], "accepted");
+        side.get_or_insert_with(|| serde_json::from_value::<Uuid>(sent["thread"].clone()).unwrap());
     }
     let (refused, answer) = f.ask(&first, a, b.0);
     assert_eq!(answer["code"], "bot_chain_limit");
+    // The allowance is the sender's: another Bot in the exchange still has
+    // all of its own.
+    let side = (b.0, side.unwrap());
+    let asked = f.claim(side.0, side.1);
+    assert_eq!(f.ask(&asked, side, f.bots[2].0).1["status"], "accepted");
     f.send("person intervenes".into());
     let identity = f.identity(&first, a.0, a.1);
     assert_eq!(

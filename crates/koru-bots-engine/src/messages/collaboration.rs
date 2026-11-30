@@ -178,19 +178,12 @@ pub(crate) fn ask(
         return Err(Error::NotAllowed);
     }
     let chain = chain(&tx, identity.thread)?;
-    let count: u64 = tx.query_row(
-        "SELECT messages FROM bot_chains WHERE id=?1",
-        [chain.to_string()],
-        |r| r.get(0),
-    )?;
-    let bots: u64 = tx.query_row("SELECT count(*) FROM (SELECT bot FROM chain_bots WHERE chain=?1 UNION SELECT ?2 UNION SELECT ?3)",
-        params![chain.to_string(),identity.bot.to_string(),request.to.to_string()], |r| r.get(0))?;
-    let recipients: u64 = tx.query_row(
-        "SELECT count(*) FROM (SELECT bot FROM turn_recipients WHERE turn=?1 UNION SELECT ?2)",
-        params![identity.binding.turn.id.to_string(), request.to.to_string()],
-        |r| r.get(0),
-    )?;
-    if count >= 20 || bots > 8 || recipients > 3 {
+    // **Any number of Bots; 20 messages each** (Steven, 2026-11-29: "Are
+    // we capping the number of bots? If yes, let's not."). A Bot may ask
+    // as many Bots as it likes, in one turn or across the exchange; what
+    // stops two Bots answering each other for ever is that each may send
+    // [`BOT_MESSAGES`] until the person sends a message.
+    if sent(&tx, chain, identity.bot)? >= BOT_MESSAGES {
         limit_notice(&tx, chain, identity.bot, identity.binding.turn, now)?;
         let answer = json!({"status":"refused","code":"bot_chain_limit"});
         receipts::save(&tx, &subject, request.id, &digest, &answer, now)?;
@@ -253,6 +246,7 @@ pub(crate) fn ask(
             request.to.to_string()
         ],
     )?;
+    count_sent(&tx, chain, identity.bot)?;
     tx.execute(
         "UPDATE bot_chains SET messages=messages+1 WHERE id=?1",
         [chain.to_string()],
@@ -292,18 +286,20 @@ pub(crate) fn published(
         "UPDATE bot_chains SET messages=messages+1 WHERE id=?1",
         [chain.to_string()],
     )?;
-    let count: u64 = c.query_row(
-        "SELECT messages FROM bot_chains WHERE id=?1",
-        [chain.to_string()],
-        |r| r.get(0),
+    // An answer is one of the answering Bot's messages: past its allowance
+    // it is published, and wakes nobody.
+    let bot = id(c.query_row(
+        "SELECT bot FROM turns WHERE id=?1",
+        [turn.id.to_string()],
+        |r| r.get::<_, String>(0),
+    )?)?;
+    c.execute(
+        "INSERT OR IGNORE INTO chain_bots(chain,bot) VALUES (?1,?2)",
+        params![chain.to_string(), bot.to_string()],
     )?;
-    if count > 20 {
-        let bot: String = c.query_row(
-            "SELECT bot FROM turns WHERE id=?1",
-            [turn.id.to_string()],
-            |r| r.get(0),
-        )?;
-        limit_notice(c, chain, id(bot)?, turn, now)?;
+    count_sent(c, chain, bot)?;
+    if sent(c, chain, bot)? > BOT_MESSAGES {
+        limit_notice(c, chain, bot, turn, now)?;
         return Ok(());
     }
     let targets: Vec<(String,String)> = c.prepare("SELECT DISTINCT a.origin_thread,a.sender FROM bot_dispatches a JOIN obligations o ON o.message=a.message AND o.bot=a.recipient JOIN turns t ON t.id=a.origin_turn JOIN threads h ON h.id=a.origin_thread JOIN messages m ON m.id=a.message WHERE o.answered_by=?1 AND t.stopped=0 AND h.lifecycle='active' AND (json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?2) AND EXISTS(SELECT 1 FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE x.obligation=o.id AND d.turn=?3 AND d.state='accepted')")?
@@ -321,6 +317,31 @@ pub(crate) fn published(
             wake(c, origin, message, asker, false, now)?;
         }
     }
+    Ok(())
+}
+
+/// How many messages one Bot may send to other Bots in an automatic
+/// exchange before the person's next message: asks and answers alike.
+const BOT_MESSAGES: u64 = 20;
+
+/// What `bot` has sent in `chain` since the person last wrote.
+fn sent(c: &Connection, chain: Uuid, bot: Uuid) -> Result<u64, Error> {
+    Ok(c.query_row(
+        "SELECT messages FROM chain_bots WHERE chain=?1 AND bot=?2",
+        params![chain.to_string(), bot.to_string()],
+        |r| r.get(0),
+    )
+    .optional()?
+    .unwrap_or(0))
+}
+
+/// One more message from `bot` in `chain`. Its row is there: the ask or
+/// the answer put it there first.
+fn count_sent(c: &Connection, chain: Uuid, bot: Uuid) -> Result<(), Error> {
+    c.execute(
+        "UPDATE chain_bots SET messages=messages+1 WHERE chain=?1 AND bot=?2",
+        params![chain.to_string(), bot.to_string()],
+    )?;
     Ok(())
 }
 
