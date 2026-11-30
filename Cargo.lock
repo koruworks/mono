@@ -5968,10 +5968,15 @@ dependencies = [
 name = "koru-auth-server"
 version = "0.0.3"
 dependencies = [
+ "ed25519-dalek 2.2.0",
  "koru-auth-core",
  "koru-auth-sqlite",
  "koru-auth-worker",
+ "koru-channel",
+ "rand_core 0.6.4",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

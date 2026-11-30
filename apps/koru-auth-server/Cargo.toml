@@ -13,13 +13,20 @@ description = "The Koru auth server: who is a member of each shared workspace an
 # each other. Auth's state and rules are koru-auth-worker's and
 # koru-auth-core's; this crate adds no policy of its own.
 #
-# Store-free by rule: no Store, Chat, gateway, device, transport or async
-# runtime crate belongs here. A Store-specific adapter (the Store's
-# governance ledger) lives with the Store.
+# Store-free by rule: no Store, Chat, gateway, device or transport crate
+# belongs here. A Store-specific adapter (the Store's governance ledger)
+# lives with the Store. The one exception to "no async runtime" is the
+# `peer` feature below, and only it.
 [features]
 # The identity fence's own locks, for a host's tests that assert nothing slow
 # runs under them. Turned on only by dev-dependencies.
 test-support = ["koru-auth-worker/test-support"]
+# Auth's own membership session with other members' devices (`peer`). It
+# needs an async runtime (timers, the session tasks), randomness for its
+# nonces, the build's release channel for the internal-build gate and the
+# id type its frames name workspaces with, and nothing more: the transport, the dialer and the device signer are the
+# host's, behind the module's traits. A host with no network leaves it off.
+peer = ["dep:tokio", "dep:rand_core", "dep:koru-channel", "dep:uuid"]
 
 [dependencies]
 koru-auth-core = { path = "../../crates/koru-auth-core" }
@@ -27,3 +34,12 @@ koru-auth-worker = { path = "../../crates/koru-auth-worker" }
 # `auth.db`: the repository a local root's auth runs over.
 koru-auth-sqlite = { path = "../../crates/koru-auth-sqlite" }
 tracing.workspace = true
+tokio = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+koru-channel = { path = "../../crates/koru-channel", optional = true }
+uuid = { workspace = true, optional = true }
+
+[dev-dependencies]
+koru-auth-core = { path = "../../crates/koru-auth-core", features = ["test-fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }
+ed25519-dalek.workspace = true

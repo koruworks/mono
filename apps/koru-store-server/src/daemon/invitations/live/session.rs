@@ -254,13 +254,7 @@ async fn sign(state: &AppState, shared: &Shared, context: &Context) -> Result<[u
 /// The Actor a pinned reference names. Its device and binding come from the
 /// reference itself, never from a frame field.
 fn actor_of(reference: &BindingReference) -> Result<Actor> {
-    let actor = Actor {
-        profile: reference.profile(),
-        device: reference.actor().device,
-        binding: reference.id()?,
-    };
-    check_actor_reference(reference, &actor).map_err(|_| refused())?;
-    Ok(actor)
+    koru_auth_server::peer::handshake::actor_of(reference).map_err(|_| refused())
 }
 
 /// The first frame of a Live session: exactly a Begin, in an internal build.
@@ -624,39 +618,26 @@ pub(super) fn check_challenge(
     reference: &BindingReference,
     signature: &[u8; 64],
 ) -> Result<Context> {
-    let peer = actor_of(reference)?;
-    if *reference != expected.peer.reference {
-        return Err(refused());
-    }
-    koru_store_core::service::check_claimant_endpoint(reference, &expected.peer_endpoint)?;
-    let theirs = Context {
-        workspace: expected.workspace,
-        genesis: expected.genesis,
-        actor: peer,
-        generation: expected.peer.generation,
-        claimant_endpoint: expected.peer_endpoint,
-        provider_endpoint: expected.own_endpoint,
-        scope: Scope::Live,
-        nonce: expected.nonce,
-    };
-    if *provider != theirs {
-        return Err(refused());
-    }
-    theirs.verify(&reference.actor().public_key, signature)?;
-    let ours = Context {
-        workspace: expected.workspace,
-        genesis: expected.genesis,
-        actor: expected.own.clone(),
-        generation: expected.own_generation,
-        claimant_endpoint: expected.own_endpoint,
-        provider_endpoint: expected.peer_endpoint,
-        scope: Scope::Live,
-        nonce: initiator.nonce,
-    };
-    if *initiator != ours || ours.nonce == [0; 32] || ours.nonce == expected.nonce {
-        return Err(refused());
-    }
-    Ok(ours)
+    // The check is the one auth's membership session makes, in Live's scope.
+    koru_auth_server::peer::handshake::check_challenge(
+        &koru_auth_server::peer::handshake::Expected {
+            workspace: expected.workspace,
+            genesis: expected.genesis,
+            own: expected.own,
+            own_generation: expected.own_generation,
+            own_endpoint: expected.own_endpoint,
+            peer_reference: &expected.peer.reference,
+            peer_generation: expected.peer.generation,
+            peer_endpoint: expected.peer_endpoint,
+            nonce: expected.nonce,
+            scope: Scope::Live,
+        },
+        initiator,
+        provider,
+        reference,
+        signature,
+    )
+    .map_err(|_| refused())
 }
 
 /// The answerer's check of a Proof, pure: the opener's pinned key signed
@@ -666,10 +647,8 @@ pub(super) fn check_proof(
     reference: &BindingReference,
     signature: &[u8; 64],
 ) -> Result<()> {
-    if sent.actor != actor_of(reference)? || sent.claimant_endpoint != reference.actor().endpoint {
-        return Err(refused());
-    }
-    Ok(sent.verify(&reference.actor().public_key, signature)?)
+    koru_auth_server::peer::handshake::check_proof(sent, reference, signature)
+        .map_err(|_| refused())
 }
 
 /// The answering side, on an incoming session whose first frame was `begin`.

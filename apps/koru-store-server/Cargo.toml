@@ -39,7 +39,8 @@ koru-device = { path = "../../crates/koru-device" }
 # device speaks for. `auth` (the Store's governance ledger) and
 # `local_authority` (the Store's fence over auth's identity state) are the
 # Store's adapters over it.
-koru-auth-server = { path = "../koru-auth-server" }
+# `peer`: the pure handshake checks Live shares with auth's membership session.
+koru-auth-server = { path = "../koru-auth-server", features = ["peer"] }
 koru-ipc = { path = "../../crates/koru-ipc" }
 koru-api-discovery = { path = "../../crates/koru-api-discovery", features = ["server"] }
 koru-api-wire = { path = "../../crates/koru-api-wire" }

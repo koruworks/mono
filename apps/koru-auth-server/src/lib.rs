@@ -40,6 +40,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(feature = "peer")]
+pub mod peer;
+
 pub use koru_auth_core as core;
 pub use koru_auth_worker::{
     Auth, AuthWorker, Closed, Committed, Gate, Identity, Incarnation, LocalStanding, Member,
