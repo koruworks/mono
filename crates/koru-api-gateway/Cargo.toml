@@ -43,6 +43,9 @@ koru-autostart = { path = "../koru-autostart" }
 koru-api-wire = { path = "../koru-api-wire" }
 koru-channel = { path = "../koru-channel" }
 koru-network-bridge = { path = "../koru-network-bridge" }
+# The collaborator channel's one registration, held here for every worker
+# that needs it (the Store today, auth's membership session next).
+koru-network-edge = { path = "../koru-network-edge" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
 # Auth, opened here once per root and handed to the workers that ask it.
 koru-auth-server = { path = "../../apps/koru-auth-server" }

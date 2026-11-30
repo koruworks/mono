@@ -199,6 +199,12 @@ struct NetworkEdgeConfig {
     /// The device's membership-record signer over the same Agent bridge,
     /// installed beside the collaborator port.
     signer: Option<Arc<dyn koru_store_api::signer::RecordSigner>>,
+    /// The Store's port onto the collaborator channel, when the host shares
+    /// the channel's one registration among its workers (a
+    /// [`koru_network_edge::collaborator::Router`]) and routes collaborator
+    /// sessions there itself. Without one the Store registers on the channel
+    /// alone, as the only consumer.
+    collaborators: Option<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>>,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -324,8 +330,23 @@ impl WorkerConfig {
             sessions: Arc::new(Mutex::new(Some(sessions))),
             connections: Arc::new(Mutex::new(Some(connections))),
             signer: None,
+            collaborators: None,
         });
         config
+    }
+
+    /// The Store's port onto the collaborator channel, from a host that holds
+    /// the channel's registration for several workers and delivers
+    /// collaborator sessions to it rather than to this worker's session
+    /// stream. Ignored without a network edge.
+    pub fn with_collaborator_port(
+        mut self,
+        port: Arc<dyn koru_network_edge::collaborator::CollaboratorPort>,
+    ) -> Self {
+        if let Some(edge) = self.network_edge.as_mut() {
+            edge.collaborators = Some(port);
+        }
+        self
     }
 
     /// The device's membership-record signer, reached over the same
@@ -1341,11 +1362,21 @@ async fn run(
         // nothing: the Agent offers the collaborator protocol only while a
         // listener from this port is alive. The owned invitation listener is
         // started after fallible startup and readiness succeed below.
-        let collaborators = koru_network_edge::collaborator::EdgeCollaboratorPort::new(Arc::clone(
-            &network_edge.egress,
-        ));
-        replication.set_collaborator_acceptor(collaborators.acceptor());
-        let _ = state.set_collaborator_port(Arc::new(collaborators));
+        // A host that shares the channel among its workers hands the Store its
+        // port and routes collaborator sessions to it; otherwise the Store is
+        // the channel's only consumer and takes them from its own sessions.
+        match network_edge.collaborators.clone() {
+            Some(port) => {
+                let _ = state.set_collaborator_port(port);
+            }
+            None => {
+                let collaborators = koru_network_edge::collaborator::EdgeCollaboratorPort::new(
+                    Arc::clone(&network_edge.egress),
+                );
+                replication.set_collaborator_acceptor(collaborators.acceptor());
+                let _ = state.set_collaborator_port(Arc::new(collaborators));
+            }
+        }
         // Beside it, this device's membership-record signer over the same
         // bridge. Installing it signs nothing; the Agent decides what it signs.
         if let Some(signer) = network_edge.signer.clone() {

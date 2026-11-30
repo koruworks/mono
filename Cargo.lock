@@ -5782,6 +5782,7 @@ dependencies = [
  "koru-ipc",
  "koru-mcp-server",
  "koru-network-bridge",
+ "koru-network-edge",
  "koru-session-protocol",
  "koru-settings",
  "koru-sqlite",

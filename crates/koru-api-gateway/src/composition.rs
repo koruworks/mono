@@ -24,6 +24,7 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod collaborators;
 mod creation;
 mod settings;
 mod signer;
@@ -93,11 +94,19 @@ pub(crate) fn open(
         Some(bridge) => {
             let (sessions_tx, sessions_rx) = tokio::sync::mpsc::channel(32);
             let (connections_tx, connections_rx) = tokio::sync::mpsc::channel(32);
+            // The collaborator channel is held here, not by the Store worker,
+            // so it can outlive the Store and be shared with auth.
+            let router = collaborators::router(&bridge);
             let session_link = bridge.clone();
+            let session_router = router.clone();
             let session_forwarder = tokio::spawn(async move {
                 while let Some(session) = session_link.accepted().await {
-                    if sessions_tx.send(session).await.is_err() {
-                        break;
+                    // Another person's device goes to the channel's router;
+                    // everything else to the Store worker while it runs. A
+                    // stopped Store's sessions are dropped (reset), and the
+                    // channel's keep being routed.
+                    if let Some(session) = collaborators::route(&session_router, session) {
+                        let _ = sessions_tx.send(session).await;
                     }
                 }
             });
@@ -118,7 +127,8 @@ pub(crate) fn open(
                     sessions_rx,
                     connections_rx,
                 )
-                .with_record_signer(record_signer),
+                .with_record_signer(record_signer)
+                .with_collaborator_port(Arc::new(router.port(collaborators::STORE))),
                 Some((session_forwarder, connection_forwarder)),
             )
         }

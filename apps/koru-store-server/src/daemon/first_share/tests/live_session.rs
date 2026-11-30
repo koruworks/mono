@@ -15,7 +15,7 @@ use koru_device::collaboration::member_read_proof::Context;
 use koru_network_bridge::wire::signer::{Anchors, Purpose, Refusal, SignError, SignerHandle};
 use koru_network_bridge::wire::{Link, Side};
 use koru_network_edge::CollaboratorAddress;
-use koru_network_edge::collaborator::{CollaboratorSession, EdgeCollaboratorPort};
+use koru_network_edge::collaborator::{CollaboratorSession, Router};
 use koru_network_iroh::{IrohNetworkConfig, RuntimeHandle};
 use koru_store_api::signer::{RecordSigner, SignerFuture, SigningError, SigningPurpose};
 use std::sync::atomic::Ordering;
@@ -240,12 +240,16 @@ impl LiveNode {
         .unwrap();
         *ingress.link.lock().unwrap() = Some(agent.clone());
         let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
-        let port = EdgeCollaboratorPort::new(Arc::new(gateway.clone()));
+        // As the gateway composes it: one registration held by a router, the
+        // Store one consumer of it, and the channel's sessions routed there.
+        let router = Router::new(Arc::new(gateway.clone()), Arc::new(|_: &[u8]| Some(0)));
+        let port = router.port(0);
         let receive_link = gateway.clone();
-        let delivery = port.clone();
         let pump = tokio::spawn(async move {
             while let Some(session) = receive_link.accepted().await {
-                delivery.deliver(session);
+                if Router::takes(&session) {
+                    router.deliver(session);
+                }
             }
         });
         let fixture = Fixture::start_with(
