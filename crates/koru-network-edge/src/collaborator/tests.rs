@@ -4,11 +4,11 @@ use super::*;
 use crate::PathKind;
 use koru_device::ReplicationEndpointSecret;
 
-fn endpoint() -> ReplicationEndpointId {
+pub(super) fn endpoint() -> ReplicationEndpointId {
     ReplicationEndpointSecret::generate().endpoint_id()
 }
 
-fn principal(endpoint_id: ReplicationEndpointId) -> NetworkPrincipal {
+pub(super) fn principal(endpoint_id: ReplicationEndpointId) -> NetworkPrincipal {
     NetworkPrincipal::Collaborator {
         collaborator: CollaboratorPrincipal { endpoint_id },
     }
@@ -282,14 +282,14 @@ fn loopback_is_recognised_in_every_spelling() {
 
 /// Records every registration and answers opens with whatever principal the
 /// test chose, keeping the far halves alive.
-struct FakeEgress {
-    listens: Mutex<Vec<(u64, bool)>>,
+pub(super) struct FakeEgress {
+    pub(super) listens: Mutex<Vec<(u64, bool)>>,
     refuse_listen: bool,
-    answer_with: Mutex<Option<NetworkPrincipal>>,
+    pub(super) answer_with: Mutex<Option<NetworkPrincipal>>,
     held: Mutex<Vec<TransportSession>>,
     /// Flipping this ends every registration the fake confirmed.
-    lost: tokio::sync::watch::Sender<bool>,
-    known: Mutex<Vec<(u64, Vec<ReplicationEndpointId>)>>,
+    pub(super) lost: tokio::sync::watch::Sender<bool>,
+    pub(super) known: Mutex<Vec<(u64, Vec<ReplicationEndpointId>)>>,
 }
 
 impl Default for FakeEgress {
@@ -395,7 +395,7 @@ async fn the_known_set_is_sent_with_rising_sequences_and_again_on_every_registra
     );
 }
 
-fn incoming(remote: ReplicationEndpointId) -> (TransportSession, TransportSession) {
+pub(super) fn incoming(remote: ReplicationEndpointId) -> (TransportSession, TransportSession) {
     let (mut remote_half, mut store_half) = TransportSession::pair(
         principal(remote),
         principal(remote),

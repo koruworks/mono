@@ -26,6 +26,11 @@
 //! The port, [`CollaboratorPort`], is what a Store-side caller uses. Its
 //! implementation, [`EdgeCollaboratorPort`], works over any [`NetworkEgress`]:
 //! the desktop bridge `Link`, or an in-process transport owner.
+//!
+//! The channel has one registration. Where more than one consumer on a
+//! device needs it (the Store's sessions and auth's membership session), a
+//! [`Router`] holds it and gives each consumer a port, choosing each incoming
+//! session's consumer by its first frame.
 
 use std::fmt;
 use std::future::Future;
@@ -436,6 +441,9 @@ pub struct CollaboratorSession {
     control: SessionControl,
     decoder: FrameDecoder,
     received_end: bool,
+    /// A frame already read and put back ([`Self::unread`]): the next
+    /// [`Self::recv_frame`] returns it before anything else.
+    unread: Option<Vec<u8>>,
 }
 
 impl fmt::Debug for CollaboratorSession {
@@ -483,7 +491,15 @@ impl CollaboratorSession {
             control,
             decoder: FrameDecoder::new(),
             received_end: false,
+            unread: None,
         })
+    }
+
+    /// Put `frame` back as the next frame [`Self::recv_frame`] returns: a
+    /// [`Router`] reads a session's first frame to choose its consumer, and
+    /// the consumer reads it again as if nobody had.
+    pub(crate) fn unread(&mut self, frame: Vec<u8>) {
+        self.unread = Some(frame);
     }
 
     /// The remote endpoint the transport owner authenticated. The only fact
@@ -571,6 +587,9 @@ impl CollaboratorSession {
     /// Cancel-safe: partial bytes are kept in this session decoder, and the
     /// only await is the cancel-safe byte-channel receive.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, CollaboratorError> {
+        if let Some(frame) = self.unread.take() {
+            return Ok(Some(frame));
+        }
         loop {
             if let Some(frame) = self.decoder.next_frame()? {
                 return Ok(Some(frame));
@@ -707,7 +726,12 @@ pub struct CollaboratorListener {
     incoming: mpsc::Receiver<CollaboratorSession>,
     ended: BoxFuture<'static, ()>,
     lost: bool,
-    _registration: Registration,
+    /// Whether `accept` marks a session taken. Off only for the listener a
+    /// [`Router`] holds on the channel: it reads a session's first frame
+    /// before any consumer takes it, and the consumer's listener marks it.
+    marks_taken: bool,
+    /// What withdraws the registration when the listener is dropped.
+    _registration: Box<dyn Send + Sync>,
 }
 
 impl fmt::Debug for CollaboratorListener {
@@ -738,8 +762,25 @@ impl CollaboratorListener {
         // The admission clock starts now, not when the session was queued. A
         // session that cannot be marked has already ended; its next read says
         // so.
-        let _ = session.mark_taken().await;
+        if self.marks_taken {
+            let _ = session.mark_taken().await;
+        }
         Ok(session)
+    }
+
+    /// A listener fed by a [`Router`] for one of its consumers.
+    pub(crate) fn routed(
+        incoming: mpsc::Receiver<CollaboratorSession>,
+        ended: BoxFuture<'static, ()>,
+        registration: Box<dyn Send + Sync>,
+    ) -> Self {
+        Self {
+            incoming,
+            ended,
+            lost: false,
+            marks_taken: true,
+            _registration: registration,
+        }
     }
 }
 
@@ -843,6 +884,60 @@ impl EdgeCollaboratorPort {
         Arc::new(move |session| port.deliver(session))
     }
 
+    /// Register with the transport owner. `marks_taken` off is the
+    /// [`Router`]'s listener, which reads each session's first frame before
+    /// a consumer takes it.
+    pub(crate) async fn listen_marking(
+        &self,
+        marks_taken: bool,
+    ) -> Result<CollaboratorListener, CollaboratorError> {
+        let (sender, incoming) = mpsc::channel(INCOMING_QUEUE);
+        let generation = self.shared.next_generation.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut slot = self
+                .shared
+                .incoming
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.is_some() {
+                return Err(CollaboratorError::AlreadyListening);
+            }
+            // Installed before the owner is asked, so a session that
+            // arrives the instant it starts accepting has somewhere to go.
+            *slot = Some((generation, sender));
+        }
+        let registration = Registration {
+            shared: Arc::clone(&self.shared),
+            generation,
+        };
+        match tokio::time::timeout(
+            LISTEN_TIMEOUT,
+            self.shared
+                .egress
+                .listen_collaborators(self.shared.owner, true),
+        )
+        .await
+        {
+            Ok(Ok(token)) => {
+                // A registration starts with no known set at the owner.
+                self.shared.send_known();
+                Ok(CollaboratorListener {
+                    incoming,
+                    ended: self
+                        .shared
+                        .egress
+                        .collaborator_registration_ended(self.shared.owner, token),
+                    lost: false,
+                    marks_taken,
+                    _registration: Box::new(registration),
+                })
+            }
+            // The registration's drop clears the slot and withdraws.
+            Ok(Err(_)) => Err(CollaboratorError::Unavailable),
+            Err(_) => Err(CollaboratorError::TimedOut),
+        }
+    }
+
     fn listening(&self) -> bool {
         self.shared
             .incoming
@@ -866,52 +961,7 @@ impl CollaboratorPort for EdgeCollaboratorPort {
         })
     }
     fn listen(&self) -> BoxFuture<'_, Result<CollaboratorListener, CollaboratorError>> {
-        Box::pin(async move {
-            let (sender, incoming) = mpsc::channel(INCOMING_QUEUE);
-            let generation = self.shared.next_generation.fetch_add(1, Ordering::Relaxed);
-            {
-                let mut slot = self
-                    .shared
-                    .incoming
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if slot.is_some() {
-                    return Err(CollaboratorError::AlreadyListening);
-                }
-                // Installed before the owner is asked, so a session that
-                // arrives the instant it starts accepting has somewhere to go.
-                *slot = Some((generation, sender));
-            }
-            let registration = Registration {
-                shared: Arc::clone(&self.shared),
-                generation,
-            };
-            match tokio::time::timeout(
-                LISTEN_TIMEOUT,
-                self.shared
-                    .egress
-                    .listen_collaborators(self.shared.owner, true),
-            )
-            .await
-            {
-                Ok(Ok(token)) => {
-                    // A registration starts with no known set at the owner.
-                    self.shared.send_known();
-                    Ok(CollaboratorListener {
-                        incoming,
-                        ended: self
-                            .shared
-                            .egress
-                            .collaborator_registration_ended(self.shared.owner, token),
-                        lost: false,
-                        _registration: registration,
-                    })
-                }
-                // The registration's drop clears the slot and withdraws.
-                Ok(Err(_)) => Err(CollaboratorError::Unavailable),
-                Err(_) => Err(CollaboratorError::TimedOut),
-            }
-        })
+        Box::pin(self.listen_marking(true))
     }
 
     fn open(
@@ -966,6 +1016,9 @@ impl CollaboratorPort for EdgeCollaboratorPort {
         Ok(())
     }
 }
+
+mod router;
+pub use router::{Classifier, FIRST_FRAME_WAIT, READING, Router, RouterPort};
 
 #[cfg(test)]
 mod tests;
