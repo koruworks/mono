@@ -74,6 +74,7 @@ struct Host {
     favorites: Vec<FavoriteModel>,
     applies: Applies,
     asked: Vec<String>,
+    accounts: Vec<crate::picker::AgentAccounts<String>>,
 }
 
 impl Host {
@@ -88,6 +89,7 @@ impl Host {
             favorites: vec![FavoriteModel::new("claude", "sonnet")],
             applies: Applies::NextTask,
             asked: Vec::new(),
+            accounts: Vec::new(),
         }
     }
 
@@ -95,7 +97,7 @@ impl Host {
         let offers_footer = self.model == "opus";
         Inputs {
             report: None,
-            accounts: Vec::new(),
+            accounts: self.accounts.clone(),
             lang: Lang::En,
             agents: vec![
                 Agent {
@@ -885,4 +887,81 @@ fn a_rail_mark_names_an_agent_that_is_not_ready() {
         named("Missing"),
         format!("Missing, {}", words(koru_i18n::Key::TerminalNotInstalled))
     );
+}
+
+/// **An agent's accounts under its models** (agent-accounts): the heading,
+/// the person's own login and each account, the active one marked and not
+/// choosable, then *Add account…*; choosing one, or *Add account…*, is an
+/// outcome for the host; and the active account's usage is the report.
+#[test]
+fn an_agents_accounts_list_under_its_models_and_come_back_as_outcomes() {
+    use crate::picker::{AccountChoice, AgentAccounts, report::Report};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.favorites = Vec::new();
+    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        detail: "66% left".into(),
+        active,
+        usable: true,
+    };
+    host.accounts = vec![AgentAccounts {
+        agent: "claude".to_owned(),
+        choices: vec![
+            choice(None, "Your own login", true),
+            choice(Some("work"), "work@example.com", false),
+        ],
+        report: Some(Report {
+            heading: "Account".into(),
+            counts: "66% left".into(),
+            summary: "5-hour window".into(),
+            fraction: Some(0.66),
+            details: Vec::new(),
+        }),
+    }];
+    open(&mut host, &mut lent);
+    assert_eq!(
+        read(&host, &lent, |picker| picker.entry()),
+        Some(RailEntry::Agent("claude".to_owned()))
+    );
+    let rows = read(&host, &lent, |picker| picker.rows());
+    let tail = &rows[rows.len() - 4..];
+    assert_eq!(
+        tail,
+        [
+            Row::Heading("Account".into()),
+            Row::Account(None),
+            Row::Account(Some("work".into())),
+            Row::AddAccount,
+        ]
+    );
+    let (labels, choosable) = read(&host, &lent, |picker| {
+        let entry = picker.entry().unwrap();
+        (
+            rows.iter()
+                .map(|row| picker.row_label(&entry, row))
+                .collect::<Vec<_>>(),
+            picker.choosable(&rows),
+        )
+    });
+    let at = rows.len() - 3;
+    assert_eq!(labels[at], "\u{2713} Your own login \u{b7} 66% left");
+    assert!(!choosable[at], "the active account is not chosen again");
+    assert!(choosable[at + 1] && choosable[at + 2]);
+
+    let (_, outcomes) = run(&mut host, &mut lent, |view| view.choose_row(at + 1));
+    assert_eq!(
+        outcomes,
+        [Outcome::Account {
+            provider: "claude".into(),
+            account: Some("work".into()),
+        }]
+    );
+    let (_, outcomes) = run(&mut host, &mut lent, |view| view.choose_row(at + 2));
+    assert_eq!(outcomes, [Outcome::AddAccount("claude".into())]);
+    // The report is drawn: the picker is taller for it.
+    let with = read(&host, &lent, |picker| picker.frame().unwrap().0.panel.h);
+    host.accounts[0].report = None;
+    let without = read(&host, &lent, |picker| picker.frame().unwrap().0.panel.h);
+    assert!(with > without, "{with} > {without}");
 }

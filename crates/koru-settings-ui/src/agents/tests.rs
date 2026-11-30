@@ -764,3 +764,61 @@ fn the_update_offer_is_translated_in_every_language() {
         }
     }
 }
+
+/// **An agent's accounts** (agent-accounts): the person's own login and each
+/// account, the active one marked; *Use* on a signed-in account, *Sign in
+/// again* on one whose login is gone ask the host.
+#[test]
+fn an_agents_accounts_offer_use_and_sign_in_again() {
+    use crate::state::{AgentAccountRow, AgentAccounts};
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = on_page(rows());
+    let row = |id: Option<&str>, label: &str, active: bool, usable: bool| AgentAccountRow {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        detail: "Max · 66% left".into(),
+        active,
+        usable,
+        needs_sign_in: !usable,
+    };
+    assert!(surface.set_agent_accounts(vec![AgentAccounts {
+        key: "claude".into(),
+        name: "Claude".into(),
+        rows: vec![
+            row(None, "Your own login", true, true),
+            row(Some("work"), "work@example.com", false, true),
+            row(Some("old"), "old@example.com", false, false),
+        ],
+    }]));
+    surface.show_page(PageId::AgentProviders);
+    surface.relayout();
+    let lines = page_lines(&surface);
+    for expected in [
+        "Claude accounts",
+        "Your own login",
+        "work@example.com",
+        "old@example.com",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}: {lines:?}"
+        );
+    }
+    assert!(press_on(&mut surface, PageId::AgentProviders, "Use"));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::UseAgentAccount {
+            key: "claude".into(),
+            account: Some("work".into()),
+        }]
+    );
+    assert!(press_on(
+        &mut surface,
+        PageId::AgentProviders,
+        "Sign in again"
+    ));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::SignInAgentAccount("old".into())]
+    );
+}
