@@ -336,3 +336,38 @@ fn a_new_account_wears_a_colour_of_its_own() {
         Some(*other)
     );
 }
+
+/// **The own login can be removed from Koru** (2026-11-30) once another
+/// account is the default: chats on it move to the default, it cannot be
+/// chosen again until it is shown; removing the last account brings it back.
+#[test]
+fn the_own_login_can_be_removed_once_another_is_the_default() {
+    let (_dir, accounts) = accounts();
+    let a = ready(&accounts, CLAUDE);
+    let chat = Holder::Chat("c");
+    accounts.hold(CLAUDE, chat).unwrap();
+    assert!(
+        !accounts.hide_own(CLAUDE).unwrap(),
+        "not while it is the default"
+    );
+    accounts.set_active(CLAUDE, Some(&a.id)).unwrap();
+    assert!(accounts.hide_own(CLAUDE).unwrap());
+    assert!(accounts.read().own_hidden(CLAUDE));
+    assert_eq!(
+        accounts.read().chosen(CLAUDE, Some(chat)),
+        Some(a.id.as_str()),
+        "moved"
+    );
+    assert!(!accounts.set_active(CLAUDE, None).unwrap());
+    assert!(!accounts.pin(CLAUDE, chat, None).unwrap());
+    accounts.remove(&a.id).unwrap();
+    assert!(
+        !accounts.read().own_hidden(CLAUDE),
+        "back with no account left"
+    );
+    let b = ready(&accounts, CLAUDE);
+    accounts.set_active(CLAUDE, Some(&b.id)).unwrap();
+    assert!(accounts.hide_own(CLAUDE).unwrap());
+    assert!(accounts.show_own(CLAUDE).unwrap());
+    assert!(accounts.set_active(CLAUDE, None).unwrap());
+}

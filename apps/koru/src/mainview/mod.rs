@@ -11128,6 +11128,12 @@ impl MainView {
             Request::RenameAgentAccount { id, name } => {
                 self.rename_agent_account(&id, &name);
             }
+            Request::RemoveDefaultLogin(key) => {
+                crate::agent_accounts::set_own_hidden(&key, true);
+            }
+            Request::ShowDefaultLogin(key) => {
+                crate::agent_accounts::set_own_hidden(&key, false);
+            }
             Request::SetAgentAccountColor { id, color } => {
                 crate::agent_accounts::set_color(&id, &color);
             }

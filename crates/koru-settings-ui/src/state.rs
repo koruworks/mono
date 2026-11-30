@@ -248,6 +248,9 @@ pub struct AgentAccounts {
     pub rows: Vec<AgentAccountRow>,
     /// What the agent's row adds to its status: *Work in use, 40% left*.
     pub status: Option<String>,
+    /// The agent's own login (*Default*) is removed from Koru: it is not
+    /// among `rows`, and the panel offers to show it again.
+    pub default_hidden: bool,
 }
 
 /// One account in [`AgentAccounts`].

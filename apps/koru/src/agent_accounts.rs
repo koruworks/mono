@@ -406,6 +406,34 @@ pub(crate) fn switch(
     }
 }
 
+/// **Remove an agent's own login from Koru** (`show`: offer it again). The
+/// CLI stays signed in.
+pub(crate) fn set_own_hidden(kind: &str, hide: bool) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    let result = if hide {
+        accounts.hide_own(kind)
+    } else {
+        accounts.show_own(kind)
+    };
+    match result {
+        Ok(changed) => {
+            if changed {
+                tracing::info!(target: "koru::accounts", kind, hide, "the agent's own login");
+                bump();
+            }
+            changed
+        }
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, kind, "own login not changed");
+            shared().failure = Some(error.to_string());
+            bump();
+            false
+        }
+    }
+}
+
 /// **Name an account** ("Work"); an empty name goes back to its email.
 pub(crate) fn rename(id: &str, name: &str) -> bool {
     let Some(accounts) = service().accounts.as_ref() else {
@@ -672,17 +700,21 @@ pub(crate) fn picker_choices(
     };
     let own = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();
     let (own_limits, own_note) = limits(&(kind.to_owned(), None));
-    let mut choices = vec![AccountChoice {
-        id: None,
-        letter: tile_letter(&own),
-        color: None,
-        detail: None,
-        label: own,
-        active: chosen.is_none(),
-        usable: true,
-        limits: own_limits.into_iter().map(limit).collect(),
-        note: own_note,
-    }];
+    let mut choices = Vec::new();
+    // *Default*, unless the person removed it from Koru.
+    if !registry.own_hidden(kind) {
+        choices.push(AccountChoice {
+            id: None,
+            letter: tile_letter(&own),
+            color: None,
+            detail: None,
+            label: own,
+            active: chosen.is_none(),
+            usable: true,
+            limits: own_limits.into_iter().map(limit).collect(),
+            note: own_note,
+        });
+    }
     for account in registry.of_kind(kind) {
         if account.state == State::Removing {
             continue;

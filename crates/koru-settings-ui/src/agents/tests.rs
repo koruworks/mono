@@ -802,6 +802,7 @@ fn an_agents_accounts_open_inside_its_row_and_ask_the_host() {
             row(None, "Your own login", false)
         ],
         status: Some("Work in use, 17% left".into()),
+        default_hidden: false,
     }]));
     surface.show_page(PageId::AgentProviders);
     surface.relayout();

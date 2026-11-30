@@ -217,6 +217,10 @@ pub(crate) enum Action {
     RenameAgentAccount(String),
     /// *Open sign-in page* on an account signing in.
     OpenAccountSignIn(String),
+    /// *Remove* on an agent's *Default* login, by the agent's key.
+    RemoveDefaultLogin(String),
+    /// *Show* the agent's *Default* login again, by its key.
+    ShowDefaultLogin(String),
     /// A colour swatch pressed while an account is edited: its id and the
     /// workspace colour's name.
     AgentAccountColor(String, &'static str),
@@ -338,6 +342,11 @@ pub enum Request {
         id: String,
         color: String,
     },
+    /// Remove an agent's own login (*Default*) from Koru, by its key; its
+    /// CLI stays signed in.
+    RemoveDefaultLogin(String),
+    /// Offer an agent's own login again, by its key.
+    ShowDefaultLogin(String),
     /// Open the page an account's running sign-in sends the person to.
     OpenAccountSignIn(String),
     /// End an account's running sign-in.

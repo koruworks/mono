@@ -4483,6 +4483,8 @@ pub enum Key {
     AgentAccountWeekShort,
     AgentAccountLimitReached,
     AgentAccountColor,
+    AgentAccountDefaultHidden,
+    AgentAccountShow,
     /// Link on a document row of a Routine result card: open that document. Non-English columns machine-written, awaiting a native read.
     BotsReviewOpenDocument,
     /// Heading over the person's reply on a Routine result card read again from its run. Non-English columns machine-written, awaiting a native read.
@@ -5867,7 +5869,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4224] = [
+    pub const ALL: [Key; 4226] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8902,6 +8904,8 @@ impl Key {
         Key::AgentAccountWeekShort,
         Key::AgentAccountLimitReached,
         Key::AgentAccountColor,
+        Key::AgentAccountDefaultHidden,
+        Key::AgentAccountShow,
         Key::BotsReviewOpenDocument,
         Key::BotsReviewYouReplied,
         Key::BotsReviewCountMenu,
@@ -24614,7 +24618,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsReviewSkipToNext, en: "Next", es: "Siguiente", pt_br: "Próximo", de: "Weiter", fr: "Suivant", ar: "التالي", zh_hans: "下一个", ja: "次へ" },
     Row { key: Key::AgentAccountsCaption, en: "{} accounts", es: "Cuentas de {}", pt_br: "Contas do {}", de: "{}-Konten", fr: "Comptes {}", ar: "حسابات {}", zh_hans: "{} 账户", ja: "{} のアカウント" },
     Row { key: Key::AgentAccountsHint, en: "New chats, Bots and terminal tabs start on the account in use. A chat or Bot keeps its account until you switch it in its model menu.", es: "Los chats nuevos, los Bots y las pestañas de terminal empiezan con la cuenta en uso. Un chat o Bot conserva su cuenta hasta que la cambies en su menú de modelo.", pt_br: "Novos chats, Bots e abas de terminal começam na conta em uso. Um chat ou Bot mantém sua conta até você trocá-la no menu de modelo.", de: "Neue Chats, Bots und Terminal-Tabs starten mit dem verwendeten Konto. Ein Chat oder Bot behält sein Konto, bis Sie es in seinem Modellmenü wechseln.", fr: "Les nouveaux chats, les Bots et les onglets de terminal démarrent sur le compte utilisé. Un chat ou un Bot garde son compte jusqu'à ce que vous le changiez dans son menu de modèle.", ar: "تبدأ المحادثات الجديدة والبوتات وعلامات تبويب الطرفية على الحساب المستخدم. تحتفظ المحادثة أو البوت بحسابها حتى تغيّره من قائمة النموذج الخاصة بها.", zh_hans: "新聊天、Bot 和终端标签页使用当前账户启动。聊天或 Bot 会保留自己的账户，直到你在其模型菜单中切换。", ja: "新しいチャット、Bot、ターミナルのタブは使用中のアカウントで始まります。チャットや Bot は、モデルメニューで切り替えるまで自分のアカウントを使い続けます。" },
-    Row { key: Key::AgentAccountSystemDefault, en: "Your own login", es: "Tu propio inicio de sesión", pt_br: "Seu próprio login", de: "Ihre eigene Anmeldung", fr: "Votre propre connexion", ar: "تسجيل دخولك الخاص", zh_hans: "你自己的登录", ja: "ご自身のログイン" },
+    Row { key: Key::AgentAccountSystemDefault, en: "Default", es: "Predeterminada", pt_br: "Padrão", de: "Standard", fr: "Par défaut", ar: "الافتراضي", zh_hans: "默认", ja: "デフォルト" },
     Row { key: Key::AgentAccountSystemDefaultHint, en: "The account {}'s own CLI is signed in to", es: "La cuenta con la que la CLI de {} inició sesión", pt_br: "A conta em que a CLI do {} está conectada", de: "Das Konto, mit dem die eigene CLI von {} angemeldet ist", fr: "Le compte auquel la CLI de {} est connectée", ar: "الحساب الذي سجّلت به واجهة {} دخولها", zh_hans: "{} 自己的 CLI 登录的账户", ja: "{} の CLI 自体がサインインしているアカウント" },
     Row { key: Key::AgentAccountAdd, en: "Add account", es: "Añadir cuenta", pt_br: "Adicionar conta", de: "Konto hinzufügen", fr: "Ajouter un compte", ar: "إضافة حساب", zh_hans: "添加账户", ja: "アカウントを追加" },
     Row { key: Key::AgentAccountAddHint, en: "Sign in to another {} subscription in your browser.", es: "Inicia sesión en otra suscripción de {} en tu navegador.", pt_br: "Entre em outra assinatura do {} no seu navegador.", de: "Im Browser bei einem weiteren {}-Abo anmelden.", fr: "Connectez-vous à un autre abonnement {} dans votre navigateur.", ar: "سجّل الدخول إلى اشتراك آخر في {} من متصفحك.", zh_hans: "在浏览器中登录另一个 {} 订阅。", ja: "ブラウザで別の {} サブスクリプションにサインインします。" },
@@ -24648,6 +24652,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AgentAccountWeekShort, en: "Week", es: "Semana", pt_br: "Semana", de: "Woche", fr: "Semaine", ar: "الأسبوع", zh_hans: "本周", ja: "週" },
     Row { key: Key::AgentAccountLimitReached, en: "Limit reached", es: "Límite alcanzado", pt_br: "Limite atingido", de: "Limit erreicht", fr: "Limite atteinte", ar: "تم بلوغ الحد", zh_hans: "已达上限", ja: "上限に達しました" },
     Row { key: Key::AgentAccountColor, en: "Color", es: "Color", pt_br: "Cor", de: "Farbe", fr: "Couleur", ar: "اللون", zh_hans: "颜色", ja: "色" },
+    Row { key: Key::AgentAccountDefaultHidden, en: "{}'s Default login is removed from Koru. The CLI is still signed in.", es: "El inicio de sesión predeterminado de {} se quitó de Koru. La CLI sigue con la sesión iniciada.", pt_br: "O login padrão do {} foi removido do Koru. A CLI continua conectada.", de: "Die Standardanmeldung von {} ist aus Koru entfernt. Die CLI bleibt angemeldet.", fr: "La connexion par défaut de {} est retirée de Koru. La CLI reste connectée.", ar: "أُزيل تسجيل الدخول الافتراضي لـ {} من Koru. لا تزال الواجهة مسجّلة الدخول.", zh_hans: "{} 的默认登录已从 Koru 移除。CLI 仍保持登录。", ja: "{} のデフォルトのログインは Koru から削除されました。CLI はサインインしたままです。" },
+    Row { key: Key::AgentAccountShow, en: "Show", es: "Mostrar", pt_br: "Mostrar", de: "Anzeigen", fr: "Afficher", ar: "إظهار", zh_hans: "显示", ja: "表示" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },
     Row { key: Key::BotsReviewYouReplied, en: "You replied", es: "Respondiste", pt_br: "Você respondeu", de: "Deine Antwort", fr: "Vous avez répondu", ar: "رددت", zh_hans: "你的回复", ja: "あなたの返信" },
     Row { key: Key::BotsReviewCountMenu, en: "Cards waiting", es: "Tarjetas pendientes", pt_br: "Cartões pendentes", de: "Wartende Karten", fr: "Cartes en attente", ar: "بطاقات بانتظارك", zh_hans: "等待中的卡片", ja: "待機中のカード" },

@@ -166,6 +166,12 @@ pub struct Registry {
     /// dropped with it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pins: BTreeMap<String, Option<String>>,
+    /// **Agents whose own login the person removed from Koru** (2026-11-30:
+    /// "I start with default CLI but then add two accounts, I now want to
+    /// remove that default CLI"): it is not offered and nothing runs on it.
+    /// The CLI itself stays signed in; only Koru stops using it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden: std::collections::BTreeSet<String>,
 }
 
 impl Default for Registry {
@@ -176,6 +182,7 @@ impl Default for Registry {
             active: BTreeMap::new(),
             accounts: Vec::new(),
             pins: BTreeMap::new(),
+            hidden: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -193,6 +200,11 @@ impl Registry {
             .iter()
             .filter(move |account| account.kind == kind)
     }
+    /// Whether `kind`'s own login is removed from Koru.
+    pub fn own_hidden(&self, kind: &str) -> bool {
+        self.hidden.contains(kind)
+    }
+
     /// The active account of `kind`, `None` for System default.
     pub fn active(&self, kind: &str) -> Option<&Account> {
         self.account(self.active.get(kind)?)
@@ -538,6 +550,7 @@ impl Accounts {
     /// made the default.
     pub fn set_active(&self, kind: &str, id: Option<&str>) -> io::Result<bool> {
         let (_, changed) = self.update(|registry| match id {
+            None if registry.hidden.contains(kind) => false,
             None => registry.active.remove(kind).is_some(),
             Some(id) => {
                 let ready = registry
@@ -581,6 +594,9 @@ impl Accounts {
     /// are. Only a ready account can be chosen. Returns whether it changed.
     pub fn pin(&self, kind: &str, holder: Holder<'_>, id: Option<&str>) -> io::Result<bool> {
         let (_, changed) = self.update(|registry| {
+            if id.is_none() && registry.hidden.contains(kind) {
+                return false;
+            }
             if let Some(id) = id
                 && !registry
                     .account(id)
@@ -634,6 +650,47 @@ impl Accounts {
             }
             account.color = Some(color.to_owned());
             true
+        })?;
+        Ok(changed)
+    }
+
+    /// **Remove the agent's own login from Koru**: only while another
+    /// account is the default, so new work has somewhere to run. Every chat
+    /// and Bot that kept the own login moves to the default. The CLI stays
+    /// signed in. Returns whether it changed.
+    pub fn hide_own(&self, kind: &str) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| {
+            let Some(active) = registry.active.get(kind).cloned() else {
+                return false;
+            };
+            if registry.hidden.contains(kind)
+                || !registry
+                    .account(&active)
+                    .is_some_and(|account| account.launchable())
+            {
+                return false;
+            }
+            registry.hidden.insert(kind.to_owned());
+            let prefix = format!("{kind}:");
+            for (key, pin) in registry.pins.iter_mut() {
+                if key.starts_with(&prefix) && pin.is_none() {
+                    *pin = Some(active.clone());
+                }
+            }
+            registry.generation += 1;
+            true
+        })?;
+        Ok(changed)
+    }
+
+    /// **Offer the agent's own login again.**
+    pub fn show_own(&self, kind: &str) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| {
+            let changed = registry.hidden.remove(kind);
+            if changed {
+                registry.generation += 1;
+            }
+            changed
         })?;
         Ok(changed)
     }
@@ -702,6 +759,22 @@ impl Accounts {
             if let Some(kind) = &kind {
                 if registry.active.get(kind).map(String::as_str) == Some(id) {
                     registry.active.remove(kind);
+                    // With the own login removed, the next ready account
+                    // takes its place; with none, the own login is back.
+                    if registry.hidden.contains(kind) {
+                        let next = registry
+                            .of_kind(kind)
+                            .find(|account| account.id != id && account.launchable())
+                            .map(|account| account.id.clone());
+                        match next {
+                            Some(next) => {
+                                registry.active.insert(kind.clone(), next);
+                            }
+                            None => {
+                                registry.hidden.remove(kind);
+                            }
+                        }
+                    }
                 }
                 // A chat or Bot on it goes back to the default.
                 registry.pins.retain(|_, pin| pin.as_deref() != Some(id));

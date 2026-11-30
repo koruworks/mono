@@ -2998,6 +2998,8 @@ impl SettingsSurface {
                 self.relayout();
             }
             Action::OpenAccountSignIn(id) => self.requests.push(Request::OpenAccountSignIn(id)),
+            Action::RemoveDefaultLogin(key) => self.requests.push(Request::RemoveDefaultLogin(key)),
+            Action::ShowDefaultLogin(key) => self.requests.push(Request::ShowDefaultLogin(key)),
             Action::AgentAccountColor(id, color) => {
                 // The tile takes it at once; the host stores it.
                 for row in self
@@ -3224,6 +3226,8 @@ fn clone_action(action: &Action) -> Action {
         Action::ToggleAgentAccounts(key) => Action::ToggleAgentAccounts(key.clone()),
         Action::RenameAgentAccount(id) => Action::RenameAgentAccount(id.clone()),
         Action::OpenAccountSignIn(id) => Action::OpenAccountSignIn(id.clone()),
+        Action::RemoveDefaultLogin(key) => Action::RemoveDefaultLogin(key.clone()),
+        Action::ShowDefaultLogin(key) => Action::ShowDefaultLogin(key.clone()),
         Action::AgentAccountColor(id, color) => Action::AgentAccountColor(id.clone(), color),
         Action::CancelAccountSignIn(id) => Action::CancelAccountSignIn(id.clone()),
         Action::AgentPermission(other, permission) => Action::AgentPermission(*other, *permission),

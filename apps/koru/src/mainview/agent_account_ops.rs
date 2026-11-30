@@ -106,12 +106,17 @@ impl MainView {
                         limits: if is_active { limits(&who) } else { Vec::new() },
                     });
                 }
+                let default_hidden = registry.own_hidden(&row.key);
+                if default_hidden {
+                    rows.retain(|row| row.id.is_some());
+                }
                 let status = in_use.map(|(label, who)| status_words(&label, &who));
                 AgentAccounts {
                     key: row.key,
                     name: row.name,
                     rows,
                     status,
+                    default_hidden,
                 }
             })
             .collect()

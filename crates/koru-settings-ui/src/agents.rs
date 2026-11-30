@@ -185,9 +185,16 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
         let use_it = Action::UseAgentAccount(agent.key.clone(), row.id.clone());
         let mut buttons = Vec::new();
         match &row.id {
+            // *Default*, the CLI's own login: *Use*, and — while another
+            // account is in use — *Remove*, which takes it out of Koru only.
             None => {
                 if !row.active {
                     buttons.push((t(lang, Key::AgentAccountUse).to_owned(), use_it, Secondary));
+                    buttons.push((
+                        t(lang, Key::AgentAccountRemove).to_owned(),
+                        Action::RemoveDefaultLogin(agent.key.clone()),
+                        Ghost,
+                    ));
                 }
             }
             Some(id) => {
@@ -249,6 +256,15 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
                     .collect(),
             );
         }
+    }
+    if agent.default_hidden {
+        b.next_row_inset();
+        b.row_button(
+            &koru_i18n::fill(t(lang, Key::AgentAccountDefaultHidden), &[&agent.name]),
+            None,
+            Action::ShowDefaultLogin(agent.key.clone()),
+            t(lang, Key::AgentAccountShow),
+        );
     }
     b.next_row_inset();
     b.row_button(
