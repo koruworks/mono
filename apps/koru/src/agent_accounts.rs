@@ -454,13 +454,87 @@ pub(crate) fn account_label(account: &Account) -> String {
         .unwrap_or_else(|| koru_i18n::t(lang, koru_i18n::Key::AgentAccountUnnamed).to_owned())
 }
 
-/// The letter on an account's tile: its name's first, upper-cased.
+/// The letter on a tile: a label's first, upper-cased.
 pub(crate) fn tile_letter(label: &str) -> String {
     label
         .chars()
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_default()
+}
+
+/// **An account's initials** (2026-11-30: "show one or two initials"): a
+/// name's first two words' first letters (*Day job* → *DJ*, *Work* → *W*);
+/// for an account known only by its email, the first letters of the name
+/// part and of the domain (*steven@koru.do* → *SK*), so two addresses of one
+/// person still differ.
+pub(crate) fn initials(account: &Account) -> String {
+    let first = |text: &str| -> String {
+        text.chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default()
+    };
+    if let Some(name) = account
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        return name
+            .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+            .filter(|word| word.chars().any(char::is_alphanumeric))
+            .take(2)
+            .map(first)
+            .collect();
+    }
+    match account
+        .identity
+        .email
+        .as_deref()
+        .and_then(|email| email.split_once('@'))
+    {
+        Some((local, domain)) => format!("{}{}", first(local), first(domain)),
+        None => first(&account_label(account)),
+    }
+}
+
+/// **An account's colour's name**: the one it keeps, else — for one added
+/// before accounts had colours — one picked steadily from its id, until the
+/// person chooses.
+pub(crate) fn color_name(account: &Account) -> String {
+    account.color.clone().unwrap_or_else(|| {
+        let names = koru_agent_accounts::COLOR_NAMES;
+        let seed = account.id.bytes().fold(0usize, |seed, byte| {
+            seed.wrapping_mul(31).wrapping_add(usize::from(byte))
+        });
+        names[seed % names.len()].to_owned()
+    })
+}
+
+/// An account's colour, by its workspace colour's name.
+pub(crate) fn account_color(account: &Account) -> Option<vello::peniko::Color> {
+    koru_draw::theme::workspace_color(&color_name(account))
+}
+
+/// **An account's colour** (`name`: a workspace colour's).
+pub(crate) fn set_color(id: &str, name: &str) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    match accounts.set_color(id, name) {
+        Ok(changed) => {
+            if changed {
+                bump();
+            }
+            changed
+        }
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, "account colour not kept");
+            shared().failure = Some(error.to_string());
+            bump();
+            false
+        }
+    }
 }
 
 /// The plan, capitalised as a person writes it: *Max*, *Pro*, *Plus*.
@@ -601,6 +675,8 @@ pub(crate) fn picker_choices(
     let mut choices = vec![AccountChoice {
         id: None,
         letter: tile_letter(&own),
+        color: None,
+        detail: None,
         label: own,
         active: chosen.is_none(),
         usable: true,
@@ -625,9 +701,20 @@ pub(crate) fn picker_choices(
                 .to_owned(),
             );
         }
+        let mut detail = Vec::new();
+        if account.name.is_some()
+            && let Some(email) = account.identity.email.as_deref()
+        {
+            detail.push(email.to_owned());
+        }
+        if let Some(plan) = account.identity.plan.as_deref() {
+            detail.push(plan_label(plan));
+        }
         choices.push(AccountChoice {
             id: Some(account.id.clone()),
-            letter: tile_letter(&label),
+            letter: initials(account),
+            color: account_color(account),
+            detail: (!detail.is_empty()).then(|| detail.join(" \u{b7} ")),
             label,
             active: chosen == Some(account.id.as_str()),
             usable: account.state == State::Ready,

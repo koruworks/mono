@@ -4482,6 +4482,7 @@ pub enum Key {
     AgentAccountSessionShort,
     AgentAccountWeekShort,
     AgentAccountLimitReached,
+    AgentAccountColor,
     /// Link on a document row of a Routine result card: open that document. Non-English columns machine-written, awaiting a native read.
     BotsReviewOpenDocument,
     /// Heading over the person's reply on a Routine result card read again from its run. Non-English columns machine-written, awaiting a native read.
@@ -5866,7 +5867,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4223] = [
+    pub const ALL: [Key; 4224] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8900,6 +8901,7 @@ impl Key {
         Key::AgentAccountSessionShort,
         Key::AgentAccountWeekShort,
         Key::AgentAccountLimitReached,
+        Key::AgentAccountColor,
         Key::BotsReviewOpenDocument,
         Key::BotsReviewYouReplied,
         Key::BotsReviewCountMenu,
@@ -24640,11 +24642,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AgentAccountCountOne, en: "1 account", es: "1 cuenta", pt_br: "1 conta", de: "1 Konto", fr: "1 compte", ar: "حساب واحد", zh_hans: "1 个账户", ja: "1 件のアカウント" },
     Row { key: Key::AgentAccountStatusInUse, en: "{} in use", es: "{} en uso", pt_br: "{} em uso", de: "{} in Verwendung", fr: "{} utilisé", ar: "{} قيد الاستخدام", zh_hans: "正在使用 {}", ja: "{} を使用中" },
     Row { key: Key::AgentAccountStatusInUseLeft, en: "{} in use, {}", es: "{} en uso, {}", pt_br: "{} em uso, {}", de: "{} in Verwendung, {}", fr: "{} utilisé, {}", ar: "{} قيد الاستخدام، {}", zh_hans: "正在使用 {}，{}", ja: "{} を使用中、{}" },
-    Row { key: Key::AgentAccountRename, en: "Rename", es: "Cambiar nombre", pt_br: "Renomear", de: "Umbenennen", fr: "Renommer", ar: "إعادة التسمية", zh_hans: "重命名", ja: "名前を変更" },
+    Row { key: Key::AgentAccountRename, en: "Edit", es: "Editar", pt_br: "Editar", de: "Bearbeiten", fr: "Modifier", ar: "تعديل", zh_hans: "编辑", ja: "編集" },
     Row { key: Key::AgentAccountNamePlaceholder, en: "Name this account", es: "Pon nombre a esta cuenta", pt_br: "Dê um nome a esta conta", de: "Diesem Konto einen Namen geben", fr: "Nommer ce compte", ar: "سمِّ هذا الحساب", zh_hans: "为此账户命名", ja: "このアカウントに名前を付ける" },
     Row { key: Key::AgentAccountSessionShort, en: "5 hours", es: "5 horas", pt_br: "5 horas", de: "5 Stunden", fr: "5 heures", ar: "5 ساعات", zh_hans: "5 小时", ja: "5時間" },
     Row { key: Key::AgentAccountWeekShort, en: "Week", es: "Semana", pt_br: "Semana", de: "Woche", fr: "Semaine", ar: "الأسبوع", zh_hans: "本周", ja: "週" },
     Row { key: Key::AgentAccountLimitReached, en: "Limit reached", es: "Límite alcanzado", pt_br: "Limite atingido", de: "Limit erreicht", fr: "Limite atteinte", ar: "تم بلوغ الحد", zh_hans: "已达上限", ja: "上限に達しました" },
+    Row { key: Key::AgentAccountColor, en: "Color", es: "Color", pt_br: "Cor", de: "Farbe", fr: "Couleur", ar: "اللون", zh_hans: "颜色", ja: "色" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },
     Row { key: Key::BotsReviewYouReplied, en: "You replied", es: "Respondiste", pt_br: "Você respondeu", de: "Deine Antwort", fr: "Vous avez répondu", ar: "رددت", zh_hans: "你的回复", ja: "あなたの返信" },
     Row { key: Key::BotsReviewCountMenu, en: "Cards waiting", es: "Tarjetas pendientes", pt_br: "Cartões pendentes", de: "Wartende Karten", fr: "Cartes en attente", ar: "بطاقات بانتظارك", zh_hans: "等待中的卡片", ja: "待機中のカード" },

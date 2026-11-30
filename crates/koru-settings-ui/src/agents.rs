@@ -159,7 +159,12 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
     use koru_ui::ActionStyle::{Ghost, Secondary};
     for row in &agent.rows {
         b.next_row_inset();
-        b.next_row_tile(&row.letter);
+        b.next_row_tile(
+            &row.letter,
+            row.color
+                .as_deref()
+                .and_then(koru_draw::theme::workspace_color),
+        );
         if row.active {
             b.next_row_tag(t(lang, Key::AgentAccountActive));
             b.next_row_bars(
@@ -225,6 +230,25 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
             }
         }
         b.row_buttons(&row.label, Some(&row.detail), buttons);
+        // **Its colour, while it is edited** (2026-11-30): the workspace
+        // colours, the same swatches the profile and workspace pickers offer.
+        if let Some(id) = row.id.as_deref().filter(|id| Some(*id) == renaming) {
+            b.next_row_inset();
+            b.row_swatches(
+                t(lang, Key::AgentAccountColor),
+                None,
+                koru_draw::theme::workspace_color_names()
+                    .into_iter()
+                    .map(|name| {
+                        (
+                            Action::AgentAccountColor(id.to_owned(), name),
+                            koru_draw::theme::workspace_color(name),
+                            row.color.as_deref() == Some(name),
+                        )
+                    })
+                    .collect(),
+            );
+        }
     }
     b.next_row_inset();
     b.row_button(

@@ -2,10 +2,13 @@
 
 //! **The account strip at the popover's foot** (docs/features/agent-accounts;
 //! the user's design *4 · A3 in A2's place*, 2026-11-30): the agent's
-//! accounts side by side, each a tile and its name, the one this chat runs
-//! on raised, a **+** that adds one; and under them the limits of the
-//! account in use — a bar and *N% left · resets in …* a window. Pointing at
-//! another account previews its limits, dimmed, before a click switches.
+//! accounts side by side, each a tile with its initials in its own colour —
+//! never its whole email, which overflowed the popover and pushed the **+**
+//! out of it (2026-11-30: "Fix the overflow. Don't use the full email, show
+//! one or two initials") — the one this chat runs on raised, a **+** that
+//! adds one; under them the account's name, and its limits — a bar and *N%
+//! left · resets in …* a window. Pointing at another account previews its
+//! name and limits, dimmed, before a click switches.
 //!
 //! ```text
 //! col  Account strip                    divider, then 8 10 12 inset
@@ -24,6 +27,7 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Accent, IconSize, Ink, Line, Metric, Radius, Space, Surface, roles};
 use vello::Scene;
 use vello::kurbo::Affine;
+use vello::peniko::Color;
 
 use super::elements::{SURFACE, stable_id};
 
@@ -37,7 +41,7 @@ pub const ADD_KEY: Key = Key::surface(SURFACE, "add-account");
 pub const GROUP_KEY: Key = Key::surface(SURFACE, "accounts");
 
 const TAB_H: Metric = Metric::new("ACCOUNT_TAB_H", 32.0);
-const TILE: Metric = Metric::new("ACCOUNT_TILE", 20.0);
+const TILE: Metric = Metric::new("ACCOUNT_TILE", 24.0);
 const BAR_H: Metric = Metric::new("ACCOUNT_BAR_H", 4.0);
 const LABEL_W: Metric = Metric::new("ACCOUNT_LIMIT_LABEL_W", 52.0);
 
@@ -55,7 +59,11 @@ pub fn tab_key(id: Option<&str>) -> Key {
 pub struct TabSpec {
     pub key: Key,
     pub id: Option<String>,
+    /// One or two initials.
     pub letter: String,
+    /// Its colour; `None` draws the neutral chip (the person's own login).
+    pub color: Option<Color>,
+    /// What a screen reader calls it.
     pub name: String,
     /// The account this chat runs on: raised.
     pub selected: bool,
@@ -78,6 +86,8 @@ pub struct LimitSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountsSpec {
     pub tabs: Vec<TabSpec>,
+    /// The shown account's name, and its email when it has a name.
+    pub title: String,
     /// The limits of the account in use, or of the one pointed at.
     pub limits: Vec<LimitSpec>,
     /// Said instead of limits when there are none: *Reading usage…*.
@@ -157,6 +167,45 @@ impl Leaf for Bar {
     }
 }
 
+/// **An account's tile**: its colour, or the neutral chip, with its
+/// initials centred in the ink that reads on it.
+struct Tile {
+    letter: String,
+    color: Option<Color>,
+    dim: bool,
+}
+
+impl Leaf for Tile {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (TILE.value, TILE.value)
+    }
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        _: ElState,
+    ) {
+        let p = theme::p();
+        let alpha = if self.dim { 0.5 } else { 1.0 };
+        let (fill, ink) = match self.color {
+            Some(color) => (color, Color::WHITE),
+            None => (p.chip_bg, p.text),
+        };
+        koru_draw::scene::fill(
+            scene,
+            root,
+            fill.multiply_alpha(alpha),
+            &koru_draw::scene::rrect(at.x, at.y, at.w, at.h, 6.0),
+        );
+        let layout = engine.simple_layout(&self.letter, roles::META.style());
+        let (x, y) = koru_draw::scene::centre_in(&layout, at);
+        koru_draw::scene::draw_layout(scene, root, &layout, x, y, Some(ink.multiply_alpha(alpha)));
+    }
+}
+
 impl AccountsSpec {
     /// The strip as elements.
     pub fn tree(&self) -> El {
@@ -193,7 +242,18 @@ impl AccountsSpec {
             .pad_x(Space::S2_5)
             .pad_bottom(Space::S3)
             .gap(Space::S2)
-            .child(tabs);
+            .child(tabs)
+            .child(
+                text(self.title.clone())
+                    .role(roles::META)
+                    .ink(if self.preview {
+                        Ink::Secondary
+                    } else {
+                        Ink::Primary
+                    })
+                    .pad_x(Space::S1_5)
+                    .truncate(),
+            );
         if !self.limits.is_empty() {
             block = block.child(col(LIMITS).pad_x(Space::S1_5).gap(Space::S1_5).children(
                 self.limits.iter().map(|limit| {
@@ -253,32 +313,12 @@ impl AccountsSpec {
     }
 }
 
-/// One account's tab: its tile and its name, a radio a screen reader hears
-/// with whether it is the one in use.
+/// One account's tab: its tile alone, a button a screen reader hears by the
+/// account's name, with whether it is the one in use.
 fn tab(spec: &TabSpec) -> El {
-    let ink = if spec.usable {
-        Ink::Primary
-    } else {
-        Ink::Secondary
-    };
-    let tile = row("Account tile")
-        .w(TILE)
-        .h(TILE)
-        .radius(Radius::S)
-        .bg(Surface::Chip)
-        .items_center()
-        .child(boxed("Tile start").fill())
-        .child(
-            text(spec.letter.clone())
-                .role(roles::META)
-                .ink(Ink::Primary),
-        )
-        .child(boxed("Tile end").fill());
     row(TAB)
+        .w(TAB_H)
         .h(TAB_H)
-        .pad_start(Space::S1_5)
-        .pad_end(Space::S2_5)
-        .gap(Space::S1_5)
         .radius(Radius::M)
         .items_center()
         .states(&TAB_STATES)
@@ -289,11 +329,19 @@ fn tab(spec: &TabSpec) -> El {
         .name_text(spec.name.clone())
         .selected(spec.selected)
         .disabled(!spec.usable)
-        .child(tile)
+        .child(boxed("Tile start").fill())
         .child(
-            text(spec.name.clone())
-                .role(roles::META)
-                .ink(ink)
-                .truncate(),
+            leaf(
+                "Account tile",
+                Tile {
+                    letter: spec.letter.clone(),
+                    color: spec.color,
+                    dim: !spec.usable,
+                },
+            )
+            .decorative()
+            .w(TILE)
+            .h(TILE),
         )
+        .child(boxed("Tile end").fill())
 }

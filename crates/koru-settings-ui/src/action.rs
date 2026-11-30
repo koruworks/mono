@@ -217,6 +217,9 @@ pub(crate) enum Action {
     RenameAgentAccount(String),
     /// *Open sign-in page* on an account signing in.
     OpenAccountSignIn(String),
+    /// A colour swatch pressed while an account is edited: its id and the
+    /// workspace colour's name.
+    AgentAccountColor(String, &'static str),
     /// *Cancel* on an account signing in.
     CancelAccountSignIn(String),
     /// *Default permission for new chats*: `true` for the *Other agents*
@@ -329,6 +332,11 @@ pub enum Request {
     RenameAgentAccount {
         id: String,
         name: String,
+    },
+    /// An account's colour, by a workspace colour's name.
+    SetAgentAccountColor {
+        id: String,
+        color: String,
     },
     /// Open the page an account's running sign-in sends the person to.
     OpenAccountSignIn(String),

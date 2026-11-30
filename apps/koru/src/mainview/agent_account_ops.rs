@@ -43,6 +43,7 @@ impl MainView {
                 let mut rows = vec![AgentAccountRow {
                     id: None,
                     letter: agent_accounts::tile_letter(&own_label),
+                    color: None,
                     label: own_label.clone(),
                     detail: detail(
                         active.is_none(),
@@ -89,7 +90,8 @@ impl MainView {
                     }
                     rows.push(AgentAccountRow {
                         id: Some(account.id.clone()),
-                        letter: agent_accounts::tile_letter(&label),
+                        letter: agent_accounts::initials(account),
+                        color: Some(agent_accounts::color_name(account)),
                         label,
                         detail: match state {
                             Some(state) => state,

@@ -99,7 +99,19 @@ pub struct Account {
     /// (2026-11-30: "Let me name them").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Its colour, by a workspace colour's name ([`COLOR_NAMES`]): picked at
+    /// random when it is added, the person's to change (2026-11-30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
+
+/// **The colours an account can wear**: the workspace colours' names, the
+/// same swatches the profile and workspace pickers offer
+/// (`koru_draw::theme::workspace_color_names`), held here as names so this
+/// crate draws nothing.
+pub const COLOR_NAMES: [&str; 10] = [
+    "blue", "purple", "teal", "green", "olive", "orange", "red", "magenta", "slate", "stone",
+];
 
 impl Account {
     pub fn launchable(&self) -> bool {
@@ -476,6 +488,9 @@ impl Accounts {
             identity: Identity::default(),
             created_at_ms: now_ms(),
             name: None,
+            // A colour the agent's other accounts do not wear yet, when
+            // there is one, else any.
+            color: Some(self.fresh_color(kind, &id)),
         };
         let row = account.clone();
         self.update(move |registry| registry.accounts.push(row))?;
@@ -580,6 +595,44 @@ impl Accounts {
             }
             registry.pins.insert(key, next);
             registry.generation += 1;
+            true
+        })?;
+        Ok(changed)
+    }
+
+    /// A colour for a new account of `kind`: one its others do not wear,
+    /// picked by the new id, so two accounts rarely share one.
+    fn fresh_color(&self, kind: &str, id: &str) -> String {
+        let registry = self.read();
+        let worn: Vec<&str> = registry
+            .of_kind(kind)
+            .filter_map(|account| account.color.as_deref())
+            .collect();
+        let free: Vec<&str> = COLOR_NAMES
+            .iter()
+            .copied()
+            .filter(|name| !worn.contains(name))
+            .collect();
+        let pool: &[&str] = if free.is_empty() { &COLOR_NAMES } else { &free };
+        let seed = id.bytes().fold(0usize, |seed, byte| {
+            seed.wrapping_mul(31).wrapping_add(usize::from(byte))
+        });
+        pool[seed % pool.len()].to_owned()
+    }
+
+    /// **An account's colour**, by a name in [`COLOR_NAMES`].
+    pub fn set_color(&self, id: &str, color: &str) -> io::Result<bool> {
+        if !COLOR_NAMES.contains(&color) {
+            return Ok(false);
+        }
+        let (_, changed) = self.update(|registry| {
+            let Some(account) = registry.account_mut(id) else {
+                return false;
+            };
+            if account.color.as_deref() == Some(color) {
+                return false;
+            }
+            account.color = Some(color.to_owned());
             true
         })?;
         Ok(changed)

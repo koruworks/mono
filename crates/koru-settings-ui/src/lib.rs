@@ -1448,6 +1448,17 @@ impl SettingsSurface {
         // **An account's name being edited**: a press in its field places
         // the caret; anywhere else keeps what was typed, as Enter does.
         if self.renaming.is_some() {
+            // A colour pressed while the account is edited is applied, and
+            // the editing goes on.
+            if let Some(Pointed::Hit(index)) = self.pointed(x, y)
+                && matches!(
+                    self.laid.hits.get(index).map(|hit| &hit.target),
+                    Some(Target::Action(Action::AgentAccountColor(..)))
+                )
+            {
+                self.press_hit(index);
+                return true;
+            }
             if let Some(field) = self.laid.rename_field {
                 let field = Rect::new(field.x, field.y - self.scroll, field.w, field.h);
                 if field.contains(x, y) {
@@ -2190,7 +2201,7 @@ impl SettingsSurface {
         let p = theme::p();
         let line = theme::role::ui().metrics.line_height;
         let top = self.row_label_top(row);
-        if let Some(letter) = &row.tile {
+        if let Some((letter, color)) = &row.tile {
             let size = page::TILE_SIZE;
             let at = Rect::new(
                 row.rect.x + CardRow::PAD_X,
@@ -2198,10 +2209,14 @@ impl SettingsSurface {
                 size,
                 size,
             );
+            let (fill, ink) = match color {
+                Some(color) => (*color, Color::WHITE),
+                None => (p.chip_bg, p.text),
+            };
             scene::fill(
                 scene_out,
                 root,
-                p.chip_bg.multiply_alpha(alpha),
+                fill.multiply_alpha(alpha),
                 &scene::rrect(at.x, at.y, at.w, at.h, 7.0),
             );
             let layout = self.engine.simple_layout(letter, theme::role::meta());
@@ -2212,7 +2227,7 @@ impl SettingsSurface {
                 &layout,
                 x,
                 y,
-                Some(p.text.multiply_alpha(alpha)),
+                Some(ink.multiply_alpha(alpha)),
             );
         }
         if let Some(tag) = &row.tag
@@ -2983,6 +2998,22 @@ impl SettingsSurface {
                 self.relayout();
             }
             Action::OpenAccountSignIn(id) => self.requests.push(Request::OpenAccountSignIn(id)),
+            Action::AgentAccountColor(id, color) => {
+                // The tile takes it at once; the host stores it.
+                for row in self
+                    .agent_accounts
+                    .iter_mut()
+                    .flat_map(|agent| agent.rows.iter_mut())
+                    .filter(|row| row.id.as_deref() == Some(id.as_str()))
+                {
+                    row.color = Some(color.to_owned());
+                }
+                self.requests.push(Request::SetAgentAccountColor {
+                    id,
+                    color: color.to_owned(),
+                });
+                self.relayout();
+            }
             Action::CancelAccountSignIn(id) => self.requests.push(Request::CancelAccountSignIn(id)),
             // The control moves at once; the host stores it and hands every
             // chat surface the new default.
@@ -3193,6 +3224,7 @@ fn clone_action(action: &Action) -> Action {
         Action::ToggleAgentAccounts(key) => Action::ToggleAgentAccounts(key.clone()),
         Action::RenameAgentAccount(id) => Action::RenameAgentAccount(id.clone()),
         Action::OpenAccountSignIn(id) => Action::OpenAccountSignIn(id.clone()),
+        Action::AgentAccountColor(id, color) => Action::AgentAccountColor(id.clone(), color),
         Action::CancelAccountSignIn(id) => Action::CancelAccountSignIn(id.clone()),
         Action::AgentPermission(other, permission) => Action::AgentPermission(*other, *permission),
         Action::DefaultAgent(agent) => Action::DefaultAgent(agent.clone()),

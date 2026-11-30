@@ -909,6 +909,8 @@ fn the_account_strip_switches_the_chat_and_previews_limits() {
         id: id.map(str::to_owned),
         label: label.into(),
         letter: label[..1].to_uppercase(),
+        color: None,
+        detail: None,
         active,
         usable: true,
         limits: vec![limit("5 hours", left), limit("Week", 0.17)],

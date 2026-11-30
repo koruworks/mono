@@ -402,8 +402,8 @@ pub(crate) struct RowLaid {
     /// under its agent (agent-accounts): set in from the card's edges, on
     /// the panel's ground, with no card divider above it.
     pub(crate) inset: bool,
-    /// A letter tile before the name: an account's.
-    pub(crate) tile: Option<String>,
+    /// A letter tile before the name, and its colour: an account's.
+    pub(crate) tile: Option<(String, Option<Color>)>,
     /// A small tag after the name: *In use*.
     pub(crate) tag: Option<String>,
     /// Bars under the text — an account's limits — and where they go.
@@ -574,7 +574,7 @@ pub(crate) struct Builder<'a> {
     /// Set by [`next_row_inset`](Self::next_row_inset) and the next-row
     /// calls after it; taken by the next row.
     pending_inset: bool,
-    pending_tile: Option<String>,
+    pending_tile: Option<(String, Option<Color>)>,
     pending_tag: Option<String>,
     pending_bars: Vec<BarLaid>,
     pending_editor: bool,
@@ -633,8 +633,8 @@ impl<'a> Builder<'a> {
     }
 
     /// A letter tile before the next row's name.
-    pub(crate) fn next_row_tile(&mut self, letter: &str) {
-        self.pending_tile = Some(letter.to_owned());
+    pub(crate) fn next_row_tile(&mut self, letter: &str, color: Option<Color>) {
+        self.pending_tile = Some((letter.to_owned(), color));
     }
 
     /// A small tag after the next row's name.

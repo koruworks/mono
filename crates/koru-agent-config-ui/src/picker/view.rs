@@ -673,6 +673,10 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             .and_then(|id| accounts.choices.iter().find(|choice| &choice.id == id))
             .filter(|choice| !choice.active);
         let shown = hovered.or_else(|| accounts.choices.iter().find(|choice| choice.active))?;
+        let title = match &shown.detail {
+            Some(detail) if !detail.is_empty() => format!("{} \u{b7} {detail}", shown.label),
+            _ => shown.label.clone(),
+        };
         Some(super::accounts::AccountsSpec {
             tabs: accounts
                 .choices
@@ -681,6 +685,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                     key: super::accounts::tab_key(choice.id.as_deref()),
                     id: choice.id.clone(),
                     letter: choice.letter.clone(),
+                    color: choice.color,
                     name: choice.label.clone(),
                     selected: choice.active,
                     usable: choice.usable,
@@ -696,6 +701,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                     low: limit.low,
                 })
                 .collect(),
+            title,
             note: shown.note.clone(),
             preview: hovered.is_some(),
             add_name: t(lang, Key::AgentAccountAdd).to_owned(),

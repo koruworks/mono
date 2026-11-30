@@ -246,8 +246,13 @@ pub struct AccountChoice {
     pub id: Option<String>,
     /// Its name: the one the person gave it, else its email.
     pub label: String,
-    /// The letter on its tile.
+    /// One or two initials, on its tile.
     pub letter: String,
+    /// Its colour; `None` draws the neutral chip.
+    pub color: Option<vello::peniko::Color>,
+    /// What follows its name under the tiles: its email when it has a name
+    /// of its own, its plan.
+    pub detail: Option<String>,
     /// The account this chat (or Bot) runs on.
     pub active: bool,
     /// Signed in, so choosing it switches to it.

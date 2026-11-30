@@ -316,3 +316,23 @@ fn the_sign_in_address_is_read_from_the_agents_output() {
         None
     );
 }
+
+/// **A new account wears a colour** its agent's others do not, and the
+/// person can change it to another workspace colour, never to a name the
+/// palette does not have.
+#[test]
+fn a_new_account_wears_a_colour_of_its_own() {
+    let (_dir, accounts) = accounts();
+    let a = accounts.add(CLAUDE).unwrap();
+    let b = accounts.add(CLAUDE).unwrap();
+    let (ca, cb) = (a.color.clone().unwrap(), b.color.clone().unwrap());
+    assert!(COLOR_NAMES.contains(&ca.as_str()));
+    assert_ne!(ca, cb, "a colour the other does not wear");
+    let other = COLOR_NAMES.iter().find(|name| **name != ca).unwrap();
+    assert!(accounts.set_color(&a.id, other).unwrap());
+    assert!(!accounts.set_color(&a.id, "#ff0000").unwrap());
+    assert_eq!(
+        accounts.read().account(&a.id).unwrap().color.as_deref(),
+        Some(*other)
+    );
+}

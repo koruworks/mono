@@ -780,6 +780,7 @@ fn an_agents_accounts_open_inside_its_row_and_ask_the_host() {
         id: id.map(str::to_owned),
         label: label.into(),
         letter: label[..1].to_uppercase(),
+        color: Some("blue".into()),
         detail: "ada@example.com · Max".into(),
         active,
         usable: true,
@@ -851,8 +852,32 @@ fn an_agents_accounts_open_inside_its_row_and_ask_the_host() {
             account: None,
         }]
     );
-    assert!(press_on(&mut surface, PageId::AgentProviders, "Rename"));
+    assert!(press_on(&mut surface, PageId::AgentProviders, "Edit"));
     assert!(surface.renaming());
+    // Editing shows the workspace colours; one pressed is the account's, and
+    // the editing goes on.
+    let teal = surface
+        .laid
+        .hits
+        .iter()
+        .find(|hit| {
+            matches!(&hit.target, crate::page::Target::Action(crate::action::Action::AgentAccountColor(id, "teal")) if id == "work")
+        })
+        .map(|hit| hit.rect)
+        .expect("the colours show while the account is edited");
+    let (x, y) = (
+        teal.x + teal.w * 0.5,
+        teal.y + teal.h * 0.5 - surface.scroll,
+    );
+    assert!(surface.mouse_down(x, y));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::SetAgentAccountColor {
+            id: "work".into(),
+            color: "teal".into(),
+        }]
+    );
+    assert!(surface.renaming(), "still editing");
     for ch in "Day job".chars() {
         let text = ch.to_string();
         surface.key(

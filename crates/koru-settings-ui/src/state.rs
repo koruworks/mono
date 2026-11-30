@@ -257,8 +257,10 @@ pub struct AgentAccountRow {
     pub id: Option<String>,
     /// Its name: the one the person gave it, else its email.
     pub label: String,
-    /// The letter on its tile.
+    /// One or two initials, on its tile.
     pub letter: String,
+    /// Its colour, by a workspace colour's name; `None` is the neutral chip.
+    pub color: Option<String>,
     /// Its email and plan, and — for one not in use — how much is left.
     pub detail: String,
     /// The account new work starts on: tagged *In use*, with its limits.

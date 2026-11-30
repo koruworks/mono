@@ -159,6 +159,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("SignInAgentAccount"),
                         literal("RemoveAgentAccount"),
                         literal("RenameAgentAccount"),
+                        literal("SetAgentAccountColor"),
                         literal("OpenAccountSignIn"),
                         literal("CancelAccountSignIn"),
                         literal("InstallAgent"),

@@ -3350,3 +3350,52 @@ fn the_footer_is_the_designs_size() {
     );
     assert!((context.x - (fast.x + fast.w + 6.0)).abs() < 0.01);
 }
+
+/// **The account strip's + in a chat** (2026-11-30: "the + didn't work"):
+/// a press on it asks the host to add an account for the chat's agent.
+#[test]
+fn the_account_strips_plus_asks_the_host_to_add_an_account() {
+    use cfg::{AccountChoice, accounts::ADD_KEY};
+    let mut surface = surface();
+    on_agent(
+        &mut surface,
+        "agent-claude",
+        "default",
+        ReasoningChoice::Default,
+    );
+    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: None,
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key: "claude".into(),
+        choices: vec![
+            choice(None, "Your own login", true),
+            choice(Some("a"), "steven@example.com", false),
+            choice(Some("b"), "ada@example.com", false),
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    open(&mut surface);
+    let (rect, panel) = surface.picker_read(|picker| {
+        let (geometry, _, frame) = picker.frame().expect("open");
+        (frame.node(ADD_KEY).map(|node| node.rect), geometry.panel)
+    });
+    let rect = rect.expect("the + is drawn");
+    assert!(
+        panel.contains(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+        "{rect:?} in {panel:?}"
+    );
+    surface.picker_mouse_down(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    assert_eq!(
+        surface.take_account_request(),
+        Some(crate::AccountRequest::Add("claude".into()))
+    );
+}

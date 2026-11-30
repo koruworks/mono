@@ -11128,6 +11128,9 @@ impl MainView {
             Request::RenameAgentAccount { id, name } => {
                 self.rename_agent_account(&id, &name);
             }
+            Request::SetAgentAccountColor { id, color } => {
+                crate::agent_accounts::set_color(&id, &color);
+            }
             Request::OpenAccountSignIn(id) => {
                 crate::agent_accounts::open_sign_in_page(&id);
             }
