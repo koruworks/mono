@@ -225,6 +225,73 @@ fn the_gate_follows_every_change_and_stays_closed_for_a_pending_share() {
     );
 }
 
+/// One consumer's whole cycle, in the order identity-access §7 gives it:
+/// its fence, then admit, then the final handoff through the gate, and an
+/// acknowledgement after draining. A membership change that lands between
+/// the admit and the handoff refuses the handoff, and the transfer never
+/// runs.
+#[test]
+fn a_change_between_admit_and_publish_refuses_the_handoff() {
+    use crate::gate::{Installed, Pending, Refused};
+    let auth = auth();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    offered(&auth, &g, &owner_only(), Offer::Committed);
+    let chat = auth.gate().register("chat", None).unwrap();
+    // Registered closed at what is current: it installs the view it reads.
+    let first = auth.gate().cut(workspace).unwrap().unwrap();
+    auth.gate()
+        .acknowledge(&chat, workspace, first.generation, Installed::View)
+        .unwrap();
+    // An effect admitted and handed off under the same generation.
+    assert_eq!(
+        auth.gate().admit(&chat, workspace, first.generation),
+        Ok(())
+    );
+    assert_eq!(
+        auth.gate().publish(workspace, first.generation, || 1),
+        Ok(1)
+    );
+    // Admitted under the first generation; a member is added before the
+    // handoff.
+    assert_eq!(
+        auth.gate().admit(&chat, workspace, first.generation),
+        Ok(())
+    );
+    let added = with(&owner_only(), &admit(&g, 2, Role::Viewer));
+    offered(&auth, &g, &added, Offer::Committed);
+    let second = auth.gate().cut(workspace).unwrap().unwrap();
+    assert!(second.generation > first.generation);
+    assert_eq!(
+        auth.gate()
+            .publish(workspace, first.generation, || unreachable!()),
+        Err::<(), _>(Refused::Stale {
+            current: second.generation
+        })
+    );
+    // The consumer is told, drains, installs the new view and acknowledges;
+    // then it passes again under the new generation, and the change counts
+    // as enforced.
+    assert_eq!(
+        auth.gate().pending(&chat).unwrap(),
+        Pending::Changes(vec![(workspace, second.generation)])
+    );
+    assert!(!auth.gate().enforced(workspace, second.generation).unwrap());
+    auth.gate()
+        .acknowledge(&chat, workspace, second.generation, Installed::View)
+        .unwrap();
+    assert!(auth.gate().enforced(workspace, second.generation).unwrap());
+    assert_eq!(
+        auth.gate().admit(&chat, workspace, second.generation),
+        Ok(())
+    );
+    assert_eq!(
+        auth.gate().publish(workspace, second.generation, || 2),
+        Ok(2)
+    );
+    assert_eq!(auth.members(workspace).unwrap().len(), 2);
+}
+
 #[test]
 fn a_restart_opens_what_is_finalized_and_forgets_every_consumer() {
     let name = MemoryName::fresh("auth-gate");
@@ -240,6 +307,27 @@ fn a_restart_opens_what_is_finalized_and_forgets_every_consumer() {
     assert_eq!(
         second.gate().admit(&consumer, workspace, cut.generation),
         Err(crate::gate::Refused::Unregistered)
+    );
+    assert_ne!(second.incarnation(), first.incarnation());
+    // A consumer registers again with this run, reads the cut, installs it
+    // and passes; nothing it held from the old run counts.
+    let again = second.gate().register("store", None).unwrap();
+    second
+        .gate()
+        .acknowledge(
+            &again,
+            workspace,
+            cut.generation,
+            crate::gate::Installed::View,
+        )
+        .unwrap();
+    assert_eq!(
+        second.gate().admit(&again, workspace, cut.generation),
+        Ok(())
+    );
+    assert_eq!(
+        second.gate().publish(workspace, cut.generation, || 3),
+        Ok(3)
     );
 }
 

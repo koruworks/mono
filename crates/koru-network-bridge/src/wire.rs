@@ -115,6 +115,9 @@ enum Kind {
     SignerReply = 17,
     CollaboratorAddressRequest = 18,
     CollaboratorAddressReply = 19,
+    // 20 and 21 are reserved for Chat's two kinds, which arrive with
+    // `WIRE_VERSION` 4 when the Chat branch merges after this one. Take the
+    // next free number after them.
 }
 
 impl Kind {
