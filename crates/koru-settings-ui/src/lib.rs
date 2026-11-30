@@ -102,9 +102,9 @@ pub use reader::{
     ReaderPartlyRow, ReaderRow, ReaderStatus,
 };
 pub use state::{
-    AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults, AgentProviderRow,
-    AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow, NeededVersion, Notice,
-    RendererRow, VoiceFacts,
+    AgentAccountLimit, AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults,
+    AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow,
+    NeededVersion, Notice, RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -384,6 +384,10 @@ pub struct SettingsSurface {
     agent_providers: Vec<AgentProviderRow>,
     /// Each agent's accounts on *Agent runtimes*, as the host last read them.
     agent_accounts: Vec<AgentAccounts>,
+    /// The agent whose accounts show under its row (*N accounts*).
+    accounts_open: Option<String>,
+    /// The account whose name is being edited, and its field.
+    renaming: Option<(String, TextInput)>,
     /// Where a new chat starts, as the host last read it.
     agent_defaults: AgentDefaults,
     /// The host's Koru AI slot. Held but **not drawn** while the card is off
@@ -463,6 +467,8 @@ impl SettingsSurface {
             renderer: RendererRow::none(),
             agent_providers: Vec::new(),
             agent_accounts: Vec::new(),
+            accounts_open: None,
+            renaming: None,
             agent_defaults: AgentDefaults::default(),
             ai: AiSlot::default(),
             availability: Availability::Live,
@@ -1109,6 +1115,8 @@ impl SettingsSurface {
             renderer,
             agent_providers,
             agent_accounts,
+            accounts_open,
+            renaming,
             agent_defaults,
             availability,
             notice,
@@ -1170,7 +1178,11 @@ impl SettingsSurface {
                 lang,
                 agent_providers,
                 agent_defaults,
-                agent_accounts,
+                &agents::Accounts {
+                    agents: agent_accounts,
+                    open: accounts_open.as_deref(),
+                    renaming: renaming.as_ref().map(|(id, _)| id.as_str()),
+                },
             ),
         }
         *laid = b.finish();
@@ -1378,6 +1390,27 @@ impl SettingsSurface {
         }
     }
 
+    /// **An account's name is done**: kept (Enter, a press elsewhere) as a
+    /// request to the host, or dropped (Esc).
+    fn finish_rename(&mut self, keep: bool) {
+        let Some((id, input)) = self.renaming.take() else {
+            return;
+        };
+        if keep {
+            self.requests.push(Request::RenameAgentAccount {
+                id,
+                name: input.value().trim().to_owned(),
+            });
+        }
+        self.relayout();
+    }
+
+    /// Whether an account's name is being edited: the keyboard is the
+    /// page's.
+    pub fn renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
     /// Put the keyboard in the search box with the query it holds selected,
     /// so the next thing typed replaces the last search rather than
     /// extending it. The chord's way in: `Ctrl+,` opens Settings to find
@@ -1412,6 +1445,20 @@ impl SettingsSurface {
     /// page that is not showing has no rects and cannot be pressed, and blank
     /// space cannot mutate a hidden setting.
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // **An account's name being edited**: a press in its field places
+        // the caret; anywhere else keeps what was typed, as Enter does.
+        if self.renaming.is_some() {
+            if let Some(field) = self.laid.rename_field {
+                let field = Rect::new(field.x, field.y - self.scroll, field.w, field.h);
+                if field.contains(x, y) {
+                    if let Some((_, input)) = self.renaming.as_mut() {
+                        input.click(&mut self.engine, field, x, y);
+                    }
+                    return true;
+                }
+            }
+            self.finish_rename(true);
+        }
         // An open list takes the next press whatever it lands on: a row
         // chooses, anything else closes it, and nothing underneath is pressed.
         if let Some(open) = self.open.take() {
@@ -1523,6 +1570,16 @@ impl SettingsSurface {
     /// Escape) and the search box's. Everything else belongs to the host,
     /// which sees it first.
     pub fn key(&mut self, key: &WinitKey, text: Option<&str>, mods: ModifiersState) -> bool {
+        if let Some((_, input)) = self.renaming.as_mut() {
+            match key {
+                WinitKey::Named(NamedKey::Enter) => self.finish_rename(true),
+                WinitKey::Named(NamedKey::Escape) => self.finish_rename(false),
+                _ => {
+                    input.key(&mut self.engine, key, text, mods);
+                }
+            }
+            return true;
+        }
         if let Some(open) = self.open.as_mut() {
             let enabled = vec![true; open.menu.items().len()];
             match key {
@@ -1930,7 +1987,14 @@ impl SettingsSurface {
                 }
             }
             Block::Card(card) => {
-                let dividers: Vec<f32> = card.rows.iter().skip(1).map(|row| row.rect.y).collect();
+                // An inset row sits in its panel, with no card divider over it.
+                let dividers: Vec<f32> = card
+                    .rows
+                    .iter()
+                    .skip(1)
+                    .filter(|row| !row.inset)
+                    .map(|row| row.rect.y)
+                    .collect();
                 let _card = Card {
                     title: card.title.as_deref(),
                     aside: card.aside.as_deref(),
@@ -1944,8 +2008,10 @@ impl SettingsSurface {
                     alpha,
                     &self.search.value(),
                 );
+                self.draw_inset_panels(scene_out, root, &card.rows, alpha);
                 for row in &card.rows {
                     self.draw_row_drag(scene_out, root, row);
+                    self.draw_row_extras(scene_out, root, row, alpha);
                     if let Some(key) = &row.mark {
                         let size = page::MARK_SIZE;
                         let at = Rect::new(
@@ -1962,7 +2028,7 @@ impl SettingsSurface {
                         continue;
                     }
                     let _row = CardRow {
-                        label: &row.label,
+                        label: if row.editor { " " } else { &row.label },
                         hint: row.hint.as_deref(),
                         link: row.link.as_ref().map(|(text, _)| text.as_str()),
                         chip: row.chip.as_deref(),
@@ -2036,6 +2102,221 @@ impl SettingsSurface {
                 }
             }
             Block::Host => {}
+        }
+    }
+
+    /// **The panels inset rows sit in** (agent-accounts): one rounded
+    /// ground under each run of inset rows, and a hairline between two.
+    fn draw_inset_panels(
+        &mut self,
+        scene_out: &mut Scene,
+        root: Affine,
+        rows: &[page::RowLaid],
+        alpha: f32,
+    ) {
+        let p = theme::p();
+        let mut index = 0;
+        while index < rows.len() {
+            if !rows[index].inset {
+                index += 1;
+                continue;
+            }
+            let first = index;
+            while index < rows.len() && rows[index].inset {
+                index += 1;
+            }
+            let top = rows[first].rect;
+            let bottom = rows[index - 1].rect;
+            let panel = Rect::new(top.x, top.y, top.w, bottom.y + bottom.h - top.y);
+            let _panel = inspect::scope(
+                "Account panel",
+                "part",
+                root,
+                scene::rect(panel.x, panel.y, panel.w, panel.h),
+                |r| r.property("rows", index - first, "page content"),
+            );
+            scene::fill(
+                scene_out,
+                root,
+                p.status_bg.multiply_alpha(alpha),
+                &scene::rrect(panel.x, panel.y, panel.w, panel.h, 12.0),
+            );
+            for row in &rows[first + 1..index] {
+                scene::fill(
+                    scene_out,
+                    root,
+                    p.panel_border.multiply_alpha(alpha),
+                    &scene::rect(
+                        row.rect.x + CardRow::PAD_X,
+                        row.rect.y,
+                        row.rect.w - CardRow::PAD_X * 2.0,
+                        theme::BORDER_W as f32,
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Where a row's name sits: the top of its first line, as the shared
+    /// row lays it out.
+    fn row_label_top(&mut self, row: &page::RowLaid) -> f32 {
+        let r = row.text_rect();
+        let label_h = self
+            .engine
+            .simple_layout_wrapped(&row.label, theme::role::ui(), row.text_w)
+            .height();
+        let hint_h = row.hint.as_deref().map_or(0.0, |hint| {
+            2.0 + self
+                .engine
+                .simple_layout_wrapped(hint, theme::role::meta(), row.text_w)
+                .height()
+        });
+        r.y + (r.h - label_h - hint_h) * 0.5
+    }
+
+    /// **What an account row adds to the shared row**: its letter tile, the
+    /// *In use* tag after its name, its limits' bars under its text, and its
+    /// name's field while it is renamed.
+    fn draw_row_extras(
+        &mut self,
+        scene_out: &mut Scene,
+        root: Affine,
+        row: &page::RowLaid,
+        alpha: f32,
+    ) {
+        if row.tile.is_none() && row.tag.is_none() && row.bars.is_empty() && !row.editor {
+            return;
+        }
+        let p = theme::p();
+        let line = theme::role::ui().metrics.line_height;
+        let top = self.row_label_top(row);
+        if let Some(letter) = &row.tile {
+            let size = page::TILE_SIZE;
+            let at = Rect::new(
+                row.rect.x + CardRow::PAD_X,
+                top + (line - size) * 0.5,
+                size,
+                size,
+            );
+            scene::fill(
+                scene_out,
+                root,
+                p.chip_bg.multiply_alpha(alpha),
+                &scene::rrect(at.x, at.y, at.w, at.h, 7.0),
+            );
+            let layout = self.engine.simple_layout(letter, theme::role::meta());
+            let (x, y) = scene::centre_in(&layout, at);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &layout,
+                x,
+                y,
+                Some(p.text.multiply_alpha(alpha)),
+            );
+        }
+        if let Some(tag) = &row.tag
+            && !row.editor
+        {
+            let name_w = self
+                .engine
+                .simple_layout(&row.label, theme::role::ui())
+                .width()
+                .min(row.text_w);
+            let layout = self.engine.simple_layout(tag, theme::role::meta());
+            let w = layout.width() + 16.0;
+            let h = theme::role::meta().metrics.line_height + 2.0;
+            let at = Rect::new(
+                row.text_rect().x + CardRow::PAD_X + name_w + 8.0,
+                top + (line - h) * 0.5,
+                w,
+                h,
+            );
+            scene::fill(
+                scene_out,
+                root,
+                p.success.multiply_alpha(0.16 * alpha),
+                &scene::rrect(at.x, at.y, at.w, at.h, h * 0.5),
+            );
+            let (x, y) = scene::centre_in(&layout, at);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &layout,
+                x,
+                y,
+                Some(p.success.multiply_alpha(alpha)),
+            );
+        }
+        if !row.bars.is_empty() {
+            let at = row.bars_at;
+            let _bars = inspect::scope(
+                "Account limits",
+                "part",
+                root,
+                scene::rect(at.x, at.y, at.w, at.h),
+                |r| r.property("windows", row.bars.len(), "page content"),
+            );
+            for (index, bar) in row.bars.iter().enumerate() {
+                let y = at.y + index as f32 * (page::BAR_ROW_H + page::BAR_GAP);
+                let words_ink = if bar.low { p.notice_fg } else { p.text_dim };
+                let label = self.engine.simple_layout(&bar.label, theme::role::meta());
+                let (_, ly) = scene::centre_in(&label, Rect::new(at.x, y, 52.0, page::BAR_ROW_H));
+                scene::draw_layout(
+                    scene_out,
+                    root,
+                    &label,
+                    at.x,
+                    ly,
+                    Some(p.text_dim.multiply_alpha(alpha)),
+                );
+                let words = self.engine.simple_layout(&bar.words, theme::role::meta());
+                let words_w = words.width();
+                scene::draw_layout(
+                    scene_out,
+                    root,
+                    &words,
+                    at.x + at.w - words_w,
+                    ly,
+                    Some(words_ink.multiply_alpha(alpha)),
+                );
+                let track = Rect::new(
+                    at.x + 62.0,
+                    y + (page::BAR_ROW_H - 4.0) * 0.5,
+                    (at.w - 62.0 - words_w - 10.0).max(24.0),
+                    4.0,
+                );
+                scene::fill(
+                    scene_out,
+                    root,
+                    p.panel_border.multiply_alpha(alpha),
+                    &scene::rrect(track.x, track.y, track.w, track.h, 2.0),
+                );
+                let fill_w = track.w * bar.left.clamp(0.0, 1.0);
+                if fill_w > 0.0 {
+                    scene::fill(
+                        scene_out,
+                        root,
+                        if bar.low { p.notice_fg } else { p.text }.multiply_alpha(alpha),
+                        &scene::rrect(track.x, track.y, fill_w, track.h, 2.0),
+                    );
+                }
+            }
+        }
+        if row.editor
+            && let (Some(field), Some((_, input))) =
+                (self.laid.rename_field, self.renaming.as_mut())
+        {
+            let placeholder = koru_i18n::t(self.lang, Key::AgentAccountNamePlaceholder);
+            input.draw(
+                scene_out,
+                root,
+                &mut self.engine,
+                field,
+                InputStyle::inline(),
+                Some(placeholder),
+                true,
+            );
         }
     }
 
@@ -2243,12 +2524,13 @@ impl SettingsSurface {
                 rect,
                 label,
                 style,
+                icon,
                 hit,
             } => {
                 ActionButton {
                     label,
                     style: *style,
-                    trailing_icon: None,
+                    trailing_icon: *icon,
                 }
                 .draw(
                     scene_out,
@@ -2678,6 +2960,30 @@ impl SettingsSurface {
             Action::AddAgentAccount(key) => self.requests.push(Request::AddAgentAccount(key)),
             Action::SignInAgentAccount(id) => self.requests.push(Request::SignInAgentAccount(id)),
             Action::RemoveAgentAccount(id) => self.requests.push(Request::RemoveAgentAccount(id)),
+            Action::ToggleAgentAccounts(key) => {
+                self.accounts_open = match self.accounts_open.take() {
+                    Some(open) if open == key => None,
+                    _ => Some(key),
+                };
+                self.relayout();
+            }
+            Action::RenameAgentAccount(id) => {
+                let current = self
+                    .agent_accounts
+                    .iter()
+                    .flat_map(|agent| &agent.rows)
+                    .find(|row| row.id.as_deref() == Some(id.as_str()))
+                    .map(|row| row.label.clone())
+                    .unwrap_or_default();
+                let mut field = TextInput::new(&mut self.engine, theme::role::row());
+                field.set_text(&mut self.engine, &current);
+                field.select_all(&mut self.engine);
+                self.search_focused = false;
+                self.renaming = Some((id, field));
+                self.relayout();
+            }
+            Action::OpenAccountSignIn(id) => self.requests.push(Request::OpenAccountSignIn(id)),
+            Action::CancelAccountSignIn(id) => self.requests.push(Request::CancelAccountSignIn(id)),
             // The control moves at once; the host stores it and hands every
             // chat surface the new default.
             Action::AgentPermission(other, permission) => {
@@ -2884,6 +3190,10 @@ fn clone_action(action: &Action) -> Action {
         Action::AddAgentAccount(key) => Action::AddAgentAccount(key.clone()),
         Action::SignInAgentAccount(id) => Action::SignInAgentAccount(id.clone()),
         Action::RemoveAgentAccount(id) => Action::RemoveAgentAccount(id.clone()),
+        Action::ToggleAgentAccounts(key) => Action::ToggleAgentAccounts(key.clone()),
+        Action::RenameAgentAccount(id) => Action::RenameAgentAccount(id.clone()),
+        Action::OpenAccountSignIn(id) => Action::OpenAccountSignIn(id.clone()),
+        Action::CancelAccountSignIn(id) => Action::CancelAccountSignIn(id.clone()),
         Action::AgentPermission(other, permission) => Action::AgentPermission(*other, *permission),
         Action::DefaultAgent(agent) => Action::DefaultAgent(agent.clone()),
     }

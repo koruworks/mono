@@ -889,79 +889,86 @@ fn a_rail_mark_names_an_agent_that_is_not_ready() {
     );
 }
 
-/// **An agent's accounts under its models** (agent-accounts): the heading,
-/// the person's own login and each account, the active one marked and not
-/// choosable, then *Add account…*; choosing one, or *Add account…*, is an
-/// outcome for the host; and the active account's usage is the report.
+/// **The account strip at the popover's foot** (agent-accounts; the user's
+/// design *4 · A3 in A2's place*): the agent's accounts side by side, the
+/// one in use raised and its limits shown; pointing at another previews its
+/// limits; a click on it switches the chat, a click on the one in use does
+/// nothing, and the **+** adds one. The strip makes the panel taller.
 #[test]
-fn an_agents_accounts_list_under_its_models_and_come_back_as_outcomes() {
-    use crate::picker::{AccountChoice, AgentAccounts, report::Report};
+fn the_account_strip_switches_the_chat_and_previews_limits() {
+    use crate::picker::accounts::{ADD_KEY, tab_key};
+    use crate::picker::{AccountChoice, AccountLimit, AgentAccounts};
     let (mut host, mut lent) = (Host::new(), Lent::new());
-    host.favorites = Vec::new();
-    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+    let limit = |label: &str, left: f32| AccountLimit {
+        label: label.into(),
+        left,
+        words: format!("{:.0}% left", left * 100.0),
+        low: left < 0.2,
+    };
+    let choice = |id: Option<&str>, label: &str, active: bool, left: f32| AccountChoice {
         id: id.map(str::to_owned),
         label: label.into(),
-        detail: "66% left".into(),
+        letter: label[..1].to_uppercase(),
         active,
         usable: true,
+        limits: vec![limit("5 hours", left), limit("Week", 0.17)],
+        note: None,
     };
+    open(&mut host, &mut lent);
+    let without = read(&host, &lent, |picker| picker.frame().unwrap().0.panel.h);
     host.accounts = vec![AgentAccounts {
         agent: "claude".to_owned(),
         choices: vec![
-            choice(None, "Your own login", true),
-            choice(Some("work"), "work@example.com", false),
+            choice(Some("work"), "Work", true, 0.4),
+            choice(Some("personal"), "Personal", false, 1.0),
+            choice(None, "Own login", false, 0.9),
         ],
-        report: Some(Report {
-            heading: "Account".into(),
-            counts: "66% left".into(),
-            summary: "5-hour window".into(),
-            fraction: Some(0.66),
-            details: Vec::new(),
-        }),
     }];
-    open(&mut host, &mut lent);
-    assert_eq!(
-        read(&host, &lent, |picker| picker.entry()),
-        Some(RailEntry::Agent("claude".to_owned()))
-    );
-    let rows = read(&host, &lent, |picker| picker.rows());
-    let tail = &rows[rows.len() - 4..];
-    assert_eq!(
-        tail,
-        [
-            Row::Heading("Account".into()),
-            Row::Account(None),
-            Row::Account(Some("work".into())),
-            Row::AddAccount,
-        ]
-    );
-    let (labels, choosable) = read(&host, &lent, |picker| {
-        let entry = picker.entry().unwrap();
+    let (with, strip) = read(&host, &lent, |picker| {
         (
-            rows.iter()
-                .map(|row| picker.row_label(&entry, row))
-                .collect::<Vec<_>>(),
-            picker.choosable(&rows),
+            picker.frame().unwrap().0.panel.h,
+            picker.accounts_spec().unwrap(),
         )
     });
-    let at = rows.len() - 3;
-    assert_eq!(labels[at], "\u{2713} Your own login \u{b7} 66% left");
-    assert!(!choosable[at], "the active account is not chosen again");
-    assert!(choosable[at + 1] && choosable[at + 2]);
+    assert!(with > without, "{with} > {without}");
+    assert_eq!(
+        strip
+            .tabs
+            .iter()
+            .map(|tab| (tab.name.as_str(), tab.selected))
+            .collect::<Vec<_>>(),
+        [("Work", true), ("Personal", false), ("Own login", false)]
+    );
+    assert_eq!(strip.limits[0].words, "40% left");
+    assert!(strip.limits[1].low, "17% left warns");
+    assert!(!strip.preview);
 
-    let (_, outcomes) = run(&mut host, &mut lent, |view| view.choose_row(at + 1));
+    // Pointing at *Personal* previews its limits, dimmed.
+    let at = |host: &Host, lent: &Lent, key| {
+        read(host, lent, |picker| {
+            let rect = picker.frame().unwrap().2.node(key).expect("drawn").rect;
+            (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        })
+    };
+    let (x, y) = at(&host, &lent, tab_key(Some("personal")));
+    run(&mut host, &mut lent, |view| {
+        view.mouse_move(x, y, std::time::Instant::now())
+    });
+    let strip = read(&host, &lent, |picker| picker.accounts_spec().unwrap());
+    assert!(strip.preview);
+    assert_eq!(strip.limits[0].words, "100% left");
+
+    // The one in use: nothing. Another: this chat switches to it.
+    let (_, outcomes) = press(&mut host, &mut lent, tab_key(Some("work")));
+    assert!(outcomes.is_empty());
+    let (_, outcomes) = press(&mut host, &mut lent, tab_key(Some("personal")));
     assert_eq!(
         outcomes,
         [Outcome::Account {
             provider: "claude".into(),
-            account: Some("work".into()),
+            account: Some("personal".into()),
         }]
     );
-    let (_, outcomes) = run(&mut host, &mut lent, |view| view.choose_row(at + 2));
+    let (_, outcomes) = press(&mut host, &mut lent, ADD_KEY);
     assert_eq!(outcomes, [Outcome::AddAccount("claude".into())]);
-    // The report is drawn: the picker is taller for it.
-    let with = read(&host, &lent, |picker| picker.frame().unwrap().0.panel.h);
-    host.accounts[0].report = None;
-    let without = read(&host, &lent, |picker| picker.frame().unwrap().0.panel.h);
-    assert!(with > without, "{with} > {without}");
 }

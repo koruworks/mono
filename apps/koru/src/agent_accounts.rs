@@ -10,6 +10,12 @@
 //! [`generation`], which the window's maintenance pass reads to hand the
 //! page and the pickers what changed.
 //!
+//! **Signing in happens in the browser** (2026-11-30: "Can we open the
+//! browser instead?"): the agent's own sign-in runs hidden on the account's
+//! home and opens the person's browser itself; the address it prints is
+//! kept for *Open sign-in page* in case it did not. When it ends, however
+//! it ended, the account is checked ([`check_sign_in`]).
+//!
 //! **Usage is asked for when shown**: opening the picker or the page asks
 //! for the readings it shows ([`want_usage`]), at most once every five
 //! minutes per account unless the person asks again (D7, §7's waits), and
@@ -19,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) use koru_agent_accounts::usage::{NoReading, Reading, WindowKind};
@@ -61,6 +67,8 @@ struct Shared {
     usage: HashMap<Who, (Usage, Instant)>,
     /// Accounts whose sign-in check is running.
     checking: HashSet<String>,
+    /// Sign-ins running in the background, by account.
+    signins: HashMap<String, Arc<Mutex<koru_agent_accounts::SignIn>>>,
     /// The last operation that failed, for the page to say.
     failure: Option<String>,
 }
@@ -109,6 +117,20 @@ pub(crate) fn registry_stamp() -> Option<std::time::SystemTime> {
         .ok()
 }
 
+/// **When the window should look again**: soon while a reading, a sign-in
+/// or its check is on its way, so what lands is shown without waiting for
+/// the next event; `None` otherwise — an idle window is never woken here.
+pub(crate) fn deadline() -> Option<Instant> {
+    let shared = shared();
+    let pending = !shared.signins.is_empty()
+        || !shared.checking.is_empty()
+        || shared
+            .usage
+            .values()
+            .any(|(usage, _)| matches!(usage, Usage::Reading(_)));
+    pending.then(|| Instant::now() + Duration::from_millis(250))
+}
+
 /// Whether this window can offer accounts at all (it knows its data root).
 pub(crate) fn available() -> bool {
     service().accounts.is_some()
@@ -119,14 +141,24 @@ pub(crate) fn supported(kind: &str) -> bool {
     koru_agent_accounts::supported(kind)
 }
 
-/// The registry as it is now. A small local file, read when a page or a
-/// picker is built.
+/// The registry as it is now: read again only when the file or this
+/// service moved since the last read, so a popover rebuilt on every pointer
+/// move costs one metadata call, not a file read.
 pub(crate) fn registry() -> Registry {
-    service()
-        .accounts
-        .as_ref()
-        .map(koru_agent_accounts::Accounts::read)
-        .unwrap_or_default()
+    static CACHE: Mutex<Option<(u64, Option<std::time::SystemTime>, Registry)>> = Mutex::new(None);
+    let Some(accounts) = service().accounts.as_ref() else {
+        return Registry::default();
+    };
+    let key = (generation(), registry_stamp());
+    let mut cache = CACHE.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some((generation, stamp, registry)) = cache.as_ref()
+        && (*generation, *stamp) == key
+    {
+        return registry.clone();
+    }
+    let registry = accounts.read();
+    *cache = Some((key.0, key.1, registry.clone()));
+    registry
 }
 
 /// The home a reading of `who` is asked about.
@@ -185,38 +217,106 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
         });
 }
 
-/// **Add an account**: its folder and home, then the sign-in tab's command
-/// with the home's environment, for the window to open. The account is
-/// not used until its sign-in is checked ([`check_sign_in`]).
-pub(crate) fn add(kind: &str) -> Option<(Account, Vec<String>)> {
-    let accounts = service().accounts.as_ref()?;
+/// **Add an account**: its folder and home, then its sign-in in the
+/// browser. The account is not used until its sign-in is checked
+/// ([`check_sign_in`]). Answers whether it was added.
+pub(crate) fn add(kind: &str) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
     match accounts.add(kind) {
         Ok(account) => {
-            let argv = sign_in_script(kind, &accounts.home(kind, &account.id))?;
-            bump();
-            Some((account, argv))
+            start_sign_in(&account.id);
+            true
         }
         Err(error) => {
             tracing::warn!(target: "koru::accounts", %error, kind, "account not added");
             shared().failure = Some(error.to_string());
             bump();
-            None
+            false
         }
     }
 }
 
-/// **Sign an account in again**: marked as signing in, and the sign-in
-/// tab's command for the window to open.
-pub(crate) fn sign_in_again(id: &str) -> Option<(Account, Vec<String>)> {
-    let accounts = service().accounts.as_ref()?;
-    let account = accounts.begin_sign_in(id).ok().flatten()?;
-    let argv = sign_in_script(&account.kind, &accounts.home(&account.kind, id))?;
-    bump();
-    Some((account, argv))
+/// **Sign an account in again**: shut out of launches until it is checked,
+/// and its sign-in in the browser. One already running is left to finish.
+pub(crate) fn sign_in_again(id: &str) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    if shared().signins.contains_key(id) {
+        return false;
+    }
+    if accounts.begin_sign_in(id).ok().flatten().is_none() {
+        return false;
+    }
+    start_sign_in(id);
+    true
 }
 
-/// **A sign-in tab has ended**, however it ended: ask the agent who the
-/// home is signed in as, on a thread of its own, and record it (R2-Q1).
+/// Run the agent's sign-in for `id` in the background, and check the
+/// account when it ends.
+fn start_sign_in(id: &str) {
+    let Some(accounts) = service().accounts.clone() else {
+        return;
+    };
+    let signin = match accounts.start_sign_in(id) {
+        Ok(signin) => Arc::new(Mutex::new(signin)),
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, "sign-in did not start");
+            shared().failure = Some(error.to_string());
+            check_sign_in(id);
+            return;
+        }
+    };
+    tracing::info!(target: "koru::accounts", "account sign-in started in the browser");
+    shared().signins.insert(id.to_owned(), Arc::clone(&signin));
+    bump();
+    let id = id.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("koru-account-sign-in".into())
+        .spawn(move || {
+            loop {
+                if signin
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner())
+                    .finished()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            shared().signins.remove(&id);
+            check_sign_in(&id);
+        });
+}
+
+/// Whether `id`'s sign-in is running.
+pub(crate) fn signing_in(id: &str) -> bool {
+    shared().signins.contains_key(id)
+}
+
+/// The page `id`'s sign-in sends the person to, once the agent printed it.
+pub(crate) fn sign_in_url(id: &str) -> Option<String> {
+    let signin = shared().signins.get(id).cloned()?;
+    let url = signin.lock().unwrap_or_else(|held| held.into_inner()).url();
+    url
+}
+
+/// *Cancel* a running sign-in: it ends, and the check that follows marks
+/// the account *Needs sign-in*.
+pub(crate) fn cancel_sign_in(id: &str) {
+    let signin = shared().signins.get(id).cloned();
+    if let Some(signin) = signin {
+        signin
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .cancel();
+    }
+}
+
+/// **A sign-in has ended**, however it ended: ask the agent who the home is
+/// signed in as, on a thread of its own, and record it (R2-Q1).
 pub(crate) fn check_sign_in(id: &str) {
     let Some(accounts) = service().accounts.clone() else {
         return;
@@ -249,9 +349,9 @@ pub(crate) fn checking(id: &str) -> bool {
     shared().checking.contains(id)
 }
 
-/// **Make an account active** (`None`: System default). New chats, the
-/// next message of an open chat, a Bot's next run and a new terminal tab
-/// use it. Returns whether it changed.
+/// **Make an account the default** (`None`: the person's own login): what
+/// new chats, new Bots and new terminal tabs start on. A chat or Bot that
+/// already started keeps its own. Returns whether it changed.
 pub(crate) fn use_account(kind: &str, id: Option<&str>) -> bool {
     let Some(accounts) = service().accounts.as_ref() else {
         return false;
@@ -266,6 +366,60 @@ pub(crate) fn use_account(kind: &str, id: Option<&str>) -> bool {
         }
         Err(error) => {
             tracing::warn!(target: "koru::accounts", %error, kind, "account not selected");
+            shared().failure = Some(error.to_string());
+            bump();
+            false
+        }
+    }
+}
+
+/// **The account a chat or Bot runs `kind` on**: its own when it has one,
+/// else the default. `None` is the person's own login.
+pub(crate) fn chosen_for(kind: &str, holder: koru_agent_accounts::Holder<'_>) -> Option<String> {
+    registry().chosen(kind, Some(holder)).map(str::to_owned)
+}
+
+/// **Switch one chat or Bot** to `id` (`None`: the person's own login),
+/// leaving the default and every other alone. Returns whether it changed.
+pub(crate) fn switch(
+    kind: &str,
+    holder: koru_agent_accounts::Holder<'_>,
+    id: Option<&str>,
+) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    match accounts.pin(kind, holder, id) {
+        Ok(changed) => {
+            if changed {
+                tracing::info!(target: "koru::accounts", kind, own_login = id.is_none(), "a chat's or Bot's account switched");
+                bump();
+            }
+            changed
+        }
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, kind, "account not switched");
+            shared().failure = Some(error.to_string());
+            bump();
+            false
+        }
+    }
+}
+
+/// **Name an account** ("Work"); an empty name goes back to its email.
+pub(crate) fn rename(id: &str, name: &str) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    match accounts.rename(id, name) {
+        Ok(changed) => {
+            if changed {
+                bump();
+            }
+            changed
+        }
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, "account not renamed");
             shared().failure = Some(error.to_string());
             bump();
             false
@@ -291,92 +445,22 @@ pub(crate) fn remove(id: &str) {
         });
 }
 
-/// **The sign-in tab's command**: the agent's own sign-in, run with the
-/// account's home, in a shell that waits for Enter before the tab closes.
-fn sign_in_script(kind: &str, home: &std::path::Path) -> Option<Vec<String>> {
-    let argv = koru_agent_accounts::sign_in_argv(kind)?;
-    let command: Vec<String> = argv
-        .iter()
-        .map(|part| part.to_string_lossy().into_owned())
-        .collect();
-    let env = koru_agent_accounts::env_for(kind, "", home);
-    let lang = crate::format::lang();
-    let close = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSignInClose).to_owned();
-    if cfg!(windows) {
-        let mut statements = Vec::new();
-        for name in &env.unset {
-            statements.push(format!(
-                "Remove-Item Env:{} -ErrorAction SilentlyContinue",
-                name.to_string_lossy()
-            ));
-        }
-        for (name, value) in &env.set {
-            statements.push(format!(
-                "$env:{} = {}",
-                name.to_string_lossy(),
-                ps_quote(&value.to_string_lossy())
-            ));
-        }
-        statements.push(format!("& {}", command.join(" ")));
-        statements.push("Write-Host ''".to_owned());
-        statements.push(format!("$null = Read-Host {}", ps_quote(&close)));
-        Some(vec![
-            "powershell.exe".to_owned(),
-            "-NoLogo".to_owned(),
-            "-NoProfile".to_owned(),
-            "-ExecutionPolicy".to_owned(),
-            "Bypass".to_owned(),
-            "-Command".to_owned(),
-            statements.join("; "),
-        ])
-    } else {
-        let mut lines = Vec::new();
-        for name in &env.unset {
-            lines.push(format!("unset {}", name.to_string_lossy()));
-        }
-        for (name, value) in &env.set {
-            lines.push(format!(
-                "export {}={}",
-                name.to_string_lossy(),
-                sh_quote(&value.to_string_lossy())
-            ));
-        }
-        lines.push(command.join(" "));
-        lines.push(format!("printf '\\n%s ' {}", sh_quote(&close)));
-        lines.push("read -r koru_reply".to_owned());
-        Some(vec![
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            lines.join("\n"),
-        ])
-    }
-}
-
-fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-fn ps_quote(text: &str) -> String {
-    let mut quoted = String::with_capacity(text.len() + 2);
-    quoted.push('\'');
-    for c in text.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            quoted.push(c);
-        }
-        quoted.push(c);
-    }
-    quoted.push('\'');
-    quoted
-}
-
-/// What a person reads for an account: its email, else its plan, else that
-/// it is still signing in.
+/// What a person reads for an account: the name they gave it, else its
+/// email or plan, else that it is still signing in.
 pub(crate) fn account_label(account: &Account) -> String {
     let lang = crate::format::lang();
     account
-        .identity
-        .label()
+        .display_name()
         .unwrap_or_else(|| koru_i18n::t(lang, koru_i18n::Key::AgentAccountUnnamed).to_owned())
+}
+
+/// The letter on an account's tile: its name's first, upper-cased.
+pub(crate) fn tile_letter(label: &str) -> String {
+    label
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
 }
 
 /// The plan, capitalised as a person writes it: *Max*, *Pro*, *Plus*.
@@ -425,6 +509,145 @@ pub(crate) fn resets_text(at_ms: i64) -> String {
         koru_i18n::t(lang, koru_i18n::Key::AgentAccountResetsIn),
         &[&when],
     )
+}
+
+/// **One window's limit**, as the popover and Settings draw it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Limit {
+    /// *5 hours*, *Week*, a model's name for its own week.
+    pub(crate) label: String,
+    /// The share left, 0 to 1.
+    pub(crate) left: f32,
+    /// *40% left · resets in 29 min*, *Limit reached · resets in …*.
+    pub(crate) words: String,
+    /// Under a fifth left: it warns.
+    pub(crate) low: bool,
+}
+
+/// **`who`'s limits**, a window each, the short one first — or, with none,
+/// what to say instead: *Reading usage…*, *Usage unavailable*. Nothing at
+/// all before a reading was asked for.
+pub(crate) fn limits(who: &Who) -> (Vec<Limit>, Option<String>) {
+    let lang = crate::format::lang();
+    let Some(usage) = usage(who) else {
+        return (Vec::new(), None);
+    };
+    match usage.reading() {
+        Some(reading) if !reading.windows.is_empty() => {
+            let limits = reading
+                .windows
+                .iter()
+                .map(|window| {
+                    let left = (window.left_percent() / 100.0).clamp(0.0, 1.0) as f32;
+                    let label = match &window.kind {
+                        WindowKind::Session => {
+                            koru_i18n::t(lang, koru_i18n::Key::AgentAccountSessionShort).to_owned()
+                        }
+                        WindowKind::Weekly => {
+                            koru_i18n::t(lang, koru_i18n::Key::AgentAccountWeekShort).to_owned()
+                        }
+                        WindowKind::WeeklyModel(model) => model.clone(),
+                    };
+                    let mut words = vec![if left <= 0.0 {
+                        koru_i18n::t(lang, koru_i18n::Key::AgentAccountLimitReached).to_owned()
+                    } else {
+                        koru_i18n::fill(
+                            koru_i18n::t(lang, koru_i18n::Key::AgentAccountSessionLeft),
+                            &[&format!("{:.0}", window.left_percent())],
+                        )
+                    }];
+                    if let Some(at) = window.resets_at_ms {
+                        words.push(resets_text(at));
+                    }
+                    Limit {
+                        label,
+                        left,
+                        words: words.join(" \u{b7} "),
+                        low: left < 0.2,
+                    }
+                })
+                .collect();
+            (limits, None)
+        }
+        _ if matches!(usage, Usage::Reading(_)) => (
+            Vec::new(),
+            Some(koru_i18n::t(lang, koru_i18n::Key::AgentAccountUsageReading).to_owned()),
+        ),
+        _ => (
+            Vec::new(),
+            Some(koru_i18n::t(lang, koru_i18n::Key::AgentAccountUsageUnavailable).to_owned()),
+        ),
+    }
+}
+
+/// **An agent's accounts for a model popover**: the person's own login,
+/// then each account added (not one being removed), `chosen` marked in use
+/// (`None`: the own login), each with its limits.
+pub(crate) fn picker_choices(
+    kind: &str,
+    chosen: Option<&str>,
+) -> Vec<koru_ai_ui::agent_catalog::config::picker::AccountChoice> {
+    use koru_ai_ui::agent_catalog::config::picker::{AccountChoice, AccountLimit};
+    let lang = crate::format::lang();
+    let registry = registry();
+    let limit = |limit: Limit| AccountLimit {
+        label: limit.label,
+        left: limit.left,
+        words: limit.words,
+        low: limit.low,
+    };
+    let own = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();
+    let (own_limits, own_note) = limits(&(kind.to_owned(), None));
+    let mut choices = vec![AccountChoice {
+        id: None,
+        letter: tile_letter(&own),
+        label: own,
+        active: chosen.is_none(),
+        usable: true,
+        limits: own_limits.into_iter().map(limit).collect(),
+        note: own_note,
+    }];
+    for account in registry.of_kind(kind) {
+        if account.state == State::Removing {
+            continue;
+        }
+        let label = account_label(account);
+        let (found, mut note) = limits(&(kind.to_owned(), Some(account.id.clone())));
+        if account.state != State::Ready {
+            note = Some(
+                koru_i18n::t(
+                    lang,
+                    match account.state {
+                        State::NeedsSignIn => koru_i18n::Key::AgentAccountNeedsSignIn,
+                        _ => koru_i18n::Key::AgentAccountSigningIn,
+                    },
+                )
+                .to_owned(),
+            );
+        }
+        choices.push(AccountChoice {
+            id: Some(account.id.clone()),
+            letter: tile_letter(&label),
+            label,
+            active: chosen == Some(account.id.as_str()),
+            usable: account.state == State::Ready,
+            limits: found.into_iter().map(limit).collect(),
+            note,
+        });
+    }
+    choices
+}
+
+/// Open the page `id`'s running sign-in sends the person to, in the
+/// browser, on a thread of its own.
+pub(crate) fn open_sign_in_page(id: &str) {
+    if let Some(url) = sign_in_url(id) {
+        let _ = std::thread::Builder::new()
+            .name("koru-open-sign-in".into())
+            .spawn(move || {
+                let _ = koru_window::open_uri(&url);
+            });
+    }
 }
 
 /// The last operation that failed, taken once.

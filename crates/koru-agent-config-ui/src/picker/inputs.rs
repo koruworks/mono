@@ -224,10 +224,10 @@ pub struct Inputs<'a, P> {
     pub footer: FooterOffer,
     /// Optional read-only report, inside the same panel below model controls.
     pub report: Option<super::report::Report>,
-    /// **Each agent's accounts** (docs/features/agent-accounts): listed under
-    /// the agent's models, the active one marked, with *Add account…*; and
-    /// the active account's usage as a report. Empty for an agent accounts
-    /// are not offered for.
+    /// **Each agent's accounts** (docs/features/agent-accounts): side by
+    /// side at the popover's foot, the one this chat runs on raised, with
+    /// its limits under them and a **+**. Empty for an agent accounts are
+    /// not offered for.
     pub accounts: Vec<AgentAccounts<P>>,
     pub place: Place,
 }
@@ -237,21 +237,39 @@ pub struct Inputs<'a, P> {
 pub struct AgentAccounts<P> {
     pub agent: P,
     pub choices: Vec<AccountChoice>,
-    /// The active account's usage: its bars, below the model controls.
-    pub report: Option<super::report::Report>,
 }
 
 /// One account in [`AgentAccounts`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountChoice {
-    /// `None` is the person's own login (System default).
+    /// `None` is the person's own login.
     pub id: Option<String>,
+    /// Its name: the one the person gave it, else its email.
     pub label: String,
-    /// How much of its plan is left, or why it cannot be used.
-    pub detail: String,
+    /// The letter on its tile.
+    pub letter: String,
+    /// The account this chat (or Bot) runs on.
     pub active: bool,
-    /// Signed in, so choosing it makes it active.
+    /// Signed in, so choosing it switches to it.
     pub usable: bool,
+    /// Each window's limit, the short one first; empty without a reading.
+    pub limits: Vec<AccountLimit>,
+    /// Said instead of limits when there are none: *Reading usage…*,
+    /// *Usage unavailable*, *Needs sign-in*.
+    pub note: Option<String>,
+}
+
+/// One window's limit of an account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountLimit {
+    /// *5 hours*, *Week*.
+    pub label: String,
+    /// The share left, 0 to 1.
+    pub left: f32,
+    /// *40% left · resets in 29 min*, *Limit reached · …*.
+    pub words: String,
+    /// Little left: it warns.
+    pub low: bool,
 }
 
 impl<P: AgentId> Inputs<'_, P> {
@@ -307,13 +325,13 @@ pub enum Outcome<P> {
     /// ↻: rebuild an agent's list now. Say [`super::PickerState::refresh_started`]
     /// once it is asked for.
     Refresh(P),
-    /// An account chosen: make it the agent's active one (`None`: the
-    /// person's own login).
+    /// An account chosen at the popover's foot: this chat (or Bot) runs on
+    /// it from its next message (`None`: the person's own login).
     Account {
         provider: P,
         account: Option<String>,
     },
-    /// *Add account…* under an agent's accounts.
+    /// The **+** at the end of an agent's accounts.
     AddAccount(P),
 }
 

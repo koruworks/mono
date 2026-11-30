@@ -237,9 +237,8 @@ pub struct ListRow {
 #[derive(Default)]
 pub struct Spec {
     pub report: Option<super::report::Report>,
-    /// The selected agent's active account's usage, below the report
-    /// (agent-accounts).
-    pub account_report: Option<super::report::Report>,
+    /// The agent's accounts at the popover's foot (agent-accounts).
+    pub accounts: Option<super::accounts::AccountsSpec>,
     /// **No rail**: the chat has begun and keeps its provider, so the
     /// content takes the rail's room, inset at its start as at its end.
     pub hide_rail: bool,
@@ -956,11 +955,15 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
             .child(rail_column(slots))
             .child(content)
     };
-    if spec.report.is_some() || spec.account_report.is_some() {
+    if spec.report.is_some() || spec.accounts.is_some() {
         col("Model picker and usage")
             .child(picker.fill())
             .children(spec.report.iter().map(super::report::Report::tree))
-            .children(spec.account_report.iter().map(super::report::Report::tree))
+            .children(
+                spec.accounts
+                    .iter()
+                    .map(super::accounts::AccountsSpec::tree),
+            )
     } else {
         picker
     }

@@ -149,24 +149,30 @@ pub(crate) fn readout(
 
 /// **One agent's accounts, for the picker** (agent-accounts), by the agent's
 /// key (`claude`, `codex`): the host reads them; the chat only lends them.
+/// `choices` mark the default account active — what a chat not made yet
+/// starts on; a made chat's own account is its entry in `chats`.
 #[derive(Clone)]
 pub struct AgentAccountsView {
     pub key: String,
     pub choices: Vec<cfg::AccountChoice>,
-    /// The active account's usage, drawn below the model controls.
-    pub report: Option<cfg::report::Report>,
+    /// Each made chat's own account, by its id (`None`: the person's own
+    /// login). A chat not listed starts on the default.
+    pub chats: std::sync::Arc<HashMap<String, Option<String>>>,
 }
 
 /// **What the person did with an account** in the picker, for the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountRequest {
-    /// Make an account the agent's active one (`None`: the person's own
-    /// login), by the agent's key.
-    Use {
+    /// Switch to an account (`None`: the person's own login), by the
+    /// agent's key: this chat only, by its id (2026-11-30: "Let the user
+    /// switch if they want to only"); a chat not made yet has none, and
+    /// starts on the default, which is what it then changes.
+    Switch {
         key: String,
+        chat: Option<String>,
         account: Option<String>,
     },
-    /// *Add account…* under the agent, by its key.
+    /// The **+** at the end of the agent's accounts, by its key.
     Add(String),
 }
 
@@ -175,6 +181,8 @@ pub enum AccountRequest {
 /// chat's built-in provider, and what the choosing applies to.
 struct Precomputed {
     report: Option<cfg::report::Report>,
+    /// The chat's id, once it is made: whose own account the strip shows.
+    chat: Option<String>,
     place: Place,
     footer: FooterOffer,
     preferred: Option<AiProviderId>,
@@ -241,10 +249,15 @@ fn chat_inputs<'a>(
         .filter_map(|agent| {
             let key = agent.key?;
             let view = accounts.iter().find(|view| view.key == key)?;
+            let mut choices = view.choices.clone();
+            if let Some(own) = pre.chat.as_ref().and_then(|chat| view.chats.get(chat)) {
+                for choice in &mut choices {
+                    choice.active = &choice.id == own;
+                }
+            }
             Some(cfg::AgentAccounts {
                 agent: agent.id.clone(),
-                choices: view.choices.clone(),
-                report: view.report.clone(),
+                choices,
             })
         })
         .collect();
@@ -328,6 +341,9 @@ impl crate::ChatSurface {
                 }
             });
         Precomputed {
+            chat: self
+                .current_chat_id()
+                .map(|chat| chat.as_uuid().hyphenated().to_string()),
             report: (self.chat_model_open && (begun || self.pending_user.is_some()))
                 .then(|| self.context_window_snapshot())
                 .flatten()
@@ -443,8 +459,11 @@ impl crate::ChatSurface {
             }
             Outcome::Account { provider, account } => {
                 if let Some(key) = agent_key(&provider) {
-                    self.account_request = Some(AccountRequest::Use {
+                    self.account_request = Some(AccountRequest::Switch {
                         key: key.to_owned(),
+                        chat: self
+                            .current_chat_id()
+                            .map(|chat| chat.as_uuid().hyphenated().to_string()),
                         account,
                     });
                 }

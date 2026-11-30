@@ -28,8 +28,8 @@
 use koru_ai_core::AiProviderId;
 use koru_ai_ui::agent_catalog::config::modes::{self, ModeList, ModeRow};
 use koru_ai_ui::agent_catalog::config::picker::{
-    Applies, Current, FavoriteModel, FooterOffer, Inputs, ModelPicker, Outcome, Picker,
-    PickerState, Place,
+    AgentAccounts, Applies, Current, FavoriteModel, FooterOffer, Inputs, ModelPicker, Outcome,
+    Picker, PickerState, Place,
 };
 use koru_ai_ui::agent_catalog::{self, CatalogListing};
 use koru_draw::el::Key;
@@ -77,6 +77,7 @@ fn inputs<'a>(
     draft: &'a ModelDraft,
     allowed: Option<&'a AiProviderId>,
     place: Place,
+    accounts: Vec<AgentAccounts<AiProviderId>>,
 ) -> Inputs<'a, AiProviderId> {
     let footer = catalog
         .listing(provider)
@@ -85,9 +86,10 @@ fn inputs<'a>(
         });
     Inputs {
         report: None,
-        // A Bot runs on its agent's active account, chosen in a chat's
-        // picker or in Settings; its own card does not switch it.
-        accounts: Vec::new(),
+        // **The Bot's own account** at the popover's foot (agent-accounts,
+        // 2026-11-30: "Keep its account"): switching it moves this Bot
+        // alone, from its next run.
+        accounts,
         lang,
         agents: catalog.control_agents(settings),
         builtin: None,
@@ -110,6 +112,48 @@ fn inputs<'a>(
 }
 
 impl BotView {
+    /// **The Bot's accounts for its popover** (agent-accounts): its agent's
+    /// accounts, the Bot's own in use — or, for a Bot not created yet, the
+    /// default it will start on.
+    fn bot_accounts(&self, provider: &AiProviderId) -> Vec<AgentAccounts<AiProviderId>> {
+        let Some(kind) = koru_ai_ui::agent_key(provider).filter(|kind| {
+            crate::agent_accounts::available() && crate::agent_accounts::supported(kind)
+        }) else {
+            return Vec::new();
+        };
+        let chosen = match self.account_holder() {
+            Some(bot) => {
+                crate::agent_accounts::chosen_for(kind, koru_agent_accounts::Holder::Bot(&bot))
+            }
+            None => crate::agent_accounts::registry().active.get(kind).cloned(),
+        };
+        let choices = crate::agent_accounts::picker_choices(kind, chosen.as_deref());
+        // While the popover is up its limits are wanted, at most once in
+        // five minutes an account.
+        if self
+            .agent
+            .as_deref()
+            .is_some_and(|popover| popover.picker_open)
+        {
+            for choice in choices.iter().filter(|choice| choice.usable) {
+                crate::agent_accounts::want_usage(&(kind.to_owned(), choice.id.clone()), false);
+            }
+        }
+        vec![AgentAccounts {
+            agent: provider.clone(),
+            choices,
+        }]
+    }
+
+    /// The Bot whose own account the popover switches: none while it is
+    /// being created.
+    fn account_holder(&self) -> Option<String> {
+        if self.create.is_some() {
+            return None;
+        }
+        self.bot.map(|bot| bot.as_uuid().hyphenated().to_string())
+    }
+
     /// The Bot's agent, while the tab knows it — or, in create mode (S8),
     /// the agent the new Bot's draft is on.
     pub(super) fn agent_provider(&self) -> Option<AiProviderId> {
@@ -220,6 +264,7 @@ impl BotView {
             &draft,
             self.agent_allowed().then_some(&provider),
             place,
+            self.bot_accounts(&provider),
         );
         Some(f(Picker::new(&inputs, &popover.state, popover.picker_open)))
     }
@@ -237,6 +282,7 @@ impl BotView {
         let allowed = self.agent_allowed();
         let result = {
             let draft = self.agent_draft()?;
+            let accounts = self.bot_accounts(&provider);
             let popover = self.agent.as_deref_mut()?;
             let inputs = inputs(
                 self.lang,
@@ -246,6 +292,7 @@ impl BotView {
                 &draft,
                 allowed.then_some(&provider),
                 place,
+                accounts,
             );
             crate::input_engine::with(|engine| {
                 let mut view = ModelPicker::new(
@@ -281,6 +328,7 @@ impl BotView {
             // A choice may have moved the draft to another agent (S8).
             let provider = self.agent_provider()?;
             let draft = self.agent_draft()?;
+            let accounts = self.bot_accounts(&provider);
             let popover = self.agent.as_deref_mut()?;
             let inputs = inputs(
                 self.lang,
@@ -290,6 +338,7 @@ impl BotView {
                 &draft,
                 allowed.then_some(&provider),
                 place,
+                accounts,
             );
             crate::input_engine::with(|engine| {
                 ModelPicker::new(
@@ -390,11 +439,36 @@ impl BotView {
             }
             // Not offered to a Bot: no built-in provider, nothing locked,
             // no agent settings from here.
-            Outcome::BuiltinModel(_)
-            | Outcome::EffortLocked
-            | Outcome::Setup
-            | Outcome::Account { .. }
-            | Outcome::AddAccount(_) => return,
+            // **The Bot's account** (agent-accounts): this Bot alone, from
+            // its next run — nothing waits for *Save*; a Bot being created
+            // starts on the default, so that is what it changes.
+            Outcome::Account {
+                provider: chosen,
+                account,
+            } => {
+                if let Some(kind) = koru_ai_ui::agent_key(&chosen) {
+                    match self.account_holder() {
+                        Some(bot) => {
+                            crate::agent_accounts::switch(
+                                kind,
+                                koru_agent_accounts::Holder::Bot(&bot),
+                                account.as_deref(),
+                            );
+                        }
+                        None => {
+                            crate::agent_accounts::use_account(kind, account.as_deref());
+                        }
+                    }
+                }
+                return;
+            }
+            Outcome::AddAccount(chosen) => {
+                if let Some(kind) = koru_ai_ui::agent_key(&chosen) {
+                    crate::agent_accounts::add(kind);
+                }
+                return;
+            }
+            Outcome::BuiltinModel(_) | Outcome::EffortLocked | Outcome::Setup => return,
         }
         self.edit_agent_draft(draft);
     }
@@ -667,7 +741,14 @@ impl BotView {
 
 /// The parts of the control's model-keyed nodes — a rail mark, a row, a
 /// heading, a mode — which the window maps back to a Bot tab's key.
-pub(crate) const MODEL_PARTS: &[&str] = &["agent", "provider", "row", "words", "approval-mode"];
+pub(crate) const MODEL_PARTS: &[&str] = &[
+    "agent",
+    "provider",
+    "row",
+    "words",
+    "approval-mode",
+    "account",
+];
 
 /// **A control node as the Bot tab publishes it**: a surface key under the
 /// tab's own surface, by its part; a model key as it is.
@@ -698,7 +779,7 @@ pub(crate) fn control_of(
         Role::Button if node.selected.is_some() => match node.key.map(|key| key.part) {
             Some(part)
                 if part.starts_with("effort-")
-                    || matches!(part, "agent" | "provider" | "favorites") =>
+                    || matches!(part, "agent" | "provider" | "favorites" | "account") =>
             {
                 ControlRole::Radio
             }

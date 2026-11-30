@@ -765,60 +765,113 @@ fn the_update_offer_is_translated_in_every_language() {
     }
 }
 
-/// **An agent's accounts** (agent-accounts): the person's own login and each
-/// account, the active one marked; *Use* on a signed-in account, *Sign in
-/// again* on one whose login is gone ask the host.
+/// **An agent's accounts, inside its row** (agent-accounts; the user's
+/// design *5 · Settings, Agent runtimes*): the row says which account is in
+/// use and offers *N accounts*; pressing it shows them in a panel under the
+/// row — the one in use tagged with its limits, *Use* and *Rename* on the
+/// others asking the host, a name edited in place and kept with Enter.
 #[test]
-fn an_agents_accounts_offer_use_and_sign_in_again() {
-    use crate::state::{AgentAccountRow, AgentAccounts};
+fn an_agents_accounts_open_inside_its_row_and_ask_the_host() {
+    use crate::state::{AgentAccountLimit, AgentAccountRow, AgentAccounts};
+    use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let mut surface = on_page(rows());
-    let row = |id: Option<&str>, label: &str, active: bool, usable: bool| AgentAccountRow {
+    let row = |id: Option<&str>, label: &str, active: bool| AgentAccountRow {
         id: id.map(str::to_owned),
         label: label.into(),
-        detail: "Max · 66% left".into(),
+        letter: label[..1].to_uppercase(),
+        detail: "ada@example.com · Max".into(),
         active,
-        usable,
-        needs_sign_in: !usable,
+        usable: true,
+        needs_sign_in: false,
+        signing_in: false,
+        sign_in_page: false,
+        limits: vec![AgentAccountLimit {
+            label: "Week".into(),
+            left: 0.17,
+            words: "17% left".into(),
+            low: true,
+        }],
     };
     assert!(surface.set_agent_accounts(vec![AgentAccounts {
         key: "claude".into(),
         name: "Claude".into(),
         rows: vec![
-            row(None, "Your own login", true, true),
-            row(Some("work"), "work@example.com", false, true),
-            row(Some("old"), "old@example.com", false, false),
+            row(Some("work"), "Work", true),
+            row(None, "Your own login", false)
         ],
+        status: Some("Work in use, 17% left".into()),
     }]));
     surface.show_page(PageId::AgentProviders);
     surface.relayout();
     let lines = page_lines(&surface);
-    for expected in [
-        "Claude accounts",
-        "Your own login",
-        "work@example.com",
-        "old@example.com",
-    ] {
+    assert!(
+        !lines.iter().any(|line| line == "Your own login"),
+        "closed: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Work in use, 17% left")),
+        "{lines:?}"
+    );
+
+    assert!(press(&mut surface, "2 accounts"));
+    assert!(
+        surface.take_requests().is_empty(),
+        "showing them is the page's own"
+    );
+    let lines = page_lines(&surface);
+    for expected in ["Work", "Your own login"] {
         assert!(
             lines.iter().any(|line| line == expected),
             "{expected}: {lines:?}"
         );
     }
+    let in_use = surface
+        .laid
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Card(card) => Some(card),
+            _ => None,
+        })
+        .flat_map(|card| &card.rows)
+        .find(|row| row.label == "Work")
+        .expect("the account in use");
+    assert!(in_use.inset);
+    assert_eq!(in_use.tag.as_deref(), Some("In use"));
+    assert_eq!(in_use.bars.len(), 1);
+
     assert!(press_on(&mut surface, PageId::AgentProviders, "Use"));
     assert_eq!(
         surface.take_requests(),
         [Request::UseAgentAccount {
             key: "claude".into(),
-            account: Some("work".into()),
+            account: None,
         }]
     );
-    assert!(press_on(
-        &mut surface,
-        PageId::AgentProviders,
-        "Sign in again"
-    ));
+    assert!(press_on(&mut surface, PageId::AgentProviders, "Rename"));
+    assert!(surface.renaming());
+    for ch in "Day job".chars() {
+        let text = ch.to_string();
+        surface.key(
+            &WinitKey::Character(text.clone().into()),
+            Some(&text),
+            ModifiersState::empty(),
+        );
+    }
+    surface.key(
+        &WinitKey::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(!surface.renaming());
     assert_eq!(
         surface.take_requests(),
-        [Request::SignInAgentAccount("old".into())]
+        [Request::RenameAgentAccount {
+            id: "work".into(),
+            name: "Day job".into(),
+        }]
     );
 }

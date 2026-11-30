@@ -27,6 +27,7 @@ use winit::keyboard::{Key as WinitKey, ModifiersState};
 
 use crate::effort::{self, Effort, Levels};
 
+pub mod accounts;
 pub mod context;
 pub mod elements;
 pub mod inputs;
@@ -37,8 +38,9 @@ pub mod tokens;
 pub mod view;
 
 pub use inputs::{
-    AccountChoice, Agent, AgentAccounts, AgentId, Applies, Builtin, BuiltinModel, Context, Current,
-    DEFAULT_MODEL, FooterOffer, Inputs, Listing, ModelRecord, Outcome, Place, Readiness,
+    AccountChoice, AccountLimit, Agent, AgentAccounts, AgentId, Applies, Builtin, BuiltinModel,
+    Context, Current, DEFAULT_MODEL, FooterOffer, Inputs, Listing, ModelRecord, Outcome, Place,
+    Readiness,
 };
 pub use paint::{SearchLeaf, SearchPaint};
 pub use view::{ModelPicker, Picker};
@@ -183,6 +185,9 @@ macro_rules! picker_state {
             /// follow it in the list (QUESTIONS M4, the user's design,
             /// 2026-11-03).
             $vis legacy_open: bool,
+            /// The account tab under the pointer, whose limits the strip
+            /// previews: `Some(None)` is the person's own login.
+            pub(crate) account_hover: Option<Option<String>>,
             /// What the person chose, for the host to carry out.
             pub(crate) outcomes: Vec<inputs::Outcome<P>>,
             /// What the picker owes once the host has.
@@ -208,6 +213,7 @@ impl<P> PickerState<P> {
             focus: PickerFocus::Search,
             refreshing: HashSet::new(),
             legacy_open: false,
+            account_hover: None,
             outcomes: Vec::new(),
             pending: None,
         }
@@ -359,11 +365,6 @@ pub enum Row<P> {
     /// entry lists it, which it is named, chosen and starred by — the
     /// entry need not be the one selected on the rail.
     Found(RailEntry<P>, Box<Row<P>>),
-    /// **An account of the agent** (agent-accounts): `None` is the person's
-    /// own login. Choosing it makes it the agent's active account.
-    Account(Option<String>),
-    /// *Add account…*: the host opens the agent's sign-in.
-    AddAccount,
 }
 
 impl<P> Row<P> {
@@ -581,12 +582,6 @@ pub fn row_id<P: Display>(entry: &RailEntry<P>, row: &Row<P>) -> Option<String> 
         }
         Row::LegacyToggle => format!("{}\u{1f}legacy", entry_id(entry)),
         Row::ManageAgents => format!("{}\u{1f}manage", entry_id(entry)),
-        Row::Account(id) => format!(
-            "{}\u{1f}account\u{1f}{}",
-            entry_id(entry),
-            id.as_deref().unwrap_or("")
-        ),
-        Row::AddAccount => format!("{}\u{1f}add-account", entry_id(entry)),
     })
 }
 

@@ -1582,7 +1582,6 @@ pub struct MainView {
     /// `mainview/agent_install.rs`.
     agent_installs: Vec<agent_install::AgentInstall>,
     /// Sign-in tabs of agent accounts that have not ended yet.
-    account_signins: Vec<agent_account_ops::AccountSignIn>,
     /// The agent accounts' generation this window last showed, and the
     /// registry file's stamp then: the first pass, a reading, a sign-in
     /// checked or a change from another window moves one of them.
@@ -2349,7 +2348,6 @@ impl MainView {
             wants_session_popout: None,
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
-            account_signins: Vec::new(),
             accounts_generation: None,
             provider_readiness: None,
             delegation: None,
@@ -11127,6 +11125,15 @@ impl MainView {
             Request::RemoveAgentAccount(id) => {
                 self.remove_agent_account(&id);
             }
+            Request::RenameAgentAccount { id, name } => {
+                self.rename_agent_account(&id, &name);
+            }
+            Request::OpenAccountSignIn(id) => {
+                crate::agent_accounts::open_sign_in_page(&id);
+            }
+            Request::CancelAccountSignIn(id) => {
+                crate::agent_accounts::cancel_sign_in(&id);
+            }
             Request::SetAgentPermission { other, permission } => {
                 self.set_agent_permission(other, permission);
             }
@@ -17581,6 +17588,8 @@ impl View for MainView {
             // screen** — and a background chat tab's news only while its
             // reply is on its way (D83). An idle window asks for nothing.
             self.chat_status_deadline(),
+            // An account's usage reading, sign-in or its check on its way.
+            crate::agent_accounts::deadline(),
         ]
         .into_iter()
         .flatten()

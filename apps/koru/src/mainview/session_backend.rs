@@ -1206,7 +1206,6 @@ impl MainView {
                 // that ended: an *Install* tab is read while it still names
                 // its session.
                 self.watch_agent_installs(&sessions);
-                self.watch_account_signins(&sessions);
                 let attached = self.session_attached;
                 let lane_attached: Vec<u64> = self
                     .session_lanes

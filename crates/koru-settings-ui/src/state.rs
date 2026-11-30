@@ -234,32 +234,58 @@ pub struct AgentProviderRow {
     pub update: Option<AgentUpdate>,
 }
 
-/// **One agent's accounts** on *Agent runtimes* (docs/features/agent-accounts):
-/// the person's own login first, then each account added in Koru, the
-/// active one marked. The host reads them; the page only draws them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// **One agent's accounts** on *Agent runtimes* (docs/features/agent-accounts;
+/// the user's design *5 · Settings, Agent runtimes*, 2026-11-30): inside the
+/// agent's own row, behind *N accounts*. The person's own login and each
+/// account added in Koru, the one in use tagged. The host reads them; the
+/// page only draws them.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentAccounts {
     /// The agent's key — `claude`, `codex`.
     pub key: String,
     /// Its brand name.
     pub name: String,
     pub rows: Vec<AgentAccountRow>,
+    /// What the agent's row adds to its status: *Work in use, 40% left*.
+    pub status: Option<String>,
 }
 
 /// One account in [`AgentAccounts`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentAccountRow {
-    /// The account's id; `None` is the person's own login (System default).
+    /// The account's id; `None` is the person's own login.
     pub id: Option<String>,
-    /// Its email, or what it is when it has none yet.
+    /// Its name: the one the person gave it, else its email.
     pub label: String,
-    /// Its plan, its state and how much of its plan is left, in a line.
+    /// The letter on its tile.
+    pub letter: String,
+    /// Its email and plan, and — for one not in use — how much is left.
     pub detail: String,
+    /// The account new work starts on: tagged *In use*, with its limits.
     pub active: bool,
-    /// Signed in, so it can be made active.
+    /// Signed in, so it can be used.
     pub usable: bool,
     /// Its login is gone or never finished: *Sign in again*.
     pub needs_sign_in: bool,
+    /// Its sign-in is running in the browser: *Cancel*, and *Open sign-in
+    /// page* once `sign_in_page` says the agent printed one.
+    pub signing_in: bool,
+    pub sign_in_page: bool,
+    /// The in-use account's limits, a bar a window.
+    pub limits: Vec<AgentAccountLimit>,
+}
+
+/// One window's limit of an account.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentAccountLimit {
+    /// *5 hours*, *Week*.
+    pub label: String,
+    /// The share left, 0 to 1.
+    pub left: f32,
+    /// *40% left · resets in 29 min*.
+    pub words: String,
+    /// Little left: it warns.
+    pub low: bool,
 }
 
 /// **A newer release of one agent's CLI**, as the host's last check read it.

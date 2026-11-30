@@ -347,6 +347,8 @@ pub(crate) enum Widget {
         rect: Rect,
         label: String,
         style: koru_ui::ActionStyle,
+        /// A glyph after the words: *N accounts*' chevron.
+        icon: Option<char>,
         hit: usize,
     },
     Stepper {
@@ -396,20 +398,70 @@ pub(crate) struct RowLaid {
     /// A warning line drawn in red directly under the row's control — e.g.
     /// *Not recommended* when Yolo is chosen.
     pub(crate) danger_note: Option<(String, Rect)>,
+    /// **A row inside the panel under the row before it** — an account
+    /// under its agent (agent-accounts): set in from the card's edges, on
+    /// the panel's ground, with no card divider above it.
+    pub(crate) inset: bool,
+    /// A letter tile before the name: an account's.
+    pub(crate) tile: Option<String>,
+    /// A small tag after the name: *In use*.
+    pub(crate) tag: Option<String>,
+    /// Bars under the text — an account's limits — and where they go.
+    pub(crate) bars: Vec<BarLaid>,
+    pub(crate) bars_at: Rect,
+    /// How tall the text part is: the row less its bars.
+    pub(crate) text_h: f32,
+    /// The name is a field being edited: [`Laid::rename_field`].
+    pub(crate) editor: bool,
+}
+
+/// One bar under a row's text: a window's limit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BarLaid {
+    pub(crate) label: String,
+    pub(crate) left: f32,
+    pub(crate) words: String,
+    pub(crate) low: bool,
 }
 
 impl RowLaid {
-    /// Where the row's text is laid: the row, less a leading mark's slot.
+    /// Where the row's text is laid: the row, less a leading mark's or
+    /// tile's slot, and above its bars.
     pub(crate) fn text_rect(&self) -> Rect {
-        let indent = if self.mark.is_some() { MARK_SLOT } else { 0.0 };
+        let indent = self.indent();
         Rect::new(
             self.rect.x + indent,
             self.rect.y,
             self.rect.w - indent,
-            self.rect.h,
+            self.text_h,
         )
     }
+
+    pub(crate) fn indent(&self) -> f32 {
+        if self.mark.is_some() {
+            MARK_SLOT
+        } else if self.tile.is_some() {
+            TILE_SLOT
+        } else {
+            0.0
+        }
+    }
 }
+
+/// An inset row's distance from the card's start and end edges.
+pub(crate) const INSET_START: f32 = 32.0;
+pub(crate) const INSET_END: f32 = 16.0;
+/// Air under the last row of an inset panel.
+pub(crate) const INSET_FOOT: f32 = 10.0;
+/// A letter tile's slot and its square.
+pub(crate) const TILE_SLOT: f32 = 36.0;
+pub(crate) const TILE_SIZE: f32 = 24.0;
+/// A bar's line, the air between two, and above the first.
+pub(crate) const BAR_ROW_H: f32 = 18.0;
+pub(crate) const BAR_GAP: f32 = 6.0;
+pub(crate) const BAR_TOP: f32 = 4.0;
+/// The widest the bars run, so a wide window does not stretch them.
+pub(crate) const BARS_MAX_W: f32 = 440.0;
 
 /// The move handle's slot in a draggable row: in the card's left inset, the
 /// editor's grip size, a little in from the card's edge.
@@ -487,6 +539,8 @@ pub(crate) struct Laid {
     /// Every draggable row's rect, by its index — where a drag lands and
     /// where the drop line is drawn.
     pub(crate) drag_rows: Vec<Rect>,
+    /// The account name being edited, where its field is.
+    pub(crate) rename_field: Option<Rect>,
 }
 
 /// The card being filled.
@@ -517,6 +571,15 @@ pub(crate) struct Builder<'a> {
     /// Set by [`next_row_danger_note`](Self::next_row_danger_note); taken by
     /// the next row.
     pending_danger_note: Option<String>,
+    /// Set by [`next_row_inset`](Self::next_row_inset) and the next-row
+    /// calls after it; taken by the next row.
+    pending_inset: bool,
+    pending_tile: Option<String>,
+    pending_tag: Option<String>,
+    pending_bars: Vec<BarLaid>,
+    pending_editor: bool,
+    /// The last row was inset: a row that is not closes the panel first.
+    in_inset: bool,
     query: String,
 }
 
@@ -529,6 +592,8 @@ enum Spec {
     Toggle(bool, Action),
     Swatches(Vec<(Action, Option<Color>, bool)>),
     Button(Action, String, koru_ui::ActionStyle),
+    /// A button with a glyph after its words.
+    IconButton(Action, String, koru_ui::ActionStyle, char),
     Stepper {
         value: String,
         widest: String,
@@ -552,8 +617,39 @@ impl<'a> Builder<'a> {
             pending_mark: None,
             pending_drag: None,
             pending_danger_note: None,
+            pending_inset: false,
+            pending_tile: None,
+            pending_tag: None,
+            pending_bars: Vec::new(),
+            pending_editor: false,
+            in_inset: false,
             query: String::new(),
         }
+    }
+
+    /// Draw the next row inside the panel under the row before it.
+    pub(crate) fn next_row_inset(&mut self) {
+        self.pending_inset = true;
+    }
+
+    /// A letter tile before the next row's name.
+    pub(crate) fn next_row_tile(&mut self, letter: &str) {
+        self.pending_tile = Some(letter.to_owned());
+    }
+
+    /// A small tag after the next row's name.
+    pub(crate) fn next_row_tag(&mut self, text: &str) {
+        self.pending_tag = Some(text.to_owned());
+    }
+
+    /// Bars under the next row's text.
+    pub(crate) fn next_row_bars(&mut self, bars: Vec<BarLaid>) {
+        self.pending_bars = bars;
+    }
+
+    /// The next row's name is a field being edited.
+    pub(crate) fn next_row_editor(&mut self) {
+        self.pending_editor = true;
     }
 
     /// Show a red warning caption directly below the next row's control.
@@ -758,6 +854,10 @@ impl<'a> Builder<'a> {
     }
 
     fn end_card(&mut self) {
+        // An inset panel that ends the card keeps its air at the foot.
+        if std::mem::take(&mut self.in_inset) && self.card.is_some() {
+            self.y += INSET_FOOT;
+        }
         let Some(card) = self.card.take() else {
             return;
         };
@@ -978,6 +1078,63 @@ impl<'a> Builder<'a> {
         );
     }
 
+    /// A row with any number of buttons at its end, in order, each with
+    /// its words, what it does and its style.
+    pub(crate) fn row_buttons(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        buttons: Vec<(String, Action, koru_ui::ActionStyle)>,
+    ) {
+        let spec = buttons
+            .into_iter()
+            .map(|(words, action, style)| Spec::Button(action, words, style))
+            .reduce(|first, next| Spec::Pair(Box::new(first), Box::new(next)))
+            .unwrap_or(Spec::None);
+        self.row(label, hint, spec);
+    }
+
+    /// **An agent's row with its accounts' disclosure** — *N accounts* and a
+    /// chevron that turns while they show — and, as on every agent row, an
+    /// optional button (*Install*, *Update*) and the switch at the end.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn row_disclosure_toggle(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        (words, open, disclose): (&str, bool, Action),
+        button: Option<(&str, Action)>,
+        on: bool,
+        press: Action,
+    ) {
+        let chevron = if open {
+            koru_draw::icons::CARET_UP
+        } else {
+            koru_draw::icons::CARET_DOWN
+        };
+        let mut spec = Spec::IconButton(
+            disclose,
+            words.to_owned(),
+            koru_ui::ActionStyle::Ghost,
+            chevron,
+        );
+        if let Some((button, action)) = button {
+            spec = Spec::Pair(
+                Box::new(Spec::Button(
+                    action,
+                    button.to_owned(),
+                    koru_ui::ActionStyle::Secondary,
+                )),
+                Box::new(spec),
+            );
+        }
+        self.row(
+            label,
+            hint,
+            Spec::Pair(Box::new(spec), Box::new(Spec::Toggle(on, press))),
+        );
+    }
+
     /// **A row of choice chips**, wrapping across the card's width — the
     /// shared [`Chip`], each optionally led by a brand mark (by profile key).
     /// The row has no name; the card's title says what the chips choose.
@@ -1029,6 +1186,13 @@ impl<'a> Builder<'a> {
                 text_w: 0.0,
                 widget: Widget::Chips(chips),
                 danger_note: None,
+                inset: false,
+                tile: None,
+                tag: None,
+                bars: Vec::new(),
+                bars_at: rect,
+                text_h: h,
+                editor: false,
             });
         }
         self.y += h;
@@ -1076,8 +1240,28 @@ impl<'a> Builder<'a> {
             None => (control_w, control_h),
         };
         let mark = self.pending_mark.take();
-        let indent = if mark.is_some() { MARK_SLOT } else { 0.0 };
-        let text_w = CardRow::text_w(self.w - indent, slot_w);
+        let tile = self.pending_tile.take();
+        let tag = self.pending_tag.take();
+        let bars = std::mem::take(&mut self.pending_bars);
+        let editor = std::mem::take(&mut self.pending_editor);
+        let inset = std::mem::take(&mut self.pending_inset);
+        if self.in_inset && !inset {
+            self.y += INSET_FOOT;
+        }
+        self.in_inset = inset;
+        let (x, w) = if inset {
+            (self.x + INSET_START, self.w - INSET_START - INSET_END)
+        } else {
+            (self.x, self.w)
+        };
+        let indent = if mark.is_some() {
+            MARK_SLOT
+        } else if tile.is_some() {
+            TILE_SLOT
+        } else {
+            0.0
+        };
+        let text_w = CardRow::text_w(w - indent, slot_w);
         let pending_link = self.pending_link.take();
         let chip = self.pending_chip.take();
         let row = CardRow {
@@ -1086,8 +1270,29 @@ impl<'a> Builder<'a> {
             link: pending_link.as_ref().map(|(text, _)| text.as_str()),
             chip: chip.as_deref(),
         };
-        let h = row.height(self.engine, text_w, slot_h).max(CardRow::MIN_H);
-        let rect = Rect::new(self.x, self.y, self.w, h);
+        let text_h = row.height(self.engine, text_w, slot_h).max(CardRow::MIN_H);
+        let bars_h = if bars.is_empty() {
+            0.0
+        } else {
+            BAR_TOP + bars.len() as f32 * BAR_ROW_H + (bars.len() - 1) as f32 * BAR_GAP
+        };
+        let h = text_h + bars_h;
+        let rect = Rect::new(x, self.y, w, h);
+        let bars_at = Rect::new(
+            x + indent + CardRow::PAD_X,
+            self.y + text_h - CardRow::PAD_Y + BAR_TOP,
+            text_w.min(BARS_MAX_W),
+            (bars_h - BAR_TOP).max(0.0),
+        );
+        if editor {
+            let line = theme::role::ui().metrics.line_height;
+            self.laid.rename_field = Some(Rect::new(
+                x + indent + CardRow::PAD_X - 4.0,
+                self.y + CardRow::PAD_Y - 4.0,
+                text_w.min(320.0),
+                line + 8.0,
+            ));
+        }
         // The handle's press covers the whole inset, the row's full height,
         // so it is not a 12-pixel target.
         let drag = self.pending_drag.take().map(|n| {
@@ -1109,7 +1314,7 @@ impl<'a> Builder<'a> {
             self.laid.drag_rows[n] = rect;
             (n, grip)
         });
-        let text_rect = Rect::new(rect.x + indent, rect.y, rect.w - indent, rect.h);
+        let text_rect = Rect::new(rect.x + indent, rect.y, rect.w - indent, text_h);
         let at = row.link_rect(self.engine, text_rect, text_w);
         let link = match (pending_link, at) {
             (Some((text, action)), Some(at)) => {
@@ -1146,6 +1351,13 @@ impl<'a> Builder<'a> {
                 text_w,
                 widget,
                 danger_note,
+                inset,
+                tile,
+                tag,
+                bars,
+                bars_at,
+                text_h,
+                editor,
             });
         }
         self.y += h;
@@ -1180,6 +1392,15 @@ impl<'a> Builder<'a> {
                     label,
                     style: *style,
                     trailing_icon: None,
+                }
+                .width(self.engine),
+                ActionButton::H,
+            ),
+            Spec::IconButton(_, label, style, icon) => (
+                ActionButton {
+                    label,
+                    style: *style,
+                    trailing_icon: Some(*icon),
                 }
                 .width(self.engine),
                 ActionButton::H,
@@ -1282,6 +1503,17 @@ impl<'a> Builder<'a> {
                     rect: slot,
                     label,
                     style,
+                    icon: None,
+                    hit,
+                }
+            }
+            Spec::IconButton(action, label, style, icon) => {
+                let hit = self.push_hit(slot, Target::Action(action));
+                Widget::Button {
+                    rect: slot,
+                    label,
+                    style,
+                    icon: Some(icon),
                     hit,
                 }
             }
