@@ -52,6 +52,7 @@ pub mod fake_cloud;
 pub mod memory;
 mod session_io;
 mod store_jobs;
+pub mod trash_sweep;
 pub use store_jobs::{Announcements, StoreJobs, StoreReply};
 
 use crate::tray;
@@ -1212,6 +1213,31 @@ async fn run(
     // before the projector starts, because its consumer is registered there and
     // the engine it feeds does not exist until the read model is open.
     let blob_changes = crate::daemon::blob_sync::BlobChanges::new();
+    // The 30-day trash sweep, at start and daily. Local-only Workspaces sweep
+    // by this device's clock; a Cloud Workspace waits for the time its Cloud
+    // session vouches for, which the Cloud driver records here.
+    let trash_times = Arc::new(trash_sweep::TrustedTimes::default());
+    let told = Arc::clone(&state);
+    trash_sweep::install(
+        &tokio::runtime::Handle::current(),
+        store_client.clone(),
+        Arc::clone(&trash_times),
+        // What the sweep removed reaches open windows through their rooms,
+        // as the reading coordinator's commits do, and replication now.
+        Arc::new(move |wrote| {
+            match wrote {
+                koru_replication::cloud::client_store::expiry::Wrote::Document {
+                    document,
+                    update,
+                } => told.broadcast_document(document, update),
+                koru_replication::cloud::client_store::expiry::Wrote::Listing {
+                    workspace,
+                    update,
+                } => told.broadcast_manifest(workspace, update),
+            }
+            told.notify_replication();
+        }),
+    );
     let replication = if host_iroh {
         tracing::info!("store startup: replication (iroh)");
         let replication_store = Arc::new(crate::replication::LiveReplicationStore::new(
@@ -1287,6 +1313,7 @@ async fn run(
             Arc::clone(&state.cloud_activity),
             Arc::clone(&blob_engine_slot),
             inspections,
+            Arc::clone(&trash_times),
         );
         let mut sessions = network_edge
             .sessions

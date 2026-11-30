@@ -193,6 +193,10 @@ pub struct TrashView {
     /// The Bot owner held more Bot conversations in Trash than were listed:
     /// the subtitle says so, never a silent cut.
     pub(super) bots_more: bool,
+    /// Whether this workspace's trash empties by itself after 30 days, so a
+    /// row may say when it goes. Off for a peer-to-peer workspace, which is
+    /// emptied only by hand, and until the shell has said.
+    pub(super) empties: bool,
 }
 
 impl Default for TrashView {
@@ -221,6 +225,7 @@ impl TrashView {
             runs: Vec::new(),
             bots: Vec::new(),
             bots_more: false,
+            empties: false,
         }
     }
 
@@ -274,6 +279,36 @@ impl TrashView {
         self.bots_more = more;
         self.measure_header();
         true
+    }
+
+    /// Whether the trash empties by itself. Returns whether that changed, so
+    /// an unchanged push costs no frame.
+    pub fn set_empties(&mut self, empties: bool) -> bool {
+        let changed = self.empties != empties;
+        self.empties = empties;
+        changed
+    }
+
+    /// `entry`'s "when" cell. **A Bot row never says when it goes**: the
+    /// 30-day sweep is the Store's, and a trashed Bot or Bot conversation
+    /// lives in the Bots engine, which empties nothing by itself (merge of
+    /// `main` into the Bots branch, 2026-11-30).
+    pub(super) fn when_of(&self, entry: &Entry) -> String {
+        if entry.bot.is_some() {
+            crate::format::deleted_ago(entry.trashed_at_ms, self.now_ms)
+        } else {
+            self.when(entry.trashed_at_ms)
+        }
+    }
+
+    /// A row's "when" cell: how long it has been here and, where the trash
+    /// empties by itself, when it goes.
+    pub(super) fn when(&self, trashed_at_ms: Option<i64>) -> String {
+        if self.empties {
+            crate::format::trash_when(trashed_at_ms, self.now_ms)
+        } else {
+            crate::format::deleted_ago(trashed_at_ms, self.now_ms)
+        }
     }
 
     pub fn catch_up(&mut self, ws: &WorkspaceDoc) -> bool {

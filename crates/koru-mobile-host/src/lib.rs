@@ -574,6 +574,9 @@ struct MobileHost {
     /// scope-checked here before touching the embedded domain state.
     gateway: koru_api_gateway_core::MobileGateway,
     _runtime: tokio::runtime::Runtime,
+    /// The Cloud-vouched time per Workspace the 30-day trash sweep trusts,
+    /// recorded by the in-process Cloud host (`account::cloud`).
+    trash_times: Arc<koru_store_server::trash_sweep::TrustedTimes>,
     network: koru_network_iroh::RuntimeHandle,
     signing_key: koru_device::DeviceSigningKey,
     /// `None` when the on-disk identity is inconsistent: the local Store must
@@ -787,6 +790,7 @@ impl MobileHost {
         let host = Arc::new(Self {
             gateway: koru_api_gateway_core::MobileGateway::platform_local(device_name),
             _runtime: runtime,
+            trash_times: Arc::default(),
             network,
             signing_key,
             root: root.clone(),
@@ -812,6 +816,21 @@ impl MobileHost {
         });
         host.refresh_authorization();
         host.start_maintenance();
+        // The 30-day trash sweep, the desktop Store's own module over this
+        // host's Store worker. Open notes re-read by Store revision, so what
+        // the sweep removed only has to wake this phone's sync.
+        let told = Arc::downgrade(&host);
+        koru_store_server::trash_sweep::install(
+            &host.tokio(),
+            host.store.clone(),
+            Arc::clone(&host.trash_times),
+            Arc::new(move |_| {
+                if let Some(host) = told.upgrade() {
+                    host.network.notify_local_change();
+                    host.wake_cloud();
+                }
+            }),
+        );
         Ok(host)
     }
 
@@ -837,6 +856,10 @@ impl MobileHost {
 
     pub(crate) fn store(&self) -> &koru_store_server::StoreWorkerClient {
         &self.store
+    }
+
+    pub(crate) fn trash_times(&self) -> &koru_store_server::trash_sweep::TrustedTimes {
+        &self.trash_times
     }
 
     /// The blob transfer engine, or `None` on a device whose read model did
@@ -5729,6 +5752,49 @@ mod tests {
             "the fixture must be an ordinary visible document before deletion"
         );
         pair
+    }
+
+    /// Every purge used to commit on a fresh random Loro peer, so the system
+    /// document's version vector grew by one peer per deletion until Cloud
+    /// refused to answer for it. Deleting more must add no peer but the Store's.
+    #[test]
+    fn mobile_permanent_deletes_write_the_system_document_on_the_store_peer() {
+        let directory = tempfile::tempdir().unwrap();
+        let host =
+            MobileHost::open(directory.path().to_path_buf(), [83; 64], "Test", true).unwrap();
+        let (workspace, first) = document_removal_fixture(&host);
+        let more = with_test_store(&host, move |store| {
+            (0..3)
+                .map(|n| {
+                    let model =
+                        koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Document")
+                            .unwrap();
+                    store
+                        .import_document(
+                            workspace,
+                            &format!("More {n}"),
+                            koru_core::explore::KIND_DOCUMENT,
+                            None,
+                            model.export_snapshot().unwrap(),
+                            Timestamp::from_millis(10 + n),
+                        )
+                        .unwrap()
+                        .0
+                })
+                .collect::<Vec<_>>()
+        });
+        for document in std::iter::once(first).chain(more) {
+            host.mutate_document(&document.to_storage(), "delete_permanently", "")
+                .unwrap();
+        }
+        with_test_store(&host, move |store| {
+            let system = koru_replication::cloud::client_store::removal::load(store, workspace)
+                .unwrap()
+                .unwrap();
+            assert_eq!(system.content.purge_events().unwrap().len(), 4);
+            let peers: Vec<u64> = system.content.version().iter().map(|(p, _)| *p).collect();
+            assert_eq!(peers, vec![store.peer_id()], "four purges, one writer");
+        });
     }
 
     #[test]
