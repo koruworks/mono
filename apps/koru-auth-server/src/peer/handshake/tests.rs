@@ -29,7 +29,7 @@ async fn two_members_prove_each_other_in_either_direction() {
         let (opened, answered) = if owner_opens {
             tokio::join!(
                 open(
-                    &*owner,
+                    &owner,
                     &*one,
                     &places,
                     ON,
@@ -43,7 +43,7 @@ async fn two_members_prove_each_other_in_either_direction() {
             let (answered, opened) = tokio::join!(
                 answer(&*owner, &*one, &places, ON, Box::new(a)),
                 open(
-                    &*editor,
+                    &editor,
                     &*two_signs,
                     &places,
                     ON,
@@ -119,7 +119,7 @@ async fn a_dial_that_does_not_reach_the_members_pinned_device_sends_nothing() {
     let (local, mut remote) = pair(endpoint(1), endpoint(3));
     assert_eq!(
         open(
-            &*owner,
+            &owner,
             &*signer,
             &places,
             ON,
@@ -136,7 +136,7 @@ async fn a_dial_that_does_not_reach_the_members_pinned_device_sends_nothing() {
     let (local, _remote) = pair(endpoint(1), endpoint(3));
     assert_eq!(
         open(
-            &*owner,
+            &owner,
             &*signer,
             &places,
             ON,
@@ -163,7 +163,7 @@ async fn a_published_build_takes_part_in_nothing() {
     let (local, _remote) = pair(endpoint(1), endpoint(2));
     assert_eq!(
         open(
-            &*owner,
+            &owner,
             &*signer,
             &places,
             off,

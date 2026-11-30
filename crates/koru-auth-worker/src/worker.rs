@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use koru_auth_core::governance::foreign::ForeignRefusal;
 use koru_auth_core::governance::set::SetError;
-use koru_auth_core::governance::{FactId, GovernanceError, SignedFact, SignedGenesis};
+use koru_auth_core::governance::{FactId, Generation, GovernanceError, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{
     Batch, CommandRecord, FactRepository, NewCommand, Operation, RepositoryError, ScopeKey,
     ScopeState, StoredHistory,
@@ -451,6 +451,36 @@ impl<R: FactRepository> AuthWorker<R> {
         {
             Ok(_) => Ok(()),
             Err(error) => Err(self.failed(key, error)),
+        }
+    }
+
+    /// Record (`Some`) or clear (`None`) that this device's member chose not
+    /// to tell `profile` about its removal at that generation. Only for a
+    /// governance that is open.
+    pub fn set_untold(
+        &mut self,
+        key: &ScopeKey,
+        profile: ProfileId,
+        generation: Option<Generation>,
+    ) -> Result<(), Refusal> {
+        self.open(key)?;
+        match self.repository.set_untold(key, profile, generation) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.failed(key, error)),
+        }
+    }
+
+    /// The generation of `profile`'s removal this device chose not to tell.
+    pub fn untold(
+        &self,
+        key: &ScopeKey,
+        profile: ProfileId,
+    ) -> Result<Option<Generation>, Refusal> {
+        self.open(key)?;
+        match self.repository.untold(key, profile) {
+            Ok(generation) => Ok(generation),
+            Err(RepositoryError::UnknownScope) => Err(Refusal::Unknown),
+            Err(error) => Err(Refusal::Repository(error)),
         }
     }
 

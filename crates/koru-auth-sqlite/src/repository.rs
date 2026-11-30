@@ -23,13 +23,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use koru_auth_core::binding::BindingReference;
-use koru_auth_core::governance::{FactId, SignedFact, SignedGenesis};
+use koru_auth_core::governance::{FactId, Generation, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{
     Accepted, Batch, CommandOutcome, CommandRecord, FactRepository, MAX_STORED_FACTS,
     MAX_STORED_REFERENCES, NewCommand, Operation, RepositoryError, STORED_FORMAT, ScopeEntry,
     ScopeKey, ScopeState, StoredHistory,
 };
-use koru_auth_core::{BindingEvidenceId, DocumentId, WorkspaceId};
+use koru_auth_core::{BindingEvidenceId, DocumentId, ProfileId, WorkspaceId};
 use koru_sqlite::MemoryName;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -495,6 +495,32 @@ fn delete_operations(tx: &Transaction<'_>, scope: i64, settled: &[FactId]) -> Re
     Ok(())
 }
 
+/// A generation as `untold_removal` stores it: a tag and a fact id.
+fn generation_bytes(generation: Generation) -> Vec<u8> {
+    let mut out = Vec::with_capacity(33);
+    match generation {
+        Generation::Initial => {
+            out.push(0);
+            out.extend_from_slice(&[0; 32]);
+        }
+        Generation::Granted(id) => {
+            out.push(1);
+            out.extend_from_slice(&id.0);
+        }
+    }
+    out
+}
+
+fn generation_of(bytes: &[u8]) -> Result<Generation> {
+    match bytes.split_first() {
+        Some((0, rest)) if rest == [0; 32] => Ok(Generation::Initial),
+        Some((1, rest)) if rest.len() == 32 && rest != [0; 32] => Ok(Generation::Granted(FactId(
+            rest.try_into().map_err(|_| RepositoryError::Corrupt)?,
+        ))),
+        _ => Err(RepositoryError::Corrupt),
+    }
+}
+
 fn id16(bytes: Vec<u8>) -> Result<uuid::Uuid> {
     uuid::Uuid::from_slice(&bytes).map_err(|_| RepositoryError::Corrupt)
 }
@@ -619,7 +645,14 @@ impl FactRepository for Repository {
         let Some(row) = scope_row(&tx, key)? else {
             return Ok(());
         };
-        for table in ["operation", "command", "fact", "reference", "workspace"] {
+        for table in [
+            "untold_removal",
+            "operation",
+            "command",
+            "fact",
+            "reference",
+            "workspace",
+        ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE scope = ?1"),
                 params![row.scope],
@@ -745,6 +778,50 @@ impl FactRepository for Repository {
         delete_operations(&tx, row.scope, settled)?;
         tx.commit().map_err(sql("commit a write to"))?;
         Ok(accepted)
+    }
+
+    fn set_untold(
+        &mut self,
+        key: &ScopeKey,
+        profile: ProfileId,
+        generation: Option<Generation>,
+    ) -> Result<()> {
+        let tx = self.transaction()?;
+        let row = scope_row(&tx, key)?.ok_or(RepositoryError::UnknownScope)?;
+        let profile_bytes = *profile.as_uuid().as_bytes();
+        match generation {
+            Some(generation) => tx.execute(
+                "INSERT INTO untold_removal (scope, profile_id, generation) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (scope, profile_id) DO UPDATE SET generation = excluded.generation",
+                params![
+                    row.scope,
+                    profile_bytes.as_slice(),
+                    generation_bytes(generation)
+                ],
+            ),
+            None => tx.execute(
+                "DELETE FROM untold_removal WHERE scope = ?1 AND profile_id = ?2",
+                params![row.scope, profile_bytes.as_slice()],
+            ),
+        }
+        .map_err(sql("store an untold removal in"))?;
+        tx.commit().map_err(sql("commit a write to"))
+    }
+
+    fn untold(&self, key: &ScopeKey, profile: ProfileId) -> Result<Option<Generation>> {
+        let Some(row) = scope_row(&self.connection, key)? else {
+            return Err(RepositoryError::UnknownScope);
+        };
+        self.connection
+            .query_row(
+                "SELECT generation FROM untold_removal WHERE scope = ?1 AND profile_id = ?2",
+                params![row.scope, profile.as_uuid().as_bytes().as_slice()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(sql("read an untold removal from"))?
+            .map(|bytes| generation_of(&bytes))
+            .transpose()
     }
 
     fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>> {

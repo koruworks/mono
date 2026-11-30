@@ -850,3 +850,41 @@ fn a_damaged_operation_is_damage() {
     // The governance itself still reads.
     assert!(repository.history(&key).unwrap().is_some());
 }
+
+#[test]
+fn an_untold_removal_is_one_choice_per_member_and_goes_with_the_governance() {
+    let (mut repository, _, key) = shared();
+    let removed = Generation::Granted(FactId([4; 32]));
+    assert_eq!(repository.untold(&key, profile(2)), Ok(None));
+    repository
+        .set_untold(&key, profile(2), Some(removed))
+        .unwrap();
+    assert_eq!(repository.untold(&key, profile(2)), Ok(Some(removed)));
+    // A later choice replaces it; the genesis Owner's generation stores too.
+    repository
+        .set_untold(&key, profile(2), Some(Generation::Initial))
+        .unwrap();
+    assert_eq!(
+        repository.untold(&key, profile(2)),
+        Ok(Some(Generation::Initial))
+    );
+    repository.set_untold(&key, profile(2), None).unwrap();
+    repository.set_untold(&key, profile(2), None).unwrap();
+    assert_eq!(repository.untold(&key, profile(2)), Ok(None));
+    // Nothing is recorded for a governance that is not stored.
+    let other = ScopeKey::of(&genesis(20, 1)).unwrap();
+    assert_eq!(
+        repository.set_untold(&other, profile(2), Some(removed)),
+        Err(RepositoryError::UnknownScope)
+    );
+    // Removed with the governance.
+    repository
+        .set_untold(&key, profile(2), Some(removed))
+        .unwrap();
+    repository.remove(&key).unwrap();
+    let rows: i64 = repository
+        .connection()
+        .query_row("SELECT count(*) FROM untold_removal", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

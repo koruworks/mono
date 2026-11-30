@@ -14,7 +14,8 @@ pub use koru_sqlite::OpenError;
 /// `auth.db`, held in `PRAGMA user_version`. Schema 1 is the DDL of
 /// `crates/koru-auth-sqlite/migrations/036_auth_initial.sql`: Part A of the
 /// approved auth schema (the fact repository). Schema 2 adds
-/// `037_auth_operation.sql`: Part B, the decided admissions.
+/// `037_auth_operation.sql`: Part B, the decided admissions, and the
+/// removals this device's member chose not to tell.
 pub const AUTH_SCHEMA_VERSION: i64 = 2;
 
 const MIGRATIONS: &[Migration] = &[

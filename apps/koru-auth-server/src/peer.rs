@@ -17,8 +17,9 @@
 //!
 //! **What it needs from its host, and nothing else.** The transport (one
 //! framed, ordered session per pair, the remote endpoint authenticated:
-//! [`Transport`]), a way to dial a member's device, the device
-//! signer ([`ProofSigner`]), and which workspaces are held offline. No
+//! [`Transport`]), a way to dial a member's device
+//! ([`runtime::Dialer`]), the device signer ([`ProofSigner`]), and which
+//! workspaces are held offline ([`runtime::Offline`]). No
 //! transport, device or Store crate is named here, so a host that keeps
 //! governance elsewhere reuses it as it is.
 //!
@@ -34,7 +35,9 @@ pub use koru_auth_core::member_proof::{Context, Scope};
 
 mod exchange;
 pub mod handshake;
+pub mod notice;
 pub mod protocol;
+pub mod runtime;
 pub mod session;
 mod transfer;
 
@@ -105,6 +108,9 @@ pub enum Failure {
     Closed,
     /// No member of the workspace on this device, or the peer is none now.
     NoStanding,
+    /// This device's member was removed while apart, and the peer told it:
+    /// the removal is in auth now. The member is not dialed again.
+    Removed,
 }
 
 #[cfg(test)]

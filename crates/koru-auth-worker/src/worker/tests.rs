@@ -501,6 +501,21 @@ impl FactRepository for Faulty {
     fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>, RepositoryError> {
         self.inner.operations(key)
     }
+    fn set_untold(
+        &mut self,
+        key: &ScopeKey,
+        profile: ProfileId,
+        generation: Option<Generation>,
+    ) -> Result<(), RepositoryError> {
+        self.inner.set_untold(key, profile, generation)
+    }
+    fn untold(
+        &self,
+        key: &ScopeKey,
+        profile: ProfileId,
+    ) -> Result<Option<Generation>, RepositoryError> {
+        self.inner.untold(key, profile)
+    }
 }
 
 fn faulty() -> (AuthWorker<Faulty>, SignedGenesis, ScopeKey) {

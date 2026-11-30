@@ -433,6 +433,62 @@ impl<R: FactRepository> Auth<R> {
         worker.forget(workspace)
     }
 
+    /// Record that this device's member chose not to tell `profile` about
+    /// its removal from `workspace` at `generation`: the membership session
+    /// then sends that removal neither on a session at the time nor when the
+    /// member next connects. This device's choice only, kept in `auth.db`;
+    /// a later removal of a later generation is told unless recorded too.
+    pub fn set_untold_removal(
+        &self,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+        generation: Generation,
+    ) -> Result<(), Refusal> {
+        let mut worker = self.lock()?;
+        let key = *worker.live(workspace).ok_or(Refusal::Unknown)?.0;
+        worker.set_untold(&key, profile, Some(generation))
+    }
+
+    /// Clear the choice [`Self::set_untold_removal`] recorded: the removal
+    /// is told again. Nothing recorded is a repeat.
+    pub fn clear_untold_removal(
+        &self,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+    ) -> Result<(), Refusal> {
+        let mut worker = self.lock()?;
+        let key = *worker.live(workspace).ok_or(Refusal::Unknown)?.0;
+        worker.set_untold(&key, profile, None)
+    }
+
+    /// The generation of `profile`'s removal from `workspace` this device
+    /// chose not to tell, if it did.
+    pub fn untold_removal(
+        &self,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+    ) -> Result<Option<Generation>, Refusal> {
+        let worker = self.lock()?;
+        let key = *worker.live(workspace).ok_or(Refusal::Unknown)?.0;
+        worker.untold(&key, profile)
+    }
+
+    /// The workspaces whose governance is open and finalized now: what a
+    /// membership session may be held for.
+    pub fn workspaces(&self) -> Vec<WorkspaceId> {
+        let Ok(worker) = self.lock() else {
+            return Vec::new();
+        };
+        worker
+            .slots()
+            .filter_map(|(key, slot)| {
+                slot.view()
+                    .filter(|view| view.state == ScopeState::Active)
+                    .map(|_| key.workspace)
+            })
+            .collect()
+    }
+
     /// The verified view of `workspace`'s live governance, if one is open.
     pub fn view(&self, workspace: WorkspaceId) -> Option<Arc<View>> {
         let worker = self.lock().ok()?;

@@ -16,7 +16,7 @@ const SCHEMA_ONE_OBJECTS: &[&str] = &[
     "command",
 ];
 
-const SCHEMA_TWO_OBJECTS: &[&str] = &["operation", "operation_scope"];
+const SCHEMA_TWO_OBJECTS: &[&str] = &["operation", "operation_scope", "untold_removal"];
 
 fn has_object(connection: &Connection, object: &str) -> bool {
     connection
@@ -60,10 +60,17 @@ fn nothing_derived_has_a_table() {
         .map(Result::unwrap)
         .collect();
     // `operation` holds decided admissions as signed bytes, not anything
-    // derived from them.
+    // derived from them; `untold_removal` a choice of this device's own.
     assert_eq!(
         tables,
-        ["command", "fact", "operation", "reference", "workspace"]
+        [
+            "command",
+            "fact",
+            "operation",
+            "reference",
+            "untold_removal",
+            "workspace"
+        ]
     );
 }
 
@@ -196,4 +203,15 @@ fn the_schema_refuses_what_the_approved_design_refuses() {
     );
     assert!(operation(1, "admission", 8).is_err(), "a whole incarnation");
     operation(1, "admission", 16).unwrap();
+    let untold = |scope: i64, profile: usize, generation: usize| {
+        connection.execute(
+            "INSERT INTO untold_removal (scope, profile_id, generation)
+             VALUES (?1, zeroblob(?2), zeroblob(?3))",
+            rusqlite::params![scope, profile, generation],
+        )
+    };
+    assert!(untold(999, 16, 33).is_err(), "a stored workspace's member");
+    assert!(untold(1, 15, 33).is_err(), "a whole Profile id");
+    assert!(untold(1, 16, 32).is_err(), "a tag and a fact id");
+    untold(1, 16, 33).unwrap();
 }

@@ -22,6 +22,7 @@
 //! [`check_proof`]) are the same for every session that uses this proof; the
 //! Store's Live session calls them with its own scope.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use koru_auth_core::binding::BindingReference;
@@ -34,8 +35,10 @@ use rand_core::RngCore;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use super::protocol::Frame;
-use super::{Config, Context, Failure, ProofSigner, Scope, Transport};
+use super::exchange::{self, Inbound, Verdict};
+use super::notice::{self, Notices};
+use super::protocol::{Frame, Reason, Terminal, TerminalMode};
+use super::{Config, Context, Failure, FrameSender, ProofSigner, Scope, Transport};
 
 /// The whole handshake, first byte to Ready, on either side: inside the
 /// channel's 30-second admission deadline.
@@ -247,9 +250,11 @@ async fn sign(
     signer.sign(context).await.ok_or(Failure::Refused)
 }
 
-async fn send(transport: &dyn Transport, frame: Frame) -> Result<(), Failure> {
+/// One frame on the session. Takes the sending handle, not the transport:
+/// the handle is the half that may be shared, and so held across the wait.
+async fn send(sender: Arc<dyn FrameSender>, frame: Frame) -> Result<(), Failure> {
     let bytes = frame.encode().map_err(|_| Failure::Refused)?;
-    if transport.sender().send(bytes).await {
+    if sender.send(bytes).await {
         Ok(())
     } else {
         Err(Failure::Closed)
@@ -267,8 +272,13 @@ async fn receive(transport: &mut dyn Transport, until: Instant) -> Result<Frame,
 /// The opening side: dial is done, `transport` reaches `peer`'s pinned
 /// device in `workspace`. Proves this device's member to it and checks its
 /// proof, up to Ready.
-pub async fn open<R: FactRepository>(
-    auth: &Auth<R>,
+///
+/// A peer that removed this device's member while the two were apart
+/// answers with the removal in Ready's place ([`super::notice`]): it is
+/// judged as a removal on a session is, taken into auth, and the dial ends
+/// with [`Failure::Removed`].
+pub async fn open<R: FactRepository + Send + 'static>(
+    auth: &Arc<Auth<R>>,
     signer: &dyn ProofSigner,
     places: &Semaphore,
     config: Config,
@@ -289,7 +299,7 @@ pub async fn open<R: FactRepository>(
     let genesis = own.genesis.id().map_err(|_| Failure::Refused)?;
     let opener_nonce = nonce()?;
     send(
-        transport.as_ref(),
+        transport.sender(),
         Frame::Begin {
             workspace,
             genesis,
@@ -330,7 +340,7 @@ pub async fn open<R: FactRepository>(
     let proof = tokio::time::timeout_at(until, sign(signer, places, &ours))
         .await
         .map_err(|_| Failure::Closed)??;
-    send(transport.as_ref(), Frame::Proof(proof)).await?;
+    send(transport.sender(), Frame::Proof(proof)).await?;
     match receive(transport.as_mut(), until).await? {
         Frame::Ready => Ok(Established {
             workspace,
@@ -341,20 +351,118 @@ pub async fn open<R: FactRepository>(
             opener: true,
             transport,
         }),
+        Frame::Unavailable {
+            reason: Reason::AuthorityChanged,
+            transfer: None,
+        } => hear_removal(auth, transport, until, own.member, peer).await,
         _ => Err(Failure::Refused),
     }
 }
 
-/// The answering side, on an incoming session. Before anything costs a
-/// signature, its Begin must name exactly a current member of a workspace
-/// this device is a member of, at the endpoint the transport authenticated.
+/// The removed side of a notice: the removal that followed the notice,
+/// judged and taken, then answered.
+async fn hear_removal<R: FactRepository + Send + 'static>(
+    auth: &Arc<Auth<R>>,
+    mut transport: Box<dyn Transport>,
+    until: Instant,
+    own: Member,
+    peer: Member,
+) -> Result<Established, Failure> {
+    let Frame::Header {
+        transfer,
+        total,
+        facts,
+        references,
+        terminal: Some(terminal),
+    } = receive(transport.as_mut(), until).await?
+    else {
+        return Err(Failure::Refused);
+    };
+    if terminal.mode != TerminalMode::RecipientRemoved || terminal.profile != own.actor.profile {
+        return Err(Failure::Refused);
+    }
+    let mut inbound = Inbound::of(transfer, total, facts, references, Some(terminal))
+        .map_err(|_| Failure::Refused)?;
+    let payload = loop {
+        let Frame::Chunk {
+            transfer,
+            offset,
+            bytes,
+        } = receive(transport.as_mut(), until).await?
+        else {
+            return Err(Failure::Refused);
+        };
+        match inbound.assembly.push(transfer, offset, &bytes) {
+            Ok(Some(payload)) => break payload,
+            Ok(None) => {}
+            Err(_) => return Err(Failure::Refused),
+        }
+    };
+    let id = inbound.assembly.id();
+    let judged = auth.clone();
+    let verdict = tokio::task::spawn_blocking(move || {
+        exchange::judge(&judged, &payload, &inbound, &own, &peer)
+    })
+    .await
+    .unwrap_or(Verdict::Refused(Reason::GovernancePending));
+    match verdict {
+        Verdict::Held | Verdict::Added => {
+            send(transport.sender(), Frame::Accepted { transfer: id }).await?;
+            transport.finish();
+            Err(Failure::Removed)
+        }
+        Verdict::Refused(reason) => {
+            let _ = send(
+                transport.sender(),
+                Frame::Unavailable {
+                    reason,
+                    transfer: Some(id),
+                },
+            )
+            .await;
+            Err(Failure::Refused)
+        }
+        Verdict::Malformed => Err(Failure::Refused),
+    }
+}
+
+/// What answering an incoming session came to.
+pub enum Answered {
+    /// Both sides proved themselves: hold the session.
+    Established(Established),
+    /// A member this device's member removed while apart was told its
+    /// removal; `accepted` when it said it took it.
+    Told { accepted: bool },
+}
+
+/// The answering side, on an incoming session, with no removal notices:
+/// see [`respond`].
 pub async fn answer<R: FactRepository>(
     auth: &Auth<R>,
     signer: &dyn ProofSigner,
     places: &Semaphore,
     config: Config,
-    mut transport: Box<dyn Transport>,
+    transport: Box<dyn Transport>,
 ) -> Result<Established, Failure> {
+    match respond(auth, signer, places, config, transport, None).await? {
+        Answered::Established(established) => Ok(established),
+        Answered::Told { .. } => Err(Failure::NoStanding),
+    }
+}
+
+/// The answering side, on an incoming session. Before anything costs a
+/// signature, its Begin must name exactly a current member of a workspace
+/// this device is a member of, at the endpoint the transport authenticated;
+/// or, with `notices`, a member this device's member removed and tells
+/// ([`super::notice`]), which is answered with its removal in Ready's place.
+pub async fn respond<R: FactRepository>(
+    auth: &Auth<R>,
+    signer: &dyn ProofSigner,
+    places: &Semaphore,
+    config: Config,
+    mut transport: Box<dyn Transport>,
+    notices: Option<&Notices>,
+) -> Result<Answered, Failure> {
     if !config.internal {
         return Err(Failure::Refused);
     }
@@ -371,15 +479,32 @@ pub async fn answer<R: FactRepository>(
     };
     let (own, view) = own(auth, workspace).ok_or(Failure::NoStanding)?;
     let peer_endpoint = transport.remote_endpoint();
-    let peer = member_of(&view, reference.profile()).ok_or(Failure::NoStanding)?;
     if own.genesis.id().ok() != Some(genesis)
-        || peer.reference != reference
-        || peer.generation != generation
         || reference.actor().endpoint != peer_endpoint
         || peer_endpoint == own.endpoint
     {
         return Err(Failure::Refused);
     }
+    let current = member_of(&view, reference.profile())
+        .filter(|peer| peer.reference == reference && peer.generation == generation);
+    let (peer, removed) = match current {
+        Some(peer) => (peer, None),
+        None => {
+            // Not a member now: a removal this side tells, or nothing.
+            let notices = notices.ok_or(Failure::NoStanding)?;
+            let loss = notice::removal(auth, &view, &own.member, generation, &reference)
+                .ok_or(Failure::NoStanding)?;
+            let key = (workspace, reference.profile(), generation);
+            let place = notices.place(key).ok_or(Failure::NoStanding)?;
+            let actor = actor_of(&reference).map_err(|_| Failure::Refused)?;
+            let removed = Member {
+                actor,
+                generation,
+                reference: reference.clone(),
+            };
+            (removed, Some((loss, key, place)))
+        }
+    };
     let provider = Context {
         workspace,
         genesis,
@@ -404,7 +529,7 @@ pub async fn answer<R: FactRepository>(
         .await
         .map_err(|_| Failure::Closed)??;
     send(
-        transport.as_ref(),
+        transport.sender(),
         Frame::Challenge {
             initiator: initiator.clone(),
             provider,
@@ -421,8 +546,15 @@ pub async fn answer<R: FactRepository>(
     if !transport.admit().await {
         return Err(Failure::Closed);
     }
-    send(transport.as_ref(), Frame::Ready).await?;
-    Ok(Established {
+    if let Some((loss, key, _place)) = removed {
+        let accepted = tell(&view, transport, until, loss, key).await?;
+        if accepted && let Some(notices) = notices {
+            notices.accepted(key);
+        }
+        return Ok(Answered::Told { accepted });
+    }
+    send(transport.sender(), Frame::Ready).await?;
+    Ok(Answered::Established(Established {
         workspace,
         genesis,
         own: own.member,
@@ -430,7 +562,50 @@ pub async fn answer<R: FactRepository>(
         peer,
         opener: false,
         transport,
-    })
+    }))
+}
+
+/// The remover's side of a notice, after both proofs: the notice in Ready's
+/// place, the removal right behind it, and the removed side's answer.
+async fn tell(
+    view: &View,
+    mut transport: Box<dyn Transport>,
+    until: Instant,
+    loss: FactId,
+    (_, profile, generation): notice::Key,
+) -> Result<bool, Failure> {
+    let material = exchange::loss_closure(view, loss).ok_or(Failure::Refused)?;
+    let (transfer, frames) = exchange::frames(
+        &material,
+        Some(Terminal {
+            mode: TerminalMode::RecipientRemoved,
+            profile,
+            generation,
+            loss,
+        }),
+    )
+    .ok_or(Failure::Refused)?;
+    send(
+        transport.sender(),
+        Frame::Unavailable {
+            reason: Reason::AuthorityChanged,
+            transfer: None,
+        },
+    )
+    .await?;
+    let sender = transport.sender();
+    for frame in frames {
+        if !sender.send(frame).await {
+            return Err(Failure::Closed);
+        }
+    }
+    let answer_until = until.min(Instant::now() + notice::ANSWER_WAIT);
+    let accepted = match receive(transport.as_mut(), answer_until).await? {
+        Frame::Accepted { transfer: answered } => answered == transfer,
+        _ => false,
+    };
+    transport.finish();
+    Ok(accepted)
 }
 
 #[cfg(test)]

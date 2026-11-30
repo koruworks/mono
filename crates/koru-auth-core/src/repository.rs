@@ -37,9 +37,9 @@ use std::fmt;
 use crate::binding::BindingReference;
 use crate::governance::history::{MAX_FACTS, MAX_MEMBER_PROFILES};
 use crate::governance::{
-    FactId, GovernanceError, INVITATION_GOVERNANCE_FORMAT, SignedFact, SignedGenesis,
+    FactId, Generation, GovernanceError, INVITATION_GOVERNANCE_FORMAT, SignedFact, SignedGenesis,
 };
-use crate::{BindingEvidenceId, DocumentId, WorkspaceId};
+use crate::{BindingEvidenceId, DocumentId, ProfileId, WorkspaceId};
 
 /// The only governance format auth stores (identity-access Q-L).
 pub const STORED_FORMAT: i64 = INVITATION_GOVERNANCE_FORMAT;
@@ -282,7 +282,8 @@ pub trait FactRepository {
     fn replace(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Accepted, RepositoryError>;
 
     /// Delete everything stored under `key`: the governance row, its
-    /// references, facts, commands and decided operations, in one
+    /// references, facts, commands, decided operations and untold removals,
+    /// in one
     /// transaction. Nothing stored under `key` is a repeat. For a device that
     /// no longer holds any copy of the workspace: a later join then starts
     /// from the sharer's record alone.
@@ -325,6 +326,26 @@ pub trait FactRepository {
     /// and checked against their keys as [`Self::history`] checks its rows;
     /// not verified.
     fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>, RepositoryError>;
+
+    /// Record that this device's member chose not to tell `profile` about
+    /// its removal at `generation` (`Some`), or clear the choice (`None`).
+    /// One choice per member; a new one replaces it. This device's choice
+    /// only: nothing about it is shared. [`Self::remove`] deletes it with the
+    /// governance.
+    fn set_untold(
+        &mut self,
+        key: &ScopeKey,
+        profile: ProfileId,
+        generation: Option<Generation>,
+    ) -> Result<(), RepositoryError>;
+
+    /// The generation of `profile`'s removal this device chose not to tell,
+    /// if it did.
+    fn untold(
+        &self,
+        key: &ScopeKey,
+        profile: ProfileId,
+    ) -> Result<Option<Generation>, RepositoryError>;
 
     /// Every stored governance, live or retired, without its rows.
     fn scopes(&self) -> Result<Vec<ScopeEntry>, RepositoryError>;

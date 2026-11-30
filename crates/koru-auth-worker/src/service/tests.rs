@@ -868,3 +868,38 @@ fn a_removal_crosses_as_a_terminal_only_when_it_ends_its_member() {
     );
     assert_eq!(auth.members(workspace).unwrap().len(), 1);
 }
+
+#[test]
+fn an_untold_removal_is_this_devices_choice_and_survives_a_restart() {
+    let name = MemoryName::fresh("auth-untold");
+    // Holds the name, as the file would hold the rows.
+    let _keeper = Repository::open_memory(&name).unwrap();
+    let auth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let two = admit(&g, 2, Role::Editor);
+    assert_eq!(
+        auth.untold_removal(workspace, profile(2)),
+        Err(Refusal::Unknown)
+    );
+    offered(&auth, &g, &with(&owner_only(), &two), Offer::Committed);
+    assert_eq!(auth.workspaces(), vec![workspace]);
+    assert_eq!(auth.untold_removal(workspace, profile(2)), Ok(None));
+    let removed = Generation::Granted(two.id().unwrap());
+    auth.set_untold_removal(workspace, profile(2), removed)
+        .unwrap();
+    drop(auth);
+    let auth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert_eq!(
+        auth.untold_removal(workspace, profile(2)),
+        Ok(Some(removed))
+    );
+    auth.clear_untold_removal(workspace, profile(2)).unwrap();
+    auth.clear_untold_removal(workspace, profile(2)).unwrap();
+    assert_eq!(auth.untold_removal(workspace, profile(2)), Ok(None));
+    // Forgotten with the workspace.
+    auth.set_untold_removal(workspace, profile(2), removed)
+        .unwrap();
+    auth.forget(workspace).unwrap();
+    assert!(auth.workspaces().is_empty());
+}

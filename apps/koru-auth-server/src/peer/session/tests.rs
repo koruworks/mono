@@ -39,7 +39,7 @@ async fn established(
     let (a, b) = pair(endpoint(1), endpoint(2));
     let (opened, answered) = tokio::join!(
         open(
-            &*owner,
+            &owner,
             &*one,
             &places,
             ON,

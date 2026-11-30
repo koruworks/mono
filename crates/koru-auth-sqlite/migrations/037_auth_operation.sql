@@ -1,5 +1,5 @@
 -- auth.db schema 2: admissions auth has decided and the Store has not yet
--- shown committed. Approved in docs/features/identity-access/AUTH-SCHEMA.proposal.md,
+-- shown committed, and removals this device's member chose not to tell. Approved in docs/features/identity-access/AUTH-SCHEMA.proposal.md,
 -- Part B, built for admissions only: a first share is already held apart by
 -- the `pending` workspace state.
 --
@@ -22,3 +22,18 @@ CREATE TABLE operation (
     incarnation  BLOB NOT NULL CHECK (length(incarnation) = 16)  -- the auth run that decided it
 ) WITHOUT ROWID;
 CREATE INDEX operation_scope ON operation (scope);
+
+-- A removal this device's member made and chose not to tell the removed
+-- member about: neither on a session at the time nor when that member next
+-- connects. Only this device's choice, never shared: the removal itself is a
+-- signed fact like any other. Kept for exactly the generation removed, so a
+-- member admitted again and removed again is told unless that later removal
+-- says otherwise. No row means told.
+CREATE TABLE untold_removal (
+    scope       INTEGER NOT NULL REFERENCES workspace (scope),
+    profile_id  BLOB NOT NULL CHECK (length(profile_id) = 16),
+    -- The membership generation removed: 0 and 32 zero bytes for the
+    -- genesis Owner's, 1 and the Grant's fact id otherwise.
+    generation  BLOB NOT NULL CHECK (length(generation) = 33),
+    PRIMARY KEY (scope, profile_id)
+) WITHOUT ROWID;
