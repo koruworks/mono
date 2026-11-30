@@ -48,7 +48,11 @@ koru-network-bridge = { path = "../koru-network-bridge" }
 koru-network-edge = { path = "../koru-network-edge" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
 # Auth, opened here once per root and handed to the workers that ask it.
-koru-auth-server = { path = "../../apps/koru-auth-server" }
+# `peer`: auth's membership session, hosted here beside the collaborator
+# channel it runs on.
+koru-auth-server = { path = "../../apps/koru-auth-server", features = ["peer"] }
+# The endpoint id a membership dial names.
+koru-device = { path = "../koru-device" }
 koru-store-server = { path = "../../apps/koru-store-server" }
 koru-store-api = { path = "../koru-store-api" }
 koru-store-core = { path = "../koru-store-core" }

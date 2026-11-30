@@ -35,6 +35,8 @@ pub use koru_auth_core::member_proof::{Context, Scope};
 
 mod exchange;
 pub mod handshake;
+#[cfg(any(test, feature = "test-support"))]
+pub mod memory;
 pub mod notice;
 pub mod protocol;
 pub mod runtime;

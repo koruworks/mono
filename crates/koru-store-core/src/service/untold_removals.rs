@@ -43,6 +43,27 @@ fn value(generation: Generation) -> String {
     }
 }
 
+/// The generation a stored value names, if it names one.
+fn generation_of(value: &str) -> Option<Generation> {
+    if value == "initial" {
+        return Some(Generation::Initial);
+    }
+    if value.len() != 64 {
+        return None;
+    }
+    let mut id = [0u8; 32];
+    for (index, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(value.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    Some(Generation::Granted(crate::collaboration::FactId(id)))
+}
+
+/// The workspace and member a key names.
+fn named(key: &str) -> Option<(WorkspaceId, ProfileId)> {
+    let (workspace, target) = key.strip_prefix(KEY_PREFIX)?.split_once('.')?;
+    Some((WorkspaceId::parse(workspace)?, ProfileId::parse(target)?))
+}
+
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// Record whether the removal of `target` at `generation` in `workspace`
     /// is told to them. Written before the removal is signed, so no session
@@ -56,6 +77,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         tell: bool,
     ) -> Result<()> {
         let key = key(workspace, target);
+        // The ledger keeps the choice when there is one: its membership
+        // session tells removed members, and must honour it with no Store.
+        if let Some(ledger) = self.ledger.clone() {
+            ledger.set_untold(workspace, target, (!tell).then_some(generation))?;
+            if self
+                .catalog
+                .state(&key)?
+                .is_some_and(|value| !value.is_empty())
+            {
+                self.catalog.set_state(&key, "")?;
+            }
+            return Ok(());
+        }
         if tell {
             if self
                 .catalog
@@ -77,11 +111,55 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         target: ProfileId,
         generation: Generation,
     ) -> bool {
+        if let Some(ledger) = self.ledger.as_ref() {
+            let stored = self
+                .catalog
+                .state(&key(workspace, target))
+                .ok()
+                .flatten()
+                .is_some_and(|stored| stored == value(generation));
+            // A choice not copied yet still counts until it is.
+            return stored
+                || ledger
+                    .untold(workspace, target)
+                    .is_ok_and(|untold| untold == Some(generation));
+        }
         self.catalog
             .state(&key(workspace, target))
             .ok()
             .flatten()
             .is_some_and(|stored| stored == value(generation))
+    }
+}
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Copy every untold removal the catalog still holds into the ledger,
+    /// once, clearing each key the ledger took. A key for a workspace the
+    /// ledger does not hold yet is kept for the next start. Answers how many
+    /// were copied. With no ledger, nothing moves.
+    pub fn copy_untold_removals_to_ledger(&mut self) -> Result<usize> {
+        let Some(ledger) = self.ledger.clone() else {
+            return Ok(0);
+        };
+        let mut copied = 0;
+        for (key, stored) in self.catalog.states_with_prefix(KEY_PREFIX)? {
+            if stored.is_empty() {
+                continue;
+            }
+            let (Some((workspace, target)), Some(generation)) =
+                (named(&key), generation_of(&stored))
+            else {
+                continue;
+            };
+            if ledger
+                .set_untold(workspace, target, Some(generation))
+                .is_ok()
+            {
+                self.catalog.set_state(&key, "")?;
+                copied += 1;
+            }
+        }
+        Ok(copied)
     }
 }
 
@@ -102,5 +180,11 @@ mod tests {
             value(Generation::Granted(FactId([0xab; 32]))),
             "ab".repeat(32)
         );
+        // And back.
+        assert_eq!(named(&key(workspace, target)), Some((workspace, target)));
+        for generation in [Generation::Initial, Generation::Granted(FactId([0xab; 32]))] {
+            assert_eq!(generation_of(&value(generation)), Some(generation));
+        }
+        assert_eq!(generation_of("zz"), None);
     }
 }

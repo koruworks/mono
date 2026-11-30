@@ -1310,6 +1310,9 @@ struct Fixture {
     /// This root's auth: the Store's governance ledger and the identity
     /// state the local authority reads, composed as the daemon composes them.
     auth: Arc<koru_auth_server::RootAuth>,
+    /// The Store following auth's gate, as the daemon composes it; dropped
+    /// first when the fixture stops.
+    follower: Option<crate::auth::Follower>,
     local: Arc<LocalAuthority>,
     signer: Arc<Signer>,
     admission: Arc<LocalAdmission>,
@@ -1422,11 +1425,13 @@ impl Fixture {
             tokio::sync::mpsc::channel(super::super::WORKER_COMMAND_CAPACITY);
         let client = StoreWorkerClient { requests };
         let admission = install(&state, client.clone(), local.clone());
+        let follower = crate::auth::follow(&state, auth.clone());
         let worker = tokio::spawn(super::super::dispatch::serve(receiver, state.clone()));
         Self {
             client,
             admission,
             state,
+            follower,
             auth,
             local,
             signer,
@@ -1516,11 +1521,18 @@ impl Fixture {
         self.stop_with_store_drain(false).await
     }
 
-    async fn stop_with_store_drain(self, drain: bool) -> crate::WorkerStore {
+    async fn stop_with_store_drain(mut self, drain: bool) -> crate::WorkerStore {
+        drop(self.follower.take());
         self.worker.abort();
         let _ = self.worker.await;
         drop(self.signer);
         drop(self.local);
+        // The gate follower holds the state only during a reload it already
+        // started; let that finish.
+        let follower_until = tokio::time::Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&self.state) > 1 && tokio::time::Instant::now() < follower_until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         if drain {
             // The listener and dispatch task are closed. A blocking Store turn
             // that already started can still hold the state until it completes.

@@ -7,8 +7,8 @@
 //! is the Owner.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ed25519_dalek::Signer as _;
 use koru_auth_core::BindingEvidenceId;
@@ -17,9 +17,8 @@ use koru_auth_core::governance::fixtures::{fact, genesis, grant, identity, profi
 use koru_auth_core::governance::{FactId, Generation, Role, SignedFact, SignedGenesis};
 use koru_auth_worker::Offer;
 use koru_auth_worker::identity::{Authorization, BindingList, SessionId, decode_bindings};
-use tokio::sync::mpsc;
 
-use super::{BoxFuture, Context, FrameSender, ProofSigner, Transport};
+use super::{BoxFuture, Context, ProofSigner};
 use crate::RootAuth;
 
 /// The governance every test workspace starts from.
@@ -110,67 +109,4 @@ impl ProofSigner for Signer {
     }
 }
 
-struct Sending(Mutex<Option<mpsc::Sender<Vec<u8>>>>);
-
-impl FrameSender for Sending {
-    fn send(&self, frame: Vec<u8>) -> BoxFuture<'_, bool> {
-        let sender = self.0.lock().unwrap().clone();
-        Box::pin(async move {
-            match sender {
-                Some(sender) => sender.send(frame).await.is_ok(),
-                None => false,
-            }
-        })
-    }
-}
-
-/// One side of an in-memory session.
-pub struct Memory {
-    remote: [u8; 32],
-    sending: Arc<Sending>,
-    receiving: mpsc::Receiver<Vec<u8>>,
-    pub admitted: Arc<AtomicBool>,
-}
-
-impl Transport for Memory {
-    fn remote_endpoint(&self) -> [u8; 32] {
-        self.remote
-    }
-    fn sender(&self) -> Arc<dyn FrameSender> {
-        self.sending.clone()
-    }
-    fn recv(&mut self) -> BoxFuture<'_, Option<Vec<u8>>> {
-        Box::pin(self.receiving.recv())
-    }
-    fn admit(&self) -> BoxFuture<'_, bool> {
-        self.admitted.store(true, Ordering::SeqCst);
-        Box::pin(async { true })
-    }
-    fn cancel(&self) {
-        self.sending.0.lock().unwrap().take();
-    }
-    fn finish(&self) {
-        self.sending.0.lock().unwrap().take();
-    }
-}
-
-/// A session between endpoints `a` and `b`: `a`'s side sees `b` as its
-/// remote, and the other way round.
-pub fn pair(a: [u8; 32], b: [u8; 32]) -> (Memory, Memory) {
-    let (to_b, from_a) = mpsc::channel(64);
-    let (to_a, from_b) = mpsc::channel(64);
-    (
-        Memory {
-            remote: b,
-            sending: Arc::new(Sending(Mutex::new(Some(to_b)))),
-            receiving: from_b,
-            admitted: Arc::new(AtomicBool::new(false)),
-        },
-        Memory {
-            remote: a,
-            sending: Arc::new(Sending(Mutex::new(Some(to_a)))),
-            receiving: from_a,
-            admitted: Arc::new(AtomicBool::new(false)),
-        },
-    )
-}
+pub use super::memory::pair;

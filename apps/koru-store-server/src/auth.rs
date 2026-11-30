@@ -11,17 +11,30 @@
 //! fence reads the same value's identity state
 //! ([`crate::local_authority::LocalAuthority::over`]).
 //!
+//! **What the Store hears from it.** Auth closes and reopens a workspace in
+//! its gate on every change of its governance, wherever the change came
+//! from (this Store, or auth's own membership session with other members'
+//! devices). The Store registers as one of the gate's consumers while it
+//! runs ([`follow`]): on each change it loads its committed copy again,
+//! which reconciles it with auth, and acknowledges. That feed is the one
+//! in-process signal that membership changed.
+//!
 //! **Unavailable is closed, not absent.** A database that will not open
 //! leaves [`Ledger::closed`] installed: every shared workspace refuses with
 //! `StorageFailed` until the process restarts with a database that opens.
 //! Private workspaces never ask. Nothing falls back to the Store deciding
 //! alone.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
+use koru_auth_server::gate::{Installed, Pending, Registration};
 use koru_auth_server::{Offer, Refusal, RootAuth};
-use koru_store_core::collaboration::{FactId, GovernanceLedger, Held, Missing, SignedGenesis};
-use koru_store_core::{Code, Error, Result};
+use koru_store_api::AppState;
+use koru_store_core::collaboration::{
+    FactId, Generation, GovernanceLedger, Held, Missing, SignedGenesis,
+};
+use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 
 /// Where a Store worker gets its root's auth from.
 #[derive(Clone, Default)]
@@ -122,4 +135,150 @@ impl GovernanceLedger for Ledger {
     fn reconcile(&self, genesis: &SignedGenesis, held: &Held) -> Result<Missing> {
         self.union(genesis, held, Offer::Committed)
     }
+
+    fn set_untold(
+        &self,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+        generation: Option<Generation>,
+    ) -> Result<()> {
+        let auth = self.auth()?;
+        match generation {
+            Some(generation) => auth.set_untold_removal(workspace, profile, generation),
+            None => auth.clear_untold_removal(workspace, profile),
+        }
+        .map_err(refused)
+    }
+
+    fn untold(&self, workspace: WorkspaceId, profile: ProfileId) -> Result<Option<Generation>> {
+        self.auth()?
+            .untold_removal(workspace, profile)
+            .map_err(refused)
+    }
+}
+
+/// The Store as a consumer of auth's gate, while it runs. Dropping it ends
+/// the consumer and deregisters it, so a stopped Store never holds a change
+/// back from counting as enforced.
+pub struct Follower {
+    auth: Arc<RootAuth>,
+    registration: Arc<Registration>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+        let _ = self.auth.gate().deregister(&self.registration);
+    }
+}
+
+/// Register the Store with auth's gate and follow it: on each change, load
+/// the committed copy of that workspace again (which reconciles it with
+/// auth and installs what auth holds beyond it), follow the appearance and
+/// tell the catalog's watchers, then acknowledge the generation. A workspace
+/// whose copy was last reconciled at auth's current revision is only
+/// acknowledged. Runs on the Store's runtime; holds the state only weakly.
+pub fn follow(state: &Arc<AppState>, auth: Arc<RootAuth>) -> Option<Follower> {
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&wake);
+    let registration = Arc::new(
+        auth.gate()
+            .register("store", Some(Arc::new(move || signal.notify_one())))
+            .ok()?,
+    );
+    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let follower = Follower {
+        auth: Arc::clone(&auth),
+        registration: Arc::clone(&registration),
+        stop,
+    };
+    let state = Arc::downgrade(state);
+    tokio::spawn(async move {
+        // The revision of auth's view each workspace's copy was last
+        // reconciled at.
+        let mut installed: BTreeMap<WorkspaceId, u64> = BTreeMap::new();
+        // A new consumer starts closed for every workspace: read every cut.
+        let mut first = true;
+        loop {
+            if !first {
+                tokio::select! {
+                    () = wake.notified() => {}
+                    changed = stopped.changed() => {
+                        if changed.is_err() || *stopped.borrow() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let changes = match (first, auth.gate().pending(&registration)) {
+                (true, _) | (_, Ok(Pending::Gap)) => {
+                    let _ = auth.gate().pending(&registration);
+                    auth.gate()
+                        .cuts()
+                        .map(|cuts| {
+                            cuts.into_iter()
+                                .map(|(workspace, cut)| (workspace, cut.generation))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                }
+                (false, Ok(Pending::Changes(changes))) => changes,
+                (false, Err(_)) => return,
+            };
+            first = false;
+            for (workspace, generation) in changes {
+                if !reconcile(&state, &auth, &mut installed, workspace).await {
+                    return;
+                }
+                let _ =
+                    auth.gate()
+                        .acknowledge(&registration, workspace, generation, Installed::View);
+            }
+        }
+    });
+    Some(follower)
+}
+
+/// One workspace's copy brought up to auth's view. `false` once the Store
+/// is gone.
+async fn reconcile(
+    state: &Weak<AppState>,
+    auth: &RootAuth,
+    installed: &mut BTreeMap<WorkspaceId, u64>,
+    workspace: WorkspaceId,
+) -> bool {
+    let revision = auth.view(workspace).map(|view| view.revision);
+    if revision.is_some() && installed.get(&workspace) == revision.as_ref() {
+        return true;
+    }
+    let Some(state) = state.upgrade() else {
+        return false;
+    };
+    let refreshed = tokio::task::spawn_blocking(move || {
+        let authority = state.collaboration_authority()?;
+        let refreshed = state
+            .store
+            .lock()
+            .ok()?
+            .refresh_shared_governance(workspace, authority.as_ref())
+            .is_ok();
+        if refreshed {
+            state.notify_catalog_change();
+        }
+        Some(refreshed)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    match revision {
+        Some(revision) if refreshed => {
+            installed.insert(workspace, revision);
+        }
+        _ => {
+            installed.remove(&workspace);
+        }
+    }
+    true
 }

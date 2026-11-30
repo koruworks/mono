@@ -186,6 +186,9 @@ pub struct WorkerConfig {
     /// binary. Either way the readings mirror runs, so readings made elsewhere
     /// are found here.
     reader: crate::readings::ReaderLaunch,
+    /// Where the shared workspaces held offline are told (auth's membership
+    /// session), from a host that runs one.
+    offline_sink: Option<koru_store_api::state::OfflineSink>,
     #[cfg(test)]
     panic_after_claim: bool,
 }
@@ -249,6 +252,7 @@ impl WorkerConfig {
             network_edge: None,
             events: None,
             reader: crate::readings::ReaderLaunch::None,
+            offline_sink: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -273,6 +277,7 @@ impl WorkerConfig {
             network_edge: None,
             events: None,
             reader: crate::readings::ReaderLaunch::Sibling,
+            offline_sink: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -294,6 +299,14 @@ impl WorkerConfig {
 
     /// Choose whether this host supervises the read worker. The standalone
     /// host's `--read` is the one caller (see the `reader` field).
+    /// Tell `sink` the shared workspaces held offline on each change, so a
+    /// host's membership session keeps none for them. The worker tells it
+    /// the empty set when it stops.
+    pub fn with_offline_sink(mut self, sink: koru_store_api::state::OfflineSink) -> Self {
+        self.offline_sink = Some(sink);
+        self
+    }
+
     pub fn with_reader(mut self, reader: crate::readings::ReaderLaunch) -> Self {
         self.reader = reader;
         self
@@ -1116,6 +1129,7 @@ async fn run(
         network_edge,
         events,
         reader,
+        offline_sink,
         #[cfg(test)]
         panic_after_claim,
     } = config;
@@ -1242,6 +1256,7 @@ async fn run(
             }
         }
     };
+    let follow_auth = auth.clone();
     let (state, local_authority) = compose_state(
         auth,
         store,
@@ -1262,6 +1277,26 @@ async fn run(
         )))
     );
     let _ = state.set_backup_service(Arc::new(crate::store_backup::LiveBackup::new(&root)));
+    if let Some(sink) = offline_sink {
+        let _ = state.set_offline_sink(sink);
+    }
+    // Untold removals live in auth now: copy any the catalog still holds,
+    // once. A workspace auth does not hold yet keeps its key until a later
+    // start.
+    if let Ok(mut store) = state.store.lock() {
+        match store.copy_untold_removals_to_ledger() {
+            Ok(0) => {}
+            Ok(copied) => tracing::info!(copied, "untold removals copied into auth"),
+            Err(error) => {
+                tracing::warn!(code = ?error.code(), "untold removals were not copied into auth")
+            }
+        }
+    }
+    // The Store follows auth's gate while it runs: a change of membership
+    // made anywhere reaches its copy. Dropped when the worker stops.
+    let follower = follow_auth
+        .as_ref()
+        .and_then(|auth| crate::auth::follow(&state, Arc::clone(auth)));
     // **Before anything is served**, so the first request's mutation already
     // has somewhere to report itself. A host that opened no journal leaves this
     // empty and every publish is a no-op — the store serves every route either
@@ -1679,6 +1714,10 @@ async fn run(
     };
 
     drop(ready_file);
+    // A stopped Store neither holds a change back nor keeps workspaces
+    // offline for auth's membership session.
+    drop(follower);
+    state.offline_changed(Default::default());
     if let Some(gateway) = standalone_gateway {
         gateway.abort();
     }

@@ -10,8 +10,9 @@
 //! people's devices go to the router, never through the Store worker's
 //! session stream, so the channel outlives the Store worker.
 //!
-//! Today the Store is the one consumer and every session is its. Auth's
-//! membership session becomes a second route, chosen by its first frame.
+//! Two consumers share it, chosen per session by its first frame: auth's
+//! membership session ([`AUTH`], `koru_auth_server::peer`) and the Store
+//! ([`STORE`]: Live, attachments, bootstrap and invitations).
 
 use std::sync::Arc;
 
@@ -22,13 +23,22 @@ use koru_network_edge::collaborator::Router;
 /// The Store's route: Live, attachments, bootstrap and invitations.
 pub(crate) const STORE: usize = 0;
 
+/// Auth's route: the membership session.
+pub(crate) const AUTH: usize = 1;
+
+/// The route a session's first frame names.
+pub(crate) fn classify(first: &[u8]) -> Option<usize> {
+    Some(if koru_auth_server::peer::is_begin(first) {
+        AUTH
+    } else {
+        STORE
+    })
+}
+
 /// The router over `link`'s collaborator channel. It registers nothing until
 /// a worker listens.
 pub(crate) fn router(link: &Link) -> Router {
-    Router::new(
-        Arc::new(link.clone()),
-        Arc::new(|_first: &[u8]| Some(STORE)),
-    )
+    Router::new(Arc::new(link.clone()), Arc::new(classify))
 }
 
 /// Where one session the Agent delivered goes: another person's device to

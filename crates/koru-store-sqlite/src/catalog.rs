@@ -1563,6 +1563,22 @@ impl Catalog for SqliteCatalog {
         Ok(())
     }
 
+    fn states_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        // `substr` rather than `LIKE`, whose `_` and `%` a key may hold.
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT key, value FROM store_state
+                 WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+            )
+            .map_err(sql_failed)?;
+        let rows = statement
+            .query_map(params![prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_failed)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql_failed)
+    }
+
     fn adoption_job(
         &self,
         profile: ProfileId,

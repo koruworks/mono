@@ -4,8 +4,7 @@
 //! Store keep each other's membership in step on their own; dialing backs
 //! off; an offline workspace is left alone.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use koru_auth_core::governance::fixtures::{fact, member, profile};
 use koru_auth_core::governance::{Action, Expected, Generation, Role, SignedFact, SignedGenesis};
@@ -13,40 +12,8 @@ use koru_auth_worker::Offer;
 
 use super::*;
 use crate::RootAuth;
-use crate::peer::testing::{Set, Signer, admission, device, endpoint, pair, set, workspace};
-
-/// Every device's inbox, by endpoint.
-#[derive(Default)]
-struct Network {
-    inboxes: Mutex<BTreeMap<[u8; 32], mpsc::Sender<Box<dyn Transport>>>>,
-}
-
-/// One device's dialer onto the network.
-struct Dial {
-    network: Arc<Network>,
-    me: [u8; 32],
-    opens: AtomicUsize,
-    reachable: AtomicBool,
-}
-
-impl Dialer for Dial {
-    fn open(&self, endpoint: [u8; 32]) -> BoxFuture<'_, Option<Box<dyn Transport>>> {
-        self.opens.fetch_add(1, Ordering::SeqCst);
-        let inbox = self
-            .reachable
-            .load(Ordering::SeqCst)
-            .then(|| self.network.inboxes.lock().unwrap().get(&endpoint).cloned())
-            .flatten();
-        let me = self.me;
-        Box::pin(async move {
-            let inbox = inbox?;
-            let (local, remote) = pair(me, endpoint);
-            inbox.send(Box::new(remote)).await.ok()?;
-            Some(Box::new(local) as Box<dyn Transport>)
-        })
-    }
-    fn set_known(&self, _: Vec<[u8; 32]>) {}
-}
+use crate::peer::memory::{Network, NetworkDialer};
+use crate::peer::testing::{Set, Signer, admission, device, endpoint, set, workspace};
 
 fn fast() -> Pace {
     Pace {
@@ -64,7 +31,7 @@ fn fast() -> Pace {
 
 struct Node {
     auth: Arc<RootAuth>,
-    dial: Arc<Dial>,
+    dial: Arc<NetworkDialer>,
     offline: watch::Sender<Arc<BTreeSet<WorkspaceId>>>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -72,14 +39,7 @@ struct Node {
 
 fn node(network: &Arc<Network>, n: u128, g: &SignedGenesis, held: &Set, pace: Pace) -> Node {
     let auth = device(n, g, held);
-    let (inbox, incoming) = mpsc::channel(8);
-    network.inboxes.lock().unwrap().insert(endpoint(n), inbox);
-    let dial = Arc::new(Dial {
-        network: network.clone(),
-        me: endpoint(n),
-        opens: AtomicUsize::new(0),
-        reachable: AtomicBool::new(true),
-    });
+    let (dial, incoming) = network.join(endpoint(n));
     let (offline, offline_rx) = watch::channel(Arc::new(BTreeSet::new()));
     let (stop, stopped) = watch::channel(false);
     let task = tokio::spawn(run(

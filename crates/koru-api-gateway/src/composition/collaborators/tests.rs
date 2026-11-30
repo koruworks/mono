@@ -38,3 +38,14 @@ async fn another_persons_device_goes_to_the_channel_and_nothing_else_does() {
     let (_remote, session) = TransportSession::pair(collaborator(), collaborator(), other, 4);
     assert!(route(&router, session).is_some());
 }
+
+#[test]
+fn a_membership_begin_is_auths_and_everything_else_the_stores() {
+    let mut begin = koru_auth_server::peer::protocol::BEGIN.to_vec();
+    begin.extend_from_slice(&[0; 8]);
+    assert_eq!(classify(&begin), Some(AUTH));
+    // Live (family 18), attachments (19), bootstrap (10), an invitation.
+    for first in [[1, 18, 1, 1], [1, 19, 1, 1], [1, 10, 1, 1], [1, 3, 0, 0]] {
+        assert_eq!(classify(&first), Some(STORE));
+    }
+}

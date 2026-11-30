@@ -24,6 +24,7 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod auth_peer;
 mod collaborators;
 mod creation;
 mod settings;
@@ -76,15 +77,19 @@ pub(crate) fn open(
     // value per root, opened here so they all hold the same one. A database
     // that will not open is said once and handed down as unavailable: shared
     // workspaces refuse, private ones never ask.
-    let auth = match koru_auth_server::open(&koru_channel::auth_root_beside(store_root)) {
-        Ok(auth) => koru_store_server::auth::Source::Given(auth),
+    let opened = match koru_auth_server::open(&koru_channel::auth_root_beside(store_root)) {
+        Ok(auth) => Some(auth),
         Err(error) => {
             tracing::error!(
                 %error,
                 "auth did not start; shared workspaces are unavailable until it does"
             );
-            koru_store_server::auth::Source::Unavailable
+            None
         }
+    };
+    let auth = match &opened {
+        Some(auth) => koru_store_server::auth::Source::Given(Arc::clone(auth)),
+        None => koru_store_server::auth::Source::Unavailable,
     };
     // Configuration selects the mode before looking at live bridge state.
     // A configured but absent/disconnected issuer can never become legacy.
@@ -99,15 +104,40 @@ pub(crate) fn open(
             let router = collaborators::router(&bridge);
             let session_link = bridge.clone();
             let session_router = router.clone();
+            // Auth's membership sessions run beside the forwarder, on the
+            // channel's auth route, whether or not the Store worker runs.
+            // The Store tells which workspaces are held offline while it
+            // runs; nothing is offline otherwise.
+            let (offline_tx, offline_rx) =
+                tokio::sync::watch::channel(Arc::new(std::collections::BTreeSet::new()));
+            let offline_sink: koru_store_api::state::OfflineSink = Arc::new(move |offline| {
+                offline_tx.send_replace(Arc::new(offline));
+            });
+            let membership = opened.clone().map(|auth| {
+                auth_peer::serve(
+                    auth,
+                    router.port(collaborators::AUTH),
+                    bridge.clone(),
+                    offline_rx,
+                )
+            });
             let session_forwarder = tokio::spawn(async move {
-                while let Some(session) = session_link.accepted().await {
-                    // Another person's device goes to the channel's router;
-                    // everything else to the Store worker while it runs. A
-                    // stopped Store's sessions are dropped (reset), and the
-                    // channel's keep being routed.
-                    if let Some(session) = collaborators::route(&session_router, session) {
-                        let _ = sessions_tx.send(session).await;
+                let forward = async {
+                    while let Some(session) = session_link.accepted().await {
+                        // Another person's device goes to the channel's
+                        // router; everything else to the Store worker while
+                        // it runs. A stopped Store's sessions are dropped
+                        // (reset), and the channel's keep being routed.
+                        if let Some(session) = collaborators::route(&session_router, session) {
+                            let _ = sessions_tx.send(session).await;
+                        }
                     }
+                };
+                match membership {
+                    Some(membership) => {
+                        tokio::join!(forward, membership);
+                    }
+                    None => forward.await,
                 }
             });
             let connection_link = bridge.clone();
@@ -128,7 +158,8 @@ pub(crate) fn open(
                     connections_rx,
                 )
                 .with_record_signer(record_signer)
-                .with_collaborator_port(Arc::new(router.port(collaborators::STORE))),
+                .with_collaborator_port(Arc::new(router.port(collaborators::STORE)))
+                .with_offline_sink(offline_sink),
                 Some((session_forwarder, connection_forwarder)),
             )
         }

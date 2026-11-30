@@ -130,6 +130,26 @@ pub trait GovernanceLedger: Send + Sync {
     /// After `Ok` the ledger holds at least `held`, as a finalized
     /// governance; the answer is what it holds beyond that.
     fn reconcile(&self, genesis: &SignedGenesis, held: &Held) -> Result<Missing>;
+
+    /// Record (`Some`) or clear (`None`) that this device's member chose not
+    /// to tell `profile` about its removal from `workspace` at that
+    /// generation. The ledger keeps the choice, so whoever tells removed
+    /// members (the ledger's own membership session) honours it with no
+    /// Store running.
+    fn set_untold(
+        &self,
+        workspace: crate::WorkspaceId,
+        profile: crate::ProfileId,
+        generation: Option<super::Generation>,
+    ) -> Result<()>;
+
+    /// The generation of `profile`'s removal from `workspace` this device
+    /// chose not to tell, if it did.
+    fn untold(
+        &self,
+        workspace: crate::WorkspaceId,
+        profile: crate::ProfileId,
+    ) -> Result<Option<super::Generation>>;
 }
 
 /// The ledger's decision on one candidate, asked at most once per commit.

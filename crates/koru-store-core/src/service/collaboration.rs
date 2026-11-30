@@ -785,6 +785,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(candidate)
     }
 
+    /// The ledger says `workspace`'s governance changed (auth's gate): load
+    /// the committed copy, which reconciles it with the ledger and installs
+    /// whatever the ledger holds beyond it into the open copy, then follow
+    /// the governance appearance onto the catalog row. A change made
+    /// elsewhere reaches the copy this way. The cached open state is kept:
+    /// the change also fires for this Store's own writes, and a flow that
+    /// holds a prepared read of the open state (an admission, a publication)
+    /// must not lose it underneath.
+    pub fn refresh_shared_governance(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<()> {
+        self.shared_governance_projection(workspace, authority)
+            .map(|_| ())
+    }
+
     /// Trusted internal projection. This is not a scoped reader API: P02b must
     /// authorize the requesting principal before exposing any of this data.
     pub fn shared_governance_projection(

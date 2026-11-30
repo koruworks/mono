@@ -807,6 +807,9 @@ pub trait Catalog {
     /// recovery. Small, opaque, and read once each.
     fn state(&self, key: &str) -> Result<Option<String>>;
     fn set_state(&mut self, key: &str, value: &str) -> Result<()>;
+    /// Every value whose key starts with `prefix`, in key order: for a value
+    /// family moving out of the catalog, read once.
+    fn states_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>>;
 
     /// Private typed local Join journal. Callers separately verify the current
     /// selected Profile/actor; these stored values never grant remote access.

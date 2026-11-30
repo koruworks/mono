@@ -1161,6 +1161,8 @@ impl InvitationService for Host {
                 } else {
                     held.remove(&workspace);
                 }
+                // Auth's membership session keeps no session for these.
+                state.offline_changed(held.clone());
             }
             self.live.attachment_jobs.working_mode_changed();
             if !offline && !live.attachment_holders(workspace).is_empty() {

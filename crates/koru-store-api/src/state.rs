@@ -232,6 +232,10 @@ pub trait ReminderProjectionService: Send + Sync {
 }
 
 /// Everything a request can reach.
+/// Receives the whole set of shared workspaces held offline, on each change.
+pub type OfflineSink =
+    Arc<dyn Fn(std::collections::BTreeSet<koru_store_core::WorkspaceId>) + Send + Sync>;
+
 pub struct AppState {
     join_service: std::sync::OnceLock<Arc<dyn crate::routes::workspaces::joins::JoinService>>,
     invitation_service:
@@ -378,6 +382,10 @@ pub struct AppState {
     /// Nothing registers through it yet.
     collaborator_port:
         std::sync::OnceLock<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>>,
+    /// Where the shared workspaces this device works offline in are told,
+    /// whole, each time the set changes: auth's membership session, which
+    /// keeps no session for them. Empty when the host has no such session.
+    offline_sink: std::sync::OnceLock<OfflineSink>,
     /// This device's membership-record signer (`crate::signer`), installed
     /// beside the collaborator port. Empty in embedded API tests and builds
     /// without a supervised Agent. Nothing in production calls it yet.
@@ -498,6 +506,7 @@ impl AppState {
             blob_holder_directory: std::sync::OnceLock::new(),
             reminder_projection_service: std::sync::OnceLock::new(),
             collaborator_port: std::sync::OnceLock::new(),
+            offline_sink: std::sync::OnceLock::new(),
             record_signer: std::sync::OnceLock::new(),
             replication_notifier: std::sync::OnceLock::new(),
             catalog_changes: tokio::sync::watch::channel(0).0,
@@ -794,6 +803,21 @@ impl AppState {
         &self,
     ) -> Option<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>> {
         self.collaborator_port.get().cloned()
+    }
+
+    pub fn set_offline_sink(&self, sink: OfflineSink) -> bool {
+        self.offline_sink.set(sink).is_ok()
+    }
+
+    /// Tell the host's sink the shared workspaces held offline now, if it
+    /// installed one.
+    pub fn offline_changed(
+        &self,
+        offline: std::collections::BTreeSet<koru_store_core::WorkspaceId>,
+    ) {
+        if let Some(sink) = self.offline_sink.get() {
+            sink(offline);
+        }
     }
 
     pub fn set_replication_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) -> bool {
