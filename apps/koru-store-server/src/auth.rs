@@ -79,7 +79,9 @@ fn refused(refusal: Refusal) -> Error {
             Code::IdempotencyConflict,
             "the membership service holds a different record for this workspace",
         ),
-        Refusal::Invalid(_) | Refusal::Retired | Refusal::Unknown => Error::bare(Code::Forbidden),
+        Refusal::Invalid(_) | Refusal::Foreign(_) | Refusal::Retired | Refusal::Unknown => {
+            Error::bare(Code::Forbidden)
+        }
         Refusal::Closed(_) | Refusal::Repository(_) => Error::new(
             Code::StorageFailed,
             "the membership record for this workspace is unavailable",

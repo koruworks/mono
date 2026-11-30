@@ -728,3 +728,143 @@ fn a_decision_that_does_not_verify_writes_nothing() {
     let restarted = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
     assert!(decided(&restarted, &g).is_empty());
 }
+
+#[test]
+fn a_peers_own_fact_crosses_and_a_third_partys_does_not() {
+    use koru_auth_core::governance::fixtures::pinned;
+    use koru_auth_core::governance::foreign::ForeignRefusal;
+    let auth = auth();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let two = admit(&g, 2, Role::Editor);
+    offered(&auth, &g, &with(&owner_only(), &two), Offer::Committed);
+    let before = auth.gate().cut(workspace).unwrap().unwrap();
+    // The Owner's own name, sent by the Owner's device.
+    let named = fact(&g, 1, Generation::Initial, &[], member("Owner"));
+    assert_eq!(
+        auth.union_foreign(
+            &g,
+            &[],
+            std::slice::from_ref(&named),
+            &pinned(1),
+            Generation::Initial,
+            None,
+            None
+        ),
+        Ok(true)
+    );
+    assert!(
+        auth.view(workspace)
+            .unwrap()
+            .facts
+            .contains_key(&named.id().unwrap())
+    );
+    let after = auth.gate().cut(workspace).unwrap().unwrap();
+    assert!(after.generation > before.generation);
+    // Again: held, nothing written.
+    assert_eq!(
+        auth.union_foreign(
+            &g,
+            &[],
+            std::slice::from_ref(&named),
+            &pinned(1),
+            Generation::Initial,
+            None,
+            None
+        ),
+        Ok(false)
+    );
+    assert_eq!(auth.gate().cut(workspace).unwrap().unwrap(), after);
+    // Member 2's name, sent by the Owner's device: a third party's fact.
+    let theirs = fact(
+        &g,
+        2,
+        Generation::Granted(two.id().unwrap()),
+        &[two.id().unwrap()],
+        member("Two"),
+    );
+    assert_eq!(
+        auth.union_foreign(
+            &g,
+            &[],
+            std::slice::from_ref(&theirs),
+            &pinned(1),
+            Generation::Initial,
+            None,
+            None
+        ),
+        Err(Refusal::Foreign(ForeignRefusal::NoCurrentWitness))
+    );
+    assert!(
+        !auth
+            .view(workspace)
+            .unwrap()
+            .facts
+            .contains_key(&theirs.id().unwrap())
+    );
+    // Another governance's genesis is not this one's.
+    assert_eq!(
+        auth.union_foreign(
+            &genesis(20),
+            &[],
+            std::slice::from_ref(&named),
+            &pinned(1),
+            Generation::Initial,
+            None,
+            None
+        ),
+        Err(Refusal::Unknown)
+    );
+}
+
+#[test]
+fn a_removal_crosses_as_a_terminal_only_when_it_ends_its_member() {
+    use koru_auth_core::governance::fixtures::pinned;
+    use koru_auth_core::governance::foreign::ForeignRefusal;
+    use koru_auth_core::governance::{Action, Expected};
+    let auth = auth();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let two = admit(&g, 2, Role::Editor);
+    offered(&auth, &g, &with(&owner_only(), &two), Offer::Committed);
+    let removal = fact(
+        &g,
+        1,
+        Generation::Initial,
+        &[two.id().unwrap()],
+        Action::Remove {
+            target: profile(2),
+            expected: Expected {
+                generation: Generation::Granted(two.id().unwrap()),
+                predecessor: Some(two.id().unwrap()),
+            },
+        },
+    );
+    // Claimed to end the Owner, whom it leaves active: refused, nothing kept.
+    assert_eq!(
+        auth.union_foreign(
+            &g,
+            &[],
+            std::slice::from_ref(&removal),
+            &pinned(1),
+            Generation::Initial,
+            Some(removal.id().unwrap()),
+            Some(profile(1))
+        ),
+        Err(Refusal::Foreign(ForeignRefusal::NotPermitted))
+    );
+    assert_eq!(auth.members(workspace).unwrap().len(), 2);
+    assert_eq!(
+        auth.union_foreign(
+            &g,
+            &[],
+            std::slice::from_ref(&removal),
+            &pinned(1),
+            Generation::Initial,
+            Some(removal.id().unwrap()),
+            Some(profile(2))
+        ),
+        Ok(true)
+    );
+    assert_eq!(auth.members(workspace).unwrap().len(), 1);
+}

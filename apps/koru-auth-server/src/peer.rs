@@ -32,8 +32,11 @@ use std::sync::Arc;
 
 pub use koru_auth_core::member_proof::{Context, Scope};
 
+mod exchange;
 pub mod handshake;
 pub mod protocol;
+pub mod session;
+mod transfer;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -58,6 +61,9 @@ pub trait Transport: Send {
     fn admit(&self) -> BoxFuture<'_, bool>;
     /// End the session now.
     fn cancel(&self);
+    /// End this side's sending cleanly: the remote reads every frame
+    /// already sent, then the end.
+    fn finish(&self);
 }
 
 /// The device signer: a signature over exactly `context`'s message by this

@@ -149,6 +149,9 @@ impl Transport for Memory {
     fn cancel(&self) {
         self.sending.0.lock().unwrap().take();
     }
+    fn finish(&self) {
+        self.sending.0.lock().unwrap().take();
+    }
 }
 
 /// A session between endpoints `a` and `b`: `a`'s side sees `b` as its

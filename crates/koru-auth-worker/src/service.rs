@@ -32,8 +32,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use koru_auth_core::binding::BindingReference;
+use koru_auth_core::governance::foreign::{self, ForeignRefusal};
 use koru_auth_core::governance::projection::MemberView;
-use koru_auth_core::governance::{Actor, FactId, Role, SignedFact, SignedGenesis};
+use koru_auth_core::governance::projection::project;
+use koru_auth_core::governance::{Actor, FactId, Generation, Role, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{Batch, FactRepository, RepositoryError, ScopeKey, ScopeState};
 use koru_auth_core::{BindingEvidenceId, ProfileId, WorkspaceId};
 
@@ -293,6 +295,102 @@ impl<R: FactRepository> Auth<R> {
             None => return Err(Refusal::Unknown),
         };
         worker.admit(&key, &beyond(&held, references, facts), grant)
+    }
+
+    /// Take what another member's device sent over an authenticated
+    /// session: `references` and `facts` for `genesis`'s governance, from
+    /// `peer` at `generation`, judged by the conservative live rule (Q49,
+    /// `koru_auth_core::governance::foreign`) against what auth holds, then
+    /// stored and shown exactly as a union stores and shows. With `loss`, a
+    /// terminal transfer (a removal of this device's member, or the peer's
+    /// own Leave), whose other facts are the loss's history; `ends` is the
+    /// member the loss must end, which the candidate must show ended.
+    ///
+    /// Answers whether anything was added: `false` when everything sent is
+    /// held already. A refusal writes nothing. A decided admission whose
+    /// Grant arrives this way is finalized with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn union_foreign(
+        &self,
+        genesis: &SignedGenesis,
+        references: &[BindingReference],
+        facts: &[SignedFact],
+        peer: &Actor,
+        generation: Generation,
+        loss: Option<FactId>,
+        ends: Option<ProfileId>,
+    ) -> Result<bool, Refusal> {
+        let key = ScopeKey::of(genesis).map_err(|_| Refusal::Unknown)?;
+        let mut worker = self.lock()?;
+        if matches!(worker.slot(&key), Some(Slot::Closed(Closed::Uncertain))) {
+            worker.reload(&key);
+        }
+        let held = match worker.slot(&key) {
+            Some(Slot::Open(view)) => view.clone(),
+            Some(Slot::Closed(closed)) => return Err(Refusal::Closed(*closed)),
+            Some(Slot::Retired) => return Err(Refusal::Retired),
+            None => return Err(Refusal::Unknown),
+        };
+        if held.genesis != *genesis {
+            return Err(Refusal::Foreign(ForeignRefusal::Invalid));
+        }
+        let Some(accepted) = foreign::judge(
+            genesis,
+            &held.references,
+            &held.facts,
+            references,
+            facts,
+            peer,
+            generation,
+            loss,
+        )
+        .map_err(Refusal::Foreign)?
+        else {
+            return Ok(false);
+        };
+        if let Some(target) = ends {
+            // The loss must be effective: the member it ends is no longer
+            // active in the candidate.
+            let mut candidate = held.facts.clone();
+            candidate.extend(
+                accepted
+                    .facts
+                    .iter()
+                    .filter_map(|fact| fact.id().ok().map(|id| (id, fact.clone()))),
+            );
+            let mut pins = held.references.clone();
+            for reference in &accepted.references {
+                if let Ok(id) = reference.id() {
+                    pins.insert(id, reference.clone());
+                }
+            }
+            let effective = project(genesis, &candidate, &pins).is_ok_and(|projection| {
+                projection
+                    .members
+                    .get(&target)
+                    .is_none_or(|(_, _, role)| role.is_none())
+            });
+            if !effective {
+                return Err(Refusal::Foreign(ForeignRefusal::NotPermitted));
+            }
+        }
+        let offered: BTreeMap<FactId, SignedFact> = accepted
+            .facts
+            .iter()
+            .filter_map(|fact| fact.id().ok().map(|id| (id, fact.clone())))
+            .collect();
+        let settled = worker.settled_by(&key, &offered, false);
+        let batch = Batch {
+            references: accepted.references,
+            facts: accepted.facts,
+        };
+        let generation = self.close(key.workspace)?;
+        let changed = worker.settle(&key, &batch, &settled).map(|_| ());
+        if let Some(view) = worker.slot(&key).and_then(Slot::view) {
+            self.open(view, generation);
+        }
+        changed?;
+        Ok(true)
     }
 
     /// Replace what auth holds for `genesis`'s governance with exactly

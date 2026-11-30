@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use koru_auth_core::governance::foreign::ForeignRefusal;
 use koru_auth_core::governance::set::SetError;
 use koru_auth_core::governance::{FactId, GovernanceError, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{
@@ -44,6 +45,9 @@ pub enum Refusal {
     Invalid(SetError),
     /// A known id arrived with different bytes. Nothing was written.
     Conflict,
+    /// What another member's device sent is not accepted by the live rule
+    /// (Q49, `koru_auth_core::governance::foreign`). Nothing was written.
+    Foreign(ForeignRefusal),
     /// The repository refused, or could not answer.
     Repository(RepositoryError),
 }
@@ -56,6 +60,7 @@ impl fmt::Display for Refusal {
             Self::Closed(_) => f.write_str("the governance is closed"),
             Self::Invalid(error) => fmt::Display::fmt(error, f),
             Self::Conflict => f.write_str("a held id arrived with different bytes"),
+            Self::Foreign(_) => f.write_str("the live rule does not accept what was sent"),
             Self::Repository(error) => fmt::Display::fmt(error, f),
         }
     }
