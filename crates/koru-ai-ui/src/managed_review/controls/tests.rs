@@ -4,7 +4,11 @@ use super::*;
 fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> Spec<'a> {
     Spec {
         id: Uuid::from_u128(7),
-        heading: "Needs you",
+        title: "r/OpenMultiplayerAI post ideas",
+        subtitle: Some("Growth · 12 hours ago · Next: in 11h"),
+        face: None,
+        needs_you: None,
+        position: None,
         count_menu: None,
         filter: None,
         arrows: vec![
@@ -30,6 +34,7 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
         documents: &[],
         open: "Open",
         actions,
+        edit: None,
         focused: None,
         busy,
     }
@@ -53,7 +58,7 @@ fn centre(rect: Rect) -> (f32, f32) {
 }
 
 #[test]
-fn header_arrows_end_the_row_and_skip_ends_the_footer_at_every_width() {
+fn header_arrows_end_the_row_and_the_tools_end_the_footer_at_every_width() {
     let (mut view, _, _) = crate::managed_surface::tests::surface();
     let actions = vec![
         (Part::More, "Show more".to_owned(), false),
@@ -102,22 +107,78 @@ fn header_arrows_end_the_row_and_skip_ends_the_footer_at_every_width() {
             close.x + close.w >= header.x + header.w - inset - 0.01,
             "× ends the header"
         );
-        let skip = chrome.rect_of(Part::Skip, header, Some(footer)).unwrap();
+        let save = chrome.rect_of(Part::Save, header, Some(footer)).unwrap();
         assert!(
-            skip.x + skip.w >= footer.x + footer.w - inset - 0.01,
-            "Skip ends the footer"
+            save.x + save.w >= footer.x + footer.w - inset - 0.01,
+            "the result's tools end the footer"
         );
         let copy = chrome.rect_of(Part::Copy, header, Some(footer)).unwrap();
-        let save = chrome.rect_of(Part::Save, header, Some(footer)).unwrap();
         let more = chrome.rect_of(Part::More, header, Some(footer)).unwrap();
+        let skip = chrome.rect_of(Part::Skip, header, Some(footer)).unwrap();
         assert!(
-            copy.x <= footer.x + inset + 0.01,
-            "the reply actions start the footer"
+            more.x <= footer.x + inset + 0.01,
+            "the decisions start the footer"
         );
-        assert!(copy.x < save.x && save.x < more.x || more.y > copy.y);
+        assert!(more.x < skip.x || skip.y > more.y);
+        assert!(copy.x < save.x, "copy, then save");
         let targets = chrome.targets(header, Some(footer));
         assert_eq!(targets.len(), parts.len(), "every control is a target");
     }
+}
+
+/// **The header of the canvas's *Structured brief*** (Steven, 2026-11-29:
+/// "a much cleaner header and footer"): the Bot's face, the Routine's name
+/// over its line, *Needs you*, then ‹ *1 of 5* › — the position opening the
+/// queue's menu — the size button and ×. The footer: *Done* leads, *Edit
+/// routine* ends it after the tools.
+#[test]
+fn the_header_names_the_routine_and_the_footer_ends_with_edit_routine() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let actions = vec![
+        (Part::Ok, "Done".to_owned(), true),
+        (Part::RunAgain, "Run again".to_owned(), false),
+        (Part::Skip, "Skip".to_owned(), false),
+    ];
+    let mut spec = spec(&actions, false, true);
+    spec.face = Some((3, "Growth"));
+    spec.needs_you = Some("Needs you");
+    spec.position = Some("1 of 5");
+    spec.count_menu = Some("Show results from");
+    spec.edit = Some(("Edit routine", "Edit the routine"));
+    spec.arrows.insert(
+        2,
+        Arrow {
+            part: Part::Expand,
+            enabled: true,
+            name: "Full view",
+        },
+    );
+    let width = 720.0;
+    let chrome = Chrome::new(&mut view.engine, &spec, width);
+    let header = Rect::new(0.0, 0.0, width, chrome.header_height(width));
+    let footer = Rect::new(0.0, 300.0, width, chrome.footer_height(width));
+    let at = |part| chrome.rect_of(part, header, Some(footer)).unwrap();
+    let (previous, count, next) = (at(Part::Previous), at(Part::Count), at(Part::Next));
+    assert!(
+        previous.x + previous.w <= count.x && count.x + count.w <= next.x,
+        "the position sits between the arrows"
+    );
+    assert!(next.x < at(Part::Expand).x && at(Part::Expand).x < at(Part::Close).x);
+    let (x, y) = centre(count);
+    assert_eq!(chrome.hit(header, Some(footer), x, y), Some(Part::Count));
+
+    let (done, run, skip) = (at(Part::Ok), at(Part::RunAgain), at(Part::Skip));
+    assert!(done.x < run.x && run.x < skip.x, "Done, Run again, Skip");
+    let edit = at(Part::EditRoutine);
+    let save = at(Part::Save);
+    assert!(save.x < edit.x, "Edit routine after the tools");
+    let inset = Space::S3.px(Profile::Desktop);
+    assert!(edit.x + edit.w >= footer.x + footer.w - inset - 0.01);
+    let (x, y) = centre(edit);
+    assert_eq!(
+        chrome.hit(header, Some(footer), x, y),
+        Some(Part::EditRoutine)
+    );
 }
 
 #[test]
@@ -191,7 +252,7 @@ fn a_long_answer_wraps_the_line_rather_than_eliding() {
     let copy = chrome.rect_of(Part::Copy, header, Some(footer)).unwrap();
     assert!(
         copy.y > ok.y || copy.x > ok.x + ok.w,
-        "copy follows the answer, on its line or the next"
+        "the tools follow the decisions, on their line or the next"
     );
 }
 

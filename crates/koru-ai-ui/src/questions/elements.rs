@@ -95,6 +95,9 @@ pub(crate) struct ButtonSpec {
     /// without one.
     pub(crate) width: f32,
     pub(crate) primary: bool,
+    /// No resting frame: the quiet action beside the others, the review
+    /// card's *Skip* and its tools (2026-11-29). Ignored for a primary.
+    pub(crate) ghost: bool,
     pub(crate) disabled: bool,
     pub(crate) focused: bool,
     /// The letter of the button's access key, underlined in its label
@@ -255,6 +258,7 @@ fn action(name: &'static str, spec: &ButtonSpec, painted: String, icon: Option<c
             label: painted,
             width: spec.width,
             primary: spec.primary,
+            ghost: spec.ghost,
             disabled: spec.disabled,
             focused: spec.focused,
             mnemonic: spec.mnemonic,
@@ -434,6 +438,7 @@ pub(crate) struct ButtonLeaf {
     label: String,
     width: f32,
     primary: bool,
+    ghost: bool,
     disabled: bool,
     focused: bool,
     mnemonic: Option<char>,
@@ -459,6 +464,8 @@ impl Leaf for ButtonLeaf {
     ) {
         let style = if self.primary {
             ActionStyle::Primary
+        } else if self.ghost {
+            ActionStyle::Ghost
         } else {
             ActionStyle::Secondary
         };

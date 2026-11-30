@@ -37,6 +37,7 @@ impl Actions<'_> {
                 )
                 .width(engine),
                 primary: *primary,
+                ghost: false,
                 disabled: self.disabled,
                 focused: self.focused == Some(index),
                 mnemonic: None,

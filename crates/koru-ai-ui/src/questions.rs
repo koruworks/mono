@@ -370,6 +370,7 @@ fn spec(
             width: ActionButton::new(&label, style, None).width(engine),
             label,
             primary,
+            ghost: false,
             disabled: card.sent
                 || (control == Control::Submit && card.answers(questions).is_none()),
             focused: focused == Some(control),

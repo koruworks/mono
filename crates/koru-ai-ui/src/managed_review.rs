@@ -262,13 +262,6 @@ impl Part {
             Self::EditRoutine => "review-edit-routine",
         }
     }
-    /// The footer's actions that lead it rather than keep its end.
-    pub(crate) fn leads(self) -> bool {
-        matches!(
-            self,
-            Self::Ok | Self::Action(_) | Self::ConfirmClear | Self::CancelClear
-        )
-    }
     /// A number of its own for each part, for tooltip identities.
     pub(crate) fn code(self) -> u64 {
         match self {
@@ -1245,13 +1238,38 @@ impl ChatSurface {
         footer_width: Option<f32>,
     ) -> controls::Chrome {
         let pending = self.review_selected_pending();
-        let heading = if self.review_displayed().is_none() || pending {
-            t(self.lang, Words::DelegateRunNeedsYou)
-        } else {
-            t(self.lang, Words::BotsReviewResult)
-        };
         let actions = self.review_actions();
         let shown = self.review_displayed().is_some() && self.review.confirm.is_none();
+        // **The header names the Routine** (Steven, 2026-11-29: "a much
+        // cleaner header"): its name, and under it the Bot, when the result
+        // came and when it runs next; *Needs you* while it waits. With no
+        // result to name, what the card holds.
+        let title = match self.review_displayed().filter(|_| shown) {
+            Some(detail) => detail.item.name.clone(),
+            None if pending || self.review_displayed().is_none() => {
+                t(self.lang, Words::DelegateRunNeedsYou).to_owned()
+            }
+            None => t(self.lang, Words::BotsReviewResult).to_owned(),
+        };
+        let subtitle = shown.then(|| self.review_words().0);
+        let face = self
+            .working_bot
+            .as_ref()
+            .map(|bot| (bot.face, bot.name.clone()));
+        let needs_you = (shown && pending).then(|| t(self.lang, Words::DelegateRunNeedsYou));
+        let total = self.review_total();
+        let position = self
+            .review_position()
+            .filter(|_| self.review.confirm.is_none())
+            .map(|at| at as u64 + 1)
+            .filter(|at| *at <= total)
+            .map(|at| {
+                koru_i18n::fill(
+                    t(self.lang, Words::AiFindCount),
+                    &[&self.number(at), &self.number(total)],
+                )
+            });
+        let edit = self.review_edit();
         let filter = self
             .review
             .filter
@@ -1296,7 +1314,11 @@ impl ChatSurface {
             .collect();
         let spec = controls::Spec {
             id,
-            heading,
+            title: &title,
+            subtitle: subtitle.as_deref(),
+            face: face.as_ref().map(|(face, name)| (*face, name.as_str())),
+            needs_you,
+            position: position.as_deref(),
             count_menu: self
                 .review_count_menu()
                 .then(|| t(self.lang, Words::BotsReviewCountMenu)),
@@ -1354,6 +1376,9 @@ impl ChatSurface {
             documents: &documents,
             open: t(self.lang, Words::BotsReviewOpenDocument),
             actions: &actions,
+            edit: edit
+                .as_ref()
+                .map(|(label, name)| (label.as_str(), name.as_str())),
             focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
             busy: self.review.pending.is_some() && !self.review.failed,
         };
@@ -1389,10 +1414,12 @@ impl ChatSurface {
                 words.push('\n');
             }
         }
-        let mut meta = koru_i18n::fill(
-            t(self.lang, Words::BotsReviewFrom),
-            &[&detail.item.name, &when],
-        );
+        // The header's line: the Bot, when the result came, when it runs
+        // next. The Routine's name is the header's title.
+        let mut meta = match self.working_bot.as_ref() {
+            Some(bot) => format!("{} · {when}", bot.name),
+            None => when,
+        };
         // **When it runs next** (Steven, 2026-11-25: "Show the next run"):
         // as the Routines list says it, while the Routine is on.
         if let Some(at) = self
@@ -1418,9 +1445,9 @@ impl ChatSurface {
         }
         (meta, words)
     }
-    /// The result line's *Edit*, for a result of a Routine: its key, its
-    /// label and its accessible name.
-    fn review_edit(&self, id: Uuid) -> Option<(koru_draw::el::Key, String, String)> {
+    /// The footer's *Edit routine*, for a result of a Routine: its label
+    /// and its accessible name.
+    fn review_edit(&self) -> Option<(String, String)> {
         if self.review.confirm.is_some() {
             return None;
         }
@@ -1429,8 +1456,7 @@ impl ChatSurface {
             return None;
         }
         Some((
-            controls::side_key(id, Part::EditRoutine),
-            t(self.lang, Words::BotsRoutineEdit).to_owned(),
+            t(self.lang, Words::DelegateScheduleEditTitle).to_owned(),
             koru_i18n::fill(t(self.lang, Words::BotsRoutineEditTitle), &[&item.name]),
         ))
     }
@@ -1871,20 +1897,12 @@ impl ChatSurface {
         let chrome = self.review_chrome(thread.as_uuid(), header_w, full.then_some(width));
         let header_h = chrome.header_height(header_w);
         let footer_h = chrome.footer_height(width);
-        let (meta, words) = self.review_words();
+        let (_, words) = self.review_words();
         let (blocks, height) = self.review_words_layout(
             &words,
             (width - 2.0 * Space::S3.px(Profile::Desktop)).max(1.0),
         );
-        let edit = self.review_edit(thread.as_uuid());
-        let body = controls::body(
-            &meta,
-            edit.as_ref()
-                .map(|(key, label, name)| (*key, label.as_str(), name.as_str())),
-            blocks,
-            height,
-            self.review_selection_range(),
-        );
+        let body = controls::body(blocks, height, self.review_selection_range());
         let content_h = controls::measure(&body, controls::BODY, width);
         let room =
             (self.composer_hit_rect.y - self.viewport.y - Space::S6.px(Profile::Desktop)).max(0.0);
@@ -1967,35 +1985,10 @@ impl ChatSurface {
         canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
         let area = Rect::new(column_x, body_rect.y - self.review.scroll, width, content_h);
         let frame = questions::elements::layout(&body, area, koru_draw::el::FrameCx::root());
-        // *Edit* lights under the pointer, as a link does.
-        let hot = body_rect
-            .contains(self.pointer.0, self.pointer.1)
-            .then(|| frame.hit_at(self.pointer.0, self.pointer.1))
-            .flatten();
-        let frame = questions::elements::layout(
-            &body,
-            area,
-            koru_draw::el::FrameCx::root().with_interaction(koru_draw::el::Interaction {
-                hot,
-                pressed: None,
-                focused: (self.focus == Focus::RoutineReview
-                    && self.review.cursor == Part::EditRoutine)
-                    .then(|| controls::side_key(thread.as_uuid(), Part::EditRoutine)),
-            }),
-        );
         frame.paint(&body, canvas, root, &mut self.engine);
         self.review.words_at = frame.rect_of(controls::WORDS);
-        let edit_at = frame.rect_of(controls::EDIT).and_then(|at| {
-            // Only what the result's window shows of it.
-            let top = at.y.max(body_rect.y);
-            let bottom = (at.y + at.h).min(body_rect.y + body_rect.h);
-            (bottom > top).then(|| Rect::new(at.x, top, at.w, bottom - top))
-        });
         canvas.pop_layer();
         self.review.targets = chrome.targets(header, footer);
-        if let Some(at) = edit_at {
-            self.review.targets.push((Part::EditRoutine, at, true));
-        }
         if full {
             self.draw_review_sides(canvas, root, thread.as_uuid(), body_rect);
         }
@@ -2073,7 +2066,7 @@ impl ChatSurface {
             self.review.resizing = Some((y, panel.h));
             return Some(true);
         }
-        // The result line's *Edit*.
+        // The footer's *Edit routine*.
         if self.review.open
             && self
                 .review

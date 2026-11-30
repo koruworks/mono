@@ -959,7 +959,12 @@ fn saving_from_the_card_opens_the_name_prompt_at_its_save_icon() {
         panel.y + panel.h <= icon.y,
         "above the icon, clear of the composer"
     );
-    assert!((panel.x - icon.x).abs() <= 1.0, "starts at the icon");
+    // At the footer's end since the tools moved there (2026-11-29): it
+    // starts at the icon where there is room, and otherwise still spans it.
+    assert!(
+        panel.x <= icon.x + 1.0 && panel.x + panel.w >= icon.x + icon.w - 1.0,
+        "over the icon"
+    );
     view.review.open = false;
     view.review.targets.clear();
     let (centred, _, _) = view.save_popover();
@@ -969,9 +974,10 @@ fn saving_from_the_card_opens_the_name_prompt_at_its_save_icon() {
     );
 }
 
-/// **OK leads the footer and settles the result as handled** (2026-11-23):
-/// `OK [copy] [save] … Skip`, and pressing it sends the same command as
-/// Skip with `done`, so the card moves on the same way.
+/// **Done leads the footer and settles the result as handled** (2026-11-23):
+/// `Done Skip … [copy] [save]` since the footer of the canvas's *Structured
+/// brief* (2026-11-29), and pressing it sends the same command as Skip with
+/// `done`, so the card moves on the same way.
 #[test]
 fn ok_leads_the_footer_and_settles_the_result_as_handled() {
     let (mut view, commands, _) = surface();
@@ -995,8 +1001,8 @@ fn ok_leads_the_footer_and_settles_the_result_as_handled() {
     };
     let (ok, copy, save, skip) = (at(Part::Ok), at(Part::Copy), at(Part::Save), at(Part::Skip));
     assert!(
-        ok.x < copy.x && copy.x < save.x && save.x < skip.x,
-        "OK [copy] [save] … Skip"
+        ok.x < skip.x && skip.x < copy.x && copy.x < save.x,
+        "Done Skip … [copy] [save]"
     );
     let parts = view.review_parts();
     let position = |part| parts.iter().position(|p| *p == part).unwrap();

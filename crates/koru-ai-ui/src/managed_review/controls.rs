@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The review card's chrome as measured trees: a header with the result's
-//! place in the queue and its arrows and close, and a footer that keeps
-//! *Show more* at the start and *Skip* at the end, wrapping at narrow widths.
+//! The review card's chrome as measured trees: a header with the Bot's face,
+//! the Routine's name and its line, *Needs you*, the result's place in the
+//! queue between its arrows, and close; and a footer with the decisions at
+//! its start and the result's tools and *Edit routine* at its end, wrapping
+//! at narrow widths (Steven, 2026-11-29: "a much cleaner header and
+//! footer", the canvas's *Structured brief*).
 use super::*;
 use koru_draw::el::{
-    El, FrameCx, Interaction, Key, Length, Look, Ring, Role, StateRecipe, col, divider, icon, row,
-    spacer, text,
+    El, FrameCx, Interaction, Key, Length, Look, Ring, Role, StateRecipe, col, divider, icon, leaf,
+    row, spacer, text,
 };
 use koru_draw::theme::{IconSize, Ink, Line, Metric, Radius, Surface, roles};
 use koru_ui::button::ActionButton as Button;
@@ -20,6 +23,12 @@ const FOOTER: &str = "Routine review actions";
 pub(super) const BODY: &str = "Routine review result";
 /// The header's arrows and close: the reply action buttons' square.
 const ICON_BUTTON: Metric = Metric::new("REVIEW_ICON_BUTTON", 28.0);
+/// The Bot's face at the header's start.
+const FACE: f32 = 32.0;
+/// *Needs you*: its height, its sides, and its dot.
+const PILL_H: f32 = 22.0;
+const PILL_PAD: f32 = 8.0;
+const PILL_DOT: f32 = 6.0;
 
 /// The header buttons light under the pointer and ring under the keyboard.
 static ICON_STATES: StateRecipe = StateRecipe {
@@ -43,9 +52,17 @@ pub(super) struct Arrow<'a> {
 
 pub(super) struct Spec<'a> {
     pub id: Uuid,
-    pub heading: &'a str,
-    /// The caret beside the heading that opens the queue's menu, under
-    /// this name (2026-11-24); it names no position (2026-11-25).
+    /// The Routine's name; what the card holds while it shows no result.
+    pub title: &'a str,
+    /// The line under it: the Bot, when the result came, when it runs next.
+    pub subtitle: Option<&'a str>,
+    /// The Bot's face and name, at the header's start.
+    pub face: Option<(u8, &'a str)>,
+    /// *Needs you*, while the shown result waits on the person.
+    pub needs_you: Option<&'a str>,
+    /// Where the shown result is in the queue: *1 of 5*, between the arrows.
+    pub position: Option<&'a str>,
+    /// The position opens the queue's menu, under this name (2026-11-24).
     pub count_menu: Option<&'a str>,
     /// **Showing one Routine**: its name, the chip's close name, and the
     /// label that clears its cards.
@@ -53,13 +70,13 @@ pub(super) struct Spec<'a> {
     /// The header's buttons, in order: the arrows, *Full view* or its way
     /// back, and close.
     pub arrows: Vec<Arrow<'a>>,
-    /// The footer's line of keys, between the reading and the decisions:
+    /// The footer's line of keys, between the decisions and the tools:
     /// the full view's (2026-11-25).
     pub hint: Option<&'a str>,
     /// The footer's own width when it is not the header's: the full view's
     /// reading column.
     pub footer_width: Option<f32>,
-    /// The footer's leading icon buttons: the reply actions a chat reply
+    /// The footer's icon buttons at its end: the reply actions a chat reply
     /// has (copy, save as document), in the same glyphs.
     pub tools: &'a [Arrow<'a>],
     /// The card's documents, each a row with *Open*: its part, its label
@@ -69,6 +86,8 @@ pub(super) struct Spec<'a> {
     pub open: &'a str,
     /// The footer's labelled actions, in focus order; `true` is primary.
     pub actions: &'a [(Part, String, bool)],
+    /// *Edit routine* at the footer's end: its label and accessible name.
+    pub edit: Option<(&'a str, &'a str)>,
     pub focused: Option<Part>,
     pub busy: bool,
 }
@@ -119,77 +138,145 @@ fn icon_button(key: Key, part: Part, name: &str, enabled: bool) -> El {
 impl Chrome {
     pub fn new(engine: &mut TextEngine, spec: &Spec, width: f32) -> Self {
         let mut keys = vec![];
-        // The heading gives way first: it is bounded to what the counter
-        // and the three buttons leave, and elides past that.
         let inset = Space::S3.px(Profile::Desktop);
         let small = Space::S1.px(Profile::Desktop);
+        let gap = Space::S2.px(Profile::Desktop);
         let available = (width - 2.0 * inset).max(1.0);
-        let caret_w = if spec.count_menu.is_some() {
-            ICON_BUTTON.value * 0.5 + small
-        } else {
-            0.0
+
+        // **The controls at the end**: *Needs you*, the arrows with the
+        // position between them, the size button and close. Measured first:
+        // the name and its line give way to them, and elide past that.
+        let mut controls: Vec<El> = vec![];
+        let mut controls_w = 0.0;
+        let mut add = |controls: &mut Vec<El>, el: El, w: f32| {
+            controls_w += w + if controls.is_empty() { 0.0 } else { small };
+            controls.push(el);
         };
-        let position_w = caret_w
-            + if spec.count_menu.is_some() {
-                small
-            } else {
-                0.0
-            };
-        let buttons_w = spec.arrows.len() as f32 * (ICON_BUTTON.value + small);
-        // Emphasis is a little wider than the measured regular face.
-        let heading_w = engine
-            .simple_layout(spec.heading, crate::role::row())
-            .width()
-            * 1.1;
-        let heading_w = heading_w.min((available - position_w - buttons_w).max(0.0));
-        let mut header = row(HEADER)
-            .pad_x(Space::S3)
-            .pad_y(Space::S2)
-            .gap(Space::S1)
-            .items_center()
-            .child(
-                text(spec.heading)
-                    .role(roles::ROW)
-                    .ink(Ink::Primary)
-                    .emphasis(true)
-                    .truncate()
-                    .w(Length::Runtime(heading_w, "bounded review heading")),
-            );
-        // **The queue's menu** (2026-11-24): where the cards come from, one
-        // Routine only, or clear them.
-        if let Some(name) = spec.count_menu {
-            let key = key(spec.id, Part::Count);
-            keys.push((Part::Count, key, true));
-            header = header.child(
-                row("Routine review count")
-                    .h(ICON_BUTTON)
-                    .pad_x(Space::S1)
-                    .items_center()
-                    .radius(Radius::M)
-                    .child(
-                        icon(icons::CARET_DOWN, IconSize::S)
-                            .decorative()
-                            .ink(Ink::Secondary),
-                    )
-                    .states(&ICON_STATES)
-                    .id(key)
-                    .hit()
-                    .focusable()
-                    .semantics(Role::Button)
-                    .name_text(name),
+        if let Some(label) = spec.needs_you {
+            let w = pill_width(engine, label);
+            add(
+                &mut controls,
+                leaf(
+                    "Routine review needs you",
+                    Pill {
+                        label: label.to_owned(),
+                        width: w,
+                    },
+                )
+                .semantic()
+                .name_text(label)
+                .w(Length::Runtime(w, "measured needs you"))
+                .h(Length::Runtime(PILL_H, "needs you pill")),
+                w,
             );
         }
-        header = header.child(spacer());
+        // The position, and the queue's menu where there is one to open.
+        let caret_w = ICON_BUTTON.value * 0.5;
+        let mut position = match (spec.position, spec.count_menu) {
+            (None, None) => None,
+            (words, menu) => {
+                let words_w = words.map_or(0.0, |words| {
+                    engine.simple_layout(words, crate::role::meta()).width()
+                });
+                let mut el = row("Routine review count")
+                    .h(ICON_BUTTON)
+                    .pad_x(Space::S1)
+                    .gap(Space::S1)
+                    .items_center()
+                    .radius(Radius::M)
+                    .children(words.map(|words| {
+                        text(words)
+                            .role(roles::META)
+                            .ink(Ink::Secondary)
+                            .w(Length::Runtime(words_w, "measured review position"))
+                    }));
+                let mut w = words_w + 2.0 * small;
+                if let Some(name) = menu {
+                    let key = key(spec.id, Part::Count);
+                    keys.push((Part::Count, key, true));
+                    w += caret_w + if words.is_some() { small } else { 0.0 };
+                    el = el
+                        .child(
+                            icon(icons::CARET_DOWN, IconSize::S)
+                                .decorative()
+                                .ink(Ink::Secondary),
+                        )
+                        .states(&ICON_STATES)
+                        .id(key)
+                        .hit()
+                        .focusable()
+                        .semantics(Role::Button)
+                        .name_text(name);
+                }
+                Some((el, w))
+            }
+        };
         for arrow in &spec.arrows {
+            // The position sits after *Previous*, before whatever follows.
+            if arrow.part != Part::Previous
+                && let Some((el, w)) = position.take()
+            {
+                add(&mut controls, el, w);
+            }
             // Close stays usable while a request is pending.
             let enabled = arrow.enabled && (!spec.busy || arrow.part == Part::Close);
             let key = key(spec.id, arrow.part);
             keys.push((arrow.part, key, enabled));
-            header = header.child(icon_button(key, arrow.part, arrow.name, enabled));
+            add(
+                &mut controls,
+                icon_button(key, arrow.part, arrow.name, enabled),
+                ICON_BUTTON.value,
+            );
         }
-        let mut block = col(HEADER_BLOCK)
-            .child(header)
-            .child(divider(Line::Divider));
+        if let Some((el, w)) = position.take() {
+            add(&mut controls, el, w);
+        }
+        let face_w = if spec.face.is_some() { FACE + gap } else { 0.0 };
+        let words_w = (available - face_w - controls_w - gap).max(0.0);
+        let mut header = row(HEADER)
+            .pad_x(Space::S3)
+            .pad_top(Space::S3)
+            .pad_bottom(Space::S2)
+            .gap(Space::S2)
+            .items_center();
+        if let Some((face, name)) = spec.face {
+            header = header.child(
+                leaf(
+                    "Routine review face",
+                    FaceLeaf {
+                        face,
+                        name: name.to_owned(),
+                    },
+                )
+                .decorative()
+                .w(Length::Runtime(FACE, "review face"))
+                .h(Length::Runtime(FACE, "review face")),
+            );
+        }
+        let mut heading = col("Routine review title").child(
+            text(spec.title)
+                .role(roles::ROW)
+                .ink(Ink::Primary)
+                .emphasis(true)
+                .truncate()
+                .w(Length::Runtime(words_w, "bounded review title")),
+        );
+        if let Some(line) = spec.subtitle.filter(|line| !line.is_empty()) {
+            heading = heading.child(
+                text(line)
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate()
+                    .w(Length::Runtime(words_w, "bounded review line")),
+            );
+        }
+        header = header.child(heading).child(spacer()).child(
+            row("Routine review controls")
+                .gap(Space::S1)
+                .items_center()
+                .children(controls),
+        );
+        let mut block = col(HEADER_BLOCK).child(header);
         // **Showing one Routine** (2026-11-24): a chip says which, its
         // close shows them all again, and its cards can be cleared.
         if let Some((name, every, clear)) = spec.filter {
@@ -236,6 +323,7 @@ impl Chrome {
                                     label: clear.to_owned(),
                                     width: measured,
                                     primary: false,
+                                    ghost: false,
                                     disabled: spec.busy,
                                     focused: spec.focused == Some(Part::ClearThese),
                                     mnemonic: None,
@@ -249,34 +337,83 @@ impl Chrome {
         }
         let header = col("Routine review header slot").child(block);
 
-        let gap = Space::S2.px(Profile::Desktop);
         // The full view's footer is its reading column's width.
+        let card = spec.footer_width.is_none();
         let available = spec
             .footer_width
             .map_or(available, |w| (w - 2.0 * inset).max(1.0));
+        // **The decisions lead**: the Bot's answers or *Done*, *Run
+        // again*, *Skip*; the quiet ones without a frame.
         let mut start = vec![];
         // Each of `start`'s widths, in step with it: what a narrow footer
         // wraps them by.
         let mut start_widths: Vec<f32> = vec![];
+        let mut start_w = 0.0;
+        for (part, label, primary) in spec.actions {
+            let ghost = !*primary && matches!(part, Part::Skip | Part::More);
+            let style = if *primary {
+                ActionStyle::Primary
+            } else if ghost {
+                ActionStyle::Ghost
+            } else {
+                ActionStyle::Secondary
+            };
+            // *Done* wears the Enter key that answers it from an empty
+            // composer (Steven, 2026-11-25).
+            let glyph = (*part == Part::Ok).then_some(icons::KEY_RETURN);
+            let measured = ActionButton::new(label, style, glyph)
+                .width(engine)
+                .min(available);
+            let key = key(spec.id, *part);
+            keys.push((*part, key, !spec.busy));
+            start.push(
+                elements::button(
+                    "Routine review action",
+                    &ButtonSpec {
+                        key,
+                        label: label.clone(),
+                        width: measured,
+                        primary: *primary,
+                        ghost,
+                        disabled: spec.busy,
+                        focused: spec.focused == Some(*part),
+                        // *Skip* teaches its Alt+S where the label has the letter.
+                        mnemonic: (*part == Part::Skip)
+                            .then(|| {
+                                match koru_keys::registry::get(koru_keys::ShortcutId::ReviewSkip)
+                                    .chord
+                                    .on
+                                {
+                                    koru_keys::On::Letter(letter) => Some(letter),
+                                    koru_keys::On::Named(_) => None,
+                                }
+                            })
+                            .flatten(),
+                        icon: glyph,
+                    },
+                )
+                .w(Length::Runtime(measured, "measured review action")),
+            );
+            start_w += measured + if start_widths.is_empty() { 0.0 } else { gap };
+            start_widths.push(measured);
+        }
+        // **The result's tools keep the end**: copy, save, the draft's
+        // edit, and *Edit routine*.
         let mut end = vec![];
-        let (mut start_w, mut end_w) = (0.0, 0.0);
-        // Where the start's keys begin: OK goes ahead of the icons.
-        let lead = keys.len();
-        // The card's answers lead in the Bot's order, as OK does alone.
-        let mut led = 0;
+        let mut end_w = 0.0;
         for tool in spec.tools {
             let enabled = tool.enabled && !spec.busy;
             let key = key(spec.id, tool.part);
             keys.push((tool.part, key, enabled));
-            start_w += Button::H + if start.is_empty() { 0.0 } else { gap };
-            start_widths.push(Button::H);
-            start.push(elements::icon_button(
+            end_w += Button::H + if end.is_empty() { 0.0 } else { gap };
+            end.push(elements::icon_button(
                 "Routine review tool",
                 &ButtonSpec {
                     key,
                     label: tool.name.to_owned(),
                     width: Button::H,
                     primary: false,
+                    ghost: true,
                     disabled: !enabled,
                     focused: spec.focused == Some(tool.part),
                     mnemonic: None,
@@ -289,64 +426,34 @@ impl Chrome {
                 },
             ));
         }
-        for (part, label, primary) in spec.actions {
-            let style = if *primary {
-                ActionStyle::Primary
-            } else {
-                ActionStyle::Secondary
-            };
-            // *OK* wears the Enter key that answers it from an empty
-            // composer (Steven, 2026-11-25).
-            let glyph = (*part == Part::Ok).then_some(icons::KEY_RETURN);
-            let measured = ActionButton::new(label, style, glyph)
-                .width(engine)
-                .min(available);
-            let key = key(spec.id, *part);
-            if part.leads() {
-                keys.insert(lead + led, (*part, key, !spec.busy));
-            } else {
-                keys.push((*part, key, !spec.busy));
-            }
-            let button = elements::button(
-                "Routine review action",
-                &ButtonSpec {
-                    key,
-                    label: label.clone(),
-                    width: measured,
-                    primary: *primary,
-                    disabled: spec.busy,
-                    focused: spec.focused == Some(*part),
-                    // *Skip* teaches its Alt+S where the label has the letter.
-                    mnemonic: (*part == Part::Skip)
-                        .then(|| {
-                            match koru_keys::registry::get(koru_keys::ShortcutId::ReviewSkip)
-                                .chord
-                                .on
-                            {
-                                koru_keys::On::Letter(letter) => Some(letter),
-                                koru_keys::On::Named(_) => None,
-                            }
-                        })
-                        .flatten(),
-                    icon: glyph,
-                },
-            )
-            .w(Length::Runtime(measured, "measured review action"));
-            // *Show more* reads the result, so it sits with it at the start;
-            // the decisions about the result sit at the end.
-            if part.leads() {
-                start_w += measured + if start.is_empty() { 0.0 } else { gap };
-                start.insert(led, button);
-                start_widths.insert(led, measured);
-                led += 1;
-            } else if *part == Part::More {
-                start_w += measured + if start.is_empty() { 0.0 } else { gap };
-                start.push(button);
-                start_widths.push(measured);
-            } else {
-                end_w += measured + if end.is_empty() { 0.0 } else { gap };
-                end.push(button);
-            }
+        if let Some((label, name)) = spec.edit {
+            let key = key(spec.id, Part::EditRoutine);
+            keys.push((Part::EditRoutine, key, true));
+            let words_w = engine.simple_layout(label, crate::role::meta()).width();
+            end_w += words_w + 2.0 * small + if end.is_empty() { 0.0 } else { gap };
+            end.push(
+                row(EDIT)
+                    .h(Length::Runtime(Button::H, "review edit routine"))
+                    .pad_x(Space::S1)
+                    .items_center()
+                    .radius(Radius::S)
+                    .child(
+                        leaf(
+                            "Routine review edit words",
+                            LinkWords {
+                                label: label.to_owned(),
+                            },
+                        )
+                        .decorative()
+                        .w(Length::Runtime(words_w, "measured edit routine")),
+                    )
+                    .states(&LINK_STATES)
+                    .id(key)
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name_text(name),
+            );
         }
         // **The card's documents** (2026-11-24): one row each, its label
         // and detail, and *Open*, above the answers.
@@ -395,64 +502,84 @@ impl Chrome {
             );
         }
         let has_documents = !spec.documents.is_empty();
-        let footer =
-            (!spec.actions.is_empty() || !spec.tools.is_empty() || has_documents).then(|| {
-                let line = |name, children: Vec<El>, lead: bool| {
-                    let mut line = row(name).gap(Space::S2).items_center();
-                    if lead {
-                        line = line.child(spacer());
-                    }
-                    line.children(children)
-                };
-                let mut footer = col(FOOTER).pad(Space::S3).gap(Space::S2);
-                if has_documents {
-                    footer = footer.child(documents);
+        let footer = (!start.is_empty() || !end.is_empty() || has_documents).then(|| {
+            let line = |name, children: Vec<El>, lead: bool| {
+                let mut line = row(name).gap(Space::S2).items_center();
+                if lead {
+                    line = line.child(spacer());
                 }
-                if start.is_empty() || start_w + gap + end_w <= available {
-                    // The full view's keys sit between, where they fit.
-                    let hint = spec.hint.and_then(|hint| {
-                        let w = engine.simple_layout(hint, crate::role::meta()).width();
-                        (start_w + gap + w + gap + end_w <= available).then(|| {
-                            text(hint)
-                                .named(HINT)
-                                .role(roles::META)
-                                .ink(Ink::Secondary)
-                                .w(Length::Runtime(w, "measured review keys"))
-                        })
-                    });
-                    let one = row("Routine review answers")
+                line.children(children)
+            };
+            let mut body = col("Routine review footer body")
+                .pad(Space::S3)
+                .gap(Space::S2);
+            if has_documents {
+                body = body.child(documents);
+            }
+            let between = if start.is_empty() || end.is_empty() {
+                0.0
+            } else {
+                gap
+            };
+            if start_w + between + end_w <= available {
+                // The full view's keys sit between, where they fit.
+                let hint = spec.hint.and_then(|hint| {
+                    let w = engine.simple_layout(hint, crate::role::meta()).width();
+                    (start_w + gap + w + gap + end_w <= available).then(|| {
+                        text(hint)
+                            .named(HINT)
+                            .role(roles::META)
+                            .ink(Ink::Secondary)
+                            .w(Length::Runtime(w, "measured review keys"))
+                    })
+                });
+                body = body.child(
+                    row("Routine review answers")
                         .gap(Space::S2)
                         .items_center()
                         .children(start)
                         .children(hint)
                         .child(spacer())
-                        .children(end);
-                    footer = footer.child(one);
-                } else {
-                    // **The reading line wraps** rather than squeezing its
-                    // buttons: a long answer beside copy and save was cut
-                    // to "…" (Steven, 2026-11-25: "Show me the text").
-                    // Each button keeps its measured width — a label wider
-                    // than the whole footer is the only one that elides.
-                    let mut lines: Vec<Vec<El>> = vec![];
-                    let mut used = 0.0;
-                    for (button, w) in start.into_iter().zip(start_widths) {
-                        let fits = lines.last().is_some_and(|_| used + gap + w <= available);
-                        if fits {
-                            used += gap + w;
-                            lines.last_mut().unwrap().push(button);
-                        } else {
-                            used = w;
-                            lines.push(vec![button]);
-                        }
+                        .children(end),
+                );
+            } else {
+                // **The decisions wrap** rather than squeezing their
+                // buttons: a long answer was cut to "…" (Steven,
+                // 2026-11-25: "Show me the text"). Each button keeps its
+                // measured width — a label wider than the whole footer is
+                // the only one that elides. The tools take a line of their
+                // own, at its end.
+                let mut lines: Vec<Vec<El>> = vec![];
+                let mut used = 0.0;
+                for (button, w) in start.into_iter().zip(start_widths) {
+                    let fits = lines.last().is_some_and(|_| used + gap + w <= available);
+                    if fits {
+                        used += gap + w;
+                        lines.last_mut().unwrap().push(button);
+                    } else {
+                        used = w;
+                        lines.push(vec![button]);
                     }
-                    for children in lines {
-                        footer = footer.child(line("Routine review reading", children, false));
-                    }
-                    footer = footer.child(line("Routine review decisions", end, true));
                 }
-                col("Routine review footer slot").child(footer)
-            });
+                for children in lines {
+                    body = body.child(line("Routine review decisions", children, false));
+                }
+                if !end.is_empty() {
+                    body = body.child(line("Routine review tools", end, true));
+                }
+            }
+            // The card's footer is a strip of its own: a rule over it, the
+            // ground under it, the card's corners at its foot. The full
+            // view's rule is drawn side to side by the view.
+            let mut footer = col(FOOTER);
+            if card {
+                footer = footer
+                    .bg(Surface::Ground)
+                    .radius_bottom(Radius::L)
+                    .child(divider(Line::Divider));
+            }
+            col("Routine review footer slot").child(footer.child(body))
+        });
         Self {
             header,
             footer,
@@ -697,11 +824,11 @@ impl koru_draw::el::Leaf for Words {
     }
 }
 
-/// The result itself: where it came from and when, then its words.
-/// The result line's *Edit*.
+/// *Edit routine*, at the footer's end.
 pub(super) const EDIT: &str = "Routine review edit";
 
-/// *Edit* reads as a link: the accent, underlined under the pointer.
+/// *Edit routine* reads as a link: the plate under the pointer, the ring
+/// under the keyboard.
 static LINK_STATES: StateRecipe = StateRecipe {
     name: "review edit link",
     base: Look::NONE,
@@ -714,34 +841,126 @@ static LINK_STATES: StateRecipe = StateRecipe {
     focus: Some(Ring::Line(Line::Focus)),
 };
 
+/// *Edit routine*'s words: the secondary ink, underlined.
+struct LinkWords {
+    label: String,
+}
+
+impl koru_draw::el::Leaf for LinkWords {
+    fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        let line = crate::role::meta().metrics.line_height;
+        (width.unwrap_or(0.0), line)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let p = theme::p();
+        let layout = engine.simple_layout(&self.label, crate::role::meta());
+        let y = koru_ui::text_field::baseline_centred_y(&layout, at.y, at.h);
+        scene::draw_layout(canvas, root, &layout, at.x, y, Some(p.text_dim));
+        let baseline = layout
+            .lines()
+            .next()
+            .map_or(at.h, |line| line.metrics().baseline);
+        scene::fill(
+            canvas,
+            root,
+            p.text_dim,
+            &scene::rect(at.x, y + baseline + 2.0, layout.width(), 1.0),
+        );
+    }
+}
+
+/// The Bot's face, as its roster row and its tab draw it.
+struct FaceLeaf {
+    face: u8,
+    name: String,
+}
+
+impl koru_draw::el::Leaf for FaceLeaf {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (FACE, FACE)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        koru_draw::face::Face::new(self.face, &self.name).draw(canvas, root, engine, at);
+    }
+}
+
+/// *Needs you*'s width: its sides, its dot and its words.
+fn pill_width(engine: &mut TextEngine, label: &str) -> f32 {
+    let words = engine.simple_layout(label, crate::role::meta()).width();
+    2.0 * PILL_PAD + PILL_DOT + Space::S1.px(Profile::Desktop) + words
+}
+
+/// **Needs you**: a round pill in the notice colours, a dot and the words
+/// (the canvas's *Structured brief*, 2026-11-29).
+struct Pill {
+    label: String,
+    width: f32,
+}
+
+impl koru_draw::el::Leaf for Pill {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.width, PILL_H)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let p = theme::p();
+        scene::fill(
+            canvas,
+            root,
+            p.notice_bg,
+            &scene::rrect(at.x, at.y, at.w, at.h, at.h * 0.5),
+        );
+        let dot_x = at.x + PILL_PAD;
+        scene::fill(
+            canvas,
+            root,
+            p.notice_fg,
+            &vello::kurbo::Circle::new(
+                (
+                    f64::from(dot_x + PILL_DOT * 0.5),
+                    f64::from(at.y + at.h * 0.5),
+                ),
+                f64::from(PILL_DOT * 0.5),
+            ),
+        );
+        let layout = engine.simple_layout(&self.label, crate::role::meta());
+        let x = dot_x + PILL_DOT + Space::S1.px(Profile::Desktop);
+        let y = koru_ui::text_field::baseline_centred_y(&layout, at.y, at.h);
+        scene::draw_layout(canvas, root, &layout, x, y, Some(p.notice_fg));
+    }
+}
+
+/// The result's words, under the header.
 pub(super) fn body(
-    meta: &str,
-    edit: Option<(Key, &str, &str)>,
     blocks: std::rc::Rc<Vec<super::card::CardBlock>>,
     height: f32,
     selected: Option<std::ops::Range<usize>>,
 ) -> El {
-    // The result's line: where it came from, when, when it runs next, and
-    // *Edit* (Steven, 2026-11-25: "Show the next run and add an option to
-    // edit").
-    let line = row("Routine review result line")
-        .gap(Space::S2)
-        .items_center()
-        .child(text(meta).role(roles::META).ink(Ink::Secondary).wrap())
-        .children(edit.map(|(key, label, name)| {
-            row(EDIT)
-                .pad_x(Space::S1)
-                .radius(Radius::S)
-                .child(text(label).role(roles::META).ink(Ink::Accent))
-                .states(&LINK_STATES)
-                .id(key)
-                .hit()
-                .focusable()
-                .semantics(Role::Button)
-                .name_text(name)
-        }));
     col("Routine review result slot").child(
-        col(BODY).pad(Space::S3).gap(Space::S1).child(line).child(
+        col(BODY).pad_x(Space::S3).pad_bottom(Space::S3).child(
             koru_draw::el::leaf(
                 WORDS,
                 Words {
