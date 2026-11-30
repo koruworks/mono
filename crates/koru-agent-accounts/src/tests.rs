@@ -226,3 +226,93 @@ fn codex_config_keeps_its_login_in_a_file() {
     assert_eq!(out.matches("cli_auth_credentials_store").count(), 1);
     assert!(out.contains("[profiles.x]"));
 }
+
+/// **A chat keeps the account it started on** (2026-11-30): it is held on
+/// the default when it starts; the default moving later does not move it;
+/// switching the chat moves only that chat; a removed account sends its
+/// chats back to the default.
+#[test]
+fn a_chat_keeps_its_account_when_the_default_moves() {
+    let (_dir, accounts) = accounts();
+    let a = ready(&accounts, CLAUDE);
+    let b = ready(&accounts, CLAUDE);
+    accounts.set_active(CLAUDE, Some(&a.id)).unwrap();
+    let chat = Holder::Chat("c1");
+    assert_eq!(accounts.hold(CLAUDE, chat).unwrap(), Some(a.id.clone()));
+    accounts.set_active(CLAUDE, Some(&b.id)).unwrap();
+    let on = |holder| {
+        accounts
+            .launch_env_for(CLAUDE, holder)
+            .unwrap()
+            .map(|env| env.account)
+    };
+    assert_eq!(on(Some(chat)), Some(a.id.clone()), "the chat stays on A");
+    assert_eq!(
+        on(Some(Holder::Chat("c2"))),
+        Some(b.id.clone()),
+        "a new chat starts on B"
+    );
+    assert_eq!(on(None), Some(b.id.clone()));
+    // Holding again does not move it.
+    assert_eq!(accounts.hold(CLAUDE, chat).unwrap(), Some(a.id.clone()));
+
+    // The person switches the chat: only it moves; the own login is a choice too.
+    assert!(accounts.pin(CLAUDE, chat, None).unwrap());
+    assert_eq!(on(Some(chat)), None);
+    assert!(accounts.pin(CLAUDE, chat, Some(&b.id)).unwrap());
+    assert_eq!(on(Some(chat)), Some(b.id.clone()));
+    // A Bot keeps its own the same way, apart from chats.
+    let bot = Holder::Bot("b1");
+    assert!(accounts.pin(CLAUDE, bot, Some(&a.id)).unwrap());
+    assert_eq!(on(Some(bot)), Some(a.id.clone()));
+
+    // Removing A sends the Bot back to the default.
+    accounts.remove(&a.id).unwrap();
+    assert_eq!(on(Some(bot)), Some(b.id.clone()));
+    assert!(!accounts.read().pinned(CLAUDE, bot));
+}
+
+/// An account that is not signed in cannot be chosen for a chat.
+#[test]
+fn only_a_ready_account_can_be_chosen_for_a_chat() {
+    let (_dir, accounts) = accounts();
+    let pending = accounts.add(CLAUDE).unwrap();
+    assert!(
+        !accounts
+            .pin(CLAUDE, Holder::Chat("c"), Some(&pending.id))
+            .unwrap()
+    );
+    let codex = ready(&accounts, CODEX);
+    assert!(
+        !accounts
+            .pin(CLAUDE, Holder::Chat("c"), Some(&codex.id))
+            .unwrap()
+    );
+}
+
+/// **A name the person gives** stands in for the email; an empty one goes
+/// back to it.
+#[test]
+fn an_account_is_named_by_the_person_else_by_its_email() {
+    let (_dir, accounts) = accounts();
+    let account = ready(&accounts, CLAUDE);
+    let name = |accounts: &Accounts| accounts.read().account(&account.id).unwrap().display_name();
+    assert_eq!(name(&accounts), Some(format!("{}@example.com", account.id)));
+    assert!(accounts.rename(&account.id, " Work ").unwrap());
+    assert_eq!(name(&accounts).as_deref(), Some("Work"));
+    assert!(accounts.rename(&account.id, "").unwrap());
+    assert_eq!(name(&accounts), Some(format!("{}@example.com", account.id)));
+}
+
+/// The sign-in page is the first address the agent prints.
+#[test]
+fn the_sign_in_address_is_read_from_the_agents_output() {
+    assert_eq!(
+        sign_in_url("  https://auth.openai.com/oauth/authorize?x=1&y=2 ").as_deref(),
+        Some("https://auth.openai.com/oauth/authorize?x=1&y=2")
+    );
+    assert_eq!(
+        sign_in_url("Starting local login server on http://localhost:1455."),
+        None
+    );
+}

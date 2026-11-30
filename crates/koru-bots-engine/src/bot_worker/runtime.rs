@@ -271,13 +271,21 @@ pub(super) fn run(
                         ControlReply::Refused(_) => continue,
                         _ => return Err(Error::InvalidRequest),
                     };
-                    // **The agent's active account** (agent-accounts D5):
-                    // read for every turn, so a switch reaches a Bot at its
-                    // next run. An active account that cannot run stops the
-                    // turn; it never falls back to another login (D12).
-                    let account = match koru_agent_accounts::Accounts::in_root(&bootstrap.root)
-                        .launch_env(configuration.provider.as_str())
-                    {
+                    // **The Bot's own account** (agent-accounts): held on
+                    // the agent's default at its first run, so a default
+                    // changed later does not move it; the person switches it
+                    // in the Bot's own model popover (2026-11-30). Read for
+                    // every turn, so a switch reaches the Bot at its next
+                    // run. An account that cannot run stops the turn; it
+                    // never falls back to another login (D12).
+                    let accounts = koru_agent_accounts::Accounts::in_root(&bootstrap.root);
+                    let bot = bootstrap.bot.hyphenated().to_string();
+                    let holder = koru_agent_accounts::Holder::Bot(&bot);
+                    let provider = configuration.provider.as_str();
+                    if let Err(error) = accounts.hold(provider, holder) {
+                        tracing::warn!(target: "koru::bots", event = "turn.account_unrecorded", %error);
+                    }
+                    let account = match accounts.launch_env_for(provider, Some(holder)) {
                         Ok(account) => account,
                         Err(refusal) => {
                             tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);

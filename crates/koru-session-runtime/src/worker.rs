@@ -150,17 +150,21 @@ impl SessionRuntimeConfig {
         self
     }
 
-    /// The account a launch of `kind` runs on now. A refusal is the
-    /// session's failure to start: the account shown is the account used,
-    /// or the work stops (agent-accounts D10, D12).
+    /// The account a launch of `kind` from `origin` runs on now: a chat's
+    /// own account, else the agent's default. A refusal is the session's
+    /// failure to start: the account shown is the account used, or the work
+    /// stops (agent-accounts D10, D12).
     fn account_for(
         &self,
         kind: &str,
+        origin: SessionOrigin,
     ) -> Result<Option<koru_agent_accounts::AccountEnv>, SessionFailure> {
         let Some(accounts) = &self.accounts else {
             return Ok(None);
         };
-        accounts.launch_env(kind).map_err(|refusal| {
+        let chat = origin.chat().map(|chat| chat.to_string());
+        let holder = chat.as_deref().map(koru_agent_accounts::Holder::Chat);
+        accounts.launch_env_for(kind, holder).map_err(|refusal| {
             tracing::warn!(target: "koru::accounts", kind, %refusal, "launch refused by its account");
             failure(ErrorCode::ProviderUnavailable)
         })
@@ -489,7 +493,7 @@ impl SessionOwner {
                 // agent's active account, as a chat does (agent-accounts R7).
                 let mut spawn = spawn.clone();
                 if let Some(kind) = raw_agent_kind(&create.profile)
-                    && let Some(account) = config.account_for(kind)?
+                    && let Some(account) = config.account_for(kind, create.origin)?
                 {
                     spawn.environment = with_account(spawn.environment, &account);
                 }
@@ -668,7 +672,7 @@ impl SessionOwner {
         let id = SessionId::mint();
         let delegated = delegation.is_some();
         let resume = delegation.as_ref().and_then(|launch| launch.resume.clone());
-        let account = config.account_for(provider.as_str())?;
+        let account = config.account_for(provider.as_str(), create.origin)?;
         let mut managed = config
             .managed_providers
             .create(ManagedProviderRequest {

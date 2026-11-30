@@ -10,10 +10,13 @@
 //! default*) is the agent started with neither variable changed, and is
 //! never touched.
 //!
-//! **One active account per agent, for the device** (Agreed 2026-11-27). The
-//! registry, `<root>/agent/sessions/accounts.json`, says which; every
-//! launcher — a chat's session, a Bot's run, a terminal tab running the CLI
-//! — reads it at launch ([`Accounts::launch_env`]).
+//! **One default account per agent, for the device** (Agreed 2026-11-27),
+//! and **a chat or a Bot keeps the account it started on** (2026-11-30:
+//! "If a session starts with account A and I switch settings to use B don't
+//! switch them all. Let the user switch if they want to only."). The
+//! registry, `<root>/agent/sessions/accounts.json`, holds both: the default
+//! that new work starts on, and each chat's and Bot's own account (its
+//! *pin*). Every launcher reads it at launch ([`Accounts::launch_env_for`]).
 //!
 //! What this crate does not do: it never reads or copies a token except to
 //! ask Claude for usage ([`usage`], D8), never refreshes one, and never
@@ -92,11 +95,43 @@ pub struct Account {
     #[serde(default)]
     pub identity: Identity,
     pub created_at_ms: i64,
+    /// The name the person gave it ("Work"). Absent: its email stands in
+    /// (2026-11-30: "Let me name them").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Account {
     pub fn launchable(&self) -> bool {
         self.state == State::Ready
+    }
+
+    /// What a person reads for it: its name, else its email or plan, else
+    /// nothing yet (a sign-in that has not finished).
+    pub fn display_name(&self) -> Option<String> {
+        self.name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.identity.label())
+    }
+}
+
+/// **What keeps its own account**: a chat (by its id) or a Bot (by its id).
+/// Work with no holder — a terminal tab, a delegated session — starts on
+/// the agent's default every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder<'a> {
+    Chat(&'a str),
+    Bot(&'a str),
+}
+
+impl Holder<'_> {
+    /// Its key in [`Registry::pins`]: `<agent>:chat:<id>`.
+    pub fn key(&self, kind: &str) -> String {
+        match self {
+            Self::Chat(id) => format!("{kind}:chat:{id}"),
+            Self::Bot(id) => format!("{kind}:bot:{id}"),
+        }
     }
 }
 
@@ -106,11 +141,19 @@ pub struct Registry {
     pub format: u32,
     /// Grows with every change of an active account.
     pub generation: u64,
-    /// The active account of each agent, by its id. Absent: System default.
+    /// The default account of each agent, by its id: what new work starts
+    /// on. Absent: the person's own login (System default).
     #[serde(default)]
     pub active: BTreeMap<String, String>,
     #[serde(default)]
     pub accounts: Vec<Account>,
+    /// **Each chat's and Bot's own account**, by [`Holder::key`]: the
+    /// account id, or `null` for the person's own login. Written when the
+    /// holder first starts, and when the person switches it; a default
+    /// changed later does not move it. A pin whose account is removed is
+    /// dropped with it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pins: BTreeMap<String, Option<String>>,
 }
 
 impl Default for Registry {
@@ -120,6 +163,7 @@ impl Default for Registry {
             generation: 0,
             active: BTreeMap::new(),
             accounts: Vec::new(),
+            pins: BTreeMap::new(),
         }
     }
 }
@@ -141,11 +185,34 @@ impl Registry {
     pub fn active(&self, kind: &str) -> Option<&Account> {
         self.account(self.active.get(kind)?)
     }
-    /// The id a launch of `kind` uses now: the active account's when it is
-    /// ready, `None` (System default) when there is none. An active account
-    /// that is not ready refuses the launch rather than fall back (D12).
+    /// **The account `holder` runs `kind` on**: its pin, else the default.
+    /// `None` is the person's own login.
+    pub fn chosen(&self, kind: &str, holder: Option<Holder<'_>>) -> Option<&str> {
+        match holder.and_then(|holder| self.pins.get(&holder.key(kind))) {
+            Some(pin) => pin.as_deref(),
+            None => self.active.get(kind).map(String::as_str),
+        }
+    }
+
+    /// Whether `holder` has its own account for `kind` yet.
+    pub fn pinned(&self, kind: &str, holder: Holder<'_>) -> bool {
+        self.pins.contains_key(&holder.key(kind))
+    }
+
+    /// The account a launch of `kind` uses now: the default's when it is
+    /// ready, `None` (System default) when there is none. An account that
+    /// is not ready refuses the launch rather than fall back (D12).
     pub fn launch_account(&self, kind: &str) -> Result<Option<&Account>, LaunchRefusal> {
-        match self.active.get(kind) {
+        self.launch_account_for(kind, None)
+    }
+
+    /// [`Registry::launch_account`] for `holder`: on its own account.
+    pub fn launch_account_for(
+        &self,
+        kind: &str,
+        holder: Option<Holder<'_>>,
+    ) -> Result<Option<&Account>, LaunchRefusal> {
+        match self.chosen(kind, holder) {
             None => Ok(None),
             Some(id) => match self.account(id) {
                 Some(account) if account.launchable() => Ok(Some(account)),
@@ -223,11 +290,17 @@ pub fn env_for(kind: &str, account: &str, home: &Path) -> AccountEnv {
     }
 }
 
-/// The command that signs an agent in, run in a terminal tab with the
-/// account's environment (D9).
+/// The command that signs an agent in, run with the account's environment
+/// (D9). Claude's names the subscription login, so it never stops to ask
+/// which kind.
 pub fn sign_in_argv(kind: &str) -> Option<Vec<OsString>> {
     match kind {
-        CLAUDE => Some(vec!["claude".into(), "auth".into(), "login".into()]),
+        CLAUDE => Some(vec![
+            "claude".into(),
+            "auth".into(),
+            "login".into(),
+            "--claudeai".into(),
+        ]),
         CODEX => Some(vec!["codex".into(), "login".into()]),
         _ => None,
     }
@@ -343,16 +416,27 @@ impl Accounts {
         Ok((registry, answer))
     }
 
-    /// **What a launch of `kind` runs on now**: `Ok(None)` for System
-    /// default, the account's environment for an active ready account, a
-    /// refusal for an active account that cannot run. The account's
-    /// copies of the person's settings are brought up to date first (D2).
+    /// **What a launch of `kind` with no holder runs on now**: the
+    /// default ([`Accounts::launch_env_for`]).
     pub fn launch_env(&self, kind: &str) -> Result<Option<AccountEnv>, LaunchRefusal> {
+        self.launch_env_for(kind, None)
+    }
+
+    /// **What a launch of `kind` for `holder` runs on now**: `Ok(None)` for
+    /// the person's own login, the account's environment for a ready
+    /// account, a refusal for one that cannot run. The holder's pin when it
+    /// has one, else the default. The account's copies of the person's
+    /// settings are brought up to date first (D2).
+    pub fn launch_env_for(
+        &self,
+        kind: &str,
+        holder: Option<Holder<'_>>,
+    ) -> Result<Option<AccountEnv>, LaunchRefusal> {
         if !supported(kind) {
             return Ok(None);
         }
         let registry = self.read();
-        let Some(account) = registry.launch_account(kind)? else {
+        let Some(account) = registry.launch_account_for(kind, holder)? else {
             return Ok(None);
         };
         let home = self.home(kind, &account.id);
@@ -391,6 +475,7 @@ impl Accounts {
             state: State::SigningIn,
             identity: Identity::default(),
             created_at_ms: now_ms(),
+            name: None,
         };
         let row = account.clone();
         self.update(move |registry| registry.accounts.push(row))?;
@@ -432,8 +517,10 @@ impl Accounts {
         Ok(account)
     }
 
-    /// **Make `id` the active account of `kind`**, or System default with
-    /// `None`. Only a ready account can be made active.
+    /// **Make `id` the default account of `kind`**, or the person's own
+    /// login with `None`: what new work starts on. A chat or Bot that
+    /// already has its own account keeps it. Only a ready account can be
+    /// made the default.
     pub fn set_active(&self, kind: &str, id: Option<&str>) -> io::Result<bool> {
         let (_, changed) = self.update(|registry| match id {
             None => registry.active.remove(kind).is_some(),
@@ -451,6 +538,105 @@ impl Accounts {
         Ok(changed)
     }
 
+    /// **The account `holder` keeps for `kind`**, written as the default
+    /// when it has none yet: called as the holder starts its first session,
+    /// so a default changed later does not move it. Returns its account
+    /// (`None`: the person's own login).
+    pub fn hold(&self, kind: &str, holder: Holder<'_>) -> io::Result<Option<String>> {
+        let registry = self.read();
+        if !supported(kind) {
+            return Ok(None);
+        }
+        if registry.pinned(kind, holder) {
+            return Ok(registry.chosen(kind, Some(holder)).map(str::to_owned));
+        }
+        let (_, chosen) = self.update(|registry| {
+            let key = holder.key(kind);
+            if !registry.pins.contains_key(&key) {
+                let default = registry.active.get(kind).cloned();
+                registry.pins.insert(key, default);
+            }
+            registry.chosen(kind, Some(holder)).map(str::to_owned)
+        })?;
+        Ok(chosen)
+    }
+
+    /// **Switch `holder` to `id`** for `kind` (`None`: the person's own
+    /// login), leaving the default and every other chat and Bot as they
+    /// are. Only a ready account can be chosen. Returns whether it changed.
+    pub fn pin(&self, kind: &str, holder: Holder<'_>, id: Option<&str>) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| {
+            if let Some(id) = id
+                && !registry
+                    .account(id)
+                    .is_some_and(|account| account.kind == kind && account.launchable())
+            {
+                return false;
+            }
+            let key = holder.key(kind);
+            let next = id.map(str::to_owned);
+            if registry.pins.get(&key) == Some(&next) {
+                return false;
+            }
+            registry.pins.insert(key, next);
+            registry.generation += 1;
+            true
+        })?;
+        Ok(changed)
+    }
+
+    /// **Name an account** ("Work"). An empty name goes back to its email.
+    pub fn rename(&self, id: &str, name: &str) -> io::Result<bool> {
+        let name = name.trim();
+        let (_, changed) = self.update(|registry| {
+            let Some(account) = registry.account_mut(id) else {
+                return false;
+            };
+            let next = (!name.is_empty()).then(|| name.to_owned());
+            if account.name == next {
+                return false;
+            }
+            account.name = next;
+            true
+        })?;
+        Ok(changed)
+    }
+
+    /// **Sign an account in, in the browser** (2026-11-30: "Can we open the
+    /// browser instead?"): the agent's own sign-in command, run hidden on
+    /// the account's home. The CLI opens the person's browser itself; the
+    /// address it prints is kept in case it did not. Mark the account
+    /// [`Accounts::begin_sign_in`] first, and [`Accounts::finish_sign_in`]
+    /// once [`SignIn::finished`] says so.
+    pub fn start_sign_in(&self, id: &str) -> io::Result<SignIn> {
+        let account = self
+            .read()
+            .account(id)
+            .cloned()
+            .ok_or_else(|| io::Error::other("no such account"))?;
+        let argv = sign_in_argv(&account.kind)
+            .ok_or_else(|| io::Error::other("accounts are not offered for this agent"))?;
+        let home = self.home(&account.kind, id);
+        let program = argv[0].to_string_lossy().into_owned();
+        let program = koru_session_profiles::resolve_executable(&program)
+            .map(PathBuf::into_os_string)
+            .unwrap_or_else(|| argv[0].clone());
+        let mut command = Command::new(program);
+        koru_session_profiles::with_effective_path(&mut command);
+        let env = env_for(&account.kind, id, &home);
+        for name in &env.unset {
+            command.env_remove(name);
+        }
+        command
+            .envs(env.set.iter().map(|(name, value)| (name, value)))
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_window(&mut command);
+        SignIn::spawn(command)
+    }
+
     /// **Remove an account**: its row first marked `removing` so nothing
     /// launches on it, then its folder deleted — only a folder that is
     /// provably this account's (`owner.json` names it, under the accounts
@@ -464,6 +650,8 @@ impl Accounts {
                 if registry.active.get(kind).map(String::as_str) == Some(id) {
                     registry.active.remove(kind);
                 }
+                // A chat or Bot on it goes back to the default.
+                registry.pins.retain(|_, pin| pin.as_deref() != Some(id));
                 if let Some(account) = registry.account_mut(id) {
                     account.state = State::Removing;
                 }
@@ -514,6 +702,114 @@ impl Accounts {
             })
             .is_some_and(|owner| owner == id)
     }
+}
+
+/// **A sign-in running in the background**: the agent's own command, its
+/// output read for the address it sends the person to.
+pub struct SignIn {
+    child: std::process::Child,
+    /// Held open: a CLI that reads its input does not see it end.
+    _input: Option<std::process::ChildStdin>,
+    url: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    started: std::time::Instant,
+}
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn").finish_non_exhaustive()
+    }
+}
+
+/// How long a sign-in may wait for the person before it is ended.
+pub const SIGN_IN_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+impl SignIn {
+    /// Start `command` (its output piped) and read its output for an
+    /// address.
+    pub fn spawn(mut command: Command) -> io::Result<Self> {
+        let mut child = command.spawn()?;
+        let url = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        for stream in [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let url = std::sync::Arc::clone(&url);
+            std::thread::spawn(move || {
+                let reader = io::BufReader::new(stream);
+                for line in io::BufRead::lines(reader).map_while(Result::ok) {
+                    if let Some(found) = sign_in_url(&line) {
+                        let mut held = url.lock().unwrap_or_else(|held| held.into_inner());
+                        if held.is_none() {
+                            *held = Some(found);
+                        }
+                    }
+                }
+            });
+        }
+        let input = child.stdin.take();
+        Ok(Self {
+            child,
+            _input: input,
+            url,
+            started: std::time::Instant::now(),
+        })
+    }
+
+    /// The sign-in page's address, once the agent has printed it.
+    pub fn url(&self) -> Option<String> {
+        self.url
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .clone()
+    }
+
+    /// Whether the command has ended (signed in or not: the probe after it
+    /// says which). One past [`SIGN_IN_DEADLINE`] is ended here.
+    pub fn finished(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(Some(_)) | Err(_) => true,
+            Ok(None) if self.started.elapsed() > SIGN_IN_DEADLINE => {
+                self.cancel();
+                true
+            }
+            Ok(None) => false,
+        }
+    }
+
+    /// End it, and whatever it started.
+    pub fn cancel(&mut self) {
+        #[cfg(windows)]
+        {
+            let mut kill = Command::new("taskkill");
+            kill.args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            hide_window(&mut kill);
+            let _ = kill.status();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The first `https://` address on a line of a sign-in's output.
+pub fn sign_in_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let url: String = line[start..]
+        .chars()
+        .take_while(|c| !c.is_whitespace())
+        .collect();
+    (url.len() > "https://".len()).then_some(url)
 }
 
 /// Delete a folder, unlinking (never following) directory links first, and

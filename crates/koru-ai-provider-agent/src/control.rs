@@ -263,12 +263,10 @@ impl AgentSessions {
         Self::spawn_with_accounts(endpoint, None)
     }
 
-    /// [`Self::spawn`], knowing the device's agent accounts: a chat whose
-    /// session runs on another account than its agent's active one gets a
-    /// new session on the active one at its next message, handed the
-    /// conversation so far (agent-accounts, Agreed 2026-11-27: "an open
-    /// chat continues on the new account from its next message; a running
-    /// turn finishes first").
+    /// [`Self::spawn`], knowing the device's agent accounts: each chat keeps
+    /// its own account; one the person switched gets a new session on it at
+    /// its next message, handed the conversation so far (agent-accounts,
+    /// Agreed 2026-11-27: "a running turn finishes first").
     pub fn spawn_with_accounts(
         endpoint: koru_ipc::Endpoint,
         accounts: Option<koru_agent_accounts::Accounts>,
@@ -697,13 +695,26 @@ impl Control {
         }
     }
 
-    /// The account a launch of `kind` runs on now, as the session host will
-    /// resolve it: the active account's id, `None` for System default. An
-    /// active account that cannot run reads as itself, so the host's
-    /// refusal is what the person sees.
-    fn current_account(&self, kind: &ProviderKind) -> Option<String> {
+    /// **The account this chat runs `kind` on**, as the session host will
+    /// resolve it: the chat's own account, held on the agent's default the
+    /// first time the chat starts it, so a default changed later does not
+    /// move the chat (2026-11-30: "Let the user switch if they want to
+    /// only."). `None` is the person's own login. An account that cannot
+    /// run reads as itself, so the host's refusal is what the person sees.
+    fn chat_account(&self, kind: &ProviderKind, origin: SessionOrigin) -> Option<String> {
         let accounts = self.accounts.as_ref()?;
-        accounts.read().active.get(kind.as_str()).cloned()
+        let chat = origin.chat()?.to_string();
+        let holder = koru_agent_accounts::Holder::Chat(&chat);
+        match accounts.hold(kind.as_str(), holder) {
+            Ok(account) => account,
+            Err(error) => {
+                tracing::warn!(target: "koru::accounts", %error, "the chat's account was not recorded");
+                accounts
+                    .read()
+                    .chosen(kind.as_str(), Some(holder))
+                    .map(str::to_owned)
+            }
+        }
     }
 
     fn run(mut self, receiver: Receiver<Command>) {
@@ -804,9 +815,9 @@ impl Control {
         // it again.
         let mut retired: Vec<SessionId> = Vec::new();
         loop {
-            // Read before the connection is borrowed: the account a launch
-            // runs on now, and whether a session is on another.
-            let current = self.current_account(&kind.kind);
+            // Read before the connection is borrowed: the account this
+            // chat runs on now, and whether its session is on another.
+            let current = self.chat_account(&kind.kind, origin);
             let on_other_account = |session: SessionId| {
                 self.accounts.is_some()
                     && self.session_accounts.get(&session).cloned().flatten() != current
@@ -841,10 +852,11 @@ impl Control {
                     std::thread::sleep(POLL);
                     continue;
                 }
-                // **The agent's account changed since this session started**:
-                // an idle session is ended, and the chat goes on in a new
-                // one on the active account, handed the conversation so far.
-                // A running turn finishes on the account it started on.
+                // **The person switched this chat's account since its
+                // session started**: an idle session is ended, and the chat
+                // goes on in a new one on the chosen account, handed the
+                // conversation so far. A running turn finishes on the
+                // account it started on.
                 [session]
                     if session.active_turn_id.is_none()
                         && (other.contains(&session.id)
@@ -854,7 +866,7 @@ impl Control {
                         target: "koru_ai::agent",
                         session = %session.id,
                         provider = %kind.kind,
-                        "the agent's account changed; the chat moves to a new session"
+                        "the chat's account changed; it moves to a new session"
                     );
                     if let Err(error) = terminate(client, session.id) {
                         return Err(session_error("terminate", error));
