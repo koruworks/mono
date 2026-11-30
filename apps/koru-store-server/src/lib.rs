@@ -8,6 +8,8 @@
 
 mod attributes;
 mod cli;
+pub mod cloud_inspection;
+pub mod cloud_inspection_host;
 mod console;
 mod daemon;
 mod derived;
@@ -15,6 +17,7 @@ mod events_feed;
 pub mod host;
 pub mod log;
 mod projection;
+mod readings;
 mod replication;
 mod root_inspection;
 mod search;
@@ -33,6 +36,7 @@ pub use daemon::cloud_sync;
 #[cfg(feature = "test-support")]
 pub use daemon::fake_cloud;
 pub use daemon::memory;
+pub use daemon::trash_sweep;
 pub use daemon::{
     INTERNAL_READY_ENV, StandaloneReady, StoreJobs, StoreReply, StoreRootClaim, StoreWorker,
     StoreWorkerClient, StoreWorkerInfo, WorkerConfig, WorkerError, WorkerExit, WorkerHandle,

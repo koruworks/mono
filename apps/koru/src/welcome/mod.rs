@@ -43,7 +43,7 @@ use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::{ImageCache, theme};
 use koru_workspace::Workspace;
-use koru_workspace_host::{Settings, View};
+use koru_workspace_host::View;
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
@@ -86,6 +86,14 @@ const DOCUMENTS_HINT: &str = "Import from the app you use today.";
 
 const FILES_TITLE: &str = "Bring your files in";
 const FILES_HINT: &str = "Drop files or folders here — PDFs, images and more land in {workspace} as nodes you can link to.";
+// **Where files come in is where reading them is offered.** The words say
+// what it does and where it happens, never the acronym: reading is on this
+// computer, and what it read travels only as the rest of the workspace
+// does, when sync is on.
+const FILES_READ_BEFORE: &str = " To search the text inside pictures and scanned PDFs, ";
+const FILES_READ_LINK: &str = "turn on text recognition";
+const FILES_READ_AFTER: &str =
+    ". It runs on this computer; the text leaves it only if you sync the workspace.";
 const FILES_BUTTON: &str = "Choose files\u{2026}";
 
 const LEARN_TITLE: &str = "Learn your way around";
@@ -112,7 +120,12 @@ const WATCH_HINT: &str = "Reminders and quick task ticks on your wrist.";
 
 const AI_TITLE: &str = "Set up your AI";
 const AI_HINT: &str = "Pick a model and connect a key — Koru works fine without it.";
-const MCP_TITLE: &str = "Manage documents over MCP";
+const MCP_TITLE: &str = "Access your Koru workspace via MCP";
+const CLOUD_MCP_URL: &str = "https://mcp.koru.do/mcp";
+const CLOUD_PRICING_URL: &str = "https://koru.do/pricing";
+pub(crate) fn cloud_pricing_url() -> &'static str {
+    CLOUD_PRICING_URL
+}
 const MCP_HINT: &str = "Let your coding agent read and write this workspace. Pick it, then run the command in a terminal.";
 const MCP_COPY: &str = "Copy";
 const AGENT_TITLE: &str = "Run an agent in a terminal";
@@ -148,11 +161,15 @@ fn progress(done: usize, of: usize) -> String {
 /// performs — each of these is an existing command the container already has.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WelcomeWant {
-    /// *Make your first document* — what Ctrl+T does: a new tab with a page
-    /// to type on, no name asked first.
+    /// *Make your first document* — a new tab with a page to type on, no name
+    /// asked first.
     NewDocument,
     /// *set up your mic* — Settings, scrolled to Voice.
     VoiceSettings,
+    /// *turn on text recognition* — Settings, scrolled to that section.
+    ReaderSettings,
+    TerminalSettings,
+    SubscribeCloud,
     /// One import format's chip, by the format registry's stable id.
     Import(&'static str),
     /// *Choose files…* — the file picker behind `PaneRequest::ImportFiles`.
@@ -199,6 +216,10 @@ pub(crate) enum Target {
     /// A row whose whole surface is the action.
     Row(RowId),
     MicLink,
+    /// *turn on text recognition*, in the files row.
+    ReaderLink,
+    TerminalSettings,
+    SubscribeCloud,
     Import(&'static str),
     ChooseFiles,
     FeedbackForm,
@@ -238,9 +259,6 @@ pub struct WelcomeView {
     /// The interactive rectangles the last draw painted, in paint order — the
     /// evidence that hit-testing and drawing share one geometry.
     drawn: Vec<(Target, Rect)>,
-    /// Whether a pinned tab shows its title: a window preference the tab strip
-    /// reads from any open Welcome tab.
-    pinned_show_title: bool,
     /// The agent the MCP row registers the bridge with: Claude Code until
     /// the person picks another.
     mcp_agent: mcp::Agent,
@@ -273,7 +291,6 @@ impl WelcomeView {
             scroll: 0.0,
             laid: None,
             drawn: Vec::new(),
-            pinned_show_title: false,
             mcp_agent: mcp::Agent::ClaudeCode,
             mcp_command: mcp::command(mcp::Agent::ClaudeCode),
             agents_scroll: 0.0,
@@ -329,10 +346,6 @@ impl WelcomeView {
 
     pub fn take_wants(&mut self) -> Vec<WelcomeWant> {
         std::mem::take(&mut self.wants)
-    }
-
-    pub fn pinned_show_title(&self) -> bool {
-        self.pinned_show_title
     }
 
     fn tick(&mut self, row: RowId) {
@@ -403,10 +416,21 @@ impl WelcomeView {
         }
     }
 
+    pub(crate) fn scroll_offset(&self) -> f32 {
+        self.scroll
+    }
+    pub(crate) fn restore_scroll(&mut self, scroll: f32) {
+        self.ensure_laid();
+        self.scroll = scroll.clamp(0.0, self.max_scroll());
+    }
+
     fn activate(&mut self, target: Target) {
         match target {
             Target::Customize => self.wants.push(WelcomeWant::Settings),
             Target::MicLink => self.wants.push(WelcomeWant::VoiceSettings),
+            Target::ReaderLink => self.wants.push(WelcomeWant::ReaderSettings),
+            Target::TerminalSettings => self.wants.push(WelcomeWant::TerminalSettings),
+            Target::SubscribeCloud => self.wants.push(WelcomeWant::SubscribeCloud),
             Target::Import(format) => {
                 self.wants.push(WelcomeWant::Import(format));
                 self.tick(RowId::Documents);
@@ -691,12 +715,6 @@ impl View for WelcomeView {
         _pointer: (f32, f32),
     ) {
         self.draw_page(scene, root);
-    }
-
-    /// A pinned tab's title is drawn beside its icon; the *choice* is a
-    /// Settings row, and this view only carries it for the tab strip.
-    fn adopt_preferences(&mut self, settings: &Settings) {
-        self.pinned_show_title = settings.pinned_show_title;
     }
 }
 

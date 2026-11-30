@@ -10,7 +10,7 @@ use koru_draw::el::{
 };
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{Ink, Line, Radius, Space, Surface, metrics};
+use koru_draw::theme::{Accent, Ink, Line, Radius, Space, Surface, metrics};
 use vello::{Scene, kurbo::Affine};
 
 pub(crate) const SURFACE: &str = "rail";
@@ -19,9 +19,13 @@ pub(crate) fn key(hit: Hit) -> Key {
     match hit {
         Hit::Workspace(id) => Key::model(id.as_uuid().as_u128(), "rail"),
         Hit::WaitingWorkspace => Key::surface(SURFACE, "waiting-workspace"),
+        Hit::WorkspaceMenu => Key::surface(SURFACE, "workspace-menu"),
         Hit::App(mode) => Key::surface(SURFACE, mode.token()),
+        Hit::Pin(id) => Key::model(id.0, "rail-pin"),
+        Hit::PinOverflow => Key::surface(SURFACE, "pin-overflow"),
         Hit::Overflow => Key::surface(SURFACE, "overflow"),
         Hit::Help => Key::surface(SURFACE, "help"),
+        Hit::Settings => Key::surface(SURFACE, "settings"),
         Hit::Profile => Key::surface(SURFACE, "profile"),
     }
 }
@@ -43,13 +47,17 @@ pub(crate) static RAIL_SQUARE_STATES: StateRecipe = StateRecipe {
 
 #[derive(Clone)]
 pub(crate) enum Contents {
+    Profile {
+        name: String,
+        icon: Option<String>,
+        color: Option<String>,
+    },
     Tile {
         name: String,
         icon: Option<String>,
         color: Option<String>,
     },
     Glyph(char),
-    NotifiedGlyph(char),
 }
 
 #[derive(Clone)]
@@ -67,6 +75,7 @@ const WAITING_TILE_VEIL: f32 = 0.5;
 struct SquareContents {
     contents: Contents,
     dimmed: bool,
+    selected_border: bool,
 }
 
 impl Leaf for SquareContents {
@@ -84,6 +93,29 @@ impl Leaf for SquareContents {
         state: ElState,
     ) {
         match &self.contents {
+            Contents::Profile { name, icon, color } => {
+                let side = metrics::PROFILE_AVATAR.value;
+                let avatar = Rect::new(
+                    at.x + (at.w - side) * 0.5,
+                    at.y + (at.h - side) * 0.5,
+                    side,
+                    side,
+                );
+                koru_ui::profile_picker::draw_identity(
+                    scene,
+                    root,
+                    engine,
+                    avatar,
+                    koru_ui::profile_picker::ProfileIdentity {
+                        avatar: None,
+                        name,
+                        icon: icon.as_deref(),
+                        color: color.as_deref(),
+                    },
+                    koru_draw::theme::role::row(),
+                    cx.palette(),
+                );
+            }
             Contents::Tile { name, icon, color } => {
                 let side = metrics::WORKSPACE_TILE.value;
                 let tile = Rect::new(
@@ -109,7 +141,7 @@ impl Leaf for SquareContents {
                     );
                 }
             }
-            Contents::Glyph(glyph) | Contents::NotifiedGlyph(glyph) => {
+            Contents::Glyph(glyph) => {
                 let shaped = if state.selected {
                     engine.icon_layout_filled(*glyph, metrics::RAIL_GLYPH.value)
                 } else {
@@ -118,7 +150,7 @@ impl Leaf for SquareContents {
                 let ink = if state.disabled {
                     Ink::Hint
                 } else if state.selected {
-                    Ink::Primary
+                    Ink::Accent
                 } else {
                     Ink::Secondary
                 };
@@ -130,25 +162,34 @@ impl Leaf for SquareContents {
                     at.y + (at.h - shaped.height()) * 0.5,
                     Some(ink.of(cx.palette())),
                 );
-                if matches!(self.contents, Contents::NotifiedGlyph(_)) {
-                    let inset = Space::S2.px(koru_draw::theme::Profile::Desktop);
-                    let radius = Space::S1.px(koru_draw::theme::Profile::Desktop) * 0.5;
-                    koru_draw::scene::fill(
-                        scene,
-                        root,
-                        Ink::Accent.of(cx.palette()),
-                        &vello::kurbo::Circle::new(
-                            ((at.x + at.w - inset) as f64, (at.y + inset) as f64),
-                            radius as f64,
-                        ),
-                    );
-                }
             }
+        }
+        if state.selected && self.selected_border {
+            let width = koru_draw::theme::BORDER_W * 1.5;
+            let inset = (width * 0.5) as f32;
+            let radius = (Radius::L.px(cx.profile, at.w, at.h) - inset).max(0.0);
+            koru_draw::scene::stroke(
+                scene,
+                root,
+                Accent::Base.of(cx.palette()),
+                width,
+                &koru_draw::scene::rrect(
+                    at.x + inset,
+                    at.y + inset,
+                    (at.w - inset * 2.0).max(0.0),
+                    (at.h - inset * 2.0).max(0.0),
+                    radius,
+                ),
+            );
         }
     }
 }
 
 fn square(item: &Item) -> El {
+    let selected_border = matches!(
+        item.hit,
+        Hit::Workspace(_) | Hit::WaitingWorkspace | Hit::App(_)
+    );
     boxed("Rail square")
         .id(key(item.hit))
         .w(metrics::RAIL_SQUARE)
@@ -167,6 +208,7 @@ fn square(item: &Item) -> El {
                 SquareContents {
                     contents: item.contents.clone(),
                     dimmed: item.dimmed,
+                    selected_border,
                 },
             )
             .decorative()
@@ -179,6 +221,7 @@ fn square(item: &Item) -> El {
 pub(crate) struct Rail {
     pub workspaces: Vec<Item>,
     pub views: Vec<Item>,
+    pub pins: Vec<Item>,
     pub foot: Vec<Item>,
 }
 
@@ -225,16 +268,25 @@ impl Rail {
                         .child(divider(Line::Divider)),
                 );
         }
-        tree.child(
+        tree = tree.child(
             col("Views")
                 .id(Key::surface(SURFACE, "views"))
                 .semantics(Role::Group)
                 .name(koru_i18n::Key::A11yNavigatorViews)
                 .gap(Space::S1)
                 .children(self.views.iter().map(square)),
-        )
-        .child(spacer())
-        .child(
+        );
+        if !self.pins.is_empty() {
+            tree = tree.child(
+                col("Mini app pins")
+                    .id(Key::surface(SURFACE, "pins"))
+                    .semantics(Role::Group)
+                    .name(koru_i18n::Key::MiniAppPins)
+                    .gap(Space::S1)
+                    .children(self.pins.iter().map(square)),
+            );
+        }
+        tree.child(spacer()).child(
             col("Rail foot")
                 .gap(Space::S1)
                 .children(self.foot.iter().map(square)),
@@ -279,16 +331,24 @@ impl Rail {
     }
 
     fn items(&self) -> impl Iterator<Item = &Item> {
-        self.workspaces.iter().chain(&self.views).chain(&self.foot)
+        self.workspaces
+            .iter()
+            .chain(&self.views)
+            .chain(&self.pins)
+            .chain(&self.foot)
     }
 
     pub fn rectangles(&self, frame: &Frame, band: Rect) -> Rects {
         let mut rects = Rects {
             band,
             apps: Vec::new(),
+            pins: Vec::new(),
+            pin_overflow: Rect::new(band.x, band.y, 0.0, 0.0),
             overflow: Rect::new(band.x, band.y, 0.0, 0.0),
             workspaces: Vec::new(),
+            workspace_menu: Rect::new(band.x, band.y, 0.0, 0.0),
             help: Rect::new(band.x, band.y, 0.0, 0.0),
+            settings: Rect::new(band.x, band.y, 0.0, 0.0),
             profile: Rect::new(band.x, band.y, 0.0, 0.0),
         };
         for item in self.items() {
@@ -303,9 +363,13 @@ impl Rail {
             match item.hit {
                 Hit::Workspace(id) => rects.workspaces.push((Some(id), r)),
                 Hit::WaitingWorkspace => rects.workspaces.push((None, r)),
+                Hit::WorkspaceMenu => rects.workspace_menu = r,
                 Hit::App(mode) => rects.apps.push((mode, r)),
+                Hit::Pin(id) => rects.pins.push((id, r)),
+                Hit::PinOverflow => rects.pin_overflow = r,
                 Hit::Overflow => rects.overflow = r,
                 Hit::Help => rects.help = r,
+                Hit::Settings => rects.settings = r,
                 Hit::Profile => rects.profile = r,
             }
         }

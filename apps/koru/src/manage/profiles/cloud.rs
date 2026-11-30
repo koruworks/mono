@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Account-scoped Koru Cloud state: the subscription, each Profile's sync
-//! switch, and the D258 question about a Profile's Workspaces. No layout, no
-//! credentials and no Stripe IDs; the one I/O is the device-local transport
-//! write, on a worker thread.
+//! Account-scoped Koru Cloud state: the subscription and each Profile's sync
+//! switch. No layout, no credentials, no Stripe IDs and no I/O.
+//!
+//! **The switch is the whole act** (maintainer, 2026-11-11). Turning it on
+//! used to raise D258's question about the Profile's Workspaces, and the
+//! answer was what opened this device's Store to Cloud. A switch left on
+//! with the question dismissed therefore synced nothing. The question is
+//! gone: the Agent opens the Store for every Profile whose Cloud sync is on
+//! (`koru-account-runtime`'s `cloud_sync`, ADR-000-createdwithaccount).
 //!
 //! Two surfaces live here because they are one fact seen twice: the card says
 //! whether this account has Cloud at all, and the switch on each Profile row
@@ -11,9 +16,10 @@
 //! profiles" is counted from the very switches below it, which is why the
 //! subscription read and the per-Profile read share a state struct rather than
 //! sitting in two modules that would have to agree.
-use std::sync::mpsc::{self, Receiver};
-
 use super::*;
+pub(crate) mod inspection;
+pub(crate) mod inventory;
+mod storage;
 use crate::mainview::cloud_sync::Connection;
 use koru_agent_wire::CloudSyncProfile;
 use koru_i18n::{Key as TextKey, Lang};
@@ -26,7 +32,32 @@ pub enum Status {
     Loading,
     Subscribe,
     Manage,
+    Active,
     Unavailable,
+}
+
+impl Status {
+    /// Whether this status is a known answer from Koru Cloud that can stay on
+    /// screen while a background refresh runs.
+    pub(super) fn is_known(self) -> bool {
+        matches!(self, Self::Subscribe | Self::Manage | Self::Active)
+    }
+}
+
+/// Cached Koru Cloud page facts held across closing and reopening the Settings
+/// tab for the same signed-in account scope, so reopening Cloud paints the last
+/// known view immediately and refreshes in the background.
+#[derive(Clone)]
+pub(crate) struct CloudCache {
+    scope: u64,
+    account_id: String,
+    signed_in_identity: Option<(String, String)>,
+    account_profiles: Vec<AccountProfileRow>,
+    status: Status,
+    access: Option<bool>,
+    kind: Option<koru_agent_wire::CloudSubscriptionKind>,
+    sync: Option<Vec<CloudSyncProfile>>,
+    storage: Option<storage::Snapshot>,
 }
 pub(super) struct Pending {
     id: u64,
@@ -43,15 +74,13 @@ pub(super) struct SyncPending {
     generation: Option<u64>,
     set: Option<(String, bool)>,
 }
-/// What the Store said about a transport-mode write, off the winit thread.
-#[derive(Debug)]
-pub(super) enum TransportAnswer {
-    Settled(Box<koru_store_wire::ProfileTransportModeOutcome>),
-    Refused(String),
-}
-
 pub(super) struct State {
+    storage: storage::Storage,
+    pub(super) inventory: inventory::Inventory,
+    pub(super) inspection: inspection::Inspection,
     pub(super) status: Status,
+    access: Option<bool>,
+    pub(super) kind: Option<koru_agent_wire::CloudSubscriptionKind>,
     due: bool,
     pending: Option<Pending>,
     /// Per-Profile Cloud sync as the Agent last reported it. `None` until the
@@ -65,34 +94,22 @@ pub(super) struct State {
     /// separately so the row can show the pending state on the very next frame
     /// rather than after the command lane gets a turn.
     pub(super) set_request: Option<(String, bool)>,
-    /// **D258's prompt**, while it is up: *and its Workspaces?*
-    ///
-    /// Raised by turning a Profile's Cloud sync **on**, and by nothing else.
-    /// Turning it off is D227's immediate stop and already has its behaviour;
-    /// a second dialog there would be a second answer to a settled question.
-    pub(super) move_prompt: Option<(ProfileId, Confirm)>,
-    /// An answer given and not yet put on the wire. Held separately for the
-    /// reason `set_request` beside it is: the frame that answered should not
-    /// be the frame that blocks, and a test should be able to read what was
-    /// asked for without a Store to answer it.
-    pub(super) move_request: Option<(ProfileId, bool)>,
-    /// A `SetTransportMode` group in flight. The Store's answer is the truth,
-    /// so only one is ever outstanding.
-    transport: Option<Receiver<TransportAnswer>>,
 }
 impl Default for State {
     fn default() -> Self {
         Self {
+            storage: Default::default(),
+            inventory: Default::default(),
+            inspection: Default::default(),
             status: Status::Unknown,
+            access: None,
+            kind: None,
             due: true,
             pending: None,
             sync: None,
             sync_due: true,
             sync_pending: None,
             set_request: None,
-            move_prompt: None,
-            move_request: None,
-            transport: None,
         }
     }
 }
@@ -107,20 +124,125 @@ impl ProfilesController {
     pub fn cloud_status(&self) -> Status {
         self.cloud.status
     }
+    pub fn cloud_access(&self) -> Option<bool> {
+        match self.cloud.status {
+            Status::Unknown | Status::Loading | Status::Unavailable => None,
+            Status::Active => Some(true),
+            Status::Manage => Some(self.cloud.access.unwrap_or(true)),
+            Status::Subscribe => Some(false),
+        }
+    }
+    /// Short user-facing label for the current subscription type.
+    pub fn cloud_subscription_label(&self) -> &'static str {
+        use koru_agent_wire::CloudSubscriptionKind;
+        match self.cloud.kind {
+            Some(CloudSubscriptionKind::Trialing) => "Trial",
+            Some(CloudSubscriptionKind::Complimentary) => "Complimentary",
+            Some(CloudSubscriptionKind::PastDue) => "Past due",
+            Some(CloudSubscriptionKind::Unpaid) => "Unpaid",
+            Some(CloudSubscriptionKind::Paused) => "Paused",
+            Some(CloudSubscriptionKind::Incomplete) => "Incomplete",
+            Some(CloudSubscriptionKind::Active) | None => "Subscribed",
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_cloud_subscription_kind(
+        &mut self,
+        kind: Option<koru_agent_wire::CloudSubscriptionKind>,
+    ) {
+        self.cloud.kind = kind;
+    }
     pub fn set_cloud_visible(&mut self, visible: bool) {
+        if self.cloud_visible && !visible {
+            self.cloud.inventory.suspend();
+            self.cloud.inspection.close();
+        }
         if visible && !self.cloud_visible {
             self.refresh_cloud();
         }
         self.cloud_visible = visible;
     }
     pub fn refresh_cloud(&mut self) {
+        self.cloud.storage.refresh();
         if self.cloud.pending.is_none() {
             self.cloud.due = true;
-            self.cloud.status = Status::Unknown;
+            // Keep a known answer visible while the background refresh runs;
+            // only Unknown/Unavailable fall back to the checking state.
+            if !self.cloud.status.is_known() {
+                self.cloud.status = Status::Unknown;
+            }
         }
         if self.cloud.sync_pending.is_none() {
             self.cloud.sync_due = true;
         }
+    }
+    /// Snapshot the current signed-in account's Koru Cloud facts so a newly
+    /// opened Settings tab can paint them immediately while refreshing.
+    pub(crate) fn cloud_cache(&self) -> Option<CloudCache> {
+        if self.account.stage != AccountStage::SignedIn {
+            return None;
+        }
+        let account_id = self.account.active_account_id.clone()?;
+        let has_data = self.signed_in_identity.is_some()
+            || !self.account_profiles.is_empty()
+            || self.cloud.status.is_known()
+            || self.cloud.sync.is_some()
+            || self.cloud.storage.snapshot.is_some();
+        if !has_data {
+            return None;
+        }
+        Some(CloudCache {
+            scope: self.account.active_scope,
+            account_id,
+            signed_in_identity: self.signed_in_identity.clone(),
+            account_profiles: self.account_profiles.clone(),
+            status: if self.cloud.status.is_known() {
+                self.cloud.status
+            } else {
+                Status::Unknown
+            },
+            access: self.cloud.access,
+            kind: self.cloud.kind,
+            sync: self.cloud.sync.clone(),
+            storage: self.cloud.storage.snapshot.clone(),
+        })
+    }
+    /// Seed a fresh controller with cached Koru Cloud facts for the same
+    /// signed-in account scope without suppressing its background refresh.
+    pub(crate) fn seed_cloud_cache(&mut self, cache: &CloudCache) -> bool {
+        if self.account.stage != AccountStage::SignedIn
+            || self.account.active_scope != cache.scope
+            || self.account.active_account_id.as_deref() != Some(cache.account_id.as_str())
+        {
+            return false;
+        }
+        let mut changed = false;
+        if self.signed_in_identity.is_none() && cache.signed_in_identity.is_some() {
+            self.signed_in_identity = cache.signed_in_identity.clone();
+            changed = true;
+        }
+        if self.account_profiles.is_empty() && !cache.account_profiles.is_empty() {
+            self.account_profiles = cache.account_profiles.clone();
+            changed = true;
+        }
+        if !self.cloud.status.is_known() && cache.status.is_known() {
+            self.cloud.status = cache.status;
+            self.cloud.access = cache.access;
+            self.cloud.kind = cache.kind;
+            changed = true;
+        }
+        if self.cloud.sync.is_none() && cache.sync.is_some() {
+            self.cloud.sync = cache.sync.clone();
+            changed = true;
+        }
+        if self.cloud.storage.snapshot.is_none() && cache.storage.is_some() {
+            self.cloud.storage.snapshot = cache.storage.clone();
+            changed = true;
+        }
+        changed
+    }
+    pub(super) fn refresh_cloud_sync(&mut self) {
+        self.cloud.sync_due = true;
     }
     fn cloud_readable(&self) -> bool {
         self.cloud_visible
@@ -128,13 +250,35 @@ impl ProfilesController {
             && self.account.active_account_id.is_some()
     }
     pub(super) fn take_cloud_request(&mut self) -> Option<AccountCommand> {
+        if let Some(cancel) = self.cloud.inspection.take_cancel() {
+            return Some(cancel);
+        }
+        if let Some(cancel) = self.cloud.inventory.take_cancel() {
+            return Some(cancel);
+        }
         if !self.cloud_readable() {
             return None;
+        }
+        if let Some(request) = self.cloud.inspection.take(
+            std::time::Instant::now(),
+            self.inventory_cancellations.len() + self.cloud.inventory.backlog(),
+        ) {
+            return Some(request);
+        }
+        if self
+            .cloud
+            .inventory
+            .capacity(self.inventory_cancellations.len() + self.cloud.inspection.backlog())
+            && let Some(request) = self.cloud.inventory.take(std::time::Instant::now())
+        {
+            return Some(request);
         }
         if self.cloud.due && self.cloud.pending.is_none() {
             let id = next_request_id();
             self.cloud.due = false;
-            self.cloud.status = Status::Loading;
+            if !self.cloud.status.is_known() {
+                self.cloud.status = Status::Loading;
+            }
             self.cloud.pending = Some(Pending {
                 id,
                 submission: CommandSubmissionId::next(),
@@ -142,7 +286,7 @@ impl ProfilesController {
             });
             return Some(AccountCommand::InspectCloudSubscription { request_id: id });
         }
-        if self.cloud.sync_pending.is_some() {
+        if self.cloud.pending.is_some() || self.cloud.sync_pending.is_some() {
             return None;
         }
         // A write the person has already made is more urgent than a re-read, and
@@ -161,9 +305,15 @@ impl ProfilesController {
                 enabled,
             });
         }
-        // Nothing can be synced without a subscription, so the per-Profile read
-        // waits for the subscription answer rather than racing it.
-        if self.cloud.sync_due && self.cloud.status == Status::Manage {
+        // Per-Profile sync waits for the account's answer, whichever it is:
+        // an account with no Koru Cloud yet still has rows to read, a Koru
+        // Free place being asked for or the refusal that it is full.
+        // A lapsed purchase stays as it was: no per-Profile read.
+        let readable = match self.cloud_access() {
+            Some(access) => access || self.cloud.status != Status::Manage,
+            None => false,
+        };
+        if self.cloud.sync_due && readable {
             let id = next_request_id();
             self.cloud.sync_due = false;
             self.cloud.sync_pending = Some(SyncPending {
@@ -174,10 +324,21 @@ impl ProfilesController {
             });
             return Some(AccountCommand::InspectCloudSync { request_id: id });
         }
-        None
+        self.cloud.storage.take(std::time::Instant::now())
     }
     pub(super) fn cloud_submission(&self, command: &AccountCommand) -> Option<CommandSubmissionId> {
         match command {
+            AccountCommand::InspectCloudDocument { request_id, .. }
+            | AccountCommand::RemoveCloudFile { request_id, .. } => {
+                self.cloud.inspection.submission(*request_id)
+            }
+            AccountCommand::InspectCloudUsageWorkspaces { request_id, .. }
+            | AccountCommand::InspectCloudUsageDocuments { request_id, .. } => {
+                self.cloud.inventory.submission(*request_id)
+            }
+            AccountCommand::InspectCloudPlan { request_id } => {
+                self.cloud.storage.submission(*request_id)
+            }
             AccountCommand::InspectCloudSubscription { request_id } => self
                 .cloud
                 .pending
@@ -197,6 +358,15 @@ impl ProfilesController {
     pub(super) fn cloud_admitted(&mut self, admission: CommandAdmission) -> bool {
         if admission.owner_scope != self.account.active_scope {
             return false;
+        }
+        if self.cloud.storage.admit(admission) {
+            return true;
+        }
+        if self.cloud.inspection.admit(admission) {
+            return true;
+        }
+        if self.cloud.inventory.admit(admission) {
+            return true;
         }
         if let Some(pending) = self
             .cloud
@@ -219,6 +389,15 @@ impl ProfilesController {
         false
     }
     pub(super) fn cloud_failed(&mut self, failure: CommandFailure) -> bool {
+        if self.cloud.inspection.fail(failure) {
+            return true;
+        }
+        if self.cloud.inventory.fail(failure) {
+            return true;
+        }
+        if self.cloud.storage.fail(failure) {
+            return true;
+        }
         if self
             .cloud
             .pending
@@ -262,10 +441,33 @@ impl ProfilesController {
         generation: u64,
         result: &AccountOperationResult,
     ) -> bool {
+        if let Some(refresh_usage) = self.cloud.inspection.result(generation, result) {
+            if refresh_usage {
+                self.cloud.storage.usage_changed();
+                self.cloud.inventory.workspaces();
+            }
+            return true;
+        }
+        if self.cloud.inventory.result(generation, result) {
+            return true;
+        }
         match result {
+            AccountOperationResult::CloudPlan {
+                request_id,
+                payload,
+                request_elapsed_millis,
+            } => self.cloud.storage.result(
+                generation,
+                *request_id,
+                payload.as_ref(),
+                *request_elapsed_millis,
+                std::time::Instant::now(),
+            ),
             AccountOperationResult::CloudSubscription {
                 request_id,
                 current,
+                access,
+                subscription_kind,
             } => {
                 let Some(pending) = self.cloud.pending.as_ref() else {
                     return false;
@@ -277,15 +479,23 @@ impl ProfilesController {
                 {
                     return false;
                 }
+                self.cloud.access = access.or(*current);
                 self.cloud.status = match current {
                     Some(true) => Status::Manage,
+                    Some(false) if self.cloud.access == Some(true) => Status::Active,
                     Some(false) => Status::Subscribe,
                     None => Status::Unavailable,
                 };
+                self.cloud.kind = if matches!(self.cloud.status, Status::Manage | Status::Active) {
+                    *subscription_kind
+                } else {
+                    None
+                };
                 self.cloud.pending = None;
-                // A confirmed subscription is what makes the per-Profile state
-                // worth reading at all, so confirming one asks for it.
-                if self.cloud.status == Status::Manage {
+                // Confirmed access makes the per-Profile state worth reading,
+                // and so does an account with no purchase: its rows carry a
+                // Koru Free place being asked for, or the refusal.
+                if self.cloud_access() == Some(true) || self.cloud.status == Status::Subscribe {
                     self.cloud.sync_due = true;
                 } else {
                     self.cloud.sync = None;
@@ -356,6 +566,9 @@ impl ProfilesController {
                         if binding.identity_id() == active
                 )
             })
+            // One this sign-in is not linked to cannot sync from here, so
+            // it is neither the `n` nor the `m`.
+            .filter(|row| !self.profile_unlinked_from_sign_in(row))
             .map(|row| row.id.to_storage())
             .collect()
     }
@@ -390,28 +603,47 @@ impl ProfilesController {
             Status::Unknown | Status::Loading => TextKey::CloudLoading,
             Status::Unavailable => TextKey::CloudUnavailable,
             Status::Subscribe => TextKey::CloudSubscribeIntro,
-            Status::Manage if self.cloud_profile_counts().is_some() => {
+            Status::Manage if self.cloud_access() == Some(false) => TextKey::CloudAccessInactive,
+            Status::Manage | Status::Active if self.cloud_profile_counts().is_some() => {
                 TextKey::CloudSubscribedSyncing
             }
-            Status::Manage => TextKey::CloudSubscribed,
+            Status::Manage | Status::Active => TextKey::CloudSubscribed,
         }
     }
     pub fn cloud_body_text(&self, lang: Lang) -> String {
         let key = self.cloud_message();
+        let specific_kind = self
+            .cloud
+            .kind
+            .filter(|kind| !matches!(kind, koru_agent_wire::CloudSubscriptionKind::Active));
         match (key, self.cloud_profile_counts()) {
-            (TextKey::CloudSubscribedSyncing, Some((on, total))) => koru_i18n::fill(
-                koru_i18n::t(lang, key),
-                &[&on.to_string(), &total.to_string()],
-            ),
+            (TextKey::CloudSubscribedSyncing, Some((on, total))) => {
+                if specific_kind.is_some() {
+                    format!(
+                        "{} \u{b7} syncing {on} of {total} profiles",
+                        self.cloud_subscription_label()
+                    )
+                } else {
+                    koru_i18n::fill(
+                        koru_i18n::t(lang, key),
+                        &[&on.to_string(), &total.to_string()],
+                    )
+                }
+            }
+            (TextKey::CloudSubscribed, _) if specific_kind.is_some() => {
+                self.cloud_subscription_label().to_owned()
+            }
             _ => koru_i18n::t(lang, key).to_owned(),
         }
     }
     pub fn cloud_actionable(&self) -> bool {
-        self.cloud.pending.is_none()
+        let waiting = self.cloud.pending.is_some() && !self.cloud.status.is_known();
+        !waiting
             && match self.account.stage {
-                AccountStage::SignedIn => {
-                    !matches!(self.cloud.status, Status::Loading | Status::Unknown)
-                }
+                AccountStage::SignedIn => !matches!(
+                    self.cloud.status,
+                    Status::Loading | Status::Unknown | Status::Active
+                ),
                 AccountStage::SignedOut
                 | AccountStage::Cancelled
                 | AccountStage::Failed
@@ -494,8 +726,21 @@ impl ProfilesController {
         if self.account.stage != AccountStage::SignedIn {
             return SyncAvailability::Disabled(TextKey::CloudSyncSignInReason);
         }
-        if self.cloud.status != Status::Manage {
-            return SyncAvailability::Disabled(TextKey::CloudSyncSubscribeReason);
+        // Before the subscription: with or without one, this sign-in cannot
+        // sync a Profile it is not linked to.
+        if self.profile_unlinked_from_sign_in(profile) {
+            return SyncAvailability::Disabled(TextKey::CloudSyncNotLinkedReason);
+        }
+        if self.cloud_access() != Some(true) {
+            if self.cloud_access().is_none() {
+                return SyncAvailability::Disabled(self.cloud_message());
+            }
+            if self.cloud.status == Status::Manage {
+                return SyncAvailability::Disabled(TextKey::CloudAccessInactive);
+            }
+            // No Koru Cloud yet is not a dead switch: turning it on is how an
+            // account asks for its Koru Free place (M3), and the hosted side
+            // claims one or refuses the enable whole.
         }
         match self.account.active_account_id.as_deref() {
             Some(active) if binding.identity_id() == active => SyncAvailability::Enabled,
@@ -529,6 +774,17 @@ impl ProfilesController {
     /// What the switch shows. A pending change shows its *target*, so the switch
     /// moves under the finger and the dimming is what says it is not settled.
     pub fn cloud_sync_on(&self, profile: ProfileId) -> bool {
+        // A Profile this sign-in is not linked to does not sync from here,
+        // whatever this device remembers from before it was unlinked: its
+        // switch reads off, and its line says why instead of *Koru Cloud
+        // unavailable*.
+        if self
+            .profiles
+            .iter()
+            .any(|row| row.id == profile && self.profile_unlinked_from_sign_in(row))
+        {
+            return false;
+        }
         self.cloud_sync_pending_for(profile).unwrap_or_else(|| {
             self.cloud_sync_row(profile).map_or_else(
                 || {
@@ -557,6 +813,15 @@ impl ProfilesController {
     /// label. `None` when the row has nothing Cloud-related to say.
     pub fn cloud_sync_subtitle(&self, profile: &ProfileSummary) -> Option<String> {
         let lang = crate::format::lang();
+        // A full Koru Free is said in words, and before the connection is
+        // read: the switch stays on, but nothing is connecting.
+        if self.cloud_sync_pending_for(profile.id).is_none()
+            && self
+                .cloud_sync_row(profile.id)
+                .is_some_and(|row| row.error.as_deref() == Some(FREE_CAPACITY_FULL))
+        {
+            return Some(koru_i18n::t(lang, TextKey::CloudSyncFreeFull).to_owned());
+        }
         if self.cloud_sync_on(profile.id) && self.cloud_sync_pending_for(profile.id).is_none() {
             return Some(self.cloud_connection(profile.id).sentence(lang));
         }
@@ -586,184 +851,6 @@ impl ProfilesController {
         }
         None
     }
-    // ---- the Profile prompt (D258) ----------------------------------------
-
-    /// Whether a transport-mode write is still out.
-    ///
-    /// The window comes back for it on its own clock while this is true — a
-    /// person who pressed *Move everything* is watching for the answer.
-    pub fn cloud_move_pending(&self) -> bool {
-        self.cloud.transport.is_some() || self.cloud.move_request.is_some()
-    }
-
-    /// Raise the prompt for `profile`.
-    fn ask_about_workspaces(&mut self, profile: ProfileId) {
-        if self.cloud.move_prompt.is_some() || self.cloud_move_pending() {
-            return;
-        }
-        let lang = crate::format::lang();
-        let name = self
-            .profiles
-            .iter()
-            .find(|row| row.id == profile)
-            .map(|row| row.name.clone())
-            .unwrap_or_default();
-        let confirm = Confirm::asking(
-            koru_i18n::t(lang, TextKey::CloudMoveTitle),
-            koru_i18n::fill(koru_i18n::t(lang, TextKey::CloudMoveBody), &[&name]),
-            koru_i18n::t(lang, TextKey::CloudMoveConfirm),
-            // **Cancel is Cancel** (D259). This slot used to carry *Just this
-            // Profile*, so the dialog had no dismissal at all and Escape —
-            // which `Confirm::key` answers as `Cancel`, as every modal in this
-            // app does — committed a Profile to Cloud. A question with three
-            // answers gets three buttons; the third one is the one that
-            // writes nothing.
-            koru_i18n::t(lang, TextKey::CloudMoveNotNow),
-        )
-        // *Just this Profile* is the middle answer, where a question with
-        // three answers puts the one that is neither the corner nor the
-        // dismissal (`Confirm::with_alternative`).
-        .with_alternative(koru_i18n::t(lang, TextKey::CloudMoveProfileOnly))
-        // **Enter answers nothing until a button is chosen** (ADR-265, row
-        // four). The corner answer starts sending every file every Workspace
-        // under this Profile references, which on a Workspace of several
-        // years is gigabytes; a modal appearing under somebody's hands must
-        // not read the next keystroke as *yes, send all of that*.
-        .declaring_no_default();
-        self.cloud.move_prompt = Some((profile, confirm));
-    }
-
-    /// Settle the prompt. **Two answers write and one does not** (D259).
-    ///
-    /// *Move everything* and *Just this Profile* are both choices about the
-    /// Workspaces, and the Profile is moving either way — the person said so
-    /// when they turned the switch on. **Cancel is neither.** It used to be
-    /// wired to *Just this Profile* and to commit, which made Escape — and
-    /// the window-manager close that `Confirm::key` answers the same way — a
-    /// durable write about somebody's content that they had asked to get rid
-    /// of. Nothing is written, no mode changes, and the question comes back
-    /// the next time the switch is turned on.
-    pub(super) fn settle_move_prompt(&mut self, outcome: ConfirmOutcome) -> bool {
-        let include = match outcome {
-            ConfirmOutcome::Keep => return false,
-            ConfirmOutcome::Confirm => true,
-            ConfirmOutcome::Alternative => false,
-            ConfirmOutcome::Cancel => {
-                if self.cloud.move_prompt.take().is_none() {
-                    return false;
-                }
-                // Said out loud, because a dialog that vanishes having done
-                // nothing is indistinguishable from one that did something
-                // quietly — and the way back is one sentence long.
-                self.notice = Some(
-                    koru_i18n::t(crate::format::lang(), TextKey::CloudMoveDismissed).to_owned(),
-                );
-                return true;
-            }
-        };
-        let Some((profile, _)) = self.cloud.move_prompt.take() else {
-            return false;
-        };
-        self.cloud.move_request = Some((profile, include));
-        true
-    }
-
-    /// The local Store operation the prompt's answer is (D258).
-    ///
-    /// **Not a hosted route**: D230 settled that the mode is device-local, so
-    /// nothing here tells another device anything. Off the winit thread, like
-    /// every Store call this window makes.
-    fn start_transport_write(&mut self, profile: ProfileId, include_workspaces: bool) {
-        let lang = crate::format::lang();
-        // **A window with no Store claims nothing.** The hosted toggle has
-        // already done its half; what it cannot do is write a device-local
-        // mode, and saying so with the same code a refusal would carry is the
-        // honest answer rather than a dialog that looked like it worked.
-        let Some(client) = self.client.clone() else {
-            self.notice = Some(koru_i18n::fill(
-                koru_i18n::t(lang, TextKey::CloudMoveFailed),
-                &[koru_store_core::errors::Code::StoreUnreachable.as_str()],
-            ));
-            return;
-        };
-        // The window and the Store spell an id in two types. Parsing the
-        // storage form is the one conversion between them, and a Profile
-        // whose id will not parse is a Profile this write must not guess at.
-        let Some(profile) = koru_store_core::ProfileId::parse(&profile.to_storage()) else {
-            return;
-        };
-        let (send, receive) = mpsc::channel();
-        if std::thread::Builder::new()
-            .name("koru-transport-mode-ui".into())
-            .spawn(move || {
-                let answer = match client.set_profile_transport_mode(
-                    profile,
-                    koru_store_core::TransportMode::Cloud.as_storage(),
-                    include_workspaces,
-                ) {
-                    Ok(outcome) => TransportAnswer::Settled(Box::new(outcome)),
-                    // The code, not a sentence: it is a stable identifier a
-                    // support conversation can search for.
-                    Err(error) => TransportAnswer::Refused(error.code().as_str().to_owned()),
-                };
-                let _ = send.send(answer);
-            })
-            .is_err()
-        {
-            return;
-        }
-        self.cloud.transport = Some(receive);
-    }
-
-    /// Put an answered prompt on the wire, then drain whatever came back.
-    ///
-    /// Both in one call because they are one frame's worth of background
-    /// work, and because a caller that had to remember to do the second would
-    /// eventually not.
-    pub(super) fn drain_transport_answer(&mut self) -> bool {
-        if let Some((profile, include)) = self.cloud.move_request.take() {
-            self.start_transport_write(profile, include);
-            return true;
-        }
-        let Some(receiver) = &self.cloud.transport else {
-            return false;
-        };
-        let Ok(answer) = receiver.try_recv() else {
-            return false;
-        };
-        self.cloud.transport = None;
-        let lang = crate::format::lang();
-        self.notice = Some(match answer {
-            TransportAnswer::Refused(code) => {
-                koru_i18n::fill(koru_i18n::t(lang, TextKey::CloudMoveFailed), &[&code])
-            }
-            TransportAnswer::Settled(outcome) if outcome.workspaces_submitted == 0 => {
-                koru_i18n::t(lang, TextKey::CloudMoveProfileOnlyDone).to_owned()
-            }
-            TransportAnswer::Settled(outcome) => {
-                let moved = koru_i18n::fill(
-                    koru_i18n::t(lang, TextKey::CloudMoveDone),
-                    &[&outcome.workspaces_moved.to_string()],
-                );
-                // **A Workspace left alone is not a Workspace that failed.**
-                // Saying so is the difference between a person believing
-                // their own earlier choice was honoured and believing
-                // something went wrong.
-                match outcome.workspaces_left_alone {
-                    0 => moved,
-                    left => format!(
-                        "{moved} · {}",
-                        koru_i18n::fill(
-                            koru_i18n::t(lang, TextKey::CloudMoveKept),
-                            &[&left.to_string()],
-                        )
-                    ),
-                }
-            }
-        });
-        true
-    }
-
     pub(super) fn cloud_sync_activate(&mut self, profile: ProfileId) {
         let Some(row) = self.profiles.iter().find(|row| row.id == profile) else {
             return;
@@ -778,16 +865,15 @@ impl ProfilesController {
             return;
         }
         let enabled = !self.cloud_sync_on(profile);
+        // Nothing is asked either way: on is the Profile and its Workspaces,
+        // and the Agent opens the Store for it; off is D227's immediate stop.
         self.cloud.set_request = Some((profile.to_storage(), enabled));
-        // **Turning it on is the Profile being spoken about** (D258), so this
-        // is where the question about its Workspaces belongs. Turning it off
-        // raises nothing: that is D227's immediate stop, it already has its
-        // behaviour, and the row says plainly what it does while it happens.
-        if enabled {
-            self.ask_about_workspaces(profile);
-        }
     }
 }
+
+/// The stable code the Agent puts on a Cloud sync row when the account has
+/// no Koru Free place and none is open (the runtime's `FREE_CAPACITY_FULL`).
+const FREE_CAPACITY_FULL: &str = "cloud_free_capacity_full";
 
 /// Whether a Profile row carries a Cloud sync switch, and why it is inert.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

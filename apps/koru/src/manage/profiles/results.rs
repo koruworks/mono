@@ -9,6 +9,9 @@ impl ProfilesController {
         &mut self,
         failure: koru_workspace_host::account_ui::CommandFailure,
     ) -> bool {
+        if self.inventory_cancellations.fail(failure) {
+            return true;
+        }
         self.apply_to_forms(|form| form.account_command_failed_active(failure))
     }
     fn account_command_failed_active(
@@ -52,6 +55,9 @@ impl ProfilesController {
         &mut self,
         admission: koru_workspace_host::account_ui::CommandAdmission,
     ) -> bool {
+        if self.inventory_cancellations.admit(admission) {
+            return true;
+        }
         self.apply_to_forms(|form| {
             if form.cloud_admitted(admission) {
                 return true;
@@ -362,7 +368,14 @@ impl ProfilesController {
         }
         match result {
             // Only the scope/request-correlated branch may accept this result.
-            AccountOperationResult::CloudSubscription { .. }
+            AccountOperationResult::CloudPlan { .. }
+            | AccountOperationResult::CloudUsageWorkspaces { .. }
+            | AccountOperationResult::CloudUsageDocuments { .. }
+            | AccountOperationResult::CloudDocumentInspection { .. }
+            | AccountOperationResult::CloudFileRemoval { .. }
+            | AccountOperationResult::CloudSubscription { .. }
+            | AccountOperationResult::CloudAccess { .. }
+            | AccountOperationResult::CheckoutFinished { .. }
             | AccountOperationResult::CloudSync { .. } => return false,
             AccountOperationResult::AccountCreationRequired => {
                 self.creation_submission = None;
@@ -422,8 +435,10 @@ impl ProfilesController {
                 provider,
                 verified_email,
             } => {
-                // Both browser providers land here; email has its own journey.
-                if matches!(provider.as_str(), "google" | "apple") {
+                // Session inspection is shared by every sign-in method. Leaving
+                // a valid email identity unknown repeats inspection on each
+                // account update and can fill the account command queue.
+                if matches!(provider.as_str(), "google" | "apple" | "email") {
                     self.signed_in_identity = Some((provider, verified_email));
                     self.account_profiles.clear();
                     self.account_profiles_loaded = false;
@@ -440,6 +455,7 @@ impl ProfilesController {
                 }
             }
             AccountOperationResult::SignedOut => {
+                self.retire_cloud_inventory();
                 self.cloud.invalidate();
                 self.cloud_uri = None;
                 self.creation_submission = None;
@@ -467,6 +483,15 @@ impl ProfilesController {
                     .is_some_and(|unlink| unlink.awaiting_fresh_google)
                 {
                     self.pending_unlink = None;
+                }
+                // A delete waiting on this sign-in has nothing to resume:
+                // nothing was changed, and the page offers its choices again
+                // instead of saying *Deleting…* for ever.
+                if let Some(pending) = self.pending_hosted_delete.as_mut()
+                    && pending.stage == HostedDeleteStage::Reauthenticating
+                {
+                    pending.stage = HostedDeleteStage::Failed;
+                    self.hints.reset_focus = true;
                 }
                 self.notice = None;
             }
@@ -727,18 +752,58 @@ impl ProfilesController {
                     unlink.awaiting_fresh_google = true;
                     self.pending = Some(AccountCommand::StartGoogle {
                         locale: "en".into(),
+                        ab: None,
                     });
                     self.notice = Some("Sign in again to continue".into());
                 }
             }
+            // The hosted delete answers the provider-neutral
+            // `fresh_authentication_required` (API.md, profile deletion);
+            // only the last-authorization removal above words it for Google.
+            // Matching the Google code alone sent the delete's 428 to the
+            // generic failure below, which told the person to try again
+            // when Koru could connect — it could; it wanted a fresh sign-in.
             AccountOperationResult::Failed { code }
-                if code == "fresh_google_authentication_required"
-                    && self.pending_hosted_delete.is_some() =>
+                if matches!(
+                    code.as_str(),
+                    "fresh_authentication_required" | "fresh_google_authentication_required"
+                ) && self.pending_hosted_delete.is_some() =>
             {
+                let provider = if code == "fresh_google_authentication_required" {
+                    "google".to_owned()
+                } else {
+                    let profile_storage = self
+                        .pending_hosted_delete
+                        .as_ref()
+                        .map(|pending| pending.profile.to_storage());
+                    self.signed_in_identity
+                        .as_ref()
+                        .map(|(provider, _)| provider.clone())
+                        .or_else(|| {
+                            let target = profile_storage.as_deref()?;
+                            self.account_profiles
+                                .iter()
+                                .find(|row| row.profile_id == target)
+                                .and_then(|row| row.auth_identities.first())
+                                .map(|identity| identity.provider.clone())
+                        })
+                        .unwrap_or_else(|| "google".to_owned())
+                };
                 if let Some(pending) = self.pending_hosted_delete.as_mut() {
                     pending.stage = HostedDeleteStage::Reauthenticating;
-                    self.pending = Some(AccountCommand::StartGoogle {
-                        locale: "en".into(),
+                    self.pending = Some(match provider.as_str() {
+                        "apple" => AccountCommand::StartApple {
+                            locale: "en".into(),
+                            ab: None,
+                        },
+                        "email" => AccountCommand::StartEmailBrowser {
+                            locale: "en".into(),
+                            ab: None,
+                        },
+                        _ => AccountCommand::StartGoogle {
+                            locale: "en".into(),
+                            ab: None,
+                        },
                     });
                     self.notice = Some("Sign in again to continue".into());
                 }
@@ -747,7 +812,9 @@ impl ProfilesController {
                 if self.pending_hosted_delete.as_ref().is_some_and(|pending| {
                     matches!(
                         pending.stage,
-                        HostedDeleteStage::Inspecting | HostedDeleteStage::Deleting
+                        HostedDeleteStage::Inspecting
+                            | HostedDeleteStage::Deleting
+                            | HostedDeleteStage::Reauthenticating
                     )
                 }) =>
             {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The Koru Cloud page: each subscription state, the switches and D258's
-//! question, *Sign in…*, the progress disclosure and its visible-only poll,
+//! The Koru Cloud page: each subscription state, the switches, *Sign in…*, the progress disclosure and its visible-only poll,
 //! the account switcher, and the two account-wide attention cards. What the
 //! controller decides is tested beside it (`manage/profiles/cloud/tests.rs`,
 //! `progress/tests.rs`); this is where it lands on the page.
@@ -110,6 +109,80 @@ fn capture(view: &mut ManageView) -> inspect::Snapshot {
     frame.finish()
 }
 
+#[test]
+fn storage_refresh_keeps_focus_control_and_exposes_the_drawn_status() {
+    use koru_agent_wire::{AccountOperationResult, CloudPlanPayload};
+    let mut view = subscribed();
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/koru-account-wire/src/cloud_plan.fixtures.json"
+    )))
+    .unwrap();
+    let mut value = fixtures["fixtures"][0]["response"].clone();
+    value["valid_until_millis"] = serde_json::Value::Null;
+    let payload = CloudPlanPayload::new(serde_json::to_string(&value).unwrap()).unwrap();
+    let mut answered_storage = false;
+    for _ in 0..6 {
+        let Some(command) = view.c.take_request() else {
+            break;
+        };
+        let result = match command {
+            AccountCommand::InspectCloudSubscription { request_id } => {
+                AccountOperationResult::CloudSubscription {
+                    request_id,
+                    current: Some(true),
+                    access: Some(true),
+                    subscription_kind: None,
+                }
+            }
+            AccountCommand::InspectCloudSync { request_id } => AccountOperationResult::CloudSync {
+                request_id,
+                profiles: Vec::new(),
+            },
+            AccountCommand::InspectCloudPlan { request_id } => {
+                answered_storage = true;
+                AccountOperationResult::CloudPlan {
+                    request_id,
+                    payload: Some(payload.clone()),
+                    request_elapsed_millis: 0,
+                }
+            }
+            _ => panic!("unexpected command {command:?}"),
+        };
+        assert!(view.c.complete_scoped(1, 1, result));
+        if answered_storage {
+            break;
+        }
+    }
+    assert!(answered_storage);
+    view.relayout();
+    let control = Control::CloudStorageRetry;
+    assert_eq!(
+        view.laid.placed(control).unwrap().label,
+        koru_i18n::t(crate::format::lang(), TextKey::CloudStorageRefresh)
+    );
+    view.page_focus = Some(control);
+    view.perform(Intent::CloudStorageRetry);
+    view.relayout();
+    assert_eq!(view.page_focus, Some(control));
+    assert!(view.laid.placed(control).is_some());
+    assert!(view.laid.disabled.contains(&control));
+    let cx = super::super::accessibility::Context {
+        window: WindowSlot::from_raw(1),
+        view: ViewSlot::from_raw(1),
+        area: Rect::new(0.0, 0.0, 1000.0, 2400.0),
+    };
+    let semantics = view.semantics(&cx);
+    fn contains(node: &SemanticNode, text: &str) -> bool {
+        node.label.as_deref() == Some(text)
+            || node.children.iter().any(|child| contains(child, text))
+    }
+    assert!(contains(
+        &semantics,
+        &cloud(&view).storage.as_ref().unwrap().body
+    ));
+}
+
 fn named(snapshot: &inspect::Snapshot, name: &str) -> usize {
     snapshot.records.iter().filter(|r| r.name == name).count()
 }
@@ -201,6 +274,20 @@ fn unknown_loading_unavailable_and_signed_out_use_todays_words() {
     ));
 }
 
+/// The Account card says when Koru Cloud last accepted the sign-in, once the
+/// Agent has said so; until then it says only that this computer is signed in.
+#[test]
+fn the_account_card_says_when_the_sign_in_was_last_checked() {
+    let mut view = subscribed();
+    assert_eq!(cloud(&view).account.hint, "Signed in on this computer");
+    view.c.account_mut().session_checked_at_millis = Some(1_794_411_832_787);
+    view.relayout();
+    let hint = &cloud(&view).account.hint;
+    let lead = "Signed in on this computer \u{b7} checked ";
+    assert!(hint.starts_with(lead), "{hint}");
+    assert!(hint.len() > lead.len(), "a time follows: {hint}");
+}
+
 // ------------------------------------------------------------- which profiles sync
 
 #[test]
@@ -259,24 +346,16 @@ fn another_accounts_profile_shows_a_dimmed_switch_that_is_no_control() {
     );
 }
 
-/// D258: turning a Profile's sync on asks about its Workspaces — the same
-/// question its page asks; turning it off asks nothing.
+/// The switch is the whole act: on or off, it sends its one command and
+/// raises no question (2026-11-11; it used to ask D258's about Workspaces).
 #[test]
-fn turning_a_switch_on_raises_the_d258_question_and_off_does_not() {
+fn a_switch_asks_nothing_either_way() {
     let mut view = subscribed();
     let home = id(&view, "Home");
     assert!(press(&mut view, Control::ProfileSync(home)));
     assert_eq!(view.c.cloud_sync_pending_for(home), Some(true));
-    let titles: Vec<String> = view.c.prompts().map(|p| p.title().to_owned()).collect();
-    assert_eq!(
-        titles,
-        vec![koru_i18n::t(crate::format::lang(), TextKey::CloudMoveTitle).to_owned()]
-    );
-    assert_eq!(named(&capture(&mut view), "Manage prompt"), 1);
-    // A second press while the first is out is dropped, and the question
-    // owns the keyboard: Escape is Cancel, which writes nothing more.
-    assert!(key(&mut view, NamedKey::Escape));
     assert_eq!(view.c.prompts().count(), 0);
+    assert_eq!(named(&capture(&mut view), "Manage prompt"), 0);
 
     let mut view = subscribed();
     let work = id(&view, "Work");
@@ -293,6 +372,143 @@ fn sign_in_opens_that_profiles_page() {
     assert_eq!(view.page(), Some(Page::Profile(scratch)));
     assert_eq!(view.controller().selected(), Some(scratch));
     assert!(view.laid.sign_in.is_some(), "on its Sign-in and sync");
+}
+
+// ------------------------------------------- the account's Profiles not here
+
+/// Subscribed, with one account Profile — *Family* — that is not on this
+/// computer.
+fn with_family_elsewhere() -> (ManageView, ProfileId) {
+    let mut view = subscribed();
+    let family = ProfileId::new();
+    view.c.take_request();
+    view.c
+        .complete(koru_agent_wire::AccountOperationResult::Profiles {
+            profiles: [
+                (family, "Family"),
+                (id(&view, "Work"), "Work"),
+                (id(&view, "Home"), "Home"),
+            ]
+            .into_iter()
+            .map(|(profile, name)| koru_agent_wire::AccountProfileRow {
+                profile_id: profile.to_storage(),
+                koru_identity_id: ACCOUNT.into(),
+                name: Some(name.into()),
+                locale: None,
+                auth_identities: vec![],
+            })
+            .collect(),
+        });
+    view.c.take_request();
+    // Draining the queue asked for the subscription again; put its answer
+    // back, as the Agent's would be.
+    answered(&mut view, CloudStatus::Manage);
+    (view, family)
+}
+
+/// **A Profile this sign-in is not linked to says so** (2026-11-11). After a
+/// Google Account is unlinked from a Profile, the Profile is still on this
+/// computer and still the account's, and Koru Cloud refuses it. Its row used
+/// to keep the signed-in email, a live switch left on and *Koru Cloud
+/// unavailable*; it reads *Not linked to this sign-in*, has *Connect…* where
+/// the switch was, and is not counted among the Profiles that sync.
+/// *Connect…* opens its page, whose *Sign-in and sync* connects it again.
+#[test]
+fn a_profile_this_sign_in_is_not_linked_to_says_so_and_offers_connect() {
+    let mut view = subscribed();
+    let (work, home) = (id(&view, "Work"), id(&view, "Home"));
+    // The account's list of what this sign-in may reach: Home, and not Work.
+    view.c.take_request();
+    view.c
+        .complete(koru_agent_wire::AccountOperationResult::Profiles {
+            profiles: vec![koru_agent_wire::AccountProfileRow {
+                profile_id: home.to_storage(),
+                koru_identity_id: ACCOUNT.into(),
+                name: Some("Home".into()),
+                locale: None,
+                auth_identities: vec![],
+            }],
+        });
+    view.c.take_request();
+    // Draining the queue asked for the subscription again; put its answer
+    // back, as the Agent's would be.
+    answered(&mut view, CloudStatus::Manage);
+
+    let laid = cloud(&view);
+    let row = laid.rows.iter().find(|row| row.profile == work).unwrap();
+    assert_eq!(row.sub_text, "Not linked to this sign-in");
+    assert!(row.toggle.is_none(), "no switch that cannot work");
+    assert_eq!(
+        view.laid
+            .placed(Control::ProfileSignIn(work))
+            .unwrap()
+            .label,
+        "Connect\u{2026}"
+    );
+    assert!(row.progress.is_none());
+    assert!(view.laid.placed(Control::ProfileSync(work)).is_none());
+    assert!(view.laid.placed(Control::Progress(work)).is_none());
+    assert!(!view.c.cloud_sync_on(work), "whatever was remembered");
+    assert_eq!(view.c.cloud_profile_counts(), Some((0, 1)), "Home alone");
+    // Home, which the sign-in is linked to, is untouched.
+    assert!(view.laid.placed(Control::ProfileSync(home)).is_some());
+
+    // *Connect…* lands on the Profile's page, which offers the connection
+    // the account's attach makes — and asks before sending anything.
+    assert!(press(&mut view, Control::ProfileSignIn(work)));
+    assert_eq!(view.page(), Some(Page::Profile(work)));
+    assert!(view.controller().selected_profile_is_unlinked());
+    assert!(press(&mut view, Control::Attach));
+    assert_eq!(view.c.prompts().count(), 1);
+}
+
+/// **The account's Profiles that are not on this computer are rows of *Which
+/// profiles sync*, after the ones that are** (2026-11-11) — not a group in
+/// the nav. Each has a switch, off, and says where it stands.
+#[test]
+fn an_account_profile_that_is_not_here_is_a_row_with_a_switch() {
+    let (view, family) = with_family_elsewhere();
+    let laid = cloud(&view);
+    assert_eq!(laid.rows.len(), 3, "the Profiles on this computer");
+    assert_eq!(laid.elsewhere.len(), 1);
+    let row = &laid.elsewhere[0];
+    assert_eq!(
+        (row.profile, row.name_text.as_str(), row.sub_text.as_str()),
+        (family, "Family", "Not on this computer")
+    );
+    assert!(row.rect.y >= laid.rows[2].rect.y + laid.rows[2].rect.h);
+    assert!(row.rect.y + row.rect.h <= laid.sync_card.y + laid.sync_card.h + 0.5);
+    let placed = view.laid.placed(Control::ProfileBring(family)).unwrap();
+    assert!(matches!(placed.look, Look::Toggle(_)));
+    assert_eq!(placed.label, "Sync Family to this computer");
+    // The nav has no row for it.
+    assert!(view.focus_order().iter().all(
+        |entry| matches!(entry, nav::Entry::Profile(id) if *id != family)
+            || !matches!(entry, nav::Entry::Profile(_))
+    ));
+    // Tab reaches it after the local Profiles' controls.
+    let order = view.page_focus_order();
+    let at = |control| order.iter().position(|c| *c == control).unwrap();
+    assert!(at(Control::ProfileSignIn(id(&view, "Scratch"))) < at(Control::ProfileBring(family)));
+}
+
+/// Its switch is the controller's inline connect — what the nav's *Connect*
+/// was. While that is out the switch shows where it is going and is not a
+/// control.
+#[test]
+fn its_switch_brings_the_profile_to_this_computer() {
+    let (mut view, family) = with_family_elsewhere();
+    assert!(press(&mut view, Control::ProfileBring(family)));
+    assert_eq!(view.controller().inline_connect(), Some((family, false)));
+    view.relayout();
+    assert!(view.laid.placed(Control::ProfileBring(family)).is_none());
+    let row = &cloud(&view).elsewhere[0];
+    assert!(matches!(row.toggle, Some((_, _, false))));
+    assert!(
+        !view
+            .page_focus_order()
+            .contains(&Control::ProfileBring(family))
+    );
 }
 
 // ------------------------------------------------------------- progress
@@ -379,7 +595,7 @@ fn a_held_progress_row_opens_onto_its_waiting_documents() {
     );
 
     assert!(press(&mut view, Control::ProgressRow(photos_id)));
-    let lines = view.c.cloud_progress_lines().unwrap();
+    let lines = view.c.cloud_progress_lines(0).unwrap();
     assert_eq!(lines.rows[1].waiting, Some(Waiting::Reading));
     let laid = cloud(&view).rows[0].progress.clone().unwrap();
     assert!(laid.rows[1].open);
@@ -657,6 +873,39 @@ fn a_screen_reader_hears_switches_buttons_and_the_disclosure() {
     // The open switcher is a dialog, and has the focus.
     assert!(press(&mut view, Control::Accounts));
     assert_eq!(view.accessible_focus(&cx), cx_dialog(&view, &cx));
+}
+
+#[test]
+fn cloud_account_card_offers_sign_out_with_catch_up_notice_when_signed_in() {
+    let mut view = subscribed();
+    let sign_out = view
+        .laid
+        .placed(Control::SignOut)
+        .expect("Sign out button is on the Koru Cloud Account card");
+    let accounts = view
+        .laid
+        .placed(Control::Accounts)
+        .expect("Accounts button is on the Koru Cloud Account card");
+    assert!(
+        sign_out.rect.x + sign_out.rect.w < accounts.rect.x,
+        "Sign out sits to the left of Accounts"
+    );
+
+    assert!(press(&mut view, Control::SignOut));
+    let Some(crate::manage::dialogs::Dialog::SignOut(confirm)) = view.dialog() else {
+        panic!("pressing Sign out opens the confirmation dialog");
+    };
+    assert!(confirm.body().contains("nothing will be synced"));
+    assert!(confirm.body().contains("catch up"));
+    assert!(key(&mut view, NamedKey::Tab));
+    assert!(key(&mut view, NamedKey::Enter));
+    assert_eq!(view.c.take_request(), Some(AccountCommand::Logout));
+
+    // When signed out, Sign out is not shown on the Account card.
+    view.c.account_mut().stage = AccountStage::SignedOut;
+    view.relayout();
+    assert!(view.laid.placed(Control::SignOut).is_none());
+    assert!(view.laid.placed(Control::Accounts).is_some());
 }
 
 fn cx_dialog(

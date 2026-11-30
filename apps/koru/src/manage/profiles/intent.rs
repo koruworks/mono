@@ -84,6 +84,7 @@ pub enum Intent {
 
     // ---- Koru Cloud ----------------------------------------------------------
     /// The card's primary action: sign in, subscribe, manage, or retry.
+    CloudStorageRetry,
     CloudPrimary,
     CloudLearnMore,
     /// Turn one Profile's Cloud sync on or off.
@@ -93,7 +94,6 @@ pub enum Intent {
 
     // ---- answers to the modal questions --------------------------------------
     AnswerHostedDelete(ConfirmOutcome),
-    AnswerCloudMove(ConfirmOutcome),
     AnswerAttach(ConfirmOutcome),
 }
 
@@ -157,6 +157,7 @@ impl ProfilesController {
                     | Intent::SignInGoogle
                     | Intent::SignInAnotherAccount
                     | Intent::AccountSwitcher(_)
+                    | Intent::CloudStorageRetry
                     | Intent::CloudPrimary
                     | Intent::CloudSync(_)
                     | Intent::Connect(_)
@@ -192,6 +193,7 @@ impl ProfilesController {
             Intent::SignInGoogle => {
                 self.pending = Some(AccountCommand::StartGoogle {
                     locale: "en".into(),
+                    ab: None,
                 })
             }
             Intent::AccountSwitcher(command) => self.pending = Some(command),
@@ -350,6 +352,15 @@ impl ProfilesController {
                 }
             }
             Intent::CancelHostedDeleteFailure | Intent::PostponeHostedCleanup => {
+                if self
+                    .pending_hosted_delete
+                    .as_ref()
+                    .is_some_and(|pending| pending.stage == HostedDeleteStage::Reauthenticating)
+                {
+                    self.pending = Some(AccountCommand::Cancel {
+                        generation: self.account.generation,
+                    });
+                }
                 self.pending_hosted_delete = None;
                 self.notice = None;
             }
@@ -393,6 +404,7 @@ impl ProfilesController {
             Intent::SignInAnotherAccount => {
                 self.pending = Some(AccountCommand::StartGoogle {
                     locale: "en".into(),
+                    ab: None,
                 });
                 self.notice = Some("Waiting for Google...".into());
             }
@@ -400,6 +412,7 @@ impl ProfilesController {
                 self.different_account_dismissed = true;
                 self.notice = None;
             }
+            Intent::CloudStorageRetry => self.refresh_cloud_storage(),
             Intent::CloudPrimary => self.cloud_activate(),
             Intent::CloudLearnMore => self.cloud_learn_more_activate(),
             // Deliberately not a selection: the switch changes one Profile's
@@ -411,7 +424,6 @@ impl ProfilesController {
             Intent::AnswerHostedDelete(outcome) => {
                 return self.settle_hosted_delete_confirmation(outcome);
             }
-            Intent::AnswerCloudMove(outcome) => return self.settle_move_prompt(outcome),
             Intent::AnswerAttach(outcome) => return self.settle_attach_prompt(outcome),
         }
         true
@@ -503,6 +515,7 @@ impl ProfilesController {
             Action::SignInGoogle | Action::SignInAnotherGoogle => {
                 self.pending = Some(AccountCommand::StartGoogle {
                     locale: "en".into(),
+                    ab: None,
                 });
             }
             Action::ChooseProfile | Action::ContinueOffline => {

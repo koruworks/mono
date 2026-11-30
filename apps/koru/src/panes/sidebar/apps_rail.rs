@@ -17,13 +17,19 @@ pub const GAP: f32 = 4.0;
 pub struct Rects {
     pub band: Rect,
     pub workspaces: Vec<(Option<koru_core::WorkspaceId>, Rect)>,
+    /// The `…` under the workspace squares that opens the workspace menu.
+    pub workspace_menu: Rect,
     /// One square per app the build shows, in the person's order
     /// (`rail_order::RailOrder::visible`).
     /// Nothing under the last: the *Manage apps* `+` is out until the
     /// manager lands (the review's note, E68).
     pub apps: Vec<(NavigatorMode, Rect)>,
+    pub pins: Vec<(koru_settings::pins::PinId, Rect)>,
+    pub pin_overflow: Rect,
     pub overflow: Rect,
     pub help: Rect,
+    /// App settings, between Help and the profile square.
+    pub settings: Rect,
     /// The profile square at the foot.
     pub profile: Rect,
 }
@@ -33,8 +39,13 @@ pub struct Rects {
 pub enum Hit {
     Workspace(koru_core::WorkspaceId),
     WaitingWorkspace,
+    /// The `…` that opens the workspace menu.
+    WorkspaceMenu,
     App(NavigatorMode),
+    Pin(koru_settings::pins::PinId),
+    PinOverflow,
     Overflow,
     Help,
+    Settings,
     Profile,
 }

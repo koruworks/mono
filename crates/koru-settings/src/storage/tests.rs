@@ -12,6 +12,28 @@ use super::*;
 use crate::sections::GlobalSettings;
 
 #[test]
+fn caret_colors_round_trip_independently_and_old_settings_still_read() {
+    let mut settings = GlobalSettings::default();
+    apply_preferences("caret_color=blue\n", &mut settings);
+    assert_eq!(settings.caret_color, CaretColorChoice::Blue);
+    assert_eq!(settings.caret_color_dark, CaretColorChoice::Default);
+    let patch = crate::GlobalPatch {
+        caret_color_dark: Some(CaretColorChoice::Violet),
+        ..Default::default()
+    };
+    assert!(patch.touches_roaming());
+    patch.apply(&mut settings);
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    let mut loaded = GlobalSettings::default();
+    apply_preferences(&written, &mut loaded);
+    assert_eq!(loaded, settings);
+    let mut old = serde_json::to_value(settings).unwrap();
+    old.as_object_mut().unwrap().remove("caret_color_dark");
+    let old: GlobalSettings = serde_json::from_value(old).unwrap();
+    assert_eq!(old.caret_color_dark, CaretColorChoice::Default);
+}
+
+#[test]
 fn icon_pack_round_trips_without_changing_other_preferences() {
     for choice in crate::IconPackChoice::ALL {
         let mut settings = GlobalSettings::default();
@@ -226,7 +248,7 @@ fn a_written_file_is_v2_and_carries_no_legacy_dark_key() {
         "# Koru preferences. These follow you, not a folder and not a machine.\nversion=2\n"
     ));
     assert!(
-        !written.contains("dark="),
+        !written.lines().any(|line| line.starts_with("dark=")),
         "a pre-theme build's `dark=` was on every save, so it was never a \
          choice; it is dropped rather than migrated"
     );
@@ -243,6 +265,19 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         headings_font: FontSetting::Chosen(FontFamily::Nunito),
         code_font: FontSetting::Chosen(FontFamily::Mono),
         chat_font: FontSetting::Chosen(FontFamily::SourceSerif4),
+        // Raster defaults are absent; these explicit non-default values
+        // exercise every owned override on Windows and on other platforms.
+        text_hinting_dark: false,
+        text_antialiasing_dark: crate::TextAntialiasing::Msaa8,
+        text_offset_dark: 0.25,
+        text_gamma_dark: 1.1,
+        text_cutoff_dark: 0.02,
+        text_hinting: false,
+        heading_weight: 500,
+        text_antialiasing: crate::TextAntialiasing::Msaa8,
+        text_offset: 0.25,
+        text_gamma: 1.1,
+        text_cutoff: 0.02,
         // A pack that follows the default is absent on purpose, like a font.
         icon_pack: Some(crate::IconPackChoice::Lucide),
         // So is a document size that follows the default.
@@ -252,6 +287,9 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         // And the base colors that follow the theme.
         base_color_light: crate::RgbColor::new(0xDDE7F6),
         base_color_dark: crate::RgbColor::new(0x293750),
+        // And the accents, likewise.
+        accent_color_light: crate::RgbColor::new(0x1F7A7A),
+        accent_color_dark: crate::RgbColor::new(0xA88BD6),
         global_dictation_enabled: Some(false),
         // Both nullable device-local keys are given a value: an absent one is
         // absent from the file on purpose, and what this test is about is a
@@ -1084,4 +1122,66 @@ fn an_installed_family_round_trips_by_name_and_a_bad_name_never_lands() {
         terminal.validate().is_err(),
         "the terminal section takes a bundled mono"
     );
+}
+
+/// **Scroll speed round-trips, and a file from before it reads as 2x.**
+#[test]
+fn scroll_speed_round_trips_and_defaults_to_twice_the_old_step() {
+    assert_eq!(GlobalSettings::default().scroll_speed.factor(), 2);
+    for choice in crate::ScrollSpeedChoice::ALL {
+        assert_eq!(
+            crate::ScrollSpeedChoice::from_factor(choice.factor()),
+            *choice
+        );
+        let mut settings = GlobalSettings::default();
+        crate::GlobalPatch {
+            scroll_speed: Some(*choice),
+            ..Default::default()
+        }
+        .apply(&mut settings);
+        let written = render_preferences(&settings, &PreferencesFile::default());
+        assert!(written.contains(&format!("scroll_speed={}", choice.token())));
+        let mut loaded = GlobalSettings::default();
+        apply_preferences(&written, &mut loaded);
+        assert_eq!(loaded.scroll_speed, *choice);
+    }
+    let mut old = GlobalSettings::default();
+    apply_preferences("version=2\ndensity=compact\n", &mut old);
+    assert_eq!(old.scroll_speed, crate::ScrollSpeedChoice::X2);
+    let mut json = serde_json::to_value(GlobalSettings::default()).unwrap();
+    json.as_object_mut().unwrap().remove("scroll_speed");
+    let old: GlobalSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(old.scroll_speed, crate::ScrollSpeedChoice::X2);
+}
+
+/// **The accent per theme round-trips**, and following the theme writes no
+/// key, like the base colour (2026-11-10).
+#[test]
+fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
+    let none = render_preferences(&GlobalSettings::default(), &PreferencesFile::default());
+    assert!(!none.contains("accent_color"), "{none}");
+    let mut settings = GlobalSettings::default();
+    crate::GlobalPatch {
+        accent_color_light: crate::Field::Set(crate::RgbColor::new(0x1F7A7A).unwrap()),
+        accent_color_dark: crate::Field::Set(crate::RgbColor::new(0xA88BD6).unwrap()),
+        ..Default::default()
+    }
+    .apply(&mut settings);
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    let mut loaded = GlobalSettings::default();
+    apply_preferences(&written, &mut loaded);
+    assert_eq!(
+        loaded.accent_color_light.map(crate::RgbColor::rgb),
+        Some(0x1F7A7A)
+    );
+    assert_eq!(
+        loaded.accent_color_dark.map(crate::RgbColor::rgb),
+        Some(0xA88BD6)
+    );
+    crate::GlobalPatch {
+        accent_color_light: crate::Field::Clear,
+        ..Default::default()
+    }
+    .apply(&mut loaded);
+    assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
 }

@@ -272,6 +272,16 @@ pub enum CloudPermitScopeV2 {
         dataset: CloudReplicaPrincipalV1,
         /// Identity and/or Private of exactly this Profile.
         allowed_profile_units: Vec<ProfileUnitRef>,
+        /// The Workspace the session's credential is issued under: the v1
+        /// pair's Workspace, or the one the service chose for a v2
+        /// `profile_units` token (its credential's `workspace_id` claim).
+        /// The worker scopes a Profile session to that Workspace, as
+        /// `CloudPermitV1::authority_workspace_id` did, and refuses a frame
+        /// naming any other. It is the carrier's addressing, never an
+        /// admission input. `None` only in a permit built before this field
+        /// existed, which no carrier session can be planned from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authority_workspace_id: Option<CloudId>,
     },
 }
 
@@ -284,6 +294,10 @@ pub enum CloudPermitScopeV2 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudPermitV2 {
+    /// Issued HTTP route capability, transported only on the local host link.
+    /// Old issuers and old stored/install messages default to no support.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_removal: bool,
     pub version: u32,
     pub permit_id: Uuid,
     pub account_id: CloudId,
@@ -300,6 +314,9 @@ pub struct CloudPermitV2 {
 
 impl CloudPermitV2 {
     pub fn validate(&self) -> Result<(), HostCloudError> {
+        if self.document_removal && !matches!(self.scope, CloudPermitScopeV2::Workspace { .. }) {
+            return Err(HostCloudError::PermitScope);
+        }
         if self.version != CLOUD_PERMIT_VERSION_V2 {
             return Err(HostCloudError::PermitVersion);
         }
@@ -327,11 +344,12 @@ impl CloudPermitV2 {
             CloudPermitScopeV2::ProfileUnits {
                 dataset,
                 allowed_profile_units,
+                authority_workspace_id,
             } => {
                 let CloudReplicaPrincipalV1::Profile { profile_id, .. } = dataset else {
                     return Err(HostCloudError::PermitScope);
                 };
-                if !profile_id.is_v4() {
+                if !profile_id.is_v4() || authority_workspace_id.is_some_and(|id| !id.is_v4()) {
                     return Err(HostCloudError::PermitIdentity);
                 }
                 // A v2 service never mints a permit that authorizes nothing,
@@ -456,10 +474,12 @@ impl CloudPermitV2 {
                 CloudPermitScopeV2::ProfileUnits {
                     dataset,
                     allowed_profile_units,
+                    authority_workspace_id: Some(permit.authority_workspace_id),
                 }
             }
         };
         let converted = Self {
+            document_removal: false,
             version: CLOUD_PERMIT_VERSION_V2,
             permit_id: permit.permit_id,
             account_id: permit.account_id,
@@ -514,6 +534,15 @@ pub const MAX_CLOUD_ROOT_INVENTORY: usize = 4096;
 pub struct CloudAccountBindingRef {
     pub account_id: CloudId,
     pub catalog_scope_id: CloudId,
+}
+
+/// One Workspace the account lists live, and the Profile it keeps it under
+/// (`ControlRequest::ReconcileCloudAccountLive`). Ids only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudAccountLiveWorkspace {
+    pub workspace_id: CloudId,
+    pub profile_id: CloudId,
 }
 
 /// One unit of the account path's root inventory: the unit and the frontier

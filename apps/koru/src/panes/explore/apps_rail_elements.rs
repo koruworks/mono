@@ -9,6 +9,10 @@ impl ExploreView {
         if self.live().is_some_and(|p| p.kind == PopoverKind::Summary) {
             self.close_popover()
         } else {
+            // The `…`'s page is the whole menu, never the quick switcher.
+            self.workspace_filter = None;
+            self.workspace_filter_field = None;
+            self.switcher_at = None;
             self.open_popover(PopoverKind::Summary)
         }
     }
@@ -32,6 +36,9 @@ impl ExploreView {
             .map(|w| w.name.as_str())
             .or_else(|| profile.map(|p| p.name.as_str()))
             .unwrap_or(t(lang, Key::Workspaces));
+        // The open workspace's square: its own tile, or the Profile's while
+        // the catalog has not listed it yet, and the waiting square when no
+        // workspace is open. It sits **where the run puts it**, not first.
         let current = Item {
             hit: self
                 .current
@@ -52,13 +59,6 @@ impl ExploreView {
             selected: self.current.is_some(),
             dimmed: self.current.is_none(),
         };
-        let glyph = |hit, name: &str, glyph| Item {
-            hit,
-            name: name.to_owned(),
-            contents: Contents::Glyph(glyph),
-            selected: false,
-            dimmed: false,
-        };
         let views = self
             .rail_modes()
             .into_iter()
@@ -70,13 +70,23 @@ impl ExploreView {
                 dimmed: false,
             })
             .collect();
-        let mut workspaces = vec![current];
-        workspaces.extend(
-            self.rail_workspace_ids()
-                .into_iter()
-                .filter(|id| Some(*id) != self.current)
-                .filter_map(|id| self.workspaces.iter().find(|w| w.id == id))
-                .map(|w| Item {
+        // **The run keeps its order.** The open workspace used to be lifted
+        // to the top, so every switch reshuffled the squares under the
+        // pointer; now each square stays where it was put, and the open one
+        // is the one drawn selected. With no workspace open, the waiting
+        // square leads, as it always has.
+        let mut workspaces = Vec::new();
+        let mut current = Some(current);
+        if self.current.is_none() {
+            workspaces.extend(current.take());
+        }
+        for id in self.rail_workspace_ids() {
+            if Some(id) == self.current {
+                workspaces.extend(current.take());
+                continue;
+            }
+            if let Some(w) = self.workspaces.iter().find(|w| w.id == id) {
+                workspaces.push(Item {
                     hit: apps_rail::Hit::Workspace(w.id),
                     name: fill(t(lang, Key::RailSwitchWorkspace), &[&w.name]),
                     contents: Contents::Tile {
@@ -86,40 +96,46 @@ impl ExploreView {
                     },
                     selected: false,
                     dimmed: false,
-                }),
-        );
+                });
+            }
+        }
+        workspaces.extend(current);
+        // The workspace menu's own door, under the squares and above the
+        // rule: the squares themselves now only switch.
+        workspaces.push(Item {
+            hit: apps_rail::Hit::WorkspaceMenu,
+            name: t(lang, Key::RailWorkspaceMenu).to_owned(),
+            contents: Contents::Glyph(icons::DOTS_THREE),
+            selected: self.popover_is(PopoverKind::Summary),
+            dimmed: false,
+        });
         Rail {
             workspaces,
             views,
-            foot: vec![
-                Item {
-                    contents: if self.help.projection().dot {
-                        Contents::NotifiedGlyph(icons::QUESTION)
-                    } else {
-                        Contents::Glyph(icons::QUESTION)
-                    },
-                    selected: self.popover_is(PopoverKind::Help),
-                    name: if self.help.projection().dot {
-                        format!("{} · {}", t(lang, Key::Help), t(lang, Key::WhatsNew))
-                    } else {
-                        t(lang, Key::Help).to_owned()
-                    },
-                    ..glyph(apps_rail::Hit::Help, t(lang, Key::Help), icons::QUESTION)
-                },
-                Item {
-                    hit: apps_rail::Hit::Profile,
-                    name: profile
-                        .map_or(t(lang, Key::FloorChipAction), |p| p.name.as_str())
-                        .to_owned(),
-                    contents: Contents::Tile {
-                        name: profile.map_or("", |p| p.name.as_str()).to_owned(),
-                        icon: profile.and_then(|p| p.icon.clone()),
-                        color: profile.and_then(|p| p.color.clone()),
-                    },
-                    selected: self.live().is_some_and(|p| p.kind == PopoverKind::Profiles),
+            pins: self
+                .mini_app_pins
+                .iter()
+                .map(|pin| Item {
+                    hit: apps_rail::Hit::Pin(pin.id),
+                    name: pin.title.clone(),
+                    contents: Contents::Glyph(icons::SPARKLE),
+                    selected: false,
                     dimmed: false,
+                })
+                .collect(),
+            foot: vec![Item {
+                hit: apps_rail::Hit::Profile,
+                name: profile
+                    .map_or(t(lang, Key::FloorChipAction), |p| p.name.as_str())
+                    .to_owned(),
+                contents: Contents::Profile {
+                    name: profile.map_or("", |p| p.name.as_str()).to_owned(),
+                    icon: profile.and_then(|p| p.icon.clone()),
+                    color: profile.and_then(|p| p.color.clone()),
                 },
-            ],
+                selected: self.live().is_some_and(|p| p.kind == PopoverKind::Profiles),
+                dimmed: false,
+            }],
         }
     }
 
@@ -156,14 +172,18 @@ impl ExploreView {
         {
             apps_rail::Hit::Workspace(id) => ExploreChromeFocus::Workspace(Some(id)),
             apps_rail::Hit::WaitingWorkspace => ExploreChromeFocus::Workspace(None),
+            apps_rail::Hit::WorkspaceMenu => ExploreChromeFocus::WorkspaceMenu,
             apps_rail::Hit::App(mode) => ExploreChromeFocus::App(
                 self.rail_modes()
                     .iter()
                     .position(|m| *m == mode)
                     .unwrap_or(0),
             ),
+            apps_rail::Hit::Pin(id) => ExploreChromeFocus::Pin(id),
+            apps_rail::Hit::PinOverflow => ExploreChromeFocus::PinOverflow,
             apps_rail::Hit::Overflow => ExploreChromeFocus::RailOverflow,
             apps_rail::Hit::Help => ExploreChromeFocus::RailHelp,
+            apps_rail::Hit::Settings => ExploreChromeFocus::RailSettings,
             apps_rail::Hit::Profile => ExploreChromeFocus::RailProfile,
         }
     }
@@ -183,8 +203,12 @@ impl ExploreView {
             Some(ExploreChromeFocus::App(i)) => {
                 self.rail_modes().get(i).copied().map(apps_rail::Hit::App)
             }
+            Some(ExploreChromeFocus::Pin(id)) => Some(apps_rail::Hit::Pin(id)),
+            Some(ExploreChromeFocus::PinOverflow) => Some(apps_rail::Hit::PinOverflow),
             Some(ExploreChromeFocus::RailOverflow) => Some(apps_rail::Hit::Overflow),
+            Some(ExploreChromeFocus::WorkspaceMenu) => Some(apps_rail::Hit::WorkspaceMenu),
             Some(ExploreChromeFocus::RailHelp) => Some(apps_rail::Hit::Help),
+            Some(ExploreChromeFocus::RailSettings) => Some(apps_rail::Hit::Settings),
             Some(ExploreChromeFocus::RailProfile) => Some(apps_rail::Hit::Profile),
             _ => None,
         };
@@ -196,19 +220,28 @@ impl ExploreView {
         let layout = rail.layout(engine, &mut self.rail_layout.borrow_mut(), at, interaction);
         let rects = rail.rectangles(&layout.frame, at);
         let carried = self
-            .rail_carried(&rects)
+            .pin_carried(&rects)
             .map(|(index, rect)| {
                 (
-                    rail_elements::key(apps_rail::Hit::App(rects.apps[index].0)),
+                    rail_elements::key(apps_rail::Hit::Pin(rects.pins[index].0)),
                     rect,
                 )
             })
             .or_else(|| {
-                self.workspace_carried(&rects).and_then(|(index, rect)| {
-                    rects.workspaces[index]
-                        .0
-                        .map(|id| (rail_elements::key(apps_rail::Hit::Workspace(id)), rect))
-                })
+                self.rail_carried(&rects)
+                    .map(|(index, rect)| {
+                        (
+                            rail_elements::key(apps_rail::Hit::App(rects.apps[index].0)),
+                            rect,
+                        )
+                    })
+                    .or_else(|| {
+                        self.workspace_carried(&rects).and_then(|(index, rect)| {
+                            rects.workspaces[index]
+                                .0
+                                .map(|id| (rail_elements::key(apps_rail::Hit::Workspace(id)), rect))
+                        })
+                    })
             });
         let mut offsets: Vec<_> = rects
             .apps
@@ -235,6 +268,12 @@ impl ExploreView {
                     })
                 }),
         );
+        offsets.extend(rects.pins.iter().enumerate().map(|(i, (id, _))| {
+            (
+                rail_elements::key(apps_rail::Hit::Pin(*id)),
+                self.pin_slides.offset(i),
+            )
+        }));
         layout.paint(&rail, scene, root, engine, &offsets, carried);
     }
 }

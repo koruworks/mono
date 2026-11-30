@@ -221,6 +221,48 @@ token_enum! {
 }
 
 token_enum! {
+    /// `scroll_speed=` — how many steps one mouse-wheel notch moves a pane.
+    /// `1x` is the step views had before the setting; `2x` is the default
+    /// (the user, 2026-11-10). Pixel-precise trackpad scrolling is not
+    /// scaled: it follows the finger.
+    ScrollSpeedChoice, default = X2, fold_case = true,
+    {
+        X1 => "1x";
+        X2 => "2x";
+        X3 => "3x";
+        X4 => "4x";
+        X8 => "8x";
+        X16 => "16x";
+    }
+}
+
+impl ScrollSpeedChoice {
+    /// The multiplier: 1, 2, 3, 4, 8 or 16.
+    pub fn factor(self) -> u8 {
+        match self {
+            Self::X1 => 1,
+            Self::X2 => 2,
+            Self::X3 => 3,
+            Self::X4 => 4,
+            Self::X8 => 8,
+            Self::X16 => 16,
+        }
+    }
+
+    /// Clamp to the supported range, rounding down between offered steps.
+    pub fn from_factor(factor: u8) -> Self {
+        match factor {
+            0 | 1 => Self::X1,
+            2 => Self::X2,
+            3 => Self::X3,
+            4..=7 => Self::X4,
+            8..=15 => Self::X8,
+            _ => Self::X16,
+        }
+    }
+}
+
+token_enum! {
     /// `popout_close=`. Note `RestoreTab` persists as `restore`.
     PopoutCloseChoice, default = Ask, fold_case = false,
     {
@@ -564,9 +606,8 @@ pub struct DocTextSize(u8);
 impl DocTextSize {
     /// Every size offered, smallest first. Above 22 is what zoom is for.
     pub const ALL: [u8; 7] = [14, 15, 16, 17, 18, 20, 22];
-    /// The size the type ramp is drawn at, and what follows-the-default means
-    /// in this build.
-    pub const DEFAULT: Self = Self(16);
+    /// The default document body size, matching the app's 14 px text.
+    pub const DEFAULT: Self = Self(14);
 
     pub fn new(px: u8) -> Option<Self> {
         Self::ALL.contains(&px).then_some(Self(px))

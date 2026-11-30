@@ -95,12 +95,17 @@ pub struct DesktopCloudHost {
     /// The account and generation the last acknowledged context named, so
     /// a fence can be addressed to it.
     context: Mutex<Option<(CloudId, u64)>>,
+    /// Where the placement refusals are kept across restarts
+    /// ([`Host::remembered_refusals`]); `None` keeps nothing.
+    refusals_path: Option<std::path::PathBuf>,
     /// Shared worker connections and their per-dataset handshake generations.
     connections: dial::Pool,
     /// At most the installed permit budget. The gateway owns the retained
     /// stream; this lease keeps its QUIC connection alive between passes.
     sessions: Mutex<BTreeMap<Uuid, dial::Connection>>,
 }
+mod inspection;
+pub use inspection::DesktopCloudDocumentPort;
 
 impl DesktopCloudHost {
     #[allow(clippy::too_many_arguments)]
@@ -114,8 +119,10 @@ impl DesktopCloudHost {
         local_endpoint: ReplicationEndpointId,
         local_profiles: Arc<dyn LocalProfileInventory>,
         api_origin: String,
+        refusals_path: Option<std::path::PathBuf>,
     ) -> Self {
         Self {
+            refusals_path,
             control,
             network,
             tokio,
@@ -201,6 +208,69 @@ fn terminal(stage: CloudStage) -> bool {
 }
 
 impl Host for DesktopCloudHost {
+    /// From the Store's own inventory: the Profiles that are here, bound to
+    /// this account, and not removed from this device. An inventory that
+    /// cannot be read answers the empty list rather than `None`, so a pass
+    /// that cannot tell asks for nothing instead of for everything.
+    fn held_profiles(
+        &self,
+        account: koru_account_core::KoruIdentityId,
+    ) -> Option<std::collections::BTreeSet<koru_account_core::ProfileId>> {
+        let binding = format!("koru:{account}");
+        Some(
+            self.local_profiles
+                .inventory()
+                .map(|inventory| {
+                    inventory
+                        .profiles
+                        .iter()
+                        .filter(|item| {
+                            item.account_binding == binding && item.removed_at_millis.is_none()
+                        })
+                        .map(|item| item.profile_id)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    fn remembered_refusals(
+        &self,
+        account: KoruIdentityId,
+    ) -> Option<koru_account_runtime::cloud::RememberedRefusals> {
+        let path = self.refusals_path.as_ref()?;
+        let bytes = std::fs::read(path).ok()?;
+        let mut kept: std::collections::BTreeMap<
+            String,
+            koru_account_runtime::cloud::RememberedRefusals,
+        > = serde_json::from_slice(&bytes).ok()?;
+        kept.remove(&account.as_uuid().to_string())
+    }
+
+    fn remember_refusals(
+        &self,
+        account: KoruIdentityId,
+        remembered: &koru_account_runtime::cloud::RememberedRefusals,
+    ) {
+        let Some(path) = &self.refusals_path else {
+            return;
+        };
+        let mut kept: std::collections::BTreeMap<
+            String,
+            koru_account_runtime::cloud::RememberedRefusals,
+        > = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        kept.insert(account.as_uuid().to_string(), remembered.clone());
+        let written = serde_json::to_vec_pretty(&kept)
+            .map_err(std::io::Error::other)
+            .and_then(|body| crate::account::cloud_sync::write_replacing(path, &body));
+        if written.is_err() {
+            tracing::info!("cloud host: refused units not kept; they are asked again next start");
+        }
+    }
+
     fn local_workspace(
         &self,
         account: KoruIdentityId,
@@ -227,6 +297,33 @@ impl Host for DesktopCloudHost {
             manifest_document_id: manifest.as_uuid(),
             allows_cloud,
         }))
+    }
+
+    fn reconcile_account_live(
+        &self,
+        account: KoruIdentityId,
+        listed: &[(WorkspaceId, ProfileId)],
+    ) -> Result<std::collections::BTreeSet<WorkspaceId>, Failure> {
+        let response = self.ask(ControlRequest::ReconcileCloudAccountLive {
+            control_session_id: self.session()?,
+            account_id: cloud(account.as_uuid()),
+            workspaces: listed
+                .iter()
+                .map(
+                    |(workspace, profile)| koru_sync_control::cloud::CloudAccountLiveWorkspace {
+                        workspace_id: cloud(workspace.as_uuid()),
+                        profile_id: cloud(profile.as_uuid()),
+                    },
+                )
+                .collect(),
+        })?;
+        let ControlResponse::CloudAccountLiveTrashed { trashed, .. } = response else {
+            return Err(Failure::Unavailable);
+        };
+        Ok(trashed
+            .into_iter()
+            .map(|workspace| WorkspaceId::from_uuid(workspace.as_uuid()))
+            .collect())
     }
 
     /// The Profile whose Identity/Private units are about to sync must be
@@ -287,8 +384,9 @@ impl Host for DesktopCloudHost {
             } if acknowledged == sequence => {
                 *self.context.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((account_id, account_generation));
+                // Debug: one per workspace on every install (2026-11-10).
                 for permit in permits {
-                    tracing::info!(
+                    tracing::debug!(
                         permit_id = %permit.permit_id,
                         placement = ?permit.placement_profile(),
                         dataset = ?permit.dataset(),
@@ -382,7 +480,7 @@ impl Host for DesktopCloudHost {
                 sequence: acknowledged,
                 ..
             } if acknowledged == sequence => {
-                tracing::info!(
+                tracing::debug!(
                     ?permit_ids,
                     account_generation,
                     sequence,
@@ -441,6 +539,7 @@ impl Host for DesktopCloudHost {
                     queued_jobs: record.queued_jobs,
                     pending_consent_ids: record.pending_consent_ids.clone(),
                     error_code: record.error_code.as_deref().map(cloud::static_code),
+                    remote_hint: record.error_code.as_deref() == Some(cloud::DOCUMENT_REMOVED),
                     ..SessionReport::default()
                 });
             }
@@ -578,8 +677,9 @@ impl Host for DesktopCloudHost {
             if terminal(record.stage) {
                 break SessionReport {
                     stage: record.stage.into(),
-                    // The live gateway handles hints on this same stream.
-                    remote_hint: false,
+                    // Ordinary hints stay on the live stream. A removal ended
+                    // that stream and requires admission followed by a list read.
+                    remote_hint: record.error_code.as_deref() == Some(cloud::DOCUMENT_REMOVED),
                     bytes_held: record.bytes_held,
                     queued_jobs: record.queued_jobs,
                     pending_consent_ids: record.pending_consent_ids.clone(),
@@ -612,8 +712,11 @@ impl Host for DesktopCloudHost {
                 };
             }
         };
-        if matches!(report.stage, Stage::Settled | Stage::CheckingCoverage) {
-            tracing::info!(permit_id = %permit.permit_id, dataset = ?dataset,
+        if matches!(report.stage, Stage::Settled | Stage::CheckingCoverage)
+            && report.error_code != Some(cloud::DOCUMENT_REMOVED)
+        {
+            // Debug: the ordinary end of every workspace's reconciliation.
+            tracing::debug!(permit_id = %permit.permit_id, dataset = ?dataset,
                 "cloud subscription: retained after initial reconciliation");
             self.sessions
                 .lock()
@@ -751,12 +854,14 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(30);
 /// dial a worker: no regional credential policy (which names the region and
 /// issuer the sync credential is verified against), no device network, no
 /// gateway control channel, or no device identity.
+#[allow(clippy::too_many_arguments)]
 pub fn compose(
     origin: &str,
     control: Option<SyncControl>,
     signing_secret: Option<[u8; 32]>,
     endpoint_secret: Option<[u8; 32]>,
     local_profiles: Arc<dyn LocalProfileInventory>,
+    refusals_path: Option<std::path::PathBuf>,
     waker: crate::event::Waker,
 ) -> Option<Arc<koru_account_runtime::cloud::Control>> {
     let policy = koru_env::value(koru_env::name::KORU_PUBLIC_API_CREDENTIAL_ROLLOUT)
@@ -787,6 +892,7 @@ pub fn compose(
         koru_account_client::validate_api_origin(origin)
             .ok()?
             .to_string(),
+        refusals_path,
     );
     let coordinator = Arc::new(koru_account_runtime::cloud::Control::start(
         koru_account_runtime::cloud::HostedApi::new(client),
@@ -802,7 +908,11 @@ pub fn compose(
                 let Some(coordinator) = heartbeat.upgrade() else {
                     return;
                 };
-                coordinator.wake();
+                // A tick, not a wake: it keeps the live sessions current and
+                // checks the account only every few minutes. What changes the
+                // account from here wakes it at once (`run.rs`'s catalog
+                // watch, the reconcile, a sign-in).
+                coordinator.tick();
             }
         })
         .is_err()

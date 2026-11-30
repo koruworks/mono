@@ -176,7 +176,128 @@ section: [Creating a complete document](#creating-a-complete-document),
 [Searching](#searching), and
 [Preconditions, history, and durability](#preconditions-history-and-durability).
 
+## Native mini apps
+
+`create_task_document_app`, `find_task_app_lists`, and
+`update_task_document_app` use two provisional bounded catalogs:
+`koru:task-document:0.1-proposal1` and `koru:composition:0.1-proposal1`.
+The creation tool's historical name covers both catalogs. These are native Koru host tools, distinct
+from the browser-based MCP Apps document view described under Views.
+They use the existing desktop stdio bridge in registered managed Koru chats:
+Codex, Claude, OpenCode, Kimi, Grok, Antigravity and Devin. The service's managed
+provider registry determines eligibility; an arbitrary `agent-` id does not.
+The installed bridge and a supported managed runtime are required. Antigravity
+uses `agy_acp_server`, not a raw `agy` terminal session.
+For Codex launches Koru disables the inherited `koru` server entry and supplies
+the same bridge under the reserved, explicitly enabled `koru_desktop` alias.
+This avoids merging an inherited HTTP `koru.url` with stdio command fields.
+The overrides apply only to the launched process; the person's configuration
+file and unrelated MCP entries are unchanged. Other providers keep `koru`.
+The reserved alias must not itself be configured as an HTTP server: Codex's
+deep merge would still make that configuration conflict with stdio.
+The `mini-apps` toolset is on by default; an explicit `--toolsets` selection
+must include it to publish these three tools.
+
+Each call requires `capability`, the expiring permission supplied with the
+current Koru message. An external MCP connection without that permission
+cannot create a native tab. The worker binds it to one exact live attempt,
+chat, stored profile, workspace grants and host lifetime. It expires on
+completion, cancellation or loss of the live stream. An old permission does
+not acquire a newer attempt's authority, even when the agent session is reused.
+Never invent or repeat a permission in ordinary prose. The permission is
+outside the 4096-byte A2UI envelope; no renderer, tab, profile or revision
+authority comes from model arguments.
+
+Creation takes `version: "1.0"` and one `createSurface`, with `surfaceId`,
+`catalogId`, `sendDataModel: false` and `components`. Choose one catalog:
+
+- `koru:task-document:0.1-proposal1` has exactly five fixed components:
+  `TaskDocument`, `TaskListSelector`, `TaskCollection`, `DocumentSearch`, and
+  `DocumentHost`. The schema fixes their IDs and graph. The root's `arrangement`
+  is `tasks-first` or `document-first`.
+- `koru:composition:0.1-proposal1` supports `Row`, `Column`, `Box`, `Text`,
+  `Spacer`, `Divider`, `Button` and exactly one `DocumentHost`. The tree starts
+  at `root`, has at most 32 components and depth 8, and fits in 4096 UTF-8 bytes.
+  Use this catalog for document buttons above a shared editor. Rows/columns
+  use `children` arrays of component IDs; a Box has one child. Literal labels
+  belong in `text` on Text/Button. Buttons use the typed action below; there
+  is no `Tabs`, `onClick`, `selected`, `style`, `styles` or `data` property.
+
+Composition placement belongs in `layout`: `width`/`height` are `Hug` or `Fill`,
+`gap`/`padding` use named spacing tokens (`S0`, `S0_5`, `S1`, `S1_5`, `S2`,
+`S2_5`, `S3`, `S3_5`, `S4`, `S5`, `S6`, `S7`, `S8`, `S10`, `S12`), and
+`align` is `Start`, `Center`, `End` or `Stretch`. Box decoration belongs in
+`decoration`, using the published surface/radius tokens. Text has `role` and
+`ink` tokens; a Spacer has `space`. The tool schema defines which optional
+properties apply to each component. Omit unused fields.
+
+Resolve the actual document IDs using `list_documents` in the current
+workspace. Each reference is `{"workspace":"current","documentId":"UUID"}`,
+including references inside button actions. Clicking a button selects its
+document locally; the host highlights the current document's button. Document
+bodies, task rows, raw CSS/pixels, arbitrary callbacks and `sendDataModel: true`
+are refused.
+
+Four-document composition example (replace all illustrative document UUIDs
+with the discovered IDs, and add the current message's `capability` beside
+`version` and `createSurface` when calling the MCP tool; do not add an argument
+wrapper):
+
+```json
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "four-documents",
+    "catalogId": "koru:composition:0.1-proposal1",
+    "sendDataModel": false,
+    "components": [
+      {"id":"root","component":"Column","children":["buttons","document"],"layout":{"width":"Fill","height":"Fill","gap":"S4","padding":"S4"}},
+      {"id":"buttons","component":"Row","children":["travel","next","restaurants","notes"],"layout":{"width":"Fill","gap":"S2"}},
+      {"id":"travel","component":"Button","text":"Travel","action":{"type":"SelectDocument","target":"document","document":{"workspace":"current","documentId":"11111111-1111-4111-8111-111111111111"}}},
+      {"id":"next","component":"Button","text":"What to do Next","action":{"type":"SelectDocument","target":"document","document":{"workspace":"current","documentId":"22222222-2222-4222-8222-222222222222"}}},
+      {"id":"restaurants","component":"Button","text":"Best Restaurants","action":{"type":"SelectDocument","target":"document","document":{"workspace":"current","documentId":"33333333-3333-4333-8333-333333333333"}}},
+      {"id":"notes","component":"Button","text":"Trip Notes","action":{"type":"SelectDocument","target":"document","document":{"workspace":"current","documentId":"44444444-4444-4444-8444-444444444444"}}},
+      {"id":"document","component":"DocumentHost","document":{"workspace":"current","documentId":"11111111-1111-4111-8111-111111111111"},"layout":{"width":"Fill","height":"Fill"}}
+    ]
+  }
+}
+```
+
+`find_task_app_lists` resolves named and empty lists explicitly. It takes
+`query` (at most 128 characters), `offset` (0 through 1,000,000), and `limit`
+(1 through 20, default 20). It returns a bounded `lists` page of `listId` and
+`name`, plus `next_offset`. Existing `list_documents` resolves document IDs
+using the exact workspace identity supplied for the current message.
+
+Refinement takes one `updateComponents`. For the task/document catalog, replace
+only the root's named arrangement. For composition, provide the complete tree
+from the current declaration, preserving component IDs, kinds (Row/Column may
+interchange), document references and actions; change supported layout, labels
+and tokens only. Its `surfaceId` must match the current message's explicit target.
+The host retains the original controls/editor and rejects a changed tab,
+scope, lifetime or revision. Do not put a speculative `baseRevision` field
+inside the upstream A2UI envelope.
+
+Successful creation/refinement returns `status: "offered"` and
+`application_acknowledged: false`. The full validated declaration travels
+only through the existing typed live AI stream. This receipt is not evidence
+that a tab opened or changed. History never replays a native command. If no
+app opened after interruption, use Retry when available or send a fresh
+request. Ordinary task, search and editor interactions stay local.
+
+Koru does not persist these permissions in its chat request/history formats
+or ordinary logs. It redacts echoed permission spellings before managed
+events leave the adapter, including split text deltas, and suppresses raw
+mini-app tool activity bodies. The agent's own transcript and bounded
+in-memory session replay may retain an expired permission; expiry still
+prevents reuse. Install `koru-mcp` beside the Agent: an absent bridge leaves
+ordinary chat available and reports mini-app tools unavailable.
+
 ## Keeping this contract current
+
+The provisional native mini-app tools are described under
+[Native mini apps](#native-mini-apps). Their catalog names remain a feature
+proposal pending maintainer acceptance.
 
 This file is part of Koru's public MCP interface, not an implementation note.
 Every change to an MCP tool, request or result schema, error/retry rule, or
@@ -198,7 +319,14 @@ The current tool surface is:
 - `save_document_version`, `list_document_versions`,
   `compare_document_versions`, and `restore_document_version` for history; and
 - `list_chats`, `search_chats`, and `read_chat` for bounded, read-only access to
-  Koru AI chats.
+  Koru AI chats; and
+- `create_task_document_app`, `find_task_app_lists`, and
+  `update_task_document_app` for a live native Koru chat host, under its
+  expiring per-message permission; and
+- `show_document`, which shows a person a document in an interactive view,
+  for hosts that render MCP Apps, with `read_image` and `watch_document`,
+  which that view draws a document's images from and hears of a change
+  through ([Views](#views)).
 
 A bridge serves every one of them unless it was started with `--toolsets`,
 which narrows it to named groups — see [Toolsets](#toolsets).
@@ -221,7 +349,7 @@ This file is the long form; the reply points here.
 - **No `outputSchema`.** Every result is still a JSON object in
   `structuredContent` beside a text copy; its shape is the table under
   [Results](#results) below. A field marked `?` may be `null` or absent.
-- **Prose lives in the description, not in the schema.** The input schema is
+- **Prose lives in the description, not in the schema.** A workspace tool's input schema is
   generated from the Rust request types and then compacted by
   `crates/koru-mcp-server/src/published_schema.rs`: every `description`,
   `title` and `$schema` is dropped, a local `$ref` is replaced by its
@@ -237,6 +365,16 @@ This file is the long form; the reply points here.
   `insert(parent_id, kind, text, node_id?, after_node_id?)`. Which fields a
   given op takes is enforced by the server, which rejects an unknown or
   misplaced field with an error rather than ignoring it.
+- **The native mini-app catalog keeps its normative branches.** Its hand-authored
+  input schemas retain every per-component `oneOf`, exact `id`/`component` pair,
+  required field and task bucket/list exclusion. Only top-level `$schema` and
+  `title` annotations are removed. Generic tagged-union flattening loses these
+  relationships and is not used for that catalog. **They are the one place a
+  local `$ref` is published**, with its `$defs`: inlined, the create schema
+  grows by about 3 KB and `create_task_document_app` no longer fits one page
+  of the [paged list](#pages-off-by-default) (7,970 bytes against 7,000, measured
+  2026-11-20). The compactness test exempts these three tools from the
+  `$ref` rule and no other.
 - **One type per branch.** Unions such as string-or-null are published as
   `anyOf: [{"type":"string"}, {"type":"null"}]` rather than a `type` array.
   This improves portability to clients that only accept a single type name.
@@ -275,20 +413,41 @@ group (maintainers, 2026-11-02).
 
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
-| `core` — always on | `get_documentation`, `list_workspaces` | 697 | 175 | 770 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 13,641 | 3,411 | 15,010 |
-| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,266 | 567 | 2,500 |
-| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,036 | 509 | 2,250 |
-| `tasks` | `list_tasks`, `update_task` | 3,099 | 775 | 3,410 |
-| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,369 | 343 | 1,510 |
-| every toolset on | the whole reply, envelope included | 23,162 | 5,791 | 25,550 |
+| `core` — always on | `get_documentation`, `list_workspaces` | 735 | 184 | 770 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,440 | 3,610 | 15,010 |
+| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,323 | 581 | 2,500 |
+| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,074 | 519 | 2,250 |
+| `tasks` | `list_tasks`, `update_task` | 3,350 | 838 | 3,410 |
+| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,483 | 371 | 1,510 |
+| `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,738 | 2,935 | 12,900 |
+| the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,511 | 378 | 1,650 |
+| every toolset on | the whole reply, envelope included | 37,699 | 9,425 | 40,100 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-11-02; each budget is that size plus about 10%, held by
+2026-11-13; the new mini-apps budget is its measured size plus about 10%; existing group budgets are retained, held by
 `each_toolset_is_within_its_budget`, and the total by
 `the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
 decision recorded here.
+
+**The mini-apps budget was raised on 2026-11-20**, from 5,550 to 12,900
+bytes, and the total with it from 32,750 to 40,100. The toolset had grown to
+11,738 bytes when document mini apps joined task ones (`078001b6b`,
+`3f4f45e79`): the creation and update schemas carry the composed document's
+components as hand-written `oneOf` branches, which must stay whole. Raised
+to its measured size plus about 10% when the branch was merged into main,
+rather than cut down without the A2UI work's review. Since the toolset is on
+by default, every session pays about 2,900 tokens for it; turning it off by
+default, or shortening those schemas, is the way back down.
+
+**The view tools have a budget line of their own** (2026-11-11), and the
+total grew by it, from 25,550 to 27,200. They are in no router, so in no
+toolset's budget; the first two were paid for out of the toolsets' headroom
+and had used all but 42 bytes of it, which made the next tool in *any*
+toolset a refusal about tools it did not add. The line is measured the way
+a toolset's is, and held by `the_view_tool_names_its_view_and_the_tool_it_runs_as`.
+The whole reply and the view tools' row were measured on that day; the six
+toolset rows are 2026-11-02's.
 
 - **Every tool is in exactly one toolset**, and `core` is in every bridge:
   nothing else can be called without the documentation and a workspace id.
@@ -376,6 +535,9 @@ and as a test held them against real values. A failure is
 | `list_chats` | `{ chats: [{ chat_id, title, message_count, created_at, updated_at }], next_cursor? }` |
 | `search_chats` | `{ hits: [{ chat_id, message_id, chat_title, snippet, score }], next_cursor? }` |
 | `read_chat` | `{ chat_id, title, total_messages, messages: [{ message_id, ordinal, role, state, markdown, truncated, created_at }], next_cursor? }` |
+| `show_document` | `read_document`'s result plus `workspace_id`; the text block is one sentence naming the document, not its content ([Views](#views)) |
+| `read_image` | `{ node_id, mime, width, height }`, and the image itself as an MCP image content block; for the view only ([Views](#views)) |
+| `watch_document` | `{ changed, revision }`, when the document has left the revision asked about or after 25 seconds; for the view only ([Views](#views)) |
 
 ## The boundary
 
@@ -1747,6 +1909,134 @@ callback from the gateway to the run. The instructions the model reads
 first are P1.12's preamble, which names `.artifacts/<RunId>/` and these six
 tools exactly. `KORU_RUN_MCP_DEBUG` prints one line per call — the tool,
 the code, the elapsed time; never an argument, a path or a title.
+
+## Views
+
+`show_document` shows a person one document in an interactive view inside the
+conversation, where they can read it, edit it and save. It is for a host that
+renders MCP Apps (the `io.modelcontextprotocol/ui` extension); an agent that
+wants a document's content calls `read_document`, as before.
+
+**When to call it.** When the person asks to see, open or show a note, a
+document or a task list. It takes `workspace_id` and `document_id`, the
+arguments of `read_document`, and needs the same access. Do not call it to
+read: it puts a view in front of the person each time.
+
+**What it answers.** The structured result is `read_document`'s, with the
+`workspace_id` the call named, and is what the view draws from. The text
+block is one sentence that names the document and says the person may change
+it, not the document: a model is told what is on screen without being handed
+content it did not ask for. Because the person can edit in the view, read the
+document again before quoting or changing it. After a save the view tells the
+host what changed, in one sentence, for the model's next turn.
+
+**What the view does.** It is one self-contained HTML document, served as the
+resource `show_document` names in `_meta.ui.resourceUri`
+(`ui://koru/document-<revision>.html`, MIME `text/html;profile=mcp-app`). It
+loads nothing from the network and asks for no permission. It shows the
+title, headings, paragraphs, quotes, lists, checklists, tasks and images, with
+their formatting; code, tables and files are shown and not editable, and an
+image can be looked at and not changed. A person can change a block's text
+and the title, tick a checkbox or a task, add a block with Enter and remove
+an empty one with Backspace. A block that holds a link or a reference to
+another document is read-only, because its text carries the link's anchor; a
+document reference opens that document in the view.
+
+**Formatting.** The view draws the marks a read reports in `runs` and a
+block's `metadata.align` (`center` and `end`; `start` is the default). A
+person puts bold, italic, underline or strikethrough on a selection in one
+block with Koru's own chords (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+S) or the
+four buttons, and takes it off the same way when all of the selection has
+it. It is saved with `set_mark`. A block whose text did not change sends
+only the ranges that differ. One whose text did change is sent every mark it
+has or had, on and off over the whole line, after its `replace_text`: where
+a typed character falls relative to a mark is what the person saw on the
+page, not something left to how the text was merged. `code`, highlights,
+links and alignment are drawn and kept, and are not set from the view.
+
+**Lists.** A list is a `listblock` whose children are its items, and the
+view draws every list style a read reports. `- ` or `* ` typed at the start
+of a paragraph makes the paragraph a bullet: an item of the bullet list just
+above it when there is one, of a new list otherwise. Enter in an item adds
+the next item; Enter or Backspace in the last item, when it is empty, makes
+it a paragraph after the list, and a list left with no item is removed. A
+new list is always a bullet list, because no `edit_document` operation sets
+a list's style: a list inserted without one is drawn as bullets everywhere.
+
+**Images.** A view may load nothing from the network, so an image reaches it
+as the answer to a tool call. `read_image` takes `workspace_id`,
+`document_id` and the `node_id` of an image block, and answers the image as
+an MCP image content block, with `{ node_id, mime, width, height }` as its
+structured content. An image of at most 256 KiB that is a PNG, JPEG, GIF or
+WebP is answered as it is stored. Anything else is scaled to fit 1,280
+pixels on its longer edge and encoded again, as PNG when it has transparency
+and JPEG when it has none, and the answer's `mime`, `width` and `height` are
+those of what was sent. A node that is not an image block is
+`invalid_request`, one that is not in the document `stale_node`, and bytes
+that do not decode `image_not_previewable`. The tool is published for the
+view alone (`_meta.ui.visibility: ["app"]`), so a host that renders views
+does not offer it to the model. **A hosted server serves it too**, wherever
+it serves `read_document`, by fetching the bytes from Koru Cloud under the
+connection's own access: there an image stored larger than 8 MiB is refused
+`image_too_large` before it is fetched, and two images are read at a time.
+Where an image cannot be read the view shows its name in its place.
+
+**It hears of a change by keeping one call open.** The extension gives a
+view no notification that its data moved, and this contract is ask and
+answer. So the view calls `watch_document` with `workspace_id`,
+`document_id` and the `revision` it holds, and the bridge answers
+`{ changed: true, revision }` as soon as the document is at another
+revision, or `{ changed: false, revision }` after 25 seconds, and the view
+asks again. An edit an assistant makes in the same conversation, or a person
+makes in Koru, is on the page a moment later (measured: 69 ms after the edit
+was saved). The call waits in the Store's room for the document, on a thread
+of its own, so the calls made meanwhile are answered beside it. A revision
+the document has already left is answered at once. With unsaved edits on the
+page the view does not redraw; it asks again when they are saved. The view
+does not watch while its page is hidden. **Local bridges only**: a hosted
+server does not list the tool and refuses it `tool_not_available`, as does
+any host with no room to wait in.
+
+**It also reads when it opens and when the person comes back.** What a host
+hands a view is the answer to the call that opened it, which a conversation
+opened again serves from what it kept, so the view reads the document once
+as it opens. Where there is no watch, it reads again when it regains focus
+or the pointer comes to it, with nothing unsaved and no read in the last
+four seconds, and draws the document again if the revision moved.
+
+**It saves with `edit_document`, and reads with `read_document`.** The view
+calls those two tools through the host, under the connection's own access, so
+a save is the batch an agent would send: `replace_text`, `set_mark`,
+`set_done`, `insert` with local names, `move` into or out of a list, and
+`remove`, each with the block's text as `expected`.
+Nothing about saving is particular to the view:
+
+- A block that changed somewhere else since the view read it is refused
+  `precondition_failed`, as for any caller. The view reads the document
+  again, keeps what the person typed, shows what the block now says, and
+  sends nothing for that block until the person chooses one of the two.
+- A connection that may only read is shown the document and refused the save.
+- On a hosted server, a save that answers `save_status_unknown`,
+  `edit_not_saved` or `partially_saved` makes the view read the document
+  again rather than send the batch a second time.
+
+**It is `read_document` below the surface.** `show_document` is not a tool
+of the executor: the bridge and the hosted server list it beside the catalog
+and run it as `read_document`, so capabilities, scope, workspace access and a
+hosted document's `claim` are that tool's. It is listed with the `docs`
+toolset, and is not in the catalog Koru AI reads, because Koru AI renders no
+views. `read_image` is a tool of the executor, because it reads a blob, but
+is in no router and no catalog either; a host serves it wherever it serves
+`read_document`, and both are listed with the `docs` toolset. A host without the extension ignores `_meta.ui` and can still call
+`show_document`; the text says to use `read_document`.
+
+The three add 1,511 bytes to `tools/list` (`show_document` 621,
+`read_image` 435, `watch_document` 452, a separator each), under a budget
+line of their own ([Toolsets](#toolsets)). Every agent reads them, including
+one that renders no view.
+
+`scripts/dev/mcp-app-host.html` is a stand-in host for working on the view in
+a browser, with a document held in the page.
 
 ## Future MCP improvements
 

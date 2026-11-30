@@ -15,6 +15,92 @@ use koru_account_session::{
 };
 use koru_device::{DeviceId, DevicePublicKey, ReplicationEndpointId};
 
+#[test]
+fn document_removal_requires_one_exact_supported_http_header() {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert!(!document_removal_header(&headers));
+    for value in ["0", "2", "true", "1, 1", " 1"] {
+        headers.insert(
+            "koru-document-removal",
+            HeaderValue::from_str(value).unwrap(),
+        );
+        assert!(!document_removal_header(&headers));
+    }
+    headers.insert("koru-document-removal", HeaderValue::from_static("1"));
+    assert!(document_removal_header(&headers));
+    headers.append("koru-document-removal", HeaderValue::from_static("1"));
+    assert!(!document_removal_header(&headers));
+}
+
+#[test]
+fn issued_workspace_token_carries_only_its_own_http_capability() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let workspace = koru_account_core::WorkspaceId::from_uuid(uuid::Uuid::new_v4());
+    let scope = CloudSyncScopeV2::Workspace {
+        workspace_id: workspace,
+    };
+    let response = serde_json::json!({
+        "version": 2,
+        "credential": format!("e30.e30.{}", URL_SAFE_NO_PAD.encode([0u8;64])),
+        "expires_at_seconds": 100,
+        "catalog_scope_id": uuid::Uuid::new_v4(),
+        "scope": scope,
+        "authority_generation": 1,
+        "dataset": {"kind": "workspace", "workspace_id": workspace,
+            "incarnation_id": uuid::Uuid::new_v4(), "logical_replica_id": uuid::Uuid::new_v4()},
+        "route": CloudRouteResultV2::Available {
+            route: CloudSyncRouteV1::new(ReplicationEndpointId::from_bytes(SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes()), vec!["127.0.0.1:7777".into()], None).unwrap()
+        }
+    });
+    let access = AccessToken("test-token".into());
+    let transport = FakeTransport::empty();
+    let client = AccountClient::with_transport(transport.clone());
+    for advertised in [false, true, false] {
+        transport.responses.lock().unwrap().push_back(HttpResponse {
+            document_removal: advertised,
+            status: 200,
+            body: serde_json::to_vec(&response).unwrap(),
+        });
+        let issued = client
+            .issue_cloud_sync_token_v2(
+                &SyncTokenRequestV2 {
+                    version: Version2,
+                    scope,
+                },
+                &AccountAuthorization::Bearer(&access),
+            )
+            .unwrap();
+        assert_eq!(issued.document_removal, advertised);
+        let json = serde_json::to_value(&issued).unwrap();
+        assert!(json.get("document_removal").is_none());
+        assert!(
+            !serde_json::from_value::<SyncTokenResponseV2>(json)
+                .unwrap()
+                .document_removal
+        );
+    }
+    let mut unavailable = response;
+    unavailable["route"] = serde_json::json!({"state":"unavailable","code":"sync_unavailable","retry_after_seconds":5});
+    transport.responses.lock().unwrap().push_back(HttpResponse {
+        document_removal: true,
+        status: 200,
+        body: serde_json::to_vec(&unavailable).unwrap(),
+    });
+    assert!(
+        !client
+            .issue_cloud_sync_token_v2(
+                &SyncTokenRequestV2 {
+                    version: Version2,
+                    scope
+                },
+                &AccountAuthorization::Bearer(&access)
+            )
+            .unwrap()
+            .document_removal
+    );
+}
+
 struct FakeTransport {
     requests: Mutex<Vec<HttpRequest>>,
     responses: Mutex<VecDeque<HttpResponse>>,
@@ -25,6 +111,7 @@ impl FakeTransport {
         Arc::new(Self {
             requests: Mutex::new(Vec::new()),
             responses: Mutex::new(VecDeque::from([HttpResponse {
+                document_removal: false,
                 status: 200,
                 body: serde_json::to_vec(value).unwrap(),
             }])),
@@ -50,8 +137,174 @@ impl Transport for FakeTransport {
     }
 }
 
+#[test]
+fn cloud_plan_cancellation_refuses_before_io_and_discards_a_completed_response() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../koru-account-wire/src/cloud_plan.fixtures.json"
+    ))
+    .unwrap();
+    let transport = FakeTransport::responding(&fixtures["fixtures"][0]["response"]);
+    let client = AccountClient::with_transport(transport.clone());
+    let token = AccessToken("account-token".into());
+    let authorization = AccountAuthorization::Bearer(&token);
+    assert!(
+        client
+            .cloud_plan_cancelable(&authorization, &|| true)
+            .is_err()
+    );
+    assert!(transport.requests.lock().unwrap().is_empty());
+    assert!(
+        client
+            .cloud_plan_cancelable(&authorization, &|| !transport
+                .requests
+                .lock()
+                .unwrap()
+                .is_empty())
+            .is_err()
+    );
+    assert_eq!(transport.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn document_inventory_reads_bind_scope_and_reject_unbounded_or_mismatched_pages() {
+    use koru_account_wire::cloud_plan::{ReadUuid, documents::*};
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../koru-account-wire/src/cloud_documents.fixtures.json"
+    ))
+    .unwrap();
+    let token = AccessToken("account-token".into());
+    let authorization = AccountAuthorization::Bearer(&token);
+    for fixture in fixtures["fixtures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["http_status"] == 200)
+    {
+        let value = &fixture["response"];
+        let transport = FakeTransport::responding(value);
+        let client = AccountClient::with_transport(transport.clone());
+        let workspace: ReadUuid = serde_json::from_value(value["workspace_id"].clone()).unwrap();
+        let query = CloudUsageDocumentsQueryV1 {
+            incarnation_id: serde_json::from_value(value["incarnation_id"].clone()).unwrap(),
+            limit: Some(100),
+            cursor: None,
+        };
+        let response = client
+            .cloud_usage_documents(&authorization, workspace, &query)
+            .unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), *value);
+        assert_eq!(
+            transport.requests.lock().unwrap()[0].path_and_query,
+            format!(
+                "/v1/account/cloud-usage/workspaces/{}/documents?incarnation_id={}&limit=100",
+                workspace.0, query.incarnation_id.0
+            )
+        );
+    }
+    let value = &fixtures["fixtures"][0]["response"];
+    let workspace: ReadUuid = serde_json::from_value(value["workspace_id"].clone()).unwrap();
+    let mut query = CloudUsageDocumentsQueryV1 {
+        incarnation_id: serde_json::from_value(value["incarnation_id"].clone()).unwrap(),
+        limit: Some(0),
+        cursor: None,
+    };
+    let transport = FakeTransport::empty();
+    let client = AccountClient::with_transport(transport.clone());
+    for limit in [0, 101] {
+        query.limit = Some(limit);
+        assert_eq!(
+            client
+                .cloud_usage_documents(&authorization, workspace, &query)
+                .unwrap_err(),
+            ClientError::InvalidRequest
+        );
+    }
+    query.limit = Some(100);
+    for cursor in ["x".repeat(2049), "x&account_id=other".into()] {
+        query.cursor = Some(cursor);
+        assert_eq!(
+            client
+                .cloud_usage_documents(&authorization, workspace, &query)
+                .unwrap_err(),
+            ClientError::InvalidRequest
+        );
+    }
+    assert!(transport.requests.lock().unwrap().is_empty());
+    query.cursor = None;
+    let transport = FakeTransport::responding(value);
+    let client = AccountClient::with_transport(transport);
+    query.incarnation_id = workspace;
+    assert_eq!(
+        client
+            .cloud_usage_documents(&authorization, workspace, &query)
+            .unwrap_err(),
+        ClientError::InvalidResponse
+    );
+}
+
 fn flow_id() -> AuthFlowId {
     AuthFlowId::from_str("00000000-0000-4000-8000-000000000001").unwrap()
+}
+
+#[test]
+fn cloud_plan_reads_are_typed_bounded_and_use_account_routes() {
+    use koru_account_wire::cloud_plan::*;
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../koru-account-wire/src/cloud_plan.fixtures.json"
+    ))
+    .unwrap();
+    let token = AccessToken("account-token".into());
+    let authorization = AccountAuthorization::Bearer(&token);
+    for fixture in fixtures["fixtures"].as_array().unwrap() {
+        let value = &fixture["response"];
+        let transport = FakeTransport::responding(value);
+        let client = AccountClient::with_transport(transport.clone());
+        if value["contract"] == "cloud-plan-v1" {
+            let response = client.cloud_plan(&authorization).unwrap();
+            assert_eq!(serde_json::to_value(response).unwrap(), *value);
+            assert_eq!(
+                transport.requests.lock().unwrap()[0].path_and_query,
+                "/v1/account/cloud-plan"
+            );
+        } else {
+            let response = client
+                .cloud_usage_workspaces(&authorization, &CloudUsageWorkspacesQueryV1::default())
+                .unwrap();
+            assert_eq!(serde_json::to_value(response).unwrap(), *value);
+            assert_eq!(
+                transport.requests.lock().unwrap()[0].path_and_query,
+                "/v1/account/cloud-usage/workspaces?limit=100"
+            );
+        }
+    }
+    let transport = FakeTransport::empty();
+    let client = AccountClient::with_transport(transport.clone());
+    for query in [
+        CloudUsageWorkspacesQueryV1 {
+            limit: Some(0),
+            cursor: None,
+        },
+        CloudUsageWorkspacesQueryV1 {
+            limit: Some(101),
+            cursor: None,
+        },
+        CloudUsageWorkspacesQueryV1 {
+            limit: None,
+            cursor: Some("x".repeat(2049)),
+        },
+        CloudUsageWorkspacesQueryV1 {
+            limit: None,
+            cursor: Some("x&account_id=foreign".into()),
+        },
+    ] {
+        assert_eq!(
+            client
+                .cloud_usage_workspaces(&authorization, &query)
+                .unwrap_err(),
+            ClientError::InvalidRequest
+        );
+    }
+    assert!(transport.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -139,6 +392,7 @@ fn server_error_messages_are_not_retained_by_client_errors() {
     let transport = Arc::new(FakeTransport {
         requests: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from([HttpResponse {
+            document_removal: false,
             status: 503,
             body: serde_json::to_vec(&DeveloperErrorV1 {
                 retry_after_millis: None,
@@ -166,6 +420,7 @@ fn rate_limit_delay_survives_transport_with_bounded_legacy_fallback() {
         let transport = Arc::new(FakeTransport {
             requests: Mutex::new(Vec::new()),
             responses: Mutex::new(VecDeque::from([HttpResponse {
+                document_removal: false,
                 status: 429,
                 body: serde_json::to_vec(&DeveloperErrorV1 {
                     code: ErrorCode::parse(ErrorCode::RATE_LIMITED).unwrap(),
@@ -849,6 +1104,7 @@ fn workspace_cloud_lifecycle_surfaces_the_hosted_refusal_code() {
     let access = AccessToken("access-sentinel".into());
     let transport = FakeTransport::empty();
     transport.responses.lock().unwrap().push_back(HttpResponse {
+        document_removal: false,
         status: 409,
         body: br#"{"code":"workspace_version_mismatch","message":"stale"}"#.to_vec(),
     });
@@ -888,6 +1144,7 @@ fn a_refusal_without_the_error_envelope_keeps_its_status() {
     for body in bodies {
         let transport = FakeTransport::empty();
         transport.responses.lock().unwrap().push_back(HttpResponse {
+            document_removal: false,
             status: 404,
             body: body.to_vec(),
         });
@@ -908,6 +1165,7 @@ fn a_refusal_without_the_error_envelope_keeps_its_status() {
     }
     let transport = FakeTransport::empty();
     transport.responses.lock().unwrap().push_back(HttpResponse {
+        document_removal: false,
         status: 200,
         body: b"<html>not a binding</html>".to_vec(),
     });

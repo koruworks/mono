@@ -77,6 +77,29 @@ impl MainView {
         {
             return node;
         }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
+            && let Some(menu) = self.pin_menu_semantics(cx)
+        {
+            return menu;
+        }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+            && let Some(offer) = &self.file_paste
+        {
+            return SemanticNode::new(cx.surface(SHELL, blocker_part(blockers)), Role::Dialog)
+                .with_label(format!(
+                    "{} {} {}",
+                    offer.dialog.title(),
+                    offer.dialog.body(),
+                    offer.dialog.labels().join(". ")
+                ))
+                .with_bounds(koru_draw::geometry::Rect::new(
+                    0.0,
+                    0.0,
+                    cx.viewport.0,
+                    cx.viewport.1,
+                ))
+                .modal();
+        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
             && let Some(dialog) = self.workspace_controller.borrow().dialog()
         {
@@ -156,6 +179,11 @@ impl MainView {
     /// The menu's own highlight — the thing its arrows move and its rows are
     /// drawn from — rather than a second idea of focus.
     pub(super) fn blocker_focus(&self, cx: &Shell, blockers: Blockers) -> Occurrence {
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
+            && let Some(focus) = self.pin_menu_focus(cx)
+        {
+            return focus;
+        }
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::NewDocument)
             && let Some(target) = self.directory_name_focus(cx)
         {
@@ -266,8 +294,13 @@ impl MainView {
         // a control a client can act on, and is left out.
         for (i, action) in items.iter().enumerate() {
             for (c, control) in action.controls().iter().enumerate() {
-                let &koru_ui::Control::Button { enabled: live, .. } = control else {
-                    continue;
+                let live = match control {
+                    koru_ui::Control::Button { enabled, .. } => *enabled,
+                    koru_ui::Control::Segment { .. } => true,
+                    koru_ui::Control::Toggle { .. } => true,
+                    koru_ui::Control::Link { visible: true, .. } => true,
+                    koru_ui::Control::Link { visible: false, .. } => continue,
+                    koru_ui::Control::Readout(_) => continue,
                 };
                 let Some((label, _)) = context_menu::control_tooltip(*action, c) else {
                     continue;
@@ -275,16 +308,22 @@ impl MainView {
                 let Some(bounds) = menu.control_rect(cx.viewport, i, c) else {
                     continue;
                 };
-                children.push(
-                    SemanticNode::new(
-                        cx.instance(MENU, menu.control_instance(i, c), ITEM),
-                        Role::Button,
-                    )
-                    .with_label(label)
-                    .with_bounds(bounds)
-                    .with_actions([Action::Click])
-                    .disabled(!live),
-                );
+                let mut node = SemanticNode::new(
+                    cx.instance(MENU, menu.control_instance(i, c), ITEM),
+                    if matches!(control, koru_ui::Control::Toggle { .. }) {
+                        Role::CheckBox
+                    } else {
+                        Role::Button
+                    },
+                )
+                .with_label(label)
+                .with_bounds(bounds)
+                .with_actions([Action::Click])
+                .disabled(!live);
+                if let koru_ui::Control::Toggle { on } = control {
+                    node = node.with_toggled(*on);
+                }
+                children.push(node);
             }
         }
         SemanticNode::new(cx.instance(MENU, menu.instance, parts::ROOT), Role::Menu)
@@ -327,7 +366,13 @@ impl MainView {
             return false;
         };
         let live = action.controls().get(c).is_some_and(|control| {
-            matches!(control, koru_ui::Control::Button { enabled: true, .. })
+            matches!(
+                control,
+                koru_ui::Control::Button { enabled: true, .. }
+                    | koru_ui::Control::Segment { .. }
+                    | koru_ui::Control::Toggle { .. }
+                    | koru_ui::Control::Link { visible: true, .. }
+            )
         });
         if !live {
             return false;
@@ -427,6 +472,11 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     if view.directory_ui.modal() {
         return view.directory_modal_target(target);
     }
+    if view.blockers() == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
+        && view.pin_menu_is_target(target)
+    {
+        return true;
+    }
     if let Some(id) = instance_of(target, MENU) {
         return view.menu_row_at(id).is_some() || view.names_a_live_menu(id);
     }
@@ -460,6 +510,9 @@ fn is_reminder_popover(blockers: Blockers) -> bool {
 
 /// Route a request at an open menu, through the menu's own keys.
 pub(super) fn action(view: &mut MainView, target: Occurrence, action: Action) -> bool {
+    if view.pin_menu_action(target, action) {
+        return true;
+    }
     use winit::keyboard::{Key as WKey, NamedKey};
 
     let Some(id) = instance_of(target, MENU) else {

@@ -31,12 +31,15 @@ use crate::action::Action;
 /// The pages, in sidebar order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
+    /// A host-owned page, identified without coupling Settings to its domain.
+    Host(u128),
     Appearance,
     Editor,
     Reminders,
     Terminal,
     System,
-    /// *Coding → Agent providers*: which coding agents Koru shows, and
+    Shortcuts,
+    /// *Coding → Agent runtimes*: which coding agents Koru shows, and
     /// whether their CLIs are ready. The host fills its rows.
     AgentProviders,
 }
@@ -45,24 +48,27 @@ pub enum PageId {
 /// with none sits in the ungrouped run at the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageGroup {
+    Preferences,
     Coding,
 }
 
 impl PageGroup {
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
+            Self::Preferences => koru_i18n::t(lang, Key::SettingsPreferences),
             Self::Coding => koru_i18n::t(lang, Key::SettingsCoding),
         }
     }
 }
 
 impl PageId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Editor,
         Self::Reminders,
         Self::Terminal,
         Self::System,
+        Self::Shortcuts,
         Self::AgentProviders,
     ];
 
@@ -71,30 +77,38 @@ impl PageId {
     pub fn group(self) -> Option<PageGroup> {
         match self {
             Self::AgentProviders => Some(PageGroup::Coding),
-            Self::Appearance | Self::Editor | Self::Reminders | Self::Terminal | Self::System => {
-                None
-            }
+            Self::Host(_) => None,
+            Self::Appearance
+            | Self::Editor
+            | Self::Reminders
+            | Self::Terminal
+            | Self::System
+            | Self::Shortcuts => Some(PageGroup::Preferences),
         }
     }
 
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
+            Self::Host(_) => "",
             Self::Appearance => koru_i18n::t(lang, Key::SettingsAppearance),
             Self::Editor => koru_i18n::t(lang, Key::SettingsEditor),
             Self::Reminders => koru_i18n::t(lang, Key::ReminderTitle),
             Self::Terminal => koru_i18n::t(lang, Key::SettingsTerminal),
             Self::System => koru_i18n::t(lang, Key::SettingsSystem),
+            Self::Shortcuts => koru_i18n::t(lang, Key::SettingsShortcuts),
             Self::AgentProviders => koru_i18n::t(lang, Key::SettingsAgentProviders),
         }
     }
 
     pub(crate) fn description(self, lang: Lang) -> &'static str {
         match self {
+            Self::Host(_) => "",
             Self::Appearance => koru_i18n::t(lang, Key::SettingsAppearanceDescription),
             Self::Editor => koru_i18n::t(lang, Key::SettingsEditorDescription),
             Self::Reminders => koru_i18n::t(lang, Key::SettingsRemindersDescription),
             Self::Terminal => koru_i18n::t(lang, Key::SettingsTerminalDescription),
             Self::System => koru_i18n::t(lang, Key::SettingsSystemDescription),
+            Self::Shortcuts => koru_i18n::t(lang, Key::SettingsShortcutsDescription),
             Self::AgentProviders => koru_i18n::t(lang, Key::SettingsAgentProvidersDescription),
         }
     }
@@ -103,16 +117,18 @@ impl PageId {
     /// the page holds, in the words a person would type for them.
     pub(crate) fn keywords(self) -> &'static str {
         match self {
+            Self::Host(_) => "",
             Self::Appearance => {
-                "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview"
+                "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
             }
             Self::Editor => {
-                "page width layout background canvas spelling spell check language dictionary voice dictation microphone speech model quality shortcut consent"
+                "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary voice dictation microphone speech model quality shortcut consent"
             }
             Self::Reminders => {
                 "reminder notification notifications sound tone week day end of day deliver test"
             }
-            Self::Terminal => "shell cursor zoom font theme input blink composer",
+            Self::Terminal => "shell cursor zoom font theme blink",
+            Self::Shortcuts => "keyboard shortcuts keys hotkeys bindings",
             Self::System => {
                 "login startup start quit background close window app menu launcher dock desktop entry renderer graphics vulkan directx opengl advanced privacy telemetry usage data analytics diagnostics"
             }
@@ -124,13 +140,24 @@ impl PageId {
 
     fn localized_keywords(self, lang: Lang) -> String {
         let keys: &[Key] = match self {
+            Self::Host(_) => &[],
+            Self::Shortcuts => &[Key::SettingsShortcuts, Key::SettingsShortcutsDescription],
             Self::Appearance => &[
                 Key::SettingsTheme,
                 Key::SettingsIconStyle,
+                Key::SettingsScrollSpeed,
+                Key::SettingsScrollSpeedHint,
                 Key::SettingsDensity,
                 Key::SettingsPinnedTabs,
                 Key::SettingsAppFont,
-                Key::SettingsDocumentFonts,
+                Key::SettingsAppFonts,
+                Key::SettingsZoom,
+                Key::SettingsTextRendering,
+                Key::SettingsTextHinting,
+                Key::SettingsTextAntialiasing,
+                Key::SettingsTextOffset,
+                Key::SettingsTextGamma,
+                Key::SettingsTextCutoff,
                 Key::SettingsCaret,
                 Key::TerminalCursorColor,
                 Key::SettingsShape,
@@ -138,6 +165,8 @@ impl PageId {
                 Key::SettingsDark,
             ],
             Self::Editor => &[
+                Key::SettingsDocumentFonts,
+                Key::SettingsHeadingWeight,
                 Key::DocumentsHeading,
                 Key::SettingsPageWidthForNewDocuments,
                 Key::SettingsPageBackground,
@@ -165,12 +194,10 @@ impl PageId {
                 Key::SettingsTerminal,
                 Key::SettingsFont,
                 Key::SettingsTheme,
-                Key::AiToolInput,
                 Key::SettingsMatchTheEditorCaret,
                 Key::TerminalCursor,
                 Key::TerminalCursorBlink,
                 Key::SettingsZoom,
-                Key::SettingsSeparateInputArea,
             ],
             Self::System => &[
                 Key::SettingsStartupAndWindows,
@@ -200,6 +227,9 @@ impl PageId {
         if query.is_empty() {
             return true;
         }
+        if self == Self::Shortcuts && crate::shortcuts::matches(&query) {
+            return true;
+        }
         let haystack = format!(
             "{} {} {} {}",
             self.label(lang),
@@ -217,6 +247,7 @@ impl PageId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Anchor {
     Voice,
+    Reader,
 }
 
 /// Where the page's title sits under the window's top edge — the shared
@@ -271,6 +302,11 @@ pub(crate) struct DropdownLaid {
 /// The control at a row's right end.
 pub(crate) enum Widget {
     None,
+    Link {
+        rect: Rect,
+        label: String,
+        hit: usize,
+    },
     Segmented {
         control: Segmented,
         labels: Vec<String>,
@@ -339,13 +375,16 @@ pub(crate) struct RowLaid {
     /// A key chip beside the name.
     pub(crate) chip: Option<String>,
     /// A brand mark before the name, by profile key — an agent's row on
-    /// *Agent providers*. The text then starts [`MARK_SLOT`] further in.
+    /// *Agent runtimes*. The text then starts [`MARK_SLOT`] further in.
     pub(crate) mark: Option<String>,
     /// A row that can be dragged to a new place: its index among the
     /// page's draggable rows, and its move handle, in the card's left inset.
     pub(crate) drag: Option<(usize, Rect)>,
     pub(crate) text_w: f32,
     pub(crate) widget: Widget,
+    /// A warning line drawn in red directly under the row's control — e.g.
+    /// *Not recommended* when Yolo is chosen.
+    pub(crate) danger_note: Option<(String, Rect)>,
 }
 
 impl RowLaid {
@@ -369,6 +408,8 @@ pub(crate) const GRIP_INSET: f32 = 3.0;
 pub(crate) const MARK_SLOT: f32 = 28.0;
 /// The mark's own square.
 pub(crate) const MARK_SIZE: f32 = 18.0;
+/// Gap between a row's control and its warning caption below it.
+const DANGER_NOTE_GAP: f32 = 4.0;
 
 pub(crate) struct CardLaid {
     pub(crate) rect: Rect,
@@ -462,11 +503,16 @@ pub(crate) struct Builder<'a> {
     /// Set by [`next_row_draggable`](Self::next_row_draggable); taken by
     /// the next row.
     pending_drag: Option<usize>,
+    /// Set by [`next_row_danger_note`](Self::next_row_danger_note); taken by
+    /// the next row.
+    pending_danger_note: Option<String>,
+    query: String,
 }
 
 /// What a row asks for before it knows where it is.
 enum Spec {
     None,
+    Link(Action, String),
     Segmented(Vec<(Action, String, bool)>),
     Dropdown(Vec<(Action, DropdownOption)>),
     Toggle(bool, Action),
@@ -494,7 +540,14 @@ impl<'a> Builder<'a> {
             pending_chip: None,
             pending_mark: None,
             pending_drag: None,
+            pending_danger_note: None,
+            query: String::new(),
         }
+    }
+
+    /// Show a red warning caption directly below the next row's control.
+    pub(crate) fn next_row_danger_note(&mut self, text: &str) {
+        self.pending_danger_note = Some(text.to_owned());
     }
 
     /// Make the next row draggable — index `n` among the page's draggable
@@ -517,6 +570,10 @@ impl<'a> Builder<'a> {
     /// Put a key chip beside the next row's name.
     pub(crate) fn next_row_chip(&mut self, text: &str) {
         self.pending_chip = Some(text.to_owned());
+    }
+
+    pub(crate) fn search(&mut self, query: &str) {
+        self.query = query.to_owned();
     }
 
     pub(crate) fn finish(mut self) -> Laid {
@@ -580,6 +637,9 @@ impl<'a> Builder<'a> {
 
     pub(crate) fn note(&mut self, text: &str) {
         self.end_card();
+        if !search_matches(text, &self.query) {
+            return;
+        }
         let h = self
             .engine
             .simple_layout_wrapped(text, theme::role::meta(), self.w)
@@ -615,6 +675,18 @@ impl<'a> Builder<'a> {
         items: Vec<(Action, String, TilePreview, bool)>,
     ) {
         self.end_card();
+        let words = format!(
+            "{} {}",
+            title.unwrap_or(""),
+            items
+                .iter()
+                .map(|(_, l, _, _)| l.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        if !search_matches(&words, &self.query) {
+            return;
+        }
         let header = Card::new(title).header_h();
         let rects = PreviewTile::row(self.x, self.y + header, self.w, items.len());
         let mut tiles = Vec::with_capacity(items.len());
@@ -681,6 +753,44 @@ impl<'a> Builder<'a> {
         if card.rows.is_empty() {
             // A card with nothing in it is not drawn, and gives back its title.
             self.y = card.top;
+            return;
+        }
+        let text = format!(
+            "{} {} {}",
+            card.title.as_deref().unwrap_or(""),
+            card.aside.as_deref().unwrap_or(""),
+            card.rows
+                .iter()
+                .map(|r| format!(
+                    "{} {} {}",
+                    r.label,
+                    r.hint.as_deref().unwrap_or(""),
+                    widget_words(&r.widget)
+                ))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let caption = match self.laid.blocks.last() {
+            Some(Block::Caption { title, .. }) => title.as_str(),
+            _ => "",
+        };
+        if !search_matches(&format!("{caption} {text}"), &self.query) {
+            let mut top = card.top;
+            if let Some(Block::Caption { y, .. }) = self.laid.blocks.last() {
+                top = *y;
+                self.laid.blocks.pop();
+            }
+            for hit in &mut self.laid.hits {
+                if hit.rect.y >= top {
+                    hit.rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+                }
+            }
+            for row in &mut self.laid.drag_rows {
+                if row.y >= top {
+                    *row = Rect::new(0.0, 0.0, 0.0, 0.0);
+                }
+            }
+            self.y = top;
             return;
         }
         let rect = Rect::new(self.x, card.top, self.w, self.y - card.top);
@@ -808,6 +918,11 @@ impl<'a> Builder<'a> {
         );
     }
 
+    /// A navigation link, painted like the existing caption links.
+    pub(crate) fn row_link(&mut self, label: &str, action: Action, link: &str) {
+        self.row(label, None, Spec::Link(action, link.to_owned()));
+    }
+
     /// A quiet text button — *Clear…* — for an action the row offers but does
     /// not recommend.
     pub(crate) fn row_text_button(
@@ -821,6 +936,34 @@ impl<'a> Builder<'a> {
             label,
             hint,
             Spec::Button(action, button.to_owned(), koru_ui::ActionStyle::Ghost),
+        );
+    }
+
+    /// Two quiet text buttons — *Read again* and *Show* — side by side: the
+    /// existing [`Spec::Pair`] of the button [`row_text_button`](Self::row_text_button)
+    /// draws, so no control is new.
+    pub(crate) fn row_text_buttons(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        (first, first_action): (&str, Action),
+        (second, second_action): (&str, Action),
+    ) {
+        self.row(
+            label,
+            hint,
+            Spec::Pair(
+                Box::new(Spec::Button(
+                    first_action,
+                    first.to_owned(),
+                    koru_ui::ActionStyle::Ghost,
+                )),
+                Box::new(Spec::Button(
+                    second_action,
+                    second.to_owned(),
+                    koru_ui::ActionStyle::Ghost,
+                )),
+            ),
         );
     }
 
@@ -874,6 +1017,7 @@ impl<'a> Builder<'a> {
                 drag: None,
                 text_w: 0.0,
                 widget: Widget::Chips(chips),
+                danger_note: None,
             });
         }
         self.y += h;
@@ -905,9 +1049,24 @@ impl<'a> Builder<'a> {
             self.card(None);
         }
         let (control_w, control_h) = self.measure(&spec);
+        let pending_danger = self.pending_danger_note.take().map(|text| {
+            let w = self
+                .engine
+                .simple_layout(&text, theme::role::meta())
+                .width();
+            let h = theme::role::meta().metrics.line_height;
+            (text, w, h)
+        });
+        let (slot_w, slot_h) = match &pending_danger {
+            Some((_, note_w, note_h)) => (
+                control_w.max(*note_w),
+                control_h + DANGER_NOTE_GAP + *note_h,
+            ),
+            None => (control_w, control_h),
+        };
         let mark = self.pending_mark.take();
         let indent = if mark.is_some() { MARK_SLOT } else { 0.0 };
-        let text_w = CardRow::text_w(self.w - indent, control_w);
+        let text_w = CardRow::text_w(self.w - indent, slot_w);
         let pending_link = self.pending_link.take();
         let chip = self.pending_chip.take();
         let row = CardRow {
@@ -916,9 +1075,7 @@ impl<'a> Builder<'a> {
             link: pending_link.as_ref().map(|(text, _)| text.as_str()),
             chip: chip.as_deref(),
         };
-        let h = row
-            .height(self.engine, text_w, control_h)
-            .max(CardRow::MIN_H);
+        let h = row.height(self.engine, text_w, slot_h).max(CardRow::MIN_H);
         let rect = Rect::new(self.x, self.y, self.w, h);
         // The handle's press covers the whole inset, the row's full height,
         // so it is not a 12-pixel target.
@@ -949,8 +1106,20 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         };
-        let slot = CardRow::control_slot(rect, control_w, control_h);
-        let widget = self.place(spec, slot);
+        let slot = CardRow::control_slot(rect, slot_w, slot_h);
+        let control_slot = Rect::new(slot.x + slot.w - control_w, slot.y, control_w, control_h);
+        let widget = self.place(spec, control_slot);
+        let danger_note = pending_danger.map(|(text, note_w, note_h)| {
+            (
+                text,
+                Rect::new(
+                    slot.x + slot.w - note_w,
+                    slot.y + control_h + DANGER_NOTE_GAP,
+                    note_w,
+                    note_h,
+                ),
+            )
+        });
         if let Some((n, _)) = drag {
             self.push_hit(rect, Target::Row(n));
         }
@@ -965,6 +1134,7 @@ impl<'a> Builder<'a> {
                 drag,
                 text_w,
                 widget,
+                danger_note,
             });
         }
         self.y += h;
@@ -973,6 +1143,12 @@ impl<'a> Builder<'a> {
     fn measure(&mut self, spec: &Spec) -> (f32, f32) {
         match spec {
             Spec::None => (0.0, 0.0),
+            Spec::Link(_, label) => (
+                self.engine
+                    .simple_layout(label, theme::role::meta())
+                    .width(),
+                theme::role::meta().metrics.line_height,
+            ),
             Spec::Segmented(items) => {
                 let labels: Vec<&str> = items.iter().map(|(_, l, _)| l.as_str()).collect();
                 (Segmented::width(self.engine, &labels), Segmented::H)
@@ -1030,7 +1206,13 @@ impl<'a> Builder<'a> {
                     first,
                 }
             }
-            Spec::Dropdown(options) => {
+            Spec::Dropdown(mut options) => {
+                for (action, option) in &mut options {
+                    option.dangerous = matches!(
+                        action,
+                        Action::AgentPermission(_, koru_settings::AgentPermission::Yolo)
+                    );
+                }
                 let (value, face) = options
                     .iter()
                     .find(|(_, option)| option.selected)
@@ -1073,6 +1255,14 @@ impl<'a> Builder<'a> {
                     colors,
                     selected,
                     first,
+                }
+            }
+            Spec::Link(action, label) => {
+                let hit = self.push_hit(slot, Target::Action(action));
+                Widget::Link {
+                    rect: slot,
+                    label,
+                    hit,
                 }
             }
             Spec::Button(action, label, style) => {
@@ -1119,3 +1309,26 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests;
+
+fn search_matches(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| text.contains(&word.to_lowercase()))
+}
+
+fn widget_words(widget: &Widget) -> String {
+    match widget {
+        Widget::Segmented { labels, .. } => labels.join(" "),
+        Widget::Dropdown { value, .. } => value.clone(),
+        Widget::Button { label, .. } | Widget::Link { label, .. } => label.clone(),
+        Widget::Stepper { value, .. } => value.clone(),
+        Widget::Pair(a, b) => format!("{} {}", widget_words(a), widget_words(b)),
+        Widget::Chips(chips) => chips
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}

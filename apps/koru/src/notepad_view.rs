@@ -19,10 +19,9 @@ use koru_ui::{
     text_field::{TextArea, Typed},
 };
 use koru_workspace::Workspace;
-use koru_workspace_host::{
-    View,
-    directory_roots::text::{FileText, TextError},
-};
+#[cfg(test)]
+use koru_workspace_host::directory_roots::text::TextError;
+use koru_workspace_host::{View, directory_roots::text::FileText};
 use vello::{Scene, kurbo::Affine};
 use winit::{
     event::MouseScrollDelta,
@@ -169,6 +168,7 @@ impl NotepadView {
         view
     }
 
+    #[cfg(test)]
     pub fn new(
         target: DirectoryTarget,
         file: DirectoryFile,
@@ -188,6 +188,7 @@ impl NotepadView {
     pub fn name(&self) -> &str {
         &self.name
     }
+    #[cfg(test)]
     pub fn status(&self) -> FileStatus {
         self.status
     }
@@ -212,9 +213,11 @@ impl NotepadView {
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
+    #[cfg(test)]
     pub fn raw_text(&self) -> Option<&str> {
         self.buffer.as_ref().map(|b| b.editor.raw_text())
     }
+    #[cfg(test)]
     pub fn fingerprint(&self) -> Option<&str> {
         self.buffer.as_ref().map(|b| b.saved.fingerprint.as_str())
     }
@@ -225,6 +228,7 @@ impl NotepadView {
         std::mem::take(&mut self.requests)
     }
 
+    #[cfg(test)]
     pub fn recovery_paths(&self) -> &[DirectoryPath] {
         &self.recovery_paths
     }

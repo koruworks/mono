@@ -22,6 +22,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
+pub mod inspection;
 pub mod reconcile;
 
 type Pending<'a> = Pin<Box<dyn Future<Output = Result<Receipt, Error>> + Send + 'a>>;
@@ -45,6 +46,8 @@ pub struct Messages {
 }
 
 pub enum Event {
+    /// One bounded response owned until the durable consumer releases it.
+    Removal(RemovalMessage),
     Progress,
     Metadata(Messages),
     /// The remote durable Ack AND local final write have both completed.
@@ -58,6 +61,17 @@ pub enum Event {
     Deferred(Start),
     /// The remote receiver deferred this exact upload, without admitting bytes.
     UploadDeferred(Start),
+    /// The current upload was refused, without revoking the read direction.
+    /// Never an acknowledgement and never permission to retry its payload.
+    UploadRefused {
+        start: Start,
+        reason: koru_account_core::cloud_admission::Reason,
+    },
+}
+
+pub struct RemovalMessage {
+    pub control: Control,
+    _charge: Reservation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +88,45 @@ enum Writing {
     Metadata,
     Receipt,
     Upload,
+}
+struct RemovalExchange {
+    request: Control,
+    queued: bool,
+    deadline: u64,
+}
+impl RemovalExchange {
+    fn accepts(&self, response: &Control) -> bool {
+        if !self.queued {
+            return false;
+        }
+        match (&self.request, response) {
+            (
+                Control::CloudRemovalsRead { cursor, .. },
+                Control::CloudRemovals {
+                    events,
+                    next_cursor,
+                    ..
+                },
+            ) => {
+                next_cursor >= cursor
+                    && events.first().is_none_or(|event| event.sequence > *cursor)
+                    && (!events.is_empty() || next_cursor == cursor)
+            }
+            (
+                Control::CloudRemoveDocument {
+                    operation_id,
+                    document_id,
+                    ..
+                },
+                Control::CloudDocumentRemoved {
+                    event_id,
+                    document_id: removed,
+                    ..
+                },
+            ) => operation_id == event_id && document_id == removed,
+            _ => false,
+        }
+    }
 }
 struct Commit<'a> {
     unit: Unit,
@@ -112,7 +165,12 @@ pub struct Client<'a, R, W> {
     commit: Option<Commit<'a>>,
     receipt: Option<(Receipt, u64)>,
     upload: Option<Upload<'a>>,
+    removal: Option<RemovalExchange>,
     batch: u64,
+    inspection_only: bool,
+    inspection_download: Option<Unit>,
+    inspection_joined: bool,
+    inspection_finished: bool,
     receive: Box<dyn FnMut(Completed) -> Result<Pending<'a>, Error> + Send + 'a>,
     authorize: Box<dyn FnMut(Unit) -> Result<(), Refusal> + Send + 'a>,
     permission: Box<dyn FnMut(&Start) -> Decision + Send + 'a>,
@@ -175,7 +233,12 @@ where
             commit: None,
             receipt: None,
             upload: None,
+            removal: None,
             batch: 0,
+            inspection_only: false,
+            inspection_download: None,
+            inspection_joined: false,
+            inspection_finished: false,
             receive: Box::new(move |complete| {
                 receive(complete).map(|reply| Box::pin(reply) as Pending<'a>)
             }),
@@ -195,6 +258,14 @@ where
             writing: self.writing.is_some(),
         }
     }
+    /// Whether the worker's current policy on this stream answers every
+    /// upload start before any body. A timed resource retry may send its
+    /// start only while this is true: absent, paused, not yet learned or a
+    /// closed stream are all false, and nothing carries over from an earlier
+    /// stream, so a held candidate stays held against any other worker.
+    pub fn upload_decision_required(&self) -> bool {
+        self.stream.peer_decision_required()
+    }
     fn now(&self) -> u64 {
         self.observed
             .elapsed()
@@ -212,6 +283,7 @@ where
             self.commit.as_ref().map(|c| c.deadline),
             self.receipt.as_ref().map(|r| r.1),
             self.upload.as_ref().map(|u| u.deadline),
+            self.removal.as_ref().map(|r| r.deadline),
             self.controls.front().map(|c| c.2),
         ]
         .into_iter()
@@ -239,17 +311,75 @@ where
         self.commit = None;
         self.receipt = None;
         self.upload = None;
+        self.removal = None;
         self.writing = None;
         self.writing_deadline = None;
         self.policy_pending = 0;
         self.stream.cancel(error)
     }
     fn available_writer(&self) -> bool {
+        self.removal.is_none() && self.writer_ready()
+    }
+    fn writer_ready(&self) -> bool {
         self.io.can_send()
             && self.controls.is_empty()
             && self.receipt.is_none()
             && self.policy_pending == 0
             && self.stream.status().peer_generation.is_some()
+    }
+
+    /// Only called after the credential issuer advertises document removal.
+    /// This exchange is separate from content admission and works while writes
+    /// are paused. The caller must persist events before advancing its cursor.
+    /// Canceling this wait retains the exact request and its original response
+    /// deadline. Calling again with the same request resumes without resending.
+    pub async fn removal_exchange(&mut self, control: Control) -> Result<RemovalMessage, Error> {
+        if self.inspection_only
+            || !matches!(
+                control,
+                Control::CloudRemoveDocument { .. } | Control::CloudRemovalsRead { .. }
+            )
+        {
+            return Err(Error::Invalid);
+        }
+        control.validate()?;
+        if let Some(pending) = &self.removal {
+            if pending.request != control {
+                return Err(self.cancel(Error::Invalid));
+            }
+        } else {
+            self.removal = Some(RemovalExchange {
+                request: control,
+                queued: false,
+                deadline: self
+                    .now()
+                    .saturating_add(transfer::CONTROL_WAIT_MS)
+                    .min(self.stream.expires_at()),
+            });
+        }
+        loop {
+            if self.writer_ready() {
+                let pending = self.removal.as_mut().ok_or(Error::Invalid)?;
+                if !pending.queued {
+                    pending.queued = true;
+                    self.controls.push_back((
+                        Record::Control(pending.request.clone()),
+                        false,
+                        pending.deadline,
+                    ));
+                }
+            }
+            match self.next().await? {
+                Event::Progress => {}
+                Event::Removal(answer) => return Ok(answer),
+                Event::Metadata(messages)
+                    if messages
+                        .values
+                        .iter()
+                        .all(|m| matches!(m, Metadata::SyncRequest | Metadata::Ignore)) => {}
+                _ => return Err(self.cancel(Error::Invalid)),
+            }
+        }
     }
 
     /// No unbounded request queue: a busy owner refuses submission unchanged.
@@ -419,7 +549,10 @@ where
 
     fn advance(&mut self) -> Result<(), Error> {
         self.check()?;
-        if self.stream.status().incoming_complete && !self.status().committing {
+        if self.stream.status().incoming_complete
+            && !self.status().committing
+            && self.inspection_download.is_none()
+        {
             let deadline = self.stream.incoming_deadline().ok_or(Error::Invalid)?;
             let complete = self
                 .stream
@@ -490,7 +623,51 @@ where
             .as_millis()
             .try_into()
             .map_err(|_| Error::Invalid)?;
+        // A dedicated inspection owns no Store callbacks. Refuse transfer
+        // starts and payload frames before the normal stream can admit them.
+        if let Some(unit) = self.inspection_download
+            && let Record::Control(Control::TransferStart(start)) = &record
+            && (self.inspection_finished || !self.inspection_joined || start.unit != unit)
+        {
+            return Err(Error::Invalid);
+        }
+        if self.inspection_only && (self.inspection_download.is_none() || !self.inspection_joined) {
+            return match record {
+                Record::Control(control @ Control::TransferPolicy { .. }) => {
+                    self.stream
+                        .receive_control(control, first, now, &mut self.authorize)?;
+                    Ok(Event::Progress)
+                }
+                Record::Peer(frame) => {
+                    let values = metadata::decode(self.scope, frame, 1)?;
+                    if !matches!(values.as_slice(), [Metadata::Joined { live: false, .. }]) {
+                        return Err(Error::Invalid);
+                    }
+                    Ok(Event::Metadata(Messages {
+                        values,
+                        _charge: charge,
+                    }))
+                }
+                _ => Err(Error::Invalid),
+            };
+        }
         match record {
+            Record::Control(
+                control @ (Control::CloudRemovals { .. } | Control::CloudDocumentRemoved { .. }),
+            ) => {
+                if !self
+                    .removal
+                    .as_ref()
+                    .is_some_and(|pending| pending.accepts(&control))
+                {
+                    return Err(Error::Invalid);
+                }
+                self.removal = None;
+                Ok(Event::Removal(RemovalMessage {
+                    control,
+                    _charge: charge,
+                }))
+            }
             Record::Control(control) => {
                 let start = match &control {
                     Control::TransferStart(start) => Some(start.clone()),
@@ -547,6 +724,25 @@ where
                 Ok(Event::Progress)
             }
             Record::Peer(frame) => {
+                if let koru_replication::protocol::PeerFrame::Error { code } = &frame
+                    && let Some(reason) =
+                        koru_account_core::cloud_admission::Reason::from_code(code)
+                {
+                    let upload = self.upload.as_ref().ok_or(Error::Invalid)?;
+                    if upload.start.is_some() || upload.acked {
+                        return Err(Error::Invalid);
+                    }
+                    (self.authorize)(upload.unit).map_err(Error::Authority)?;
+                    self.stream.reject_outgoing_admission(now)?;
+                    let upload = self.upload.take().ok_or(Error::Invalid)?;
+                    // Duplex retains any already-started bounded frame until
+                    // it is written. Never discard a partial frame or another
+                    // direction's retained Store job.
+                    return Ok(Event::UploadRefused {
+                        start: upload.advertised,
+                        reason,
+                    });
+                }
                 let (_, metadata) =
                     self.stream
                         .receive_peer_owned(frame, now, &mut self.authorize)?;

@@ -110,6 +110,34 @@ enum DeferredStage {
     Ready,
 }
 
+/// How long a new Agent leaves its account worker parked. Long enough that an
+/// Agent stopped straight after it started — the ones in the logs lived
+/// between one and two seconds — never rotates the refresh token; short
+/// enough that Cloud sync on a cold start is not noticeably late.
+const ACCOUNT_WORK_GRACE: Duration = Duration::from_secs(3);
+
+/// Account commands a window issues by itself when it connects, to draw what
+/// it shows. They are answered when the account worker runs; they are not a
+/// reason to start it early ([`Agent::begin_account_work`]).
+fn reads_account_state(command: &koru_agent_wire::AccountCommand) -> bool {
+    use koru_agent_wire::AccountCommand;
+    matches!(
+        command,
+        AccountCommand::Status
+            | AccountCommand::ListProfiles
+            | AccountCommand::ListProfileChoices
+            | AccountCommand::ReconcileProfileLifecycles
+            | AccountCommand::InspectProfileLifecycle { .. }
+            | AccountCommand::InspectAccountSession
+            | AccountCommand::InspectCloudSync { .. }
+            | AccountCommand::InspectCloudSubscription { .. }
+            | AccountCommand::InspectCloudAccess { .. }
+            | AccountCommand::InspectCloudPlan { .. }
+            | AccountCommand::InspectCloudUsageWorkspaces { .. }
+            | AccountCommand::InspectCloudUsageDocuments { .. }
+    )
+}
+
 /// Requests that can admit new work or launch a process after update
 /// quiescence has begun. Status, close/refusal, and shutdown traffic must still
 /// pass so the handoff can finish or abort cleanly.
@@ -530,6 +558,9 @@ pub struct Agent {
     sync_identity: Option<koru_device::StoredLocalDevice>,
     sync_control: Option<crate::service::SyncControl>,
     account: Option<crate::account::AccountControl>,
+    /// The account state last pushed to every window, so a wake that names
+    /// the same state pushes nothing.
+    last_account_pushed: Option<koru_agent_wire::AccountState>,
     /// Whether this build has a Koru Cloud (`koru_env::cloud_configured`),
     /// told by `run` before the loop. It decides what an Agent with no
     /// account capability answers: *not configured* rather than the
@@ -539,6 +570,12 @@ pub struct Agent {
     /// Hosted-deleted Profiles whose recoverable local cleanup is unfinished.
     /// Loaded before the event loop and replayed on every shell `Hello`.
     pending_profile_cleanup: std::collections::HashSet<String>,
+    /// Which pending cleanups each connection has already been told about.
+    /// A shell says `Hello` again whenever its presence changes, and the
+    /// replay used to follow every one of them: a window that had finished
+    /// the cleanup was told to start it again, finished it again, and showed
+    /// its notice again. One connection is told once.
+    profile_cleanup_replayed: std::collections::HashSet<(ConnectionId, String)>,
     pairing: Option<koru_pairing::InvitationSession>,
     joining: Option<koru_agent_wire::PairingView>,
     /// The Global settings section, kept current off the event thread. Read for
@@ -606,6 +643,9 @@ pub struct Agent {
     /// exclusive restart gate before reopening ordinary shells/chat. This is a
     /// maintenance deadline, not a blocking wait on the event loop.
     startup_gate_retry_at: Option<Instant>,
+    /// When the parked account worker is let run; `None` once it has been.
+    /// See [`Agent::begin_account_work`].
+    account_work_at: Option<Instant>,
     /// Which chord the hotkey thread actually registered, once it says. Held
     /// here rather than pushed straight at the tray because the tray may not
     /// exist yet when the answer arrives — registration starts before the
@@ -982,9 +1022,11 @@ impl Agent {
             sync_identity: None,
             sync_control: None,
             account: None,
+            last_account_pushed: None,
             cloud_configured: true,
             account_generations: HashMap::new(),
             pending_profile_cleanup: std::collections::HashSet::new(),
+            profile_cleanup_replayed: std::collections::HashSet::new(),
             pairing: None,
             joining: None,
             settings,
@@ -1019,6 +1061,7 @@ impl Agent {
             update_health_token: None,
             startup_transition_complete: false,
             startup_gate_retry_at: None,
+            account_work_at: None,
             shortcut: crate::tray::Shortcut::Unknown,
             dictation_shortcut: crate::tray::Shortcut::Unknown,
             notification_area: false,
@@ -1094,6 +1137,26 @@ impl Agent {
 
     pub fn set_account_control(&mut self, control: crate::account::AccountControl) {
         self.account = Some(control);
+        self.account_work_at = Some(Instant::now() + ACCOUNT_WORK_GRACE);
+    }
+
+    /// Let the account worker run: restore the stored session, refresh it,
+    /// start enrollment and Cloud sync. Once; later calls do nothing.
+    ///
+    /// **Why it waits at all.** Restoring a session rotates its refresh
+    /// token, and the service keeps only the newest pair. Agents were being
+    /// started and stopped within two seconds — several in a row — and each
+    /// of them spent a rotation on the way in. One that stopped before the
+    /// new pair was durable left the next start holding a token the service
+    /// had already replaced, which is how a device that had signed in once
+    /// kept coming back signed out. An Agent that does not survive
+    /// [`ACCOUNT_WORK_GRACE`] now touches neither the vault nor the service.
+    fn begin_account_work(&mut self) {
+        if self.account_work_at.take().is_some()
+            && let Some(control) = &self.account
+        {
+            control.set_foreground(true);
+        }
     }
 
     /// Record whether this build has a Koru Cloud. Without one there is never
@@ -1471,6 +1534,8 @@ impl Agent {
         self.pending_profile_cleanup.insert(profile_id.clone());
         let ids: Vec<_> = self.connections.iter().map(Connection::id).collect();
         for id in ids {
+            self.profile_cleanup_replayed
+                .insert((id, profile_id.clone()));
             self.push(
                 id,
                 Push::ProfileLifecycleDeleted {
@@ -1492,7 +1557,53 @@ impl Agent {
             .collect::<Vec<_>>();
         profiles.sort();
         for profile_id in profiles {
-            self.push(connection, Push::ProfileLifecycleDeleted { profile_id });
+            if self
+                .profile_cleanup_replayed
+                .insert((connection, profile_id.clone()))
+            {
+                self.push(connection, Push::ProfileLifecycleDeleted { profile_id });
+            }
+        }
+    }
+
+    /// One durable cleanup boundary, written to the journal **here** rather
+    /// than through the account worker.
+    ///
+    /// The journal is this device's own file, and the deletion it tracks
+    /// arrives from a trusted peer whether or not this build has Koru Cloud
+    /// or anybody is signed in. Routed as an account command, the
+    /// acknowledgement needed an owner scope the window never sent and an
+    /// account worker that may not exist, so it was refused every time, the
+    /// row never left `hosted_committed`, and every `Hello` replayed a
+    /// cleanup that had already finished.
+    fn acknowledge_profile_cleanup(
+        &mut self,
+        profile_id: &str,
+        stage: koru_agent_wire::ProfileCleanupStage,
+    ) -> Response {
+        match crate::identity::profile_lifecycle::acknowledge_cleanup(
+            &self.paths,
+            profile_id,
+            stage,
+        ) {
+            Ok(settled) => {
+                if settled {
+                    self.pending_profile_cleanup.remove(profile_id);
+                }
+                Response::Ok
+            }
+            Err(code) => {
+                tracing::warn!(
+                    target: "koru::profiles",
+                    code,
+                    ?stage,
+                    "a Profile cleanup acknowledgement was not recorded"
+                );
+                Response::Failed {
+                    code: code.into(),
+                    message: "the Profile cleanup journal did not record this stage".into(),
+                }
+            }
         }
     }
 
@@ -1658,9 +1769,12 @@ impl Agent {
         if !matches!(outcome, koru_device::ApplyOutcome::Stale { .. })
             && let Some(lifecycle) = lifecycle
         {
-            crate::identity::profile_lifecycle::observe_received(&self.paths, &lifecycle)
-                .map_err(str::to_owned)?;
-            if lifecycle.state == koru_device::ProfileLifecycleStateV1::Deleted {
+            // Only a deletion whose cleanup this device still owes is
+            // announced. A tombstone re-sent after the cleanup settled is
+            // `AlreadyApplied`, not `Stale`, and used to start it again.
+            if crate::identity::profile_lifecycle::observe_received(&self.paths, &lifecycle)
+                .map_err(str::to_owned)?
+            {
                 self.broadcast_profile_lifecycle_deleted(lifecycle.profile_id.to_storage());
             }
         }
@@ -1701,25 +1815,20 @@ impl Agent {
             match koru_device::verify_gossip_record(&view, record) {
                 Ok(verified) => match repository.apply(verified) {
                     Ok(koru_device::ApplyOutcome::Stale { .. }) => applied += 1,
-                    Ok(_) => {
-                        let observed = lifecycle.as_ref().is_none_or(|lifecycle| {
-                            crate::identity::profile_lifecycle::observe_received(
-                                &self.paths,
-                                lifecycle,
-                            )
-                            .is_ok()
-                        });
-                        if observed {
-                            if let Some(lifecycle) = lifecycle
-                                && lifecycle.state == koru_device::ProfileLifecycleStateV1::Deleted
-                            {
-                                deleted_profiles.push(lifecycle.profile_id.to_storage());
-                            }
+                    Ok(_) => match lifecycle.as_ref().map(|lifecycle| {
+                        crate::identity::profile_lifecycle::observe_received(&self.paths, lifecycle)
+                            .map(|cleanup_owed| cleanup_owed.then_some(lifecycle.profile_id))
+                    }) {
+                        None | Some(Ok(None)) => applied += 1,
+                        // Announced only while the cleanup is still owed: the
+                        // whole device list is gossiped every few minutes,
+                        // and this tombstone goes with it every time.
+                        Some(Ok(Some(profile))) => {
+                            deleted_profiles.push(profile.to_storage());
                             applied += 1;
-                        } else {
-                            rejected += 1;
                         }
-                    }
+                        Some(Err(_)) => rejected += 1,
+                    },
                     Err(_) => rejected += 1,
                 },
                 // A kind this build does not know comes from a newer device.
@@ -3767,6 +3876,21 @@ impl Agent {
                         connection.0, command, expected_owner_scope
                     ));
                 }
+                if let koru_agent_wire::AccountCommand::AcknowledgeProfileCleanup {
+                    profile_id,
+                    stage,
+                } = &command
+                {
+                    let response = self.acknowledge_profile_cleanup(profile_id, *stage);
+                    self.reply(connection, id, response);
+                    return;
+                }
+                // Something a person asked for does not wait out the startup
+                // grace. What a window reads on its own when it connects
+                // does: those are queued and answered when the worker runs.
+                if !reads_account_state(&command) {
+                    self.begin_account_work();
+                }
                 if matches!(command, koru_agent_wire::AccountCommand::Status) {
                     let state = self
                         .account
@@ -4285,16 +4409,15 @@ impl Agent {
                     // one router and one set of rules rather than two that
                     // drift.
                     Some(target) => {
-                        let koru_search_ui::Target::Store {
+                        let Some(RoutedParts {
                             profile,
                             workspace,
                             document,
-                            node,
+                            node_present,
                             disposition,
-                            ..
-                        } = &target
+                        }) = routed_parts(&target)
                         else {
-                            unreachable!("wire routing only constructs Store targets")
+                            unreachable!("wire routing never constructs a chat target")
                         };
                         self.routing_log.event(format_args!(
                             "route requested by connection={} profile={} workspace={} document={} node_present={} new_window={}",
@@ -4302,7 +4425,7 @@ impl Agent {
                             profile.to_storage(),
                             workspace.to_storage(),
                             document.map_or_else(|| "none".into(), |id| id.to_storage()),
-                            node.is_some(),
+                            node_present,
                             matches!(disposition, koru_search_ui::Disposition::NewWindow)
                         ));
                         self.open_target(target);
@@ -5861,23 +5984,26 @@ impl Agent {
             self.show_restart_gate_warning();
             return;
         }
-        let (profile, workspace, document, node_present) = match &target {
-            koru_search_ui::Target::Store {
-                profile,
-                workspace,
-                document,
-                node,
-                ..
-            } => (*profile, *workspace, *document, node.is_some()),
-            koru_search_ui::Target::Chat {
+        // A list and a task are routed exactly as a document hit in the same
+        // workspace is; only a chat takes its own path.
+        let Some(RoutedParts {
+            profile,
+            workspace,
+            document,
+            node_present,
+            ..
+        }) = routed_parts(&target)
+        else {
+            if let koru_search_ui::Target::Chat {
                 chat,
                 block,
                 profile,
                 ..
-            } => {
+            } = &target
+            {
                 self.show_workspace_chat(chat.as_uuid(), Some(block.as_uuid()), *profile);
-                return;
             }
+            return;
         };
         self.routing_log.event(format_args!(
             "selection profile={} workspace={} document={} node_present={} registry={} connections={} pending_before={}",
@@ -6089,6 +6215,8 @@ impl Agent {
             "overlay target deferred source={source} kind={}",
             match &target {
                 koru_search_ui::Target::Store { .. } => "store",
+                koru_search_ui::Target::List { .. } => "task_list",
+                koru_search_ui::Target::Task { .. } => "task",
                 koru_search_ui::Target::Chat { .. } => "chat",
             }
         ));
@@ -6463,65 +6591,223 @@ fn update_paths_for(
     koru_update::UpdatePaths::for_install(paths.explicit_root(), install)
 }
 
-/// The other direction, for a target a shell asked to have routed.
-///
-/// **An id that will not parse is a refusal, never a `None`.** `None` already
-/// means something real on `document` — a workspace-level hit — so it cannot
-/// double as "unreadable", and routing a half-understood target would put a
-/// window somewhere nobody chose.
+/// A search target for the routing log: its kind and where it goes.
 fn search_target_label(target: &koru_search_ui::Target) -> String {
     match target {
         koru_search_ui::Target::Store {
             profile, workspace, ..
         } => format!("store:{}/{}", profile.to_storage(), workspace.to_storage()),
+        // Which kind, and where; never which list or which task.
+        koru_search_ui::Target::List {
+            profile, workspace, ..
+        } => format!(
+            "task_list:{}/{}",
+            profile.to_storage(),
+            workspace.to_storage()
+        ),
+        koru_search_ui::Target::Task {
+            profile, workspace, ..
+        } => format!("task:{}/{}", profile.to_storage(), workspace.to_storage()),
         koru_search_ui::Target::Chat { chat, block, .. } => {
             format!("chat:{chat}#{block}")
         }
     }
 }
 
+/// What routing a search target to a workspace window needs from it, and what
+/// the routing log says about it. A `List` is routed like a workspace-level
+/// `Store` hit — it names no document — and a `Task` like a hit on a node.
+struct RoutedParts {
+    profile: ProfileId,
+    workspace: WorkspaceId,
+    document: Option<koru_store_core::ids::DocumentId>,
+    node_present: bool,
+    disposition: koru_search_ui::Disposition,
+}
+
+/// `None` for a chat, which opens through its own path rather than the
+/// router.
+fn routed_parts(target: &koru_search_ui::Target) -> Option<RoutedParts> {
+    match target {
+        koru_search_ui::Target::Store {
+            profile,
+            workspace,
+            document,
+            node,
+            disposition,
+            ..
+        } => Some(RoutedParts {
+            profile: *profile,
+            workspace: *workspace,
+            document: *document,
+            node_present: node.is_some(),
+            disposition: *disposition,
+        }),
+        koru_search_ui::Target::List {
+            profile,
+            workspace,
+            disposition,
+            ..
+        } => Some(RoutedParts {
+            profile: *profile,
+            workspace: *workspace,
+            document: None,
+            node_present: false,
+            disposition: *disposition,
+        }),
+        koru_search_ui::Target::Task {
+            profile,
+            workspace,
+            document,
+            disposition,
+            ..
+        } => Some(RoutedParts {
+            profile: *profile,
+            workspace: *workspace,
+            document: Some(*document),
+            node_present: true,
+            disposition: *disposition,
+        }),
+        koru_search_ui::Target::Chat { .. } => None,
+    }
+}
+
+/// The other direction, for a target a shell asked to have routed.
+///
+/// **A refusal opens nothing.** An id that will not parse, a `task` without
+/// its document or its node, and a `task_list` without its list or with a
+/// document are each `None` — never the workspace or the document instead,
+/// because `None` already means something real on `document` and routing a
+/// half-understood target would put a window somewhere nobody chose. (An id
+/// that will not parse is a refusal, never a `None` document: a `None`
+/// document is a workspace-level hit.) The refusal is logged by kind and
+/// reason only.
 fn from_wire(target: koru_agent_wire::Target) -> Option<koru_search_ui::Target> {
-    let (profile, workspace) = ids(&target.profile, &target.workspace)?;
+    use koru_agent_wire::TargetKind;
+    let kind = target.kind;
+    let refuse = |reason: &str| -> Option<koru_search_ui::Target> {
+        koru_ipc::ipc_debug!(
+            "route: target refused kind={} reason={reason}",
+            kind.as_str()
+        );
+        None
+    };
+    let Some((profile, workspace)) = ids(&target.profile, &target.workspace) else {
+        return refuse("bad_id");
+    };
     let document = match target.document.as_deref() {
         None => None,
-        Some(raw) => Some(koru_store_core::ids::DocumentId::parse(raw)?),
-    };
-    Some(koru_search_ui::Target::Store {
-        profile,
-        workspace,
-        document,
-        node: target.node,
-        trashed: target.trashed,
-        match_text: target.match_text,
-        disposition: if target.new_window {
-            koru_search_ui::Disposition::NewWindow
-        } else {
-            koru_search_ui::Disposition::CurrentWindow
+        Some(raw) => match koru_store_core::ids::DocumentId::parse(raw) {
+            Some(document) => Some(document),
+            None => return refuse("bad_id"),
         },
-    })
+    };
+    let disposition = if target.new_window {
+        koru_search_ui::Disposition::NewWindow
+    } else {
+        koru_search_ui::Disposition::CurrentWindow
+    };
+    match kind {
+        TargetKind::Document => Some(koru_search_ui::Target::Store {
+            profile,
+            workspace,
+            document,
+            node: target.node,
+            trashed: target.trashed,
+            match_text: target.match_text,
+            disposition,
+        }),
+        TargetKind::Task => {
+            let Some(document) = document else {
+                return refuse("no_document");
+            };
+            let Some(node) = target.node else {
+                return refuse("no_node");
+            };
+            Some(koru_search_ui::Target::Task {
+                profile,
+                workspace,
+                document,
+                node,
+                match_text: target.match_text,
+                disposition,
+            })
+        }
+        TargetKind::TaskList => {
+            if document.is_some() {
+                return refuse("has_document");
+            }
+            let Some(list) = target.list else {
+                return refuse("no_list");
+            };
+            Some(koru_search_ui::Target::List {
+                profile,
+                workspace,
+                list,
+                disposition,
+            })
+        }
+    }
 }
 
 fn to_wire(target: koru_search_ui::Target) -> koru_agent_wire::Target {
-    let koru_search_ui::Target::Store {
-        profile,
-        workspace,
-        document,
-        node,
-        trashed,
-        match_text,
-        disposition,
-    } = target
-    else {
-        unreachable!("chat targets launch directly")
-    };
-    koru_agent_wire::Target {
-        profile: profile.to_storage(),
-        workspace: workspace.to_storage(),
-        document: document.map(|id| id.to_storage()),
-        node,
-        trashed,
-        match_text,
-        new_window: matches!(disposition, koru_search_ui::Disposition::NewWindow),
+    use koru_agent_wire::TargetKind;
+    let new_window = |disposition| matches!(disposition, koru_search_ui::Disposition::NewWindow);
+    match target {
+        koru_search_ui::Target::Store {
+            profile,
+            workspace,
+            document,
+            node,
+            trashed,
+            match_text,
+            disposition,
+        } => koru_agent_wire::Target {
+            profile: profile.to_storage(),
+            workspace: workspace.to_storage(),
+            document: document.map(|id| id.to_storage()),
+            node,
+            trashed,
+            match_text,
+            new_window: new_window(disposition),
+            kind: TargetKind::Document,
+            list: None,
+        },
+        koru_search_ui::Target::List {
+            profile,
+            workspace,
+            list,
+            disposition,
+        } => koru_agent_wire::Target {
+            profile: profile.to_storage(),
+            workspace: workspace.to_storage(),
+            document: None,
+            node: None,
+            trashed: false,
+            match_text: None,
+            new_window: new_window(disposition),
+            kind: TargetKind::TaskList,
+            list: Some(list),
+        },
+        koru_search_ui::Target::Task {
+            profile,
+            workspace,
+            document,
+            node,
+            match_text,
+            disposition,
+        } => koru_agent_wire::Target {
+            profile: profile.to_storage(),
+            workspace: workspace.to_storage(),
+            document: Some(document.to_storage()),
+            node: Some(node),
+            trashed: false,
+            match_text,
+            new_window: new_window(disposition),
+            kind: TargetKind::Task,
+            list: None,
+        },
+        koru_search_ui::Target::Chat { .. } => unreachable!("chat targets launch directly"),
     }
 }
 
@@ -7489,6 +7775,15 @@ impl WindowApp for Agent {
             AgentEvent::AccountChanged => {
                 if let Some(control) = &self.account {
                     let state = control.state();
+                    // Several wakes can name one state — the Cloud pass, the
+                    // account worker and the enrollment responder each wake
+                    // this — and a window that is told the same thing twice
+                    // reads it twice. A connection that arrives later is told
+                    // on its hello, not here.
+                    if self.last_account_pushed.as_ref() == Some(&state) {
+                        return false;
+                    }
+                    self.last_account_pushed = Some(state.clone());
                     for connection in self
                         .connections
                         .iter()
@@ -7538,6 +7833,17 @@ impl WindowApp for Agent {
                 {
                     self.pending_profile_cleanup.remove(&lifecycle.profile_id);
                 }
+                // Profiles were just chosen onto this device from the account.
+                // Their Cloud sync starts on (ADR-000-createdwithaccount), and
+                // until the reconcile opens the Store to Cloud every pull of
+                // theirs is refused — so it is asked for now rather than at
+                // the next heartbeat.
+                if matches!(
+                    &result,
+                    koru_agent_wire::AccountOperationResult::ProfilesSelected { .. }
+                ) {
+                    self.reconcile_cloud_sync();
+                }
                 self.push(
                     requester,
                     Push::AccountResult {
@@ -7553,6 +7859,13 @@ impl WindowApp for Agent {
                 profile_id,
                 result,
             } => {
+                // A Profile has just joined the account on this device. One
+                // created with it starts with Cloud sync on
+                // (ADR-000-createdwithaccount), and the reconcile is what
+                // starts it — asked for now, not at the next heartbeat.
+                if result.is_ok() {
+                    self.reconcile_cloud_sync();
+                }
                 let response = match result {
                     Ok(outcome) => Response::LocalProfileAccountBound {
                         profile_id,
@@ -8041,6 +8354,8 @@ impl WindowApp for Agent {
                     control.disconnect(connection.0);
                 }
                 self.account_generations.remove(&connection);
+                self.profile_cleanup_replayed
+                    .retain(|(replayed, _)| *replayed != connection);
                 self.drop_connection(connection);
                 // A window closing is how an install in progress makes
                 // progress. Harmless otherwise: `shell_gone` only looks at the
@@ -8083,6 +8398,7 @@ impl WindowApp for Agent {
             // this adds no wake-up to an idle agent.
             self.handoff.deadline(),
             self.startup_gate_retry_at,
+            self.account_work_at,
             self.dictation.deadline(),
             self.voice_window.maintenance_deadline(),
         ]
@@ -8105,6 +8421,9 @@ impl WindowApp for Agent {
                 // re-enters the transition.
                 self.startup_gate_retry_at = None;
             }
+        }
+        if self.account_work_at.is_some_and(|at| now >= at) {
+            self.begin_account_work();
         }
         let mut changed = self.poll_voice_write();
         changed |= self.voice_window.maintain(now);

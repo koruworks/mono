@@ -15,8 +15,8 @@ use koru_draw::theme::FontChoice;
 use koru_settings::{
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
     DictationGesture, DictationInput, DictationLanguage, DictationTier, FontFamily, IconPackChoice,
-    LanguageChoice, TerminalCursorBlink, TerminalCursorHeight, TerminalCursorWidth, ThemeChoice,
-    ViewModeChoice,
+    LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
+    TerminalCursorWidth, ThemeChoice, ViewModeChoice,
 };
 
 /// Which of the five font roles a chip belongs to.
@@ -99,17 +99,21 @@ impl FontRole {
 
 /// One control, named by what it sets.
 pub(crate) enum Action {
+    ShowPage(crate::PageId),
     // ------------------------------------------------------------- Global
     Theme(ThemeChoice),
     CaretColor(CaretColorChoice),
     CaretWidth(CaretWidthChoice),
     CaretHeight(CaretHeightChoice),
     ViewMode(ViewModeChoice),
-    CanvasBackground,
+    CanvasBackground(Option<[u8; 4]>),
     ApplyLayoutToAll,
     Density(DensityChoice),
+    ScrollSpeed(ScrollSpeedChoice),
     IconPack(IconPackChoice),
     PinnedShowTitle(bool),
+    /// *Workspace tabs*: `true` for *Per workspace*, `false` for *Shared*.
+    WorkspaceTabs(bool),
     Font(FontRole, FontChoice),
     /// A document body size, in px, from `DocTextSize::ALL`.
     DocTextSize(u8),
@@ -117,11 +121,22 @@ pub(crate) enum Action {
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.
     BaseColor(bool, Option<u32>),
+    /// The accent for the light (`false`) or dark (`true`) theme:
+    /// `0xRRGGBB`, or `None` for the theme's own.
+    AccentColor(bool, Option<u32>),
     /// A font role set to exactly this — the row for an installed family
     /// that is not installed here keeps it.
     FontSetting(FontRole, koru_settings::FontSetting),
     /// *More fonts…*: the picker over every installed family, for a role.
     MoreFonts(FontRole),
+    TextRendering(koru_settings::TextRendering),
+    TextAntialiasing(koru_settings::TextAntialiasing),
+    TextOffset(f32),
+    TextGamma(f32),
+    TextCutoff(f32),
+    HeadingWeight(u16),
+    ZoomIn,
+    ZoomOut,
     VoiceLanguage(DictationLanguage),
     VoiceInput(DictationInput),
     VoiceTier(DictationTier),
@@ -145,6 +160,18 @@ pub(crate) enum Action {
     AppMenuEntry(bool),
     /// *Preview in sample document*, at the right of *Document fonts*.
     PreviewSampleDocument,
+    // ------------------------------- Recognize text and images in PDFs (OCR Plan 2.5)
+    /// **Turn on**, or **Try again** after a download that did not finish.
+    ReaderTurnOn,
+    ReaderStop,
+    ReaderTurnOff,
+    ReaderRemove,
+    /// **Show** beside a *could not be read* item: the host's token for it.
+    ShowReaderItem(String),
+    /// **Read again** beside a *could not be read* item (OCR Plan 3.5).
+    ReaderReadAgain(String),
+    /// **Read all pages** beside a *partly read* item (OCR Plan 3.5).
+    ReaderReadAll(String),
 
     // ----------------------------------------------------------- Terminal
     TerminalTheme(ThemeChoice),
@@ -154,12 +181,11 @@ pub(crate) enum Action {
     TerminalCursorWidth(TerminalCursorWidth),
     TerminalCursorHeight(TerminalCursorHeight),
     TerminalCursorBlink(TerminalCursorBlink),
-    TerminalComposerDefault(bool),
     /// *Match the editor caret*: `true` sets width and height to
     /// `Application`; `false` gives them the editor caret's current values.
     TerminalMatchCaret(bool),
 
-    // ---------------------------------------------------- Agent providers
+    // ---------------------------------------------------- Agent runtimes
     /// An agent's switch: its key, and the value the switch moves to.
     AgentEnabled(String, bool),
     /// *Restore defaults*: every agent on.
@@ -170,6 +196,8 @@ pub(crate) enum Action {
     AgentGuide(&'static str),
     /// *Install*: run the vendor's install command for the agent, by key.
     InstallAgent(String),
+    /// *Update*: run the agent CLI's own updater, by key.
+    UpdateAgent(String),
     /// *Default permission for new chats*: `true` for the *Other agents*
     /// row, and the permission chosen.
     AgentPermission(bool, koru_settings::AgentPermission),
@@ -186,14 +214,20 @@ pub(crate) enum Action {
 /// and performs them in its own vocabulary.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
+    /// Change the whole-window display scale through the host's zoom path.
+    ZoomIn,
+    ZoomOut,
     /// *More fonts…* on a font list: the container opens the installed-font
     /// picker for this role (it owns the window the picker stands over).
     MoreFonts(FontRole),
     /// *Apply to all documents*. Only the container can reach every open tab.
     ApplyLayoutToAllDocuments,
-    /// The canvas swatch was pressed; the host cycles it and hands the new
+    /// Apply the chosen title visibility to every open pin, even if this
+    /// option was already selected. The host owns the tab strips.
+    SetPinnedShowTitle(bool),
+    /// The canvas swatch was pressed; the host saves this color and hands the new
     /// value back with [`set_canvas_background`](crate::SettingsSurface::set_canvas_background).
-    CycleCanvasBackground,
+    SetCanvasBackground(Option<[u8; 4]>),
     /// A close-behavior choice for the host to record. The shell holds the
     /// live copy it consults when the moment comes, so a view may not write it.
     SetCloseBehavior(CloseBehaviorChoice),
@@ -225,7 +259,7 @@ pub enum Request {
     /// it while the Koru AI card is off the System page; Welcome's *Set up
     /// your AI* still does, through the same host path.
     OpenAiSetup,
-    /// Show the sample document — a short read-only page in the person's
+    /// Show the sample document — an editable, temporary page in the person's
     /// document fonts — beside this Settings tab, or bring it forward if it
     /// is already open. Only a host with tabs and panes can; see
     /// [`offer_sample_document`](crate::SettingsSurface::offer_sample_document).
@@ -254,6 +288,9 @@ pub enum Request {
     /// vendor's install command, where the person sees its output and
     /// answers its prompts, and checks the agent again when it ends.
     InstallAgent(String),
+    /// Update an agent's CLI, by key: the host asks the Agent to run the
+    /// CLI's own updater, and the card that reports its progress appears.
+    UpdateAgent(String),
     /// Store the permission new chats start in, on this machine: for the
     /// supported agents, or (`other`) for every other agent.
     SetAgentPermission {
@@ -266,4 +303,26 @@ pub enum Request {
     /// Store the order the agents are listed in, on this machine: every
     /// agent's key, in the order the page now shows them.
     SetAgentOrder(Vec<String>),
+    /// **Turn on** the reader that finds words in pictures, from Settings —
+    /// which installs whatever *Not now* said (OCR Plan 2.5). The host sends
+    /// the terms the row was showing; the Store downloads.
+    TurnOnReader,
+    /// **Stop** its download. A partial download resumes next time.
+    StopReaderInstall,
+    /// **Turn off**: reading stops on this computer and the download stays
+    /// (OCR Plan 3.5). **Turn on** while the row says off turns it on again
+    /// with no download; the host tells the two **Turn on**s apart from the
+    /// Store's state.
+    TurnOffReader,
+    /// **Remove** the download from this computer. Readings already made stay.
+    RemoveReader,
+    /// Go to where a *could not be read* item lives, by the token the host
+    /// gave it: Explore → Files with the file selected, or the page holding
+    /// the picture — the same navigation a search result takes.
+    ShowReaderItem(String),
+    /// **Read again** an item that could not be read, by the host's token —
+    /// offered where a right-click menu on it would offer it (OCR Plan 3.5).
+    ReadReaderItemAgain(String),
+    /// **Read all pages** of a partly read item, by the host's token.
+    ReadAllReaderPages(String),
 }

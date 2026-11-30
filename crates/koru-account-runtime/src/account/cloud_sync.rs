@@ -27,14 +27,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use koru_account_core::workspace_lifecycle::WorkspaceCloudState;
-use koru_account_core::{KoruIdentityId, ProfileId, WorkspaceId};
+use koru_account_core::workspace_lifecycle::{WorkspaceActivationTranscript, WorkspaceCloudState};
+use koru_account_core::{DeviceId, KoruIdentityId, ProfileId, WorkspaceId};
 use koru_account_wire::{
     BeginWorkspaceCloudActivationRequestV1, CloudWorkspaceCandidateV1, CloudWorkspaceCursorV1,
     CompleteWorkspaceCloudActivationRequestV1, MutateWorkspaceCloudRequestV1, Version1,
-    WorkspaceCloudLifecycleResponseV1,
+    WorkspaceCloudActivationChallengeV1, WorkspaceCloudLifecycleResponseV1,
 };
 use koru_agent_wire::{AccountCommand, AccountOperationResult, AccountStage, CloudSyncProfile};
+use koru_device::DevicePublicKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -51,9 +52,20 @@ pub const CLOUD_SYNC_UNAVAILABLE: &str = "cloud_sync_unavailable";
 /// after reading it, or a disable has no incarnation to quote. Recorded
 /// against that Workspace; the rest of the Profile still applies.
 const VERSION_MISMATCH: &str = "workspace_version_mismatch";
+/// The account has neither Plus nor a Koru Free place, and no place is open
+/// (M3). It is the account's refusal, not one Workspace's: the choice and every
+/// local byte are kept, the waitlist is never joined for the person, and an
+/// automatic pass does not ask again until the account's access changes.
+pub const FREE_CAPACITY_FULL: &str = "cloud_free_capacity_full";
 /// A challenge answered for a different Workspace than the one asked about.
 /// Refusing here keeps a device signature off bytes minted for another row.
 const DATASET_MISMATCH: &str = "cloud_dataset_mismatch";
+/// The bytes the account service asked this device to sign are not the
+/// activation this device asked for, so they were not signed.
+const ACTIVATION_UNVERIFIED: &str = "workspace_activation_unverified";
+/// The longest an activation challenge may say it lives. The service issues
+/// minutes; this only refuses a transcript whose times make no sense.
+const MAX_ACTIVATION_LIFETIME_MILLIS: i64 = 60 * 60 * 1000;
 
 /// Discovery is a position, never an account-wide snapshot: one apply reads at
 /// most this many eligibility pairs and stops. A larger catalog resolves over
@@ -65,8 +77,9 @@ const MAX_LISTED_PAGES: usize = 8;
 /// What the runtime needs from its host before the switch can do anything.
 ///
 /// It is optional in [`super::AccountPorts`]: a host that does not supply it —
-/// Android today, and every test that does not arm it — answers
-/// [`CLOUD_SYNC_UNAVAILABLE`] rather than pretending a choice was applied.
+/// every test that does not arm it — answers [`CLOUD_SYNC_UNAVAILABLE`]
+/// rather than pretending a choice was applied. The desktop Agent and the
+/// phone's embedded host both supply it.
 ///
 /// **Signing is deliberately not here.** The service already holds this
 /// device's registered signing key — it is the same key, loaded from the same
@@ -84,6 +97,38 @@ pub trait CloudSyncPort: Send + Sync {
 
     /// Replace the remembered state. Called only when something changed.
     fn store(&self, state: &DeviceCloudSync) -> Result<(), ServiceError>;
+
+    /// Whether this host has a Store it must open to Cloud
+    /// ([`Self::open_to_cloud`]) — the desktop and the phone both do. Where
+    /// it does, a Profile
+    /// whose Cloud sync is on is opened by the reconcile, and a Profile
+    /// created with the account or chosen from it starts on by itself
+    /// (ADR-000-createdwithaccount). `false` leaves a host exactly as it
+    /// was: nothing is opened and nothing starts unasked.
+    fn starts_created_profiles_on(&self) -> bool {
+        false
+    }
+
+    /// Connected Profiles default to Cloud, while the Store preserves explicit
+    /// Sync off/P2P choices. Hosts implementing this must honor those choices in
+    /// `open_to_cloud` on every reconciliation, not overwrite them on restart.
+    fn starts_connected_profiles_on(&self) -> bool {
+        false
+    }
+
+    /// A deliberate switch, distinct from a default replay on sign-in.
+    fn choose_cloud_sync(&self, _profile: ProfileId, _enabled: bool) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
+    /// **The device-local half of "on"**: let this device's Store move
+    /// `profile` and its Workspaces through Koru Cloud — the transport mode
+    /// (`Store::choose_transport_mode`, the Profile and its Workspaces as
+    /// one group). Asked once per process for every Profile whose Cloud sync
+    /// is on, before the hosted half, so it must be safe to repeat.
+    fn open_to_cloud(&self, _profile: ProfileId) -> Result<(), ServiceError> {
+        Err(ServiceError::terminal(CLOUD_SYNC_UNAVAILABLE))
+    }
 }
 
 /// The on-disk shape's version. A file written by a newer build is not read by
@@ -134,6 +179,15 @@ pub struct ProfileCloudSync {
     /// The remembered answer to the switch. It is what the reconcile pass
     /// replays, so it outlives every individual Workspace's outcome.
     pub enabled: bool,
+    /// **Created with the account on this device, and its switch not yet
+    /// touched** (ADR-000-createdwithaccount): Cloud sync starts on by
+    /// itself, as soon as the account has Koru Cloud. Written when the
+    /// account's Profile is created, cleared by the pass that leaves every
+    /// Workspace syncing, and by a person moving the switch either way —
+    /// their answer replaces the default. Never set for a Profile that
+    /// existed before it was connected: that one is still asked (D258).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_on: bool,
     #[serde(default)]
     pub workspaces: BTreeMap<WorkspaceId, WorkspaceCloudSync>,
 }
@@ -227,6 +281,89 @@ fn listed_version(candidate: &CloudWorkspaceCandidateV1) -> u64 {
     u64::try_from(candidate.authorization_version).unwrap_or(0)
 }
 
+fn capacity_refused(entry: &WorkspaceCloudSync) -> bool {
+    entry.error.as_deref() == Some(FREE_CAPACITY_FULL)
+}
+
+/// What this device asked for when it began an activation, and who it is.
+/// The bytes it is then handed to sign must say all of it back.
+struct ActivationAsked {
+    workspace: WorkspaceId,
+    operation_id: Uuid,
+    owner_profile: ProfileId,
+    expected_authorization_version: u64,
+    device: DeviceId,
+    device_key: DevicePublicKey,
+    account: Uuid,
+    /// The session the access token belongs to, when this process knows it.
+    session: Option<Uuid>,
+}
+
+/// **The device signing key signs an activation only after reading it.**
+///
+/// The challenge's `signing_bytes` come from the account service. Signed
+/// unread, they would put this device's signature on whatever the service —
+/// or anything answering as it — chose to send, and the same key signs
+/// pairing transcripts, trust records and Workspace key grants. So the bytes
+/// must be exactly one activation transcript, and every field this device
+/// already knows must be the value it knows.
+///
+/// `Err` names the field that differed, for the log; never its value.
+///
+/// Not compared, because this device has nothing of its own to compare with:
+/// the region and the issuer (read and bounded by the parser), the Profile
+/// lifecycle revision, the nonce, and this device's clock — the operation id
+/// is minted here per request, which is what makes the transcript fresh, and
+/// a device whose clock is wrong must still be able to turn Cloud sync on.
+fn activation_is_what_was_asked(
+    challenge: &WorkspaceCloudActivationChallengeV1,
+    asked: &ActivationAsked,
+) -> Result<(), &'static str> {
+    let said = WorkspaceActivationTranscript::parse(&challenge.signing_bytes).ok_or("layout")?;
+    let lifetime = said
+        .expires_at_millis
+        .checked_sub(said.issued_at_millis)
+        .ok_or("lifetime")?;
+    let checks = [
+        ("challenge_id", said.challenge_id == challenge.challenge_id),
+        ("workspace_id", said.workspace_id == asked.workspace),
+        ("operation_id", said.operation_id == asked.operation_id),
+        (
+            "owner_profile_id",
+            said.owner_profile_id == asked.owner_profile,
+        ),
+        (
+            "expected_authorization_version",
+            said.expected_authorization_version == asked.expected_authorization_version,
+        ),
+        ("device_id", said.device_id == asked.device),
+        (
+            "device_key",
+            said.registered_device_signing_public_key == asked.device_key,
+        ),
+        ("owner_account_id", said.owner_account_id == asked.account),
+        (
+            "session_id",
+            asked
+                .session
+                .is_none_or(|session| said.session_id == session),
+        ),
+        ("issuer", !said.issuer.is_empty()),
+        (
+            "expires_at_millis",
+            said.expires_at_millis == challenge.expires_at_millis,
+        ),
+        (
+            "lifetime",
+            (1..=MAX_ACTIVATION_LIFETIME_MILLIS).contains(&lifetime),
+        ),
+    ];
+    match checks.iter().find(|(_, holds)| !holds) {
+        Some((field, _)) => Err(field),
+        None => Ok(()),
+    }
+}
+
 fn client_error_code(error: &ClientError) -> Option<&str> {
     match error {
         ClientError::Api { code, .. } => Some(code.as_str()),
@@ -257,6 +394,66 @@ impl ProductionAccountService {
                 stage: koru_agent_wire::CloudConnectionStage::Connecting,
             })
             .collect()
+    }
+
+    /// **A Profile created with the account starts with Cloud sync on**
+    /// (ADR-000-createdwithaccount). Called once the account's Profile
+    /// exists; what is written is only the intention, and the reconcile pass
+    /// acts on it once the Profile is bound on this device and the account
+    /// has Koru Cloud.
+    ///
+    /// Best effort on purpose: the Profile is already created, and a state
+    /// file that cannot be written costs a person one press of the switch,
+    /// never the Profile. A Profile this device already has an answer or a
+    /// hosted row for is left alone — a retried creation must not undo a
+    /// switch somebody has since turned off.
+    pub(super) fn cloud_sync_starts_on(&self, account: KoruIdentityId, profile: ProfileId) {
+        let Some(port) = self
+            .cloud_sync
+            .as_ref()
+            .filter(|port| port.starts_created_profiles_on())
+        else {
+            return;
+        };
+        let Ok(state) = port.load() else {
+            return;
+        };
+        let mut state = state.accepted();
+        let entry = state
+            .accounts
+            .entry(account.to_string())
+            .or_default()
+            .profiles
+            .entry(profile)
+            .or_default();
+        if entry.enabled || entry.starts_on || !entry.workspaces.is_empty() {
+            return;
+        }
+        entry.starts_on = true;
+        let _ = port.store(&state);
+    }
+
+    /// Whether `account` has Koru Cloud, for a Profile waiting to start.
+    ///
+    /// The settings page's own question (`InspectCloudSubscription`) is
+    /// remembered, so the usual pass costs nothing. Only an Agent nobody has
+    /// asked yet reads it here, once: a `false` is kept until the page asks
+    /// again, so an account with no access is not polled on the
+    /// heartbeat. A read that failed is not an answer and is asked again.
+    fn cloud_access_known(&mut self, account: KoruIdentityId, cancel: &Cancel) -> Option<bool> {
+        if let Some((known, current)) = self.cloud_access
+            && known == account
+        {
+            return Some(current);
+        }
+        let authorization = self.authorization().ok()?;
+        let current = self
+            .client
+            .cloud_subscription_status(&authorization, &|| cancel.cancelled())
+            .ok()?
+            .cloud_access;
+        self.cloud_access = Some((account, current));
+        Some(current)
     }
 
     fn cloud_sync_port(&self) -> Result<Arc<dyn CloudSyncPort>, ServiceError> {
@@ -311,6 +508,16 @@ impl ProductionAccountService {
         }
         all.truncate(MAX_LISTED_CANDIDATES);
         Ok(all)
+    }
+
+    /// The session the access token in hand was issued to: the one just
+    /// issued and not yet acknowledged if there is one, else the durable one.
+    /// `None` when this process holds neither as an id it can read.
+    fn access_session_id(&self) -> Option<Uuid> {
+        self.unacknowledged_session_id
+            .as_ref()
+            .or(self.durable_session_id.as_ref())
+            .and_then(|session| Uuid::parse_str(session).ok())
     }
 
     fn mint_operation_id(&self) -> Uuid {
@@ -393,19 +600,25 @@ impl ProductionAccountService {
             Ok(authorization) => authorization,
             Err(error) => return Some(error.code.into()),
         };
+        // Each begin is remembered as it was sent: the challenge that comes
+        // back is signed only if it repeats this operation and this version.
         let begin = |expected_authorization_version: u64| {
-            self.client.begin_workspace_cloud_activation(
+            let operation_id = self.mint_operation_id();
+            let asked = (operation_id, expected_authorization_version);
+            let answer = self.client.begin_workspace_cloud_activation(
                 workspace,
                 &BeginWorkspaceCloudActivationRequestV1 {
                     version: Version1,
-                    operation_id: self.mint_operation_id(),
+                    operation_id,
                     owner_profile_id: profile,
                     expected_authorization_version,
                 },
                 &authorization,
-            )
+            );
+            (asked, answer)
         };
-        let challenge = match begin(entry.authorization_version) {
+        let (mut asked, first) = begin(entry.authorization_version);
+        let challenge = match first {
             Ok(challenge) => challenge,
             Err(error) if client_error_code(&error) == Some(VERSION_MISMATCH) => {
                 // Another device moved the row between the read and this
@@ -420,7 +633,9 @@ impl ProductionAccountService {
                 if entry.enabled {
                     return None;
                 }
-                match begin(entry.authorization_version) {
+                let (again, second) = begin(entry.authorization_version);
+                asked = again;
+                match second {
                     Ok(challenge) => challenge,
                     Err(error) => {
                         return Some(
@@ -441,6 +656,29 @@ impl ProductionAccountService {
         };
         if challenge.workspace_id != workspace {
             return Some(DATASET_MISMATCH.into());
+        }
+        let Some(owner) = self.durable_owner else {
+            return Some("credential_owner_unavailable".into());
+        };
+        let (operation_id, expected_authorization_version) = asked;
+        let asked = ActivationAsked {
+            workspace,
+            operation_id,
+            owner_profile: profile,
+            expected_authorization_version,
+            device: self.descriptor.device_id,
+            device_key: self.signing_key.public_key(),
+            account: owner.account.as_uuid(),
+            session: self.access_session_id(),
+        };
+        if let Err(field) = activation_is_what_was_asked(&challenge, &asked) {
+            // Content-free on purpose: which field, never what it held.
+            tracing::warn!(
+                target: "koru_account",
+                field,
+                "cloud activation: the challenge is not the activation this device asked for; not signed"
+            );
+            return Some(ACTIVATION_UNVERIFIED.into());
         }
         let signature = self.signing_key.sign_message(&challenge.signing_bytes);
         match self.client.complete_workspace_cloud_activation(
@@ -532,16 +770,21 @@ impl ProductionAccountService {
         state: &mut ProfileCloudSync,
         local: &[WorkspaceId],
         change: Option<bool>,
+        by_default: bool,
+        retry_refused: bool,
         listed: &mut Listed,
         cancel: &Cancel,
         woken: &mut bool,
         persist: &mut dyn FnMut(ProfileId, &ProfileCloudSync),
-    ) -> CloudSyncProfile {
-        let mut last_error: Option<String> = None;
+    ) -> (CloudSyncProfile, bool) {
+        // A code recorded this pass means a Workspace did not settle. The
+        // profile row stays clear of it: copying one refusal there painted
+        // every Workspace unavailable. The bool is what the default spends.
+        let mut unsettled = false;
         let mut record = |entry: &mut WorkspaceCloudSync, code: Option<String>| {
             if let Some(code) = code {
-                entry.error = Some(code.clone());
-                last_error = Some(code);
+                entry.error = Some(code);
+                unsettled = true;
             }
         };
         match change {
@@ -551,6 +794,20 @@ impl ProductionAccountService {
                         break;
                     }
                     let entry = state.workspaces.entry(*workspace).or_default();
+                    // **A default never undoes somebody's "off".** A Profile
+                    // that starts by itself activates what the Cloud has
+                    // never held and leaves alone a Workspace another device
+                    // turned off; only a pressed switch turns that back on.
+                    if by_default {
+                        let code =
+                            self.observe_workspace(profile, *workspace, entry, listed, cancel);
+                        let off_elsewhere =
+                            code.is_none() && !entry.enabled && entry.authorization_version > 0;
+                        if code.is_some() || off_elsewhere {
+                            record(entry, code);
+                            continue;
+                        }
+                    }
                     match self.activate_workspace(profile, *workspace, entry, listed, cancel) {
                         None => *woken = true,
                         code => record(entry, code),
@@ -591,9 +848,12 @@ impl ProductionAccountService {
                 let known = |workspace: &WorkspaceId| state.workspaces.get(workspace);
                 let any_enabled = local.iter().any(|w| known(w).is_some_and(|e| e.enabled));
                 let all_observed = local.iter().all(|w| known(w).is_some_and(|e| e.observed));
+                // A capacity refusal keeps what was asked for: nothing hosted
+                // exists to mirror yet, and that is not somebody's "off".
+                let refused = local.iter().any(|w| known(w).is_some_and(capacity_refused));
                 if any_enabled {
                     state.enabled = true;
-                } else if all_observed && !local.is_empty() {
+                } else if all_observed && !local.is_empty() && !refused {
                     state.enabled = false;
                 }
                 if state.enabled {
@@ -604,7 +864,9 @@ impl ProductionAccountService {
                         let entry = state.workspaces.entry(*workspace).or_default();
                         let never_hosted =
                             !entry.enabled && entry.observed && entry.authorization_version == 0;
-                        if !never_hosted {
+                        // No hot loop on a full Koru Free: only a pressed
+                        // switch or a change in the account's access asks again.
+                        if !never_hosted || (capacity_refused(entry) && !retry_refused) {
                             continue;
                         }
                         match self.activate_workspace(profile, *workspace, entry, listed, cancel) {
@@ -625,13 +887,27 @@ impl ProductionAccountService {
                     .is_some_and(|entry| entry.enabled)
             })
             .count();
-        CloudSyncProfile {
-            profile_id: profile.to_storage(),
-            enabled: state.enabled,
-            workspaces: u32::try_from(local.len()).unwrap_or(u32::MAX),
-            synced_workspaces: u32::try_from(synced).unwrap_or(u32::MAX),
-            error: last_error,
-        }
+        (
+            CloudSyncProfile {
+                profile_id: profile.to_storage(),
+                enabled: state.enabled,
+                workspaces: u32::try_from(local.len()).unwrap_or(u32::MAX),
+                synced_workspaces: u32::try_from(synced).unwrap_or(u32::MAX),
+                // A Workspace refusal stays on that Workspace. Copying it here
+                // painted every row, including the ones that synced, as unavailable.
+                // A full Koru Free is the account's refusal, so the row says it.
+                error: local
+                    .iter()
+                    .any(|workspace| {
+                        state
+                            .workspaces
+                            .get(workspace)
+                            .is_some_and(capacity_refused)
+                    })
+                    .then(|| FREE_CAPACITY_FULL.to_owned()),
+            },
+            !unsettled,
+        )
     }
 
     /// Both Cloud sync commands. `InspectCloudSync` reports every local
@@ -684,14 +960,18 @@ impl ProductionAccountService {
         // must lose at most the activation, never the answer to "did they ask
         // for this?".
         if let Some((profile, enabled)) = change {
-            state
+            port.choose_cloud_sync(profile, enabled)?;
+            let chosen = state
                 .accounts
                 .entry(account_key.clone())
                 .or_default()
                 .profiles
                 .entry(profile)
-                .or_default()
-                .enabled = enabled;
+                .or_default();
+            chosen.enabled = enabled;
+            // A person's own answer replaces the default, whichever way they
+            // moved the switch.
+            chosen.starts_on = false;
             if state != saved {
                 port.store(&state)?;
                 saved = state.clone();
@@ -700,6 +980,7 @@ impl ProductionAccountService {
 
         let mut listed = Listed::new();
         let mut woken = false;
+        let mut started: Vec<ProfileId> = Vec::new();
         let mut rows = Vec::with_capacity(profiles.len());
         for profile in &profiles {
             // `apply_profile` reads the service while it mutates this Profile's
@@ -713,6 +994,64 @@ impl ProductionAccountService {
                 .entry(*profile)
                 .or_default()
                 .clone();
+            let workspaces = local.get(profile).cloned().unwrap_or_default();
+            let mut applied =
+                change.and_then(|(changed, enabled)| (changed == *profile).then_some(enabled));
+            // **A Profile created with the account, or chosen from it,
+            // starts on** (ADR-000-createdwithaccount) — once the account
+            // has Koru Cloud and this device's Store is open to it. The
+            // Store first: until it is open nothing of the Profile's can
+            // arrive here, and the hosted half must never run with every
+            // file held back. It is opened once, before any Workspace is
+            // here, because a Profile chosen from the account has none
+            // until it is. Anything missing leaves the intention for the
+            // next pass.
+            //
+            // **The first enable is how an account asks for its Koru Free
+            // place** (M3): it is attempted once without Cloud access, and the
+            // hosted side claims the place or refuses the enable whole. After
+            // a capacity refusal the intention stays and nothing asks again
+            // until the account's access changes or the switch is pressed.
+            let refused = profile_state.workspaces.values().any(capacity_refused);
+            let intended = profile_state.starts_on
+                || (port.starts_connected_profiles_on() && !profile_state.enabled);
+            let access = (applied.is_none() && (intended || refused))
+                .then(|| self.cloud_access_known(account, cancel))
+                .flatten();
+            let waiting = applied.is_none()
+                && intended
+                && (access == Some(true) || (access == Some(false) && !refused));
+            // **Cloud sync on means the Store is open to Cloud.** One rule,
+            // however the Profile came to be on: the switch, the default, or
+            // another device's switch mirrored here. The two used to be
+            // separate acts — the switch, then a question whose answer opened
+            // the Store — and a switch left on with the question unanswered
+            // synced nothing while reading *Koru Cloud unavailable*
+            // (2026-11-11). Once per process, since opening an open Store
+            // writes nothing.
+            let on =
+                applied == Some(true) || waiting || (applied.is_none() && profile_state.enabled);
+            let gated = port.starts_created_profiles_on();
+            if gated
+                && on
+                && (!self.cloud_opened.contains(profile) || port.starts_connected_profiles_on())
+            {
+                if port.open_to_cloud(*profile).is_ok() {
+                    woken |= self.cloud_opened.insert(*profile);
+                } else {
+                    self.cloud_opened.remove(profile);
+                }
+            }
+            let open = !gated || self.cloud_opened.contains(profile);
+            let starting = waiting && open;
+            let opened = starting && !profile_state.enabled;
+            if opened {
+                profile_state.enabled = true;
+                started.push(*profile);
+            }
+            if starting {
+                applied = Some(true);
+            }
             let mut persist = |profile: ProfileId, current: &ProfileCloudSync| {
                 state
                     .accounts
@@ -724,16 +1063,31 @@ impl ProductionAccountService {
                     saved = state.clone();
                 }
             };
-            let row = self.apply_profile(
+            if opened {
+                // Written before it is applied, as a pressed switch is.
+                persist(*profile, &profile_state);
+            }
+            let (row, settled) = self.apply_profile(
                 *profile,
                 &mut profile_state,
-                &local.get(profile).cloned().unwrap_or_default(),
-                change.and_then(|(changed, enabled)| (changed == *profile).then_some(enabled)),
+                &workspaces,
+                applied,
+                starting,
+                access == Some(true),
                 &mut listed,
                 cancel,
                 &mut woken,
                 &mut persist,
             );
+            // The intention is spent by the first pass that settled every
+            // Workspace the Profile has here. Until one has arrived there is
+            // nothing to settle; a refusal or an outage tries again on the
+            // next pass, as a Workspace the Cloud has never held does. The
+            // profile row's error stays empty either way, so the settle is
+            // the pass itself, not that field.
+            if starting && settled && row.workspaces > 0 && !cancel.cancelled() {
+                profile_state.starts_on = false;
+            }
             persist(*profile, &profile_state);
             rows.push(row);
         }
@@ -745,11 +1099,17 @@ impl ProductionAccountService {
         if woken && let Some(cloud) = &self.cloud {
             cloud.wake();
         }
-        if let Some((profile, _)) = change
-            && let Some(enrollment) = &self.enrollment
-            && let Some(authority) = self.enrollment_authorization()
+        // A Profile that started by itself is owed what a pressed switch is.
+        for profile in change
+            .map(|(profile, _)| profile)
+            .into_iter()
+            .chain(started)
         {
-            enrollment.retry(authority, Some(profile));
+            if let Some(enrollment) = &self.enrollment
+                && let Some(authority) = self.enrollment_authorization()
+            {
+                enrollment.retry(authority, Some(profile));
+            }
         }
         Ok(ServiceOutcome {
             state: self.state(generation, AccountStage::SignedIn),

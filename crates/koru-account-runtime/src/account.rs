@@ -2,6 +2,8 @@
 
 //! Bounded account worker and its hosted-account service.
 
+pub mod cloud_document;
+mod cloud_inventory;
 mod cloud_status;
 pub mod cloud_sync;
 mod creation;
@@ -460,6 +462,7 @@ impl AccountControl {
                 command,
                 AccountCommand::StartGoogle { .. }
                     | AccountCommand::StartApple { .. }
+                    | AccountCommand::StartEmailBrowser { .. }
                     | AccountCommand::ContinueWithEmail { .. }
             ) && routes
                 .accounts
@@ -808,12 +811,66 @@ fn publish_cancelled(
 /// remembered state could not be read.
 fn command_failure(command: &AccountCommand, code: &str) -> AccountOperationResult {
     match command {
+        AccountCommand::InspectCloudUsageWorkspaces { request_id, .. } => {
+            AccountOperationResult::CloudUsageWorkspaces {
+                request_id: *request_id,
+                payload: None,
+                failure: Some(koru_agent_wire::CloudInventoryFailure::Unavailable),
+            }
+        }
+        AccountCommand::InspectCloudUsageDocuments {
+            request_id,
+            workspace_id,
+            incarnation_id,
+            ..
+        } => AccountOperationResult::CloudUsageDocuments {
+            request_id: *request_id,
+            workspace_id: workspace_id.clone(),
+            incarnation_id: incarnation_id.clone(),
+            payload: None,
+            failure: Some(koru_agent_wire::CloudInventoryFailure::Unavailable),
+        },
+        AccountCommand::InspectCloudDocument {
+            request_id,
+            selection,
+        } => AccountOperationResult::CloudDocumentInspection {
+            request_id: *request_id,
+            selection: selection.clone(),
+            payload: None,
+            failure: Some(koru_agent_wire::CloudInspectionFailure::Unavailable),
+        },
+        AccountCommand::RemoveCloudFile {
+            request_id,
+            selection,
+            node_id,
+        } => AccountOperationResult::CloudFileRemoval {
+            request_id: *request_id,
+            selection: selection.clone(),
+            node_id: node_id.clone(),
+            removed: false,
+            failure: Some(koru_agent_wire::CloudInspectionFailure::Unavailable),
+        },
+        AccountCommand::InspectCloudPlan { request_id } => AccountOperationResult::CloudPlan {
+            request_id: *request_id,
+            payload: None,
+            request_elapsed_millis: 0,
+        },
         AccountCommand::InspectCloudSubscription { request_id } => {
             AccountOperationResult::CloudSubscription {
                 request_id: *request_id,
                 current: None,
+                access: None,
+                subscription_kind: None,
             }
         }
+        AccountCommand::InspectCloudAccess { request_id } => AccountOperationResult::CloudAccess {
+            request_id: *request_id,
+            active: None,
+        },
+        AccountCommand::StartCheckout { .. } => AccountOperationResult::CheckoutFinished {
+            active: false,
+            cancelled: code == "cancelled",
+        },
         _ if code == "cancelled" => AccountOperationResult::Cancelled,
         _ => AccountOperationResult::Failed { code: code.into() },
     }
@@ -923,6 +980,19 @@ pub struct ProductionAccountService {
     responder_session: Option<Arc<crate::enrollment::ResponderSessionGate>>,
     local_profiles: Arc<dyn lifecycle::LocalProfileInventory>,
     cloud_sync: Option<Arc<dyn cloud_sync::CloudSyncPort>>,
+    cloud_document: Option<Arc<dyn cloud_document::CloudDocumentPort>>,
+    cloud_document_page: Option<cloud_document::InventoryPage>,
+    /// Whether an account has Koru Cloud, as last answered. Memory only, and
+    /// read by one thing: a Profile waiting to start syncing
+    /// (`cloud_sync::cloud_access_known`).
+    cloud_access: Option<(KoruIdentityId, bool)>,
+    /// When the service last accepted this sign-in: set with every token
+    /// pair it answers, published as `AccountState::session_checked_at_millis`.
+    session_checked_at_millis: Option<i64>,
+    /// The Profiles whose Store this process has already opened to Cloud, so
+    /// the reconcile opens each once rather than on every heartbeat. Memory
+    /// only: opening is safe to repeat, and a new process asks again.
+    cloud_opened: std::collections::BTreeSet<ProfileId>,
     lifecycle_repository: Arc<Mutex<lifecycle::LifecycleRepository>>,
     lifecycle_ownership: Arc<Mutex<lifecycle_ownership::Ownership>>,
     directory_namespace: Option<String>,
@@ -1007,6 +1077,11 @@ impl ProductionAccountService {
             responder_session: None,
             local_profiles: ports.local_profiles,
             cloud_sync: ports.cloud_sync,
+            cloud_document: None,
+            cloud_document_page: None,
+            cloud_access: None,
+            session_checked_at_millis: None,
+            cloud_opened: std::collections::BTreeSet::new(),
             lifecycle_repository: Arc::new(Mutex::new(ports.lifecycle_repository)),
             lifecycle_ownership: Arc::new(Mutex::new(lifecycle_ownership::Ownership::default())),
             delivery: ports.delivery,
@@ -1034,6 +1109,15 @@ impl ProductionAccountService {
     /// the same moments, so the two can never disagree about who is signed in.
     pub fn with_cloud(mut self, cloud: Arc<dyn crate::cloud::Driver>) -> Self {
         self.cloud = Some(cloud);
+        self
+    }
+
+    /// Attach the host's exact-scoped detached Cloud inspection carrier.
+    pub fn with_cloud_document_port(
+        mut self,
+        port: Arc<dyn cloud_document::CloudDocumentPort>,
+    ) -> Self {
+        self.cloud_document = Some(port);
         self
     }
 
@@ -1096,6 +1180,8 @@ impl ProductionAccountService {
                 .durable_owner
                 .map(|owner| self.cloud_profiles(owner.account))
                 .unwrap_or_default(),
+            // Only while there is a session to speak of.
+            session_checked_at_millis: self.access.as_ref().and(self.session_checked_at_millis),
             ..Default::default()
         }
     }
@@ -1121,6 +1207,8 @@ impl ProductionAccountService {
                 .map_err(|_| ServiceError::terminal("credential_invalid"))?;
         self.access = Some(tokens.access_token);
         self.access_expires_at_millis = Some(access_expires_at_millis);
+        // The service has just accepted this sign-in.
+        self.session_checked_at_millis = self.clock.now_millis();
         self.unacknowledged_session_id = Some(credential.session_id.clone());
         // Access remains private to this operation until the exact credential
         // and its authenticated directory owner have both acknowledged.
@@ -1616,9 +1704,26 @@ impl ProductionAccountService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let mut journal = self.journal();
-            let existing = journal
+            let mut existing = journal
                 .get(profile)
                 .map_err(|error| ServiceError::retryable(error.code))?;
+            // A pending delete the service refused before applying anything
+            // (a fresh sign-in was wanted) has nothing to replay. Left in
+            // place, it outlived the in-memory owner proof across a restart
+            // and refused every retry as owner-unproven; this also clears a
+            // row written before refusals of that kind were dropped at once.
+            if let Some(record) = &existing
+                && record.stage == koru_agent_wire::ProfileCleanupStage::HostedPending
+                && record
+                    .failure_code
+                    .as_deref()
+                    .is_some_and(lifecycle::refusal_applied_nothing)
+                && journal
+                    .abandon_unapplied(profile, record.operation)
+                    .map_err(|error| ServiceError::retryable(error.code))?
+            {
+                existing = None;
+            }
             ownership.validate(profile, account, existing.as_ref())?;
             if existing.is_none() {
                 let hosted_owner = self
@@ -1656,9 +1761,18 @@ impl ProductionAccountService {
             Ok(response) => response,
             Err(error) => {
                 let mapped = map_client_error(error);
-                self.journal()
-                    .record_failure(profile, pending.operation, mapped.code, now)
-                    .map_err(|error| ServiceError::retryable(error.code))?;
+                if lifecycle::refusal_applied_nothing(mapped.code) {
+                    // Nothing happened on the service: forget the intent, so
+                    // the delete after the fresh sign-in is a new one and
+                    // proves its owner again, restart or not.
+                    self.journal()
+                        .abandon_unapplied(profile, pending.operation)
+                        .map_err(|error| ServiceError::retryable(error.code))?;
+                } else {
+                    self.journal()
+                        .record_failure(profile, pending.operation, mapped.code, now)
+                        .map_err(|error| ServiceError::retryable(error.code))?;
+                }
                 return Err(mapped);
             }
         };
@@ -1807,11 +1921,11 @@ impl ProductionAccountService {
         }
         Ok(None)
     }
-    /// Which page the browser is sent to — Google's or Apple's, named by the
-    /// `start_command`. Everything else about a browser sign-in — the loopback
-    /// listener, the callback parsing, the collision second leg, the exchange —
-    /// is identical, which is why this is a parameter rather than a second
-    /// copy of the function.
+    /// Which page the browser is sent to — Google's, Apple's, or Koru's
+    /// email login (`koru.do/login`), named by `start_command`. Everything else
+    /// about a browser sign-in — the loopback listener, the callback parsing,
+    /// the collision second leg, the exchange — is identical, which is why this
+    /// is a parameter rather than a second copy of the function.
     fn start_browser(
         &mut self,
         generation: u64,
@@ -1819,12 +1933,26 @@ impl ProductionAccountService {
         cancel: &Cancel,
         progress: &mut dyn FnMut(ServiceProgress),
     ) -> Result<ServiceOutcome, ServiceError> {
-        let (locale, apple) = match &start_command {
-            AccountCommand::StartGoogle { locale } => (locale.clone(), false),
-            AccountCommand::StartApple { locale } => (locale.clone(), true),
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Provider {
+            Google,
+            Apple,
+            EmailBrowser,
+        }
+        let (locale, ab, provider) = match &start_command {
+            AccountCommand::StartGoogle { locale, ab } => {
+                (locale.clone(), ab.clone(), Provider::Google)
+            }
+            AccountCommand::StartApple { locale, ab } => {
+                (locale.clone(), ab.clone(), Provider::Apple)
+            }
+            AccountCommand::StartEmailBrowser { locale, ab } => {
+                (locale.clone(), ab.clone(), Provider::EmailBrowser)
+            }
             _ => return Err(ServiceError::terminal("invalid_request")),
         };
         validate_locale(&locale)?;
+        validate_onboarding_ab(ab.as_ref())?;
         if self.pending_creation.is_some() {
             return self.finish_creation(generation, None, cancel, progress);
         }
@@ -1834,11 +1962,10 @@ impl ProductionAccountService {
             }
             return Err(ServiceError::terminal("account_retry_pending"));
         }
-        // The native account sheet is Google's; email never reaches here, because
-        // V2 gave it a journey of its own that opens no browser at all. Apple
-        // has no sheet, so even a phone takes the browser path for it.
-        if self.delivery.supports_native_token() && !apple {
-            return self.start_native_token(generation, locale, cancel, progress);
+        // The native account sheet is Google's; Apple and browser email have no
+        // sheet, so even a phone takes the browser path for them.
+        if self.delivery.supports_native_token() && provider == Provider::Google {
+            return self.start_native_token(generation, locale, ab, cancel, progress);
         }
         let mut listener = self.delivery.bind()?;
         let client_state = random_secret(self.entropy.as_ref());
@@ -1862,20 +1989,24 @@ impl ProductionAccountService {
                 pkce_challenge: challenge,
                 locale: locale.clone(),
                 app_link_return: listener.app_link_return(),
+                code: ab.as_ref().and_then(|v| v.code.clone()),
+                header: ab.as_ref().and_then(|v| v.header.clone()),
+                billing: ab.as_ref().and_then(|v| v.billing.clone()),
             };
-            if apple {
-                self.client.apple_native_start(&request)
-            } else {
-                self.client.google_native_start(&request)
+            match provider {
+                Provider::Google => self.client.google_native_start(&request),
+                Provider::Apple => self.client.apple_native_start(&request),
+                Provider::EmailBrowser => self.client.email_browser_start(&request),
             }
             .map_err(map_client_error)?
         };
         progress(ServiceProgress::State(
             self.state(generation, AccountStage::WaitingForBrowser),
         ));
-        progress(ServiceProgress::Browser(checked_browser_url(
-            start.authorization_url,
-        )?));
+        progress(ServiceProgress::Browser(match provider {
+            Provider::Google | Provider::Apple => checked_browser_url(start.authorization_url)?,
+            Provider::EmailBrowser => checked_koru_browser_url(start.authorization_url, "/login")?,
+        }));
 
         let first = listener.wait(&client_state, cancel)?;
         let (flow_id, grant) = match parse_callback(&first, true, self.clock.as_ref())? {
@@ -1929,6 +2060,118 @@ impl ProductionAccountService {
             },
         });
         self.finish_exchange(generation)
+    }
+
+    /// Launch Koru's Stripe Embedded Checkout in the system browser, wait for
+    /// the local loopback return (or cancellation), and verify Cloud access via
+    /// `GET /v1/account/subscription` before answering.
+    fn start_checkout(
+        &mut self,
+        generation: u64,
+        plan: &str,
+        locale: &str,
+        ab: Option<&koru_agent_wire::OnboardingAb>,
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(ServiceProgress),
+    ) -> Result<ServiceOutcome, ServiceError> {
+        let incomplete = |service: &Self, cancelled: bool| ServiceOutcome {
+            state: service.state(generation, AccountStage::SignedIn),
+            credential: CredentialChange::Keep,
+            result: AccountOperationResult::CheckoutFinished {
+                active: false,
+                cancelled,
+            },
+            follow_up: None,
+        };
+        let mut listener = match self.delivery.bind() {
+            Ok(listener) => listener,
+            Err(err) => {
+                tracing::warn!("checkout loopback bind failed: {}", err.code);
+                return Ok(incomplete(self, false));
+            }
+        };
+        if listener.app_link_return() || listener.callback_port() == 0 {
+            tracing::warn!("checkout loopback callback port unavailable");
+            return Ok(incomplete(self, false));
+        }
+        let client_state = random_secret(self.entropy.as_ref());
+        let auth = self.authorization()?;
+        let handoff_ab = koru_account_client::CheckoutHandoffAb {
+            code: ab.and_then(|v| v.code.as_deref()),
+            header: ab.and_then(|v| v.header.as_deref()),
+            billing: ab.and_then(|v| v.billing.as_deref()),
+        };
+        let checkout_url = match self
+            .client
+            .create_checkout_handoff(
+                &auth,
+                plan,
+                locale,
+                listener.callback_port(),
+                &client_state,
+                handoff_ab,
+            )
+            .map_err(map_client_error)
+        {
+            Ok(url) => url,
+            Err(err) => {
+                tracing::warn!("checkout handoff request failed: {}", err.code);
+                return Ok(incomplete(self, false));
+            }
+        };
+        let checked = match checked_koru_browser_url(checkout_url, "/subscribe") {
+            Ok(url) => url,
+            Err(err) => {
+                tracing::warn!("checkout handoff URL rejected: {}", err.code);
+                return Ok(incomplete(self, false));
+            }
+        };
+        progress(ServiceProgress::Browser(checked));
+
+        let callback = match listener.wait(&client_state, cancel) {
+            Ok(cb) => cb,
+            Err(err) if err.code == "cancelled" => {
+                return Ok(incomplete(self, true));
+            }
+            Err(_) => {
+                return Ok(incomplete(self, false));
+            }
+        };
+        let outcome = exact(&callback, "outcome").unwrap_or("cancelled");
+        if outcome != "completed" {
+            return Ok(incomplete(self, true));
+        }
+        // Reconcile ran synchronously on /thank-you, but allow brief retries if
+        // replication or webhook processing is still settling.
+        let mut active = false;
+        for attempt in 0..4 {
+            if cancel.cancelled() {
+                break;
+            }
+            if matches!(
+                self.client
+                    .cloud_subscription_access(&self.authorization()?, &|| cancel.cancelled()),
+                Ok(true)
+            ) {
+                active = true;
+                break;
+            }
+            if attempt < 3 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        if let Some(owner) = self.durable_owner {
+            self.cloud_access = Some((owner.account, active));
+        }
+        Ok(ServiceOutcome {
+            state: self.state(generation, AccountStage::SignedIn),
+            credential: CredentialChange::Keep,
+            result: AccountOperationResult::CheckoutFinished {
+                active,
+                cancelled: false,
+            },
+            follow_up: None,
+        })
     }
     /// Open a flow this device is bound to, before Koru knows which journey
     /// it is.
@@ -2313,6 +2556,11 @@ impl AccountService for ProductionAccountService {
             responder_session: self.responder_session.clone(),
             local_profiles: self.local_profiles.clone(),
             cloud_sync: self.cloud_sync.clone(),
+            cloud_document: self.cloud_document.clone(),
+            cloud_document_page: None,
+            cloud_access: None,
+            session_checked_at_millis: None,
+            cloud_opened: std::collections::BTreeSet::new(),
             lifecycle_repository: self.lifecycle_repository.clone(),
             lifecycle_ownership: self.lifecycle_ownership.clone(),
             directory_namespace: self.directory_namespace.clone(),
@@ -2420,6 +2668,7 @@ impl AccountService for ProductionAccountService {
                 return self.start_native_token(
                     generation,
                     pending.locale.clone(),
+                    pending.ab.clone(),
                     cancel,
                     progress,
                 );
@@ -2452,6 +2701,13 @@ impl AccountService for ProductionAccountService {
             &command,
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
+                | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::StartCheckout { .. }
+                | AccountCommand::InspectCloudPlan { .. }
+                | AccountCommand::InspectCloudUsageWorkspaces { .. }
+                | AccountCommand::InspectCloudUsageDocuments { .. }
+                | AccountCommand::InspectCloudDocument { .. }
+                | AccountCommand::RemoveCloudFile { .. }
                 | AccountCommand::SetProfileCloudSync { .. }
                 | AccountCommand::InspectCloudSync { .. }
         ) && restored.is_none()
@@ -2462,6 +2718,13 @@ impl AccountService for ProductionAccountService {
             &command,
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
+                | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::StartCheckout { .. }
+                | AccountCommand::InspectCloudPlan { .. }
+                | AccountCommand::InspectCloudUsageWorkspaces { .. }
+                | AccountCommand::InspectCloudUsageDocuments { .. }
+                | AccountCommand::InspectCloudDocument { .. }
+                | AccountCommand::RemoveCloudFile { .. }
                 | AccountCommand::SetProfileCloudSync { .. }
                 | AccountCommand::InspectCloudSync { .. }
                 | AccountCommand::ListProfiles
@@ -2509,20 +2772,122 @@ impl AccountService for ProductionAccountService {
                     }),
                 }
             }
-            AccountCommand::InspectCloudSubscription { request_id } => {
-                let current = self
+            AccountCommand::InspectCloudUsageWorkspaces { request_id, cursor } => {
+                self.workspace_inventory(generation, request_id, cursor, cancel)
+            }
+            AccountCommand::InspectCloudUsageDocuments {
+                request_id,
+                workspace_id,
+                incarnation_id,
+                cursor,
+            } => self.document_inventory(
+                generation,
+                request_id,
+                workspace_id,
+                incarnation_id,
+                cursor,
+                cancel,
+            ),
+            AccountCommand::InspectCloudDocument {
+                request_id,
+                selection,
+            } => self.cloud_document_command(generation, request_id, selection, None, cancel),
+            AccountCommand::RemoveCloudFile {
+                request_id,
+                selection,
+                node_id,
+            } => self.cloud_document_command(
+                generation,
+                request_id,
+                selection,
+                Some(node_id),
+                cancel,
+            ),
+            AccountCommand::InspectCloudPlan { request_id } => {
+                let started = self.clock.monotonic();
+                let payload = self
                     .client
-                    .has_cloud_subscription(&self.authorization()?, &|| cancel.cancelled())
+                    .cloud_plan_cancelable(&self.authorization()?, &|| cancel.cancelled())
+                    .ok()
+                    .and_then(|plan| serde_json::to_string(&plan).ok())
+                    .and_then(|json| koru_agent_wire::CloudPlanPayload::new(json).ok());
+                let elapsed = self.clock.monotonic().saturating_duration_since(started);
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::CloudPlan {
+                        request_id,
+                        payload,
+                        request_elapsed_millis: u64::try_from(elapsed.as_millis())
+                            .unwrap_or(u64::MAX),
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::InspectCloudSubscription { request_id } => {
+                let subscription = self
+                    .client
+                    .cloud_subscription_status(&self.authorization()?, &|| cancel.cancelled())
                     .ok();
+                let kind = subscription.and_then(|s| {
+                    s.kind.map(|k| match k {
+                        koru_account_client::SubscriptionKind::Trialing => {
+                            koru_agent_wire::CloudSubscriptionKind::Trialing
+                        }
+                        koru_account_client::SubscriptionKind::Active => {
+                            koru_agent_wire::CloudSubscriptionKind::Active
+                        }
+                        koru_account_client::SubscriptionKind::PastDue => {
+                            koru_agent_wire::CloudSubscriptionKind::PastDue
+                        }
+                        koru_account_client::SubscriptionKind::Unpaid => {
+                            koru_agent_wire::CloudSubscriptionKind::Unpaid
+                        }
+                        koru_account_client::SubscriptionKind::Paused => {
+                            koru_agent_wire::CloudSubscriptionKind::Paused
+                        }
+                        koru_account_client::SubscriptionKind::Incomplete => {
+                            koru_agent_wire::CloudSubscriptionKind::Incomplete
+                        }
+                        koru_account_client::SubscriptionKind::Complimentary => {
+                            koru_agent_wire::CloudSubscriptionKind::Complimentary
+                        }
+                    })
+                });
+                // Remembered for a Profile waiting to start syncing: this is
+                // the moment paid or complimentary access is first seen.
+                if let (Some(subscription), Some(owner)) = (subscription, self.durable_owner) {
+                    self.cloud_access = Some((owner.account, subscription.cloud_access));
+                }
                 Ok(ServiceOutcome {
                     state: self.state(generation, AccountStage::SignedIn),
                     credential: CredentialChange::Keep,
                     result: AccountOperationResult::CloudSubscription {
                         request_id,
-                        current,
+                        current: subscription.map(|status| status.current),
+                        access: subscription.map(|status| status.cloud_access),
+                        subscription_kind: kind,
                     },
                     follow_up: None,
                 })
+            }
+            AccountCommand::InspectCloudAccess { request_id } => {
+                let active = self
+                    .client
+                    .cloud_subscription_access(&self.authorization()?, &|| cancel.cancelled())
+                    .ok();
+                if let (Some(active), Some(owner)) = (active, self.durable_owner) {
+                    self.cloud_access = Some((owner.account, active));
+                }
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::CloudAccess { request_id, active },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::StartCheckout { plan, locale, ab } => {
+                self.start_checkout(generation, &plan, &locale, ab.as_ref(), cancel, progress)
             }
             AccountCommand::ConfirmAccountCreation => {
                 self.finish_creation(generation, Some(true), cancel, progress)
@@ -2553,7 +2918,9 @@ impl AccountService for ProductionAccountService {
                     follow_up: None,
                 })
             }
-            start @ (AccountCommand::StartGoogle { .. } | AccountCommand::StartApple { .. }) => {
+            start @ (AccountCommand::StartGoogle { .. }
+            | AccountCommand::StartApple { .. }
+            | AccountCommand::StartEmailBrowser { .. }) => {
                 self.start_browser(generation, start, cancel, progress)
             }
             AccountCommand::ContinueWithEmail {
@@ -2699,20 +3066,28 @@ impl AccountService for ProductionAccountService {
                 name,
                 locale,
             } => {
-                validate_name(&owner_display_name)?;
+                if let Some(owner) = owner_display_name.as_deref() {
+                    validate_name(owner)?;
+                }
                 validate_name(&name)?;
                 if let Some(locale) = locale.as_deref() {
                     validate_locale(locale)?;
                 }
-                self.client
-                    .update_account(
-                        &UpdateAccountRequestV1 {
-                            version: Version1,
-                            display_name: owner_display_name,
-                        },
-                        &self.authorization()?,
-                    )
-                    .map_err(map_client_error)?;
+                // First run names the owner and the Profile with one name, and
+                // the account takes it first. A Profile created from Manage
+                // carries no owner name, so the account's name is left alone
+                // (protocol 47; welcome Q-G).
+                if let Some(display_name) = owner_display_name {
+                    self.client
+                        .update_account(
+                            &UpdateAccountRequestV1 {
+                                version: Version1,
+                                display_name,
+                            },
+                            &self.authorization()?,
+                        )
+                        .map_err(map_client_error)?;
+                }
                 let profile = self
                     .client
                     .create_profile(
@@ -2726,6 +3101,10 @@ impl AccountService for ProductionAccountService {
                     )
                     .map_err(map_client_error)?;
                 self.remember_profile(&profile);
+                // Created with the account, so its Cloud sync starts on
+                // (ADR-000-createdwithaccount). `AttachProfile` below is a
+                // Profile that already existed, which is still asked.
+                self.cloud_sync_starts_on(profile.koru_identity_id, profile.profile_id);
                 Ok(profile_outcome(self, generation, profile))
             }
             AccountCommand::AttachProfile {
@@ -2917,11 +3296,26 @@ impl AccountService for ProductionAccountService {
                 profile_id,
                 expected_lifecycle_revision,
             } => {
-                let (lifecycle, exact_retry) = self.delete_profile(
+                let deleted = self.delete_profile(
                     parse_profile(&profile_id)?,
                     koru_account_core::ProfileLifecycleRevision::new(expected_lifecycle_revision),
                     cancel,
-                )?;
+                );
+                // Only a failed HTTP call was logged before, so a delete that
+                // was refused here, or that succeeded, left no line at all.
+                match &deleted {
+                    Ok(_) => tracing::info!(
+                        target: "koru_account",
+                        "profile delete: the service committed it"
+                    ),
+                    Err(error) => tracing::info!(
+                        target: "koru_account",
+                        code = error.code,
+                        retryable = error.retryable,
+                        "profile delete: not committed"
+                    ),
+                }
+                let (lifecycle, exact_retry) = deleted?;
                 let mut state = self.state(generation, AccountStage::SignedIn);
                 let follow_up = match self.next_pending_delete() {
                     Ok(next) => next,
@@ -2973,10 +3367,17 @@ impl AccountService for ProductionAccountService {
                 })
             }
             AccountCommand::InspectProfileLifecycle { profile_id } => {
+                // A settled row is the journal's memory of a finished
+                // deletion, kept so a re-delivered tombstone starts nothing.
+                // To a caller asking what is in flight it is what it was
+                // before the row was kept: nothing.
                 let lifecycle = self
                     .journal()
                     .get(parse_profile(&profile_id)?)
                     .map_err(|error| ServiceError::retryable(error.code))?
+                    .filter(|record| {
+                        record.stage != koru_agent_wire::ProfileCleanupStage::NavigationSettled
+                    })
                     .map(|record| record.wire());
                 Ok(ServiceOutcome {
                     state: self.state(generation, AccountStage::SignedIn),
@@ -2996,11 +3397,6 @@ impl AccountService for ProductionAccountService {
                     .acknowledge(profile, stage, now)
                     .map_err(|error| ServiceError::retryable(error.code))?
                     .map(|record| record.wire());
-                if stage == koru_agent_wire::ProfileCleanupStage::NavigationSettled {
-                    self.journal()
-                        .clear_completed(profile)
-                        .map_err(|error| ServiceError::retryable(error.code))?;
-                }
                 Ok(ServiceOutcome {
                     state: self.state(generation, AccountStage::SignedIn),
                     credential: CredentialChange::Keep,
@@ -3020,9 +3416,19 @@ impl AccountService for ProductionAccountService {
                     ServiceError::terminal(crate::enrollment::ENROLLMENT_UNAVAILABLE)
                 })?;
                 self.provision_selected_profiles(&profiles, &authorization, cancel)?;
+                let chosen = profiles.clone();
                 let snapshot = enrollment
                     .select_profiles(profiles, authorization)
                     .map_err(ServiceError::terminal)?;
+                // Chosen onto this device from the account, so their Cloud
+                // sync starts on (ADR-000-createdwithaccount). Until the
+                // Store is opened to Cloud for them, nothing of theirs can
+                // arrive here at all: every pull is `mode_refuses_transport`.
+                if let Some(owner) = self.durable_owner {
+                    for profile in chosen {
+                        self.cloud_sync_starts_on(owner.account, profile);
+                    }
+                }
                 Ok(ServiceOutcome {
                     state: self.state(generation, AccountStage::SignedIn),
                     credential: CredentialChange::Keep,
@@ -3283,6 +3689,29 @@ fn validate_locale(value: &str) -> Result<(), ServiceError> {
     }
     Ok(())
 }
+fn validate_onboarding_ab(ab: Option<&koru_agent_wire::OnboardingAb>) -> Result<(), ServiceError> {
+    let Some(ab) = ab else {
+        return Ok(());
+    };
+    for value in [
+        ab.code.as_deref(),
+        ab.header.as_deref(),
+        ab.billing.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value.is_empty()
+            || value.len() > 32
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        {
+            return Err(ServiceError::terminal("invalid_request"));
+        }
+    }
+    Ok(())
+}
 fn validate_name(value: &str) -> Result<(), ServiceError> {
     if value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
         return Err(ServiceError::terminal("invalid_profile_name"));
@@ -3317,8 +3746,11 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
                 .then_some(())
                 .ok_or(ServiceError::terminal("email_address_invalid"))
         }
-        AccountCommand::StartGoogle { locale } | AccountCommand::StartApple { locale } => {
-            validate_locale(locale)
+        AccountCommand::StartGoogle { locale, ab }
+        | AccountCommand::StartApple { locale, ab }
+        | AccountCommand::StartEmailBrowser { locale, ab } => {
+            validate_locale(locale)?;
+            validate_onboarding_ab(ab.as_ref())
         }
         AccountCommand::CreateProfile {
             profile_id,
@@ -3327,7 +3759,11 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
             locale,
         } => {
             parse_profile(profile_id)?;
-            validate_name(owner_display_name)?;
+            // Absent is not blank: no owner name means the account's name
+            // stays as it is. A present one is held to the name rules.
+            if let Some(owner) = owner_display_name {
+                validate_name(owner)?;
+            }
             validate_name(name)?;
             if let Some(locale) = locale {
                 validate_locale(locale)?;
@@ -3407,6 +3843,35 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
                 .map(|_| ())
                 .map_err(|_| ServiceError::terminal("invalid_request"))
         }
+        AccountCommand::StartCheckout { plan, locale, ab } => {
+            if !matches!(plan.as_str(), "s1" | "y1") {
+                return Err(ServiceError::terminal("invalid_request"));
+            }
+            validate_locale(locale)?;
+            validate_onboarding_ab(ab.as_ref())
+        }
+        AccountCommand::InspectCloudDocument { selection, .. }
+        | AccountCommand::RemoveCloudFile { selection, .. } => {
+            koru_store_wire::cloud_document::CloudDocumentSelection::from_json(selection.as_str())
+                .map_err(|_| ServiceError::terminal("invalid_request"))?;
+            if let AccountCommand::RemoveCloudFile { node_id, .. } = command {
+                cloud_inventory::read_uuid(node_id)?;
+            }
+            Ok(())
+        }
+        AccountCommand::InspectCloudUsageWorkspaces { cursor, .. } => {
+            cloud_inventory::validate_cursor(cursor)
+        }
+        AccountCommand::InspectCloudUsageDocuments {
+            workspace_id,
+            incarnation_id,
+            cursor,
+            ..
+        } => {
+            cloud_inventory::read_uuid(workspace_id)?;
+            cloud_inventory::read_uuid(incarnation_id)?;
+            cloud_inventory::validate_cursor(cursor)
+        }
         AccountCommand::Status
         | AccountCommand::Cancel { .. }
         // Carries nothing, so there is nothing to validate; the flow it
@@ -3416,6 +3881,8 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
         | AccountCommand::CancelEnrollment
         | AccountCommand::InspectAccountSession
         | AccountCommand::InspectCloudSubscription { .. }
+        | AccountCommand::InspectCloudAccess { .. }
+        | AccountCommand::InspectCloudPlan { .. }
         | AccountCommand::InspectCloudSync { .. }
         | AccountCommand::ListProfiles
         | AccountCommand::ListProfileChoices
@@ -3454,6 +3921,45 @@ fn checked_browser_url(value: String) -> Result<BrowserUrl, ServiceError> {
         )
         && parsed.port().is_none();
     if !admitted {
+        return Err(ServiceError::terminal("invalid_browser_url"));
+    }
+    Ok(BrowserUrl(value))
+}
+
+/// Admits Koru's own web login (`/login`) and checkout (`/subscribe`) pages on
+/// the official site host or the configured `KORU_SUPPORT_URL` origin.
+fn checked_koru_browser_url(
+    value: String,
+    expected_suffix: &str,
+) -> Result<BrowserUrl, ServiceError> {
+    if value.len() > 8192 {
+        return Err(ServiceError::terminal("invalid_browser_url"));
+    }
+    let parsed =
+        url::Url::parse(&value).map_err(|_| ServiceError::terminal("invalid_browser_url"))?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed.path().ends_with(expected_suffix)
+    {
+        return Err(ServiceError::terminal("invalid_browser_url"));
+    }
+    let configured_origin = koru_env::value(koru_env::name::KORU_SUPPORT_URL)
+        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+        .and_then(|url| {
+            let host = url.host_str()?.to_ascii_lowercase();
+            Some((url.scheme().to_owned(), host, url.port()))
+        });
+    let host = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let matches_official = parsed.scheme() == "https"
+        && matches!(host.as_str(), "www.koru.do" | "koru.do")
+        && parsed.port().is_none();
+    let matches_configured = configured_origin
+        .as_ref()
+        .is_some_and(|(s, h, p)| s == parsed.scheme() && *h == host && *p == parsed.port());
+    if !matches_official && !matches_configured {
         return Err(ServiceError::terminal("invalid_browser_url"));
     }
     Ok(BrowserUrl(value))

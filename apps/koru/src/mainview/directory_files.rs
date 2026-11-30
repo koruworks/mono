@@ -24,7 +24,6 @@ pub(super) struct DirectoryFiles {
     explicit_loads: std::collections::HashSet<u64>,
     pub(super) reactivated: Cell<bool>,
     focused: Option<u64>,
-    ime_owner: Option<u64>,
 }
 struct Job {
     tab: u64,

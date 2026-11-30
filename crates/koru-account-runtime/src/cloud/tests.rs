@@ -221,6 +221,18 @@ fn credential() -> SyncCredential {
     SyncCredential::try_from(format!("{head}.{body}.{signature}")).unwrap()
 }
 
+/// A credential issued under `workspace`, as the service's device
+/// credential names it in its `workspace_id` claim.
+fn credential_under(workspace: WorkspaceId) -> SyncCredential {
+    let head = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA"}"#);
+    let body = URL_SAFE_NO_PAD.encode(format!(
+        r#"{{"sub":"test","workspace_id":"{}"}}"#,
+        workspace.as_uuid()
+    ));
+    let signature = URL_SAFE_NO_PAD.encode([9_u8; 64]);
+    SyncCredential::try_from(format!("{head}.{body}.{signature}")).unwrap()
+}
+
 fn route() -> CloudSyncRouteV1 {
     let key = ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])
         .verifying_key()
@@ -388,8 +400,21 @@ struct World {
     authority_generation: u64,
     denied_scopes: HashSet<String>,
     denied: HashSet<WorkspaceId>,
+    /// The Profiles that are on this device, as the host answers
+    /// `held_profiles`; `None` is a host that keeps no such list.
+    held_profiles: Option<BTreeSet<ProfileId>>,
+    /// A successful selection authorizes this device: these token scopes
+    /// stop being denied once any selection is answered.
+    select_lifts: HashSet<String>,
     removed_profiles: HashSet<ProfileId>,
     placement_pending: HashSet<WorkspaceId>,
+    /// What the host's Store holds in its Trash, and what the coordinator
+    /// last told it the account lists live (workspace, Profile).
+    trashed_here: BTreeSet<WorkspaceId>,
+    account_live_listed: Vec<Vec<(WorkspaceId, ProfileId)>>,
+    /// What the host keeps across restarts for placement refusals, when the
+    /// host keeps anything; `None` is a host that keeps nothing.
+    remembered: Option<super::RememberedRefusals>,
     not_ready: HashSet<WorkspaceId>,
     descriptors: HashMap<WorkspaceId, CloudWorkspaceDescriptorV1>,
     descriptors_v2: HashMap<WorkspaceId, CloudWorkspaceDescriptorV2>,
@@ -412,6 +437,9 @@ struct World {
     remote_hints: usize,
     open_failures: usize,
     expired_opens: usize,
+    removal_opens: usize,
+    document_removal: bool,
+    downgrade_after_removal: bool,
     blocked: HashMap<WorkspaceId, Arc<Mutex<mpsc::Receiver<()>>>>,
     live_permits: BTreeSet<Uuid>,
 }
@@ -470,6 +498,7 @@ fn codeless_hosted_api(world: Arc<Mutex<World>>, status: u16) -> HostedApi {
                 request.method, request.path_and_query, self.status
             ));
             Ok(koru_account_client::HttpResponse {
+                document_removal: false,
                 status: self.status,
                 body: br#"{"detail":"this deployment does not serve that route"}"#.to_vec(),
             })
@@ -501,6 +530,7 @@ fn coded_hosted_api(world: Arc<Mutex<World>>, status: u16, code: &str) -> Hosted
                 request.method, request.path_and_query, self.status
             ));
             Ok(koru_account_client::HttpResponse {
+                document_removal: false,
                 status: self.status,
                 body: self.body.clone(),
             })
@@ -556,6 +586,10 @@ impl Api for FakeApi {
         world.note(format!("select:{}", workspace.to_storage()));
         if world.denied.contains(&workspace) {
             return Err(Failure::Denied);
+        }
+        let lifted: Vec<String> = world.select_lifts.drain().collect();
+        for scope in lifted {
+            world.denied_scopes.remove(&scope);
         }
         Ok(())
     }
@@ -769,7 +803,7 @@ impl Api for FakeApi {
         if world.denied_scopes.contains(&label) {
             return Err(Failure::Denied);
         }
-        let (dataset, available) = match scope {
+        let (dataset, available, credential) = match scope {
             CloudSyncScopeV2::Workspace { workspace_id } => {
                 let index = index_of(workspace_id);
                 let logical = world
@@ -777,17 +811,28 @@ impl Api for FakeApi {
                     .get(&workspace_id)
                     .copied()
                     .unwrap_or_else(|| replica(index));
-                (Some(workspace_dataset(index, logical)), true)
+                (
+                    Some(workspace_dataset(index, logical)),
+                    true,
+                    credential_under(workspace_id),
+                )
             }
+            // The service issues a Profile's credential under one Workspace
+            // placed under it; the fake names the Profile's own index.
             CloudSyncScopeV2::ProfileUnits { profile_id } => (
                 Some(profile_dataset(index_of_profile(profile_id))),
                 world.profile_route_available,
+                credential_under(workspace(index_of_profile(profile_id))),
             ),
-            CloudSyncScopeV2::UserCatalog | CloudSyncScopeV2::UserPersonal { .. } => (None, true),
+            CloudSyncScopeV2::UserCatalog | CloudSyncScopeV2::UserPersonal { .. } => {
+                (None, true, credential())
+            }
         };
         Ok(SyncTokenResponseV2 {
+            document_removal: world.document_removal
+                && matches!(scope, CloudSyncScopeV2::Workspace { .. }),
             version: Version2,
-            credential: credential(),
+            credential,
             expires_at_seconds: world.token_expiry,
             catalog_scope_id: self::scope(),
             scope,
@@ -857,6 +902,10 @@ fn cancel_at(world: &mut World, index: usize) {
 }
 
 impl Host for FakeHost {
+    fn held_profiles(&self, _account: KoruIdentityId) -> Option<BTreeSet<ProfileId>> {
+        lock(&self.0).held_profiles.clone()
+    }
+
     fn local_workspace(
         &self,
         account: KoruIdentityId,
@@ -870,6 +919,34 @@ impl Host for FakeHost {
         let mut world = lock(&self.0);
         world.note(format!("local:{}", workspace.to_storage()));
         Ok(world.local.get(&workspace).copied())
+    }
+
+    fn remembered_refusals(&self, account: KoruIdentityId) -> Option<super::RememberedRefusals> {
+        assert_eq!(account, self::account());
+        lock(&self.0).remembered.clone()
+    }
+
+    fn remember_refusals(&self, account: KoruIdentityId, remembered: &super::RememberedRefusals) {
+        assert_eq!(account, self::account());
+        let mut world = lock(&self.0);
+        world.note("remember".to_owned());
+        world.remembered = Some(remembered.clone());
+    }
+
+    fn reconcile_account_live(
+        &self,
+        account: KoruIdentityId,
+        listed: &[(WorkspaceId, ProfileId)],
+    ) -> Result<BTreeSet<WorkspaceId>, Failure> {
+        assert_eq!(account, self::account());
+        let mut world = lock(&self.0);
+        world.note("account_live".to_owned());
+        world.account_live_listed.push(listed.to_vec());
+        Ok(listed
+            .iter()
+            .map(|(workspace, _)| *workspace)
+            .filter(|workspace| world.trashed_here.contains(workspace))
+            .collect())
     }
 
     fn ensure_profile_presence(
@@ -993,6 +1070,18 @@ impl Host for FakeHost {
             return Ok(SessionReport {
                 stage: Stage::Unavailable,
                 error_code: Some(CREDENTIAL_EXPIRED),
+                ..SessionReport::default()
+            });
+        }
+        if world.removal_opens > 0 && matches!(dataset, CloudReplicaPrincipalV1::Workspace { .. }) {
+            world.removal_opens -= 1;
+            if world.downgrade_after_removal {
+                world.document_removal = false;
+            }
+            return Ok(SessionReport {
+                stage: Stage::CheckingCoverage,
+                error_code: Some(DOCUMENT_REMOVED),
+                remote_hint: true,
                 ..SessionReport::default()
             });
         }
@@ -1242,6 +1331,9 @@ fn a_fresh_device_binds_joins_root_units_then_admits_content_and_profile_units()
         // device nothing is withheld and the answer is zero.
         "repair".to_owned(),
         "discover".to_owned(),
+        // The Store is asked what it has in its Trash before any Workspace
+        // is admitted (trash-recovery PLAN.final P2).
+        "account_live".to_owned(),
         "jwks".to_owned(),
         "token:workspace:1".to_owned(),
         format!("local:{}", workspace(1).to_storage()),
@@ -1275,6 +1367,7 @@ fn a_fresh_device_binds_joins_root_units_then_admits_content_and_profile_units()
     assert_eq!(units.dataset(), Some(profile_dataset(1)));
     let CloudPermitScopeV2::ProfileUnits {
         allowed_profile_units,
+        authority_workspace_id,
         ..
     } = &units.scope
     else {
@@ -1290,6 +1383,12 @@ fn a_fresh_device_binds_joins_root_units_then_admits_content_and_profile_units()
                 profile: profile(1)
             },
         ]
+    );
+    // The Workspace the Profile token's credential is issued under, which
+    // the worker scopes the session to.
+    assert_eq!(
+        authority_workspace_id,
+        &Some(cloud_id(workspace(1).as_uuid()))
     );
     assert_ne!(content.permit_id, units.permit_id);
     drop(world);
@@ -1824,6 +1923,26 @@ fn every_refusal_the_service_words_is_answered_as_that_refusal() {
             "{code}"
         );
     }
+    // These two arrive as **403**s, and the code must win over the status:
+    // read as a denied principal, one unit failed the whole pass every 30 s
+    // and the Profile said *Koru Cloud unavailable* (2026-11-10).
+    for (code, expected) in [
+        (
+            ROOT_PLACEMENT_FOREIGN,
+            Failure::UnitRefused(UnitRefusal::PlacementForeign),
+        ),
+        (
+            ROOT_WORKSPACE_UNIT_REQUIRED,
+            Failure::UnitRefused(UnitRefusal::WorkspaceUnitRequired),
+        ),
+    ] {
+        let mut api = coded_hosted_api(World::shared(), 403, code);
+        assert_eq!(
+            api.pull_root_unit(&authority, unit, Vec::new()).err(),
+            Some(expected),
+            "{code}"
+        );
+    }
     assert_eq!(
         coded_hosted_api(World::shared(), 428, CATALOG_BINDING_REQUIRED)
             .root_catalog(&authority, None)
@@ -2012,6 +2131,11 @@ fn a_unit_the_service_refuses_stops_that_unit_and_nothing_else() {
         (UnitRefusal::UnitInvalid, ROOT_UNIT_INVALID),
         (UnitRefusal::ExportRefused, ROOT_EXPORT_REFUSED),
         (UnitRefusal::AddressInvalid, ROOT_UNIT_ADDRESS_INVALID),
+        (UnitRefusal::PlacementForeign, ROOT_PLACEMENT_FOREIGN),
+        (
+            UnitRefusal::WorkspaceUnitRequired,
+            ROOT_WORKSPACE_UNIT_REQUIRED,
+        ),
     ] {
         let world = one_hosted_pair();
         let refused = CloudUnitRefV2::WorkspaceCatalog {
@@ -2063,6 +2187,108 @@ fn a_unit_the_service_refuses_stops_that_unit_and_nothing_else() {
             "{code}: asked once and never again: {log:?}"
         );
     }
+}
+
+/// **A placement refusal is not asked again after a restart** while the
+/// unit and the account's Profiles are unchanged — it is still reported by
+/// id — and is asked again once either changes.
+#[test]
+fn a_placement_refusal_survives_a_restart_until_the_unit_or_the_profiles_change() {
+    let refused = CloudUnitRefV2::WorkspaceCatalog {
+        subject_id: workspace(9),
+    };
+    let world_with = |remembered: Option<super::RememberedRefusals>, frontier: Vec<u8>| {
+        let world = one_hosted_pair();
+        {
+            let mut state = lock(&world);
+            state.local_units.push(CloudRootUnitState {
+                unit: super::coordinator::join_unit(refused),
+                frontier,
+            });
+            state.exports.insert(
+                unit_label(refused),
+                CloudRootExport::Published {
+                    frames: vec![vec![1]],
+                    redacted_ops: 0,
+                },
+            );
+            state
+                .unit_refusals
+                .insert(refused, Failure::UnitRefused(UnitRefusal::PlacementForeign));
+            state.remembered = remembered;
+        }
+        world
+    };
+    let pushes = |harness: &Harness| {
+        harness
+            .log()
+            .iter()
+            .filter(|line| **line == format!("push:{}", unit_label(refused)))
+            .count()
+    };
+    let settled = |harness: &Harness| {
+        harness.wait_snapshot(|snapshot| snapshot.stage == Stage::Settled);
+    };
+
+    // First start: asked, refused, and kept with the account's Profiles.
+    let harness = Harness::start(world_with(None, vec![5]));
+    harness.control.update_authorization(authority("1"));
+    settled(&harness);
+    assert_eq!(pushes(&harness), 1);
+    let kept = lock(&harness.world)
+        .remembered
+        .clone()
+        .expect("kept for the next start");
+    assert!(kept.holds(refused, &[5]));
+    assert!(
+        kept.profiles.is_some(),
+        "with the Profiles it was answered under"
+    );
+
+    // A restart with the same unit and the same Profiles: not asked, still
+    // reported by id.
+    let harness = Harness::start(world_with(Some(kept.clone()), vec![5]));
+    harness.control.update_authorization(authority("1"));
+    settled(&harness);
+    assert_eq!(pushes(&harness), 0, "{:?}", harness.log());
+    assert_eq!(
+        harness.control.snapshot().deferred,
+        vec![Deferred {
+            profile_id: None,
+            workspace_id: Some(workspace(9)),
+            code: ROOT_PLACEMENT_FOREIGN,
+            unit: Some(refused),
+        }]
+    );
+
+    // The unit changed here: a new question.
+    let harness = Harness::start(world_with(Some(kept.clone()), vec![6]));
+    harness.control.update_authorization(authority("1"));
+    settled(&harness);
+    assert_eq!(pushes(&harness), 1);
+
+    // The account's Profiles changed since: forgotten after discovery, and
+    // asked on the next pass.
+    let mut stale = kept;
+    stale.profiles = Some(Vec::new());
+    let harness = Harness::start(world_with(Some(stale), vec![5]));
+    harness.control.update_authorization(authority("1"));
+    settled(&harness);
+    assert_eq!(pushes(&harness), 0, "this pass trusted what was kept");
+    assert!(
+        lock(&harness.world)
+            .remembered
+            .as_ref()
+            .is_some_and(|kept| kept.units.is_empty()),
+        "discovery saw different Profiles and forgot it"
+    );
+    harness.control.wake();
+    harness.tick_until(500, |world| {
+        world
+            .log
+            .iter()
+            .any(|line| *line == format!("push:{}", unit_label(refused)))
+    });
 }
 
 /// The push half of Q12 (b). A unit the service will not accept is dropped
@@ -2487,6 +2713,142 @@ fn a_pending_placement_is_retried_after_the_next_root_join() {
     harness.wait_for(|world| world.opened.len() == 2);
 }
 
+/// **The heartbeat checks the account only every few minutes.** A tick
+/// within [`ACCOUNT_CHECK_EVERY`] of the last check reads neither the root
+/// catalog nor discovery and still keeps every Workspace admitted; a tick past
+/// it checks; a wake — something here changed the account — checks at once.
+#[test]
+fn a_heartbeat_replays_the_last_check_until_it_is_old_and_a_wake_checks_now() {
+    let harness = Harness::start(hosted([1, 2]));
+    harness.control.update_authorization(authority("1"));
+    harness.wait_for(|world| world.opened.len() >= 2);
+    let discovers = |world: &World| world.log.iter().filter(|line| *line == "discover").count();
+    let catalogs = |world: &World| world.log.iter().filter(|line| *line == "catalog").count();
+
+    // A wake checks at once, however recent the last check — and starts the
+    // window this test then stays inside.
+    let before = discovers(&lock(&harness.world));
+    harness.control.wake();
+    harness.tick_until(100, |world| discovers(world) == before + 1);
+    let (checked_discovers, checked_catalogs) = {
+        let world = lock(&harness.world);
+        (discovers(&world), catalogs(&world))
+    };
+
+    // Ticks inside the window: passes run and keep every Workspace live,
+    // and nothing of the account is read.
+    let contexts = lock(&harness.world).contexts.len();
+    for _ in 0..4 {
+        harness.control.tick();
+        harness.tick(30_000);
+    }
+    harness.tick_until(100, |world| world.contexts.len() > contexts);
+    {
+        let world = lock(&harness.world);
+        assert_eq!(discovers(&world), checked_discovers, "{:?}", world.log);
+        assert_eq!(catalogs(&world), checked_catalogs);
+        assert!(
+            !world.log.iter().any(|line| line.starts_with("fence")),
+            "nothing live was dropped by a pass that did not check"
+        );
+    }
+    assert_eq!(
+        harness
+            .control
+            .snapshot()
+            .discovery
+            .map(|discovery| discovery.exhausted),
+        Some(true),
+        "the replayed receipt is the whole account, as the check's was"
+    );
+
+    // Past the window: the next tick checks.
+    harness.tick(super::coordinator::ACCOUNT_CHECK_EVERY.as_millis() as u64);
+    harness.control.tick();
+    harness.tick_until(100, |world| discovers(world) == checked_discovers + 1);
+}
+
+/// A Workspace in the Trash on this device is admitted for nothing: the
+/// Store is told what the account lists live, answers the one it has
+/// trashed, and no token is asked for it — while the one beside it syncs
+/// (trash-recovery PLAN.final P2).
+#[test]
+fn a_workspace_in_the_trash_here_is_told_to_the_store_and_spends_no_token() {
+    let world = hosted([1, 2]);
+    lock(&world).trashed_here.insert(workspace(1));
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.wait_for(|world| !world.opened.is_empty());
+
+    let world = lock(&harness.world);
+    let listed = world
+        .account_live_listed
+        .first()
+        .expect("the Store is told once discovery is complete");
+    assert_eq!(
+        listed.iter().map(|(w, _)| *w).collect::<BTreeSet<_>>(),
+        [workspace(1), workspace(2)].into_iter().collect(),
+        "every Workspace the account lists live under a Profile here"
+    );
+    let trashed = format!(
+        "token:{}",
+        scope_label(CloudSyncScopeV2::Workspace {
+            workspace_id: workspace(1),
+        })
+    );
+    let kept = format!(
+        "token:{}",
+        scope_label(CloudSyncScopeV2::Workspace {
+            workspace_id: workspace(2),
+        })
+    );
+    assert!(
+        !world.log.contains(&trashed),
+        "no token for the trashed one"
+    );
+    assert!(world.log.contains(&kept), "the other is admitted as ever");
+    // The account's own catalog token precedes discovery; what must not
+    // precede the question is a token for any Workspace or its Profile.
+    let told = world.log.iter().position(|line| line == "account_live");
+    let discovered = world.log.iter().position(|line| line == "discover");
+    let first_admission = world.log.iter().position(|line| {
+        line.starts_with("token:workspace:") || line.starts_with("token:profile_units:")
+    });
+    assert!(
+        discovered < told && told < first_admission,
+        "asked after discovery and before anything is admitted: {:?}",
+        world.log
+    );
+    drop(world);
+
+    // **The set shrinks when it goes.** The account stops listing the
+    // trashed one; the next pass tells the Store the shorter list, which is
+    // what lets it drop the fact it kept.
+    {
+        let mut world = lock(&harness.world);
+        world.receipts = vec![receipt(
+            vec![candidate_v2(2, Some(2))],
+            vec![live(2)],
+            CloudCoverageV2::Complete,
+            None,
+        )];
+    }
+    harness.control.update_authorization(authority("2"));
+    harness.wait_for(|world| world.account_live_listed.len() >= 2);
+    let world = lock(&harness.world);
+    assert_eq!(
+        world
+            .account_live_listed
+            .last()
+            .unwrap()
+            .iter()
+            .map(|(w, _)| *w)
+            .collect::<Vec<_>>(),
+        vec![workspace(2)],
+        "the whole list each pass, without the one that went"
+    );
+}
+
 /// The account's personal unit for a Workspace follows the Workspace's
 /// content: admitted beside it under its own scope, exchanged after the
 /// content sessions, never under a Profile permit.
@@ -2801,6 +3163,132 @@ fn a_denied_workspace_token_defers_that_workspace_and_admits_the_other() {
     assert_eq!(snapshot.deferred.len(), 1);
     assert_eq!(snapshot.deferred[0].code, SELECTION_DENIED);
     assert_eq!(snapshot.failure_code, Some(SELECTION_DENIED));
+}
+
+fn selections(log: &[String]) -> usize {
+    log.iter()
+        .filter(|entry| entry.starts_with("select:"))
+        .count()
+}
+
+/// **A Profile the person put on this device is selected for it, and its
+/// Workspaces then arrive.** A device that has just signed in and chosen an
+/// existing Profile has no peer and holds no Workspace, so nothing had told
+/// the service it may sync that Profile here: every Workspace was refused on
+/// every pass. One selection, then the next pass admits them.
+#[test]
+fn a_refused_workspace_of_a_profile_on_this_device_is_selected_and_then_admitted() {
+    let world = hosted([1, 2]);
+    {
+        let mut state = lock(&world);
+        state.denied_scopes.insert("workspace:1".into());
+        state.select_lifts.insert("workspace:1".into());
+        state.held_profiles = Some(BTreeSet::from([profile(1)]));
+    }
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.wait_for(|world| selections(&world.log) == 1);
+    // The pass that selected does not also admit: its receipt predates the
+    // selection. The one after it does, and it comes at the debounce rather
+    // than behind a backoff.
+    harness.tick_until(1_000, |world| {
+        world
+            .permits()
+            .iter()
+            .any(|permit| is_workspace(permit) && placement_of(permit) == Some(profile(1)))
+    });
+    harness.wait_snapshot(|snapshot| snapshot.failure_code.is_none());
+    assert_eq!(selections(&harness.log()), 1, "one selection covers it");
+}
+
+/// **Only the Profiles that are on this device are asked for.** The account
+/// owns two Profiles with a Workspace each and this device holds the second.
+/// The first Profile's Workspace is never requested, selected or created
+/// here — which is the device's rule now that the service no longer requires
+/// a device to be bound to a Profile before it issues a credential. The
+/// second, held here, is selected once (up front, for the file routes).
+#[test]
+fn a_workspace_of_a_profile_that_is_not_here_is_not_asked_for() {
+    let world = hosted([1, 2]);
+    lock(&world).held_profiles = Some(BTreeSet::from([profile(2)]));
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    // The pass that selects defers; the next comes at the debounce.
+    harness.tick_until(1_000, |world| {
+        world
+            .permits()
+            .iter()
+            .any(|permit| is_workspace(permit) && placement_of(permit) == Some(profile(2)))
+    });
+    harness.wait_snapshot(|snapshot| snapshot.failure_code.is_none());
+
+    let state = lock(&harness.world);
+    assert_eq!(state.tokens("workspace:1"), 0, "{:?}", state.log);
+    assert!(
+        !state
+            .log
+            .contains(&format!("select:{}", workspace(1).to_storage())),
+        "the Profile that is not here is never selected: {:?}",
+        state.log
+    );
+    assert_eq!(
+        selections(&state.log),
+        1,
+        "the held one, once: {:?}",
+        state.log
+    );
+    assert!(
+        state
+            .permits()
+            .iter()
+            .all(|permit| placement_of(permit) != Some(profile(1)))
+    );
+    assert!(
+        !state
+            .log
+            .contains(&format!("local:{}", workspace(1).to_storage())),
+        "nothing of it is bootstrapped here: {:?}",
+        state.log
+    );
+}
+
+/// A Profile the service refuses to select — a sign-in that is not linked to
+/// it — is asked about once. Its Workspaces are left out of later passes, so
+/// nothing is refused again every few seconds and the pass settles clean.
+#[test]
+fn a_refused_selection_is_asked_once() {
+    let world = hosted([1, 2]);
+    {
+        let mut state = lock(&world);
+        state.denied_scopes.insert("workspace:1".into());
+        state.denied.insert(workspace(1));
+        state.held_profiles = Some(BTreeSet::from([profile(1)]));
+    }
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.wait_snapshot(|snapshot| snapshot.failure_code == Some(SELECTION_DENIED));
+    harness.tick(2_000);
+    harness.wait_snapshot(|snapshot| snapshot.failure_code.is_none());
+    {
+        let state = lock(&harness.world);
+        assert_eq!(selections(&state.log), 1);
+        assert_eq!(state.tokens("workspace:1"), 1, "{:?}", state.log);
+    }
+    // Linked again meanwhile: once the wait is over the Profile is asked
+    // about again, with nothing restarted, and its Workspace is admitted.
+    {
+        let mut state = lock(&harness.world);
+        state.denied.clear();
+        state.select_lifts.insert("workspace:1".into());
+    }
+    harness.tick(300_000);
+    harness.control.wake();
+    harness.tick_until(1_000, |world| {
+        world
+            .permits()
+            .iter()
+            .any(|permit| is_workspace(permit) && placement_of(permit) == Some(profile(1)))
+    });
 }
 
 #[test]
@@ -3167,4 +3655,133 @@ fn every_stage_keeps_its_control_protocol_spelling() {
             "settled",
         ]
     );
+}
+
+/// **A held Profile is selected even when nothing is refused.** Content
+/// admission no longer asks about the Profile, so documents are admitted
+/// without it, but the Cloud file routes still require this device to be
+/// provisioned for the Profile — which only selection does for a device that
+/// has just signed in. Waiting for a refusal meant a new device synced its
+/// documents and was refused every file (dev build, 2026-11-18). Once per
+/// Profile per authorization, then the Workspaces are admitted as before.
+#[test]
+fn a_held_profile_is_selected_once_up_front_even_when_nothing_is_refused() {
+    let world = hosted([1, 2]);
+    lock(&world).held_profiles = Some(BTreeSet::from([profile(1), profile(2)]));
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.tick_until(1_000, |world| {
+        [profile(1), profile(2)].iter().all(|held| {
+            world
+                .permits()
+                .iter()
+                .any(|permit| is_workspace(permit) && placement_of(permit) == Some(*held))
+        })
+    });
+    harness.wait_snapshot(|snapshot| snapshot.failure_code.is_none());
+    let state = lock(&harness.world);
+    assert_eq!(
+        selections(&state.log),
+        2,
+        "one per held Profile: {:?}",
+        state.log
+    );
+    // A later pass under the same authorization does not ask again.
+    drop(state);
+    harness.control.wake();
+    harness.tick(2_000);
+    assert_eq!(selections(&harness.log()), 2, "not repeated");
+}
+
+#[test]
+fn removed_document_readmits_immediately_and_fences_before_retry() {
+    let world = one_hosted_pair();
+    {
+        let mut state = lock(&world);
+        state.document_removal = true;
+        state.removal_opens = 1;
+    }
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    // No clock advance/wake: the replacement must run in the same lane turn.
+    harness.wait_for(|world| world.opened.len() == 2);
+    harness.wait_snapshot(|snapshot| snapshot.stage == Stage::Settled);
+    let snapshot = harness.control.snapshot();
+    assert!(snapshot.failure_code.is_none());
+    assert!(snapshot.retry_at_millis.is_none());
+    let state = lock(&harness.world);
+    assert_eq!(state.contexts.len(), 2);
+    let old: BTreeSet<_> = state.contexts[0].2.iter().map(|p| p.permit_id).collect();
+    let renewed: BTreeSet<_> = state.contexts[1].2.iter().map(|p| p.permit_id).collect();
+    assert!(old.is_disjoint(&renewed));
+    assert_eq!(renewed.len(), 1);
+    assert!(old.contains(&state.fenced[0][0]));
+}
+
+#[test]
+fn repeated_removal_refresh_is_bounded_without_outage_backoff() {
+    let world = one_hosted_pair();
+    {
+        let mut state = lock(&world);
+        state.document_removal = true;
+        state.removal_opens = 100;
+    }
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.wait_snapshot(|snapshot| {
+        snapshot
+            .records
+            .iter()
+            .any(|record| record.error_code == Some(DOCUMENT_REMOVED))
+    });
+    let snapshot = harness.control.snapshot();
+    assert!(snapshot.failure_code.is_none());
+    assert!(snapshot.retry_at_millis.is_none());
+    assert_eq!(
+        lock(&harness.world).removal_opens,
+        98,
+        "one immediate re-admission"
+    );
+    assert!(snapshot.records.iter().any(|record| {
+        record.error_code == Some(DOCUMENT_REMOVED) && record.stage == Stage::CheckingCoverage
+    }));
+}
+
+#[test]
+fn removal_refresh_does_not_downgrade_to_an_old_worker() {
+    let world = one_hosted_pair();
+    {
+        let mut state = lock(&world);
+        state.document_removal = true;
+        state.removal_opens = 1;
+        state.downgrade_after_removal = true;
+    }
+    let harness = Harness::start(world);
+    harness.control.update_authorization(authority("1"));
+    harness.wait_snapshot(|snapshot| snapshot.failure_code == Some(WORKER_UNAVAILABLE));
+    assert!(
+        !lock(&harness.world)
+            .opened
+            .iter()
+            .any(|dataset| { matches!(dataset, CloudReplicaPrincipalV1::Workspace { .. }) }),
+        "a stream without the mandatory removal-list read never starts"
+    );
+    // The requirement survives another coordinator pass, rather than just the
+    // immediate renewal attempt. Only a capable admission can resume it.
+    let issued = lock(&harness.world).tokens("workspace");
+    harness.tick_until(2_000, |world| world.tokens("workspace") > issued);
+    harness.wait_snapshot(|snapshot| snapshot.failure_code == Some(WORKER_UNAVAILABLE));
+    assert!(
+        !lock(&harness.world)
+            .opened
+            .iter()
+            .any(|dataset| { matches!(dataset, CloudReplicaPrincipalV1::Workspace { .. }) })
+    );
+    lock(&harness.world).document_removal = true;
+    harness.tick_until(2_000, |world| {
+        world
+            .opened
+            .iter()
+            .any(|dataset| matches!(dataset, CloudReplicaPrincipalV1::Workspace { .. }))
+    });
 }

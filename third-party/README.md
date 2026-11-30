@@ -7,16 +7,18 @@ because it can be fetched. What is committed is what Koru adds:
 | --- | --- |
 | [`fetch.manifest`](fetch.manifest) | Every fetched thing, pinned by sha256 |
 | [`patches/<name>.patch`](patches/) | Koru's change to a crate, as a diff against the published `.crate` |
-| [`patches/onenote_parser.md`](patches/onenote_parser.md), [`patches/sherpa-onnx.md`](patches/sherpa-onnx.md), [`patches/merman-render.md`](patches/merman-render.md) | What each patch changes and why |
+| [`patches/onenote_parser.md`](patches/onenote_parser.md), [`patches/sherpa-onnx.md`](patches/sherpa-onnx.md), [`patches/merman-render.md`](patches/merman-render.md), [`patches/winit.md`](patches/winit.md) | What each patch changes and why |
 
 The manifest has two kinds of entry:
 
 - **`crate`**: a crates.io release that Koru changes. `onenote_parser` 2.0.0,
-  `sherpa-onnx` / `sherpa-onnx-sys` 1.13.6, `merman-render` 0.9.0, and
-  `parley` 0.11.1 ([CRLF patch notes](patches/parley.md)). Each is
+  `sherpa-onnx` / `sherpa-onnx-sys` 1.13.6, `merman-render` 0.9.0, `winit`
+  0.30.13, [`oar-ocr` 0.10.2](patches/oar-ocr.md), and `parley` 0.11.1
+  ([CRLF and ICU4X patch notes](patches/parley.md)). Each is
   placed, patched, in `third-party/crates/<name>/`, and the workspace
   `Cargo.toml` names it there by path (`onenote_parser`) or through
-  `[patch.crates-io]` (the sherpa-onnx pair and `merman-render`).
+  `[patch.crates-io]` (the sherpa-onnx pair, `merman-render`, `winit` and
+  `oar-ocr` and `parley`).
 - **`file`**: an upstream file used as it is, placed at its own path in the
   tree, which is gitignored. The TypeScript grammar `koru-blocks` compiles in
   (`crates/koru-blocks/assets/TypeScript.sublime-syntax`, from bat v0.24.0) and
@@ -52,6 +54,16 @@ for the crates, but every crate comes from crates.io (`deny.toml`,
 [ADR-458](../docs/decisions/ADR-458-fetchedthirdparty.md) records the decision.
 
 ## Changing a patch
+
+The [font test app](../apps/koru-font-test/README.md) fetches three pinned
+Parley v0.11.1 example files as `file` entries. Its build script applies
+`patches/parley-font-test.patch` in Cargo's output directory, leaving the
+fetched originals untouched. New Koru sample and pixel-inspector modules
+are owned by the app. The upstream files and their patch are Apache-2.0 OR MIT.
+
+The three [Vello 0.8 patches](patches/vello.md) add glyph-only coverage controls
+used by Appearance settings. `vello`, `vello_encoding` and `vello_shaders` must
+be updated together; all are fetched crates, not vendored source.
 
 1. Fetch (any `koru.bat` verb does it), then edit the crate in
    `third-party/crates/<name>/`. Build and test against it as usual; the fetch
@@ -91,7 +103,8 @@ jar's sha256 must equal the one Gradle publishes beside the release
 
 Each crate keeps its own license, which its `.crate` carries:
 `onenote_parser` is MPL-2.0, the sherpa-onnx crates are Apache-2.0 and
-`merman-render` and `parley` are MIT OR Apache-2.0. Koru's patches are under the license of
+`merman-render` and `parley` are MIT OR Apache-2.0; `winit` and `oar-ocr` are
+Apache-2.0. Koru's patches are under the license of
 the code they change. The grammar and the
 Gradle wrapper are Apache-2.0. The license texts that ship in every package are
 in `crates/koru-release/licences/`;

@@ -1,4 +1,16 @@
-# Parley 0.11.1: preserve CRLF as one hard break
+# Parley 0.11.1: CRLF and ICU4X compatibility
+
+## Const bidi masks with ICU4X 2.3
+
+ICU4X 2.3 deprecates `BidiClass::to_icu4c_value`, which Parley uses to build
+compile-time bidi masks. Its supported [`From<BidiClass> for u16`](https://docs.rs/icu_properties/2.3.0/icu_properties/props/struct.BidiClass.html#impl-From%3CBidiClass%3E-for-u16)
+returns the same numeric value but is not const, so it cannot replace this call
+in a `const fn`. The patch adds `#[expect(deprecated)]` only to `mask`, with this
+reason. The conversion, bit positions and bidi behavior remain unchanged;
+warnings elsewhere remain enabled. Revisit this compatibility annotation when
+ICU4X supplies a const replacement or Parley changes its mask representation.
+
+## Preserve CRLF as one hard break
 
 The plain-text file editor keeps raw UTF-8 separators so editing and undo cannot
 normalize untouched files. Parley's mandatory-break analysis marked both the

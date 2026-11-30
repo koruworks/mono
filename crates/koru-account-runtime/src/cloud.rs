@@ -73,6 +73,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// TECHNICAL §8: the shared trailing debounce. A local commit or a remote
 /// hint schedules the next pass 500 ms after the last such event.
 pub const CHANGE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// How long a held Profile the service refused to select is left alone
+/// before its Workspaces are asked for again. Long enough that a sign-in
+/// that is not linked to it costs a handful of refused requests an hour
+/// instead of one per Workspace per pass; short enough that linking it
+/// again is picked up without restarting anything.
+const REFUSED_PROFILE_RETRY: Duration = Duration::from_secs(300);
 
 /// Active admission threads, not the number of standing subscriptions.
 pub const COHORT_WORKSPACES: usize = 16;
@@ -90,6 +96,8 @@ pub const WORKER_UNAVAILABLE: &str = "cloud_worker_unavailable";
 pub const BOOTSTRAP_FAILED: &str = "cloud_bootstrap_failed";
 /// Renew through admission; never extend a worker credential locally.
 pub const CREDENTIAL_EXPIRED: &str = "credential_expired";
+/// A document was removed during this stream. Re-admit and read removals first.
+pub const DOCUMENT_REMOVED: &str = "cloud_document_removed";
 pub const SESSION_RENEW_BEFORE_SECONDS: i64 = 90;
 pub const ACCESS_REVOKED: &str = "cloud_access_revoked";
 pub const SESSION_EXPIRED: &str = "session_revoked";
@@ -125,6 +133,18 @@ pub const ROOT_UNIT_FORMAT_TOO_NEW: &str = "root_unit_format_too_new";
 pub const ROOT_UNIT_INVALID: &str = "root_unit_invalid";
 pub const ROOT_EXPORT_REFUSED: &str = "root_export_refused";
 pub const ROOT_UNIT_ADDRESS_INVALID: &str = "root_unit_address_invalid";
+/// A 403 for one unit: its placement, or the Profile unit itself, names a
+/// Profile the account does not hold (root-catalog-cloud-v2 §admission).
+/// It used to read as a denied principal, which failed the **whole** pass
+/// every 30 s and called the Profile *unavailable* (2026-11-10). Per unit:
+/// skipped this generation, logged by id, and asked again when the
+/// generation is replaced — sign-in, account change, or Koru leaving the
+/// foreground — by which time the Profile may be the account's.
+pub const ROOT_PLACEMENT_FOREIGN: &str = "root_placement_foreign";
+/// A personal unit whose Workspace unit the service has not admitted.
+/// Per unit for the same reason; the Workspace unit goes first in the next
+/// generation's pass.
+pub const ROOT_WORKSPACE_UNIT_REQUIRED: &str = "root_workspace_unit_required";
 /// 428: the route wants the account's catalog binding in place first. Q12
 /// (c): the binding step runs again and the call is retried **once**.
 pub const CATALOG_BINDING_REQUIRED: &str = "catalog_binding_required";
@@ -221,6 +241,27 @@ pub enum Failure {
     AccountDamaged(AccountDamage),
 }
 
+/// See [`Host::remembered_refusals`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RememberedRefusals {
+    /// The account's Profiles and their lifecycles at the last complete
+    /// discovery, or `None` before the first. A different list makes every
+    /// unit below a new question.
+    pub profiles: Option<Vec<(ProfileId, koru_account_core::root_catalog::SubjectLifecycle)>>,
+    /// Each refused unit with this device's frontier when it was refused. A
+    /// unit that has changed here since is a new question too.
+    pub units: Vec<(CloudUnitRefV2, Vec<u8>)>,
+}
+
+impl RememberedRefusals {
+    /// Whether `unit` at `frontier` was refused and nothing has changed.
+    pub fn holds(&self, unit: CloudUnitRefV2, frontier: &[u8]) -> bool {
+        self.units
+            .iter()
+            .any(|(held, at)| *held == unit && at.as_slice() == frontier)
+    }
+}
+
 /// Which of the three terminal per-unit refusals the service answered. One
 /// enum rather than a `&str`, so only the service's three codes can be in a
 /// diagnostic, and each keeps its own word.
@@ -229,6 +270,8 @@ pub enum UnitRefusal {
     UnitInvalid,
     ExportRefused,
     AddressInvalid,
+    PlacementForeign,
+    WorkspaceUnitRequired,
 }
 
 impl UnitRefusal {
@@ -237,6 +280,8 @@ impl UnitRefusal {
             Self::UnitInvalid => ROOT_UNIT_INVALID,
             Self::ExportRefused => ROOT_EXPORT_REFUSED,
             Self::AddressInvalid => ROOT_UNIT_ADDRESS_INVALID,
+            Self::PlacementForeign => ROOT_PLACEMENT_FOREIGN,
+            Self::WorkspaceUnitRequired => ROOT_WORKSPACE_UNIT_REQUIRED,
         }
     }
 }
@@ -563,6 +608,63 @@ pub trait Host: Send + Sync + 'static {
         dataset: CloudReplicaPrincipalV1,
     ) -> Result<Option<LocalBootstrap>, Failure>;
 
+    /// Tell the Store which Workspaces the account lists **live** under a
+    /// Profile on this device, and learn which of them are in the Trash
+    /// here (`Store::reconcile_account_live`; trash-recovery PLAN.final P2).
+    ///
+    /// Asked once per pass, after a complete discovery and before anything
+    /// is admitted, with the whole list: the Store replaces what it knew
+    /// from it. The coordinator admits none of the Workspaces answered — no
+    /// token is asked for one. A host with no Trash to ask answers none, and
+    /// nothing is dropped.
+    fn reconcile_account_live(
+        &self,
+        _account: KoruIdentityId,
+        _listed: &[(WorkspaceId, ProfileId)],
+    ) -> Result<std::collections::BTreeSet<WorkspaceId>, Failure> {
+        Ok(std::collections::BTreeSet::new())
+    }
+
+    /// **Catalog units the service refused because they name a Profile the
+    /// account does not hold, remembered across restarts** — and what the
+    /// account's Profiles were when it did.
+    ///
+    /// That refusal is a function of two things only: the unit as this device
+    /// holds it, and the account's Profiles. Asked again with neither changed,
+    /// the answer is the same, so a restart used to spend a request and two
+    /// warnings on every start re-hearing it (a purged Workspace still placed
+    /// under a deleted Profile, refused since 2026-11-14). `None` is a host
+    /// that keeps nothing, which asks once per process as before.
+    fn remembered_refusals(&self, _account: KoruIdentityId) -> Option<RememberedRefusals> {
+        None
+    }
+
+    /// Keep `remembered` for `account`, replacing what was kept. Best effort:
+    /// a host that cannot write it asks again on its next start.
+    fn remember_refusals(&self, _account: KoruIdentityId, _remembered: &RememberedRefusals) {}
+
+    /// **The Profiles of this account that are on this device** — chosen at
+    /// sign-in, created here, or brought here from the Koru Cloud page.
+    ///
+    /// *Sign in, see the account's Profiles, sync the ones you pick.* The
+    /// service answers for every Workspace the account may sync; this is what
+    /// narrows the pass to the ones the person asked for. A Workspace placed
+    /// under a Profile that is not here is not asked for at all, and a
+    /// refused Workspace is answered by selecting its Profile only when that
+    /// Profile is here. It is the device's rule, not the service's: the
+    /// service no longer requires a device to be bound to a Profile before
+    /// it issues a credential, so nothing else keeps a Profile the person
+    /// did not choose off this device.
+    ///
+    /// `None` is a host that keeps no such list, and it is not limited:
+    /// every Workspace the service lists is admitted, as before.
+    fn held_profiles(
+        &self,
+        _account: KoruIdentityId,
+    ) -> Option<std::collections::BTreeSet<ProfileId>> {
+        None
+    }
+
     /// `Store::provision_account_profile(id, account binding, name, locale,
     /// now)`, or the check that it already ran. Since Plan 3.2 this is a
     /// prerequisite of a **Profile-units** admission only — the Profile
@@ -833,7 +935,11 @@ fn backoff(failures: u32) -> Duration {
 enum Command {
     Activate(Option<EnrollmentAuthorization>, Option<u64>),
     Refresh(EnrollmentAuthorization, EnrollmentAuthorization),
+    /// Something may have changed the account: check it now.
     Wake,
+    /// The heartbeat: keep what is live alive, and check the account only if
+    /// the last check is old enough.
+    Tick,
     Cancel,
 }
 

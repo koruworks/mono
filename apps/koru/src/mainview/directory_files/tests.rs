@@ -160,8 +160,10 @@ fn directory_recents_do_not_enter_native_recent_ids_and_stale_menu_ids_are_inert
     view.open_directory_file(target.clone());
     assert_eq!(view.recents, native_before);
     assert_eq!(view.directory_files.recents.as_slice().len(), 1);
-    context_menu::set_plus_files(vec![(target.clone(), "local".into())]);
-    let id = context_menu::document_plus_items()
+    view.snapshot_plus_menu();
+    let items = context_menu::document_plus_items();
+    assert_eq!(items.last(), Some(&context_menu::MenuAction::ClearRecents));
+    let id = items
         .into_iter()
         .find_map(|action| match action {
             context_menu::MenuAction::OpenRecentFile(id) => Some(id),
@@ -169,8 +171,11 @@ fn directory_recents_do_not_enter_native_recent_ids_and_stale_menu_ids_are_inert
         })
         .unwrap();
     assert_eq!(context_menu::plus_file(id), Some(target));
-    context_menu::set_plus_files(vec![]);
+    assert!(view.clear_recents());
+    assert!(view.directory_files.recents.as_slice().is_empty());
+    view.snapshot_plus_menu();
     assert_eq!(context_menu::plus_file(id), None);
+    assert!(!context_menu::document_plus_items().contains(&context_menu::MenuAction::ClearRecents));
 }
 
 #[test]
@@ -195,20 +200,19 @@ fn focus_signals_coalesce_without_rechecking_during_typing() {
 
 #[test]
 fn native_ime_commits_only_to_its_original_file_owner() {
-    use koru_window::input::ImeEvent;
-    let (mut view, _) = container();
+    use winit::event::Ime;
+    let (mut view, mut workspace) = container();
     let original = loaded(target(), "original");
     let original_id = original.id;
     view.tabs_mut().push(original);
     View::set_window_focused(&mut view, true);
-    assert_eq!(View::ime_target(&view), Some(original_id));
-    View::ime(&mut view, ImeEvent::Enabled);
+    let original_target = View::ime_target(&view).unwrap().id;
+    assert_eq!(original_target.owner, original_id);
     assert!(View::ime(
         &mut view,
-        ImeEvent::Preedit {
-            text: "漢",
-            cursor: Some((3, 3))
-        }
+        &mut workspace.ws,
+        original_target,
+        &Ime::Preedit("漢".into(), Some((3, 3))),
     ));
     assert_eq!(
         view.file_view_mut(original_id).unwrap().raw_text(),
@@ -219,17 +223,33 @@ fn native_ime_commits_only_to_its_original_file_owner() {
     let next_id = next.id;
     view.tabs_mut().push(next);
     assert!(
-        !View::ime(&mut view, ImeEvent::Commit { text: "漢" }),
+        !View::ime(
+            &mut view,
+            &mut workspace.ws,
+            original_target,
+            &Ime::Commit("漢".into()),
+        ),
         "old composition cannot follow tab focus"
     );
     assert_eq!(
         view.file_view_mut(next_id).unwrap().raw_text(),
         Some("keep")
     );
-    View::ime(&mut view, ImeEvent::Disabled);
+    View::ime(
+        &mut view,
+        &mut workspace.ws,
+        original_target,
+        &Ime::Disabled,
+    );
     assert!(!view.file_view_mut(original_id).unwrap().is_composing());
-    View::ime(&mut view, ImeEvent::Enabled);
-    assert!(View::ime(&mut view, ImeEvent::Commit { text: "字" }));
+    let next_target = View::ime_target(&view).unwrap().id;
+    assert_eq!(next_target.owner, next_id);
+    assert!(View::ime(
+        &mut view,
+        &mut workspace.ws,
+        next_target,
+        &Ime::Commit("字".into()),
+    ));
     assert!(
         view.file_view_mut(next_id)
             .unwrap()
@@ -246,7 +266,7 @@ fn native_ime_is_disabled_by_toolbar_focus_and_close_confirmation() {
     let id = tab.id;
     view.tabs_mut().push(tab);
     View::set_window_focused(&mut view, true);
-    assert_eq!(View::ime_target(&view), Some(id));
+    assert_eq!(View::ime_target(&view).unwrap().id.owner, id);
     let file = view.file_view_mut(id).unwrap();
     View::key(
         file,

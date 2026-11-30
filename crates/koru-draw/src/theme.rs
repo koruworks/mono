@@ -65,6 +65,7 @@ impl From<Color> for Brush {
 // ---------------------------------------------------------------- palettes
 
 /// Fill, border, and label colour for one pill kind.
+#[derive(Clone)]
 pub struct PillPalette {
     pub bg: Color,
     pub border: Color,
@@ -78,6 +79,7 @@ pub struct PillPalette {
 /// Nine per theme, tuned by hand — never a mechanical inversion of the other
 /// theme's set, which is how a legible light accent becomes an unreadable
 /// dark one.
+#[derive(Clone)]
 pub struct AccentTone {
     pub fill: Color,
     pub ink: Color,
@@ -99,6 +101,7 @@ pub fn accent_tone(token: &str) -> Option<&'static AccentTone> {
     Some(&p().accents[i])
 }
 
+#[derive(Clone)]
 pub struct Palette {
     /// The reading surface: the page in Page mode, and the whole viewport in
     /// the pageless modes. User-settable per document — see `ViewState::canvas_bg`.
@@ -296,11 +299,11 @@ pub struct TerminalPalette {
 
 static LIGHT_TERMINAL: TerminalPalette = TerminalPalette {
     background: rgb(0xFF, 0xFF, 0xFF),
-    foreground: rgb(0x19, 0x19, 0x19),
-    cursor: rgb(0x19, 0x19, 0x19),
+    foreground: rgb(0x00, 0x00, 0x00),
+    cursor: rgb(0x00, 0x00, 0x00),
     selection: rgb(0xCF, 0xDD, 0xEE),
     ansi: [
-        rgb(0x19, 0x19, 0x19),
+        rgb(0x00, 0x00, 0x00),
         rgb(0x9F, 0x31, 0x2B),
         rgb(0x2F, 0x6B, 0x38),
         rgb(0x6B, 0x60, 0x1F),
@@ -315,7 +318,7 @@ static LIGHT_TERMINAL: TerminalPalette = TerminalPalette {
         rgb(0x2F, 0x6F, 0xB5),
         rgb(0xA8, 0x3C, 0x77),
         rgb(0x1F, 0x7D, 0x75),
-        rgb(0x19, 0x19, 0x19),
+        rgb(0x00, 0x00, 0x00),
     ],
 };
 
@@ -354,7 +357,7 @@ static DARK_TERMINAL: TerminalPalette = TerminalPalette {
 const LIGHT_TABLE: Palette = Palette {
     bg: rgb(0xFF, 0xFF, 0xFF),
     canvas: rgb(0xED, 0xEE, 0xF0),
-    text: rgb(0x19, 0x19, 0x19),
+    text: rgb(0x00, 0x00, 0x00),
     // 4.9:1 on a #F6F6F6 pane, past WCAG AA's 4.5:1 for 13 px text. The
     // #8A8A8A it replaces was 3.2:1, and vello's greyscale coverage (no gamma,
     // no contrast boost, stems at fractional x) made that pale grey read as blur.
@@ -364,7 +367,7 @@ const LIGHT_TABLE: Palette = Palette {
     // A separate field that happens to match `text`. It will not follow it —
     // moving one without the other leaves the caret a different colour from the
     // line it sits in.
-    caret: rgb(0x19, 0x19, 0x19),
+    caret: rgb(0x00, 0x00, 0x00),
     checkbox: rgb(0x8A, 0x8A, 0x8A),
     checkbox_done: rgb(0x45, 0x45, 0x45),
     // The notch punched out of a ticked box. It exists to match `bg`, so it
@@ -790,6 +793,62 @@ pub fn base_color(dark: bool) -> Option<u32> {
     }
 }
 
+// ------------------------------------------------------ the accent color
+//
+// The colour a primary action wears, replaced per theme (the user,
+// 2026-11-10): `accent_color_light=` / `accent_color_dark=` in
+// `preferences.conf`, as `#rrggbb`, kept like the base colour. It replaces
+// the palette's `accent` wherever a palette is read — `Theme::palette`, which
+// both `p()` and an element's frame go through — and keeps the theme's
+// `on_accent`: the offered swatches are deep on light (white text reads on
+// them) and light on dark (dark text does).
+
+/// `0` follows the theme; otherwise `0xFF00_0000 | rgb`. Light, then dark.
+static ACCENT_COLOR: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The accents Settings offers per theme, after the theme's own blue: teal,
+/// green, violet, rose, amber and graphite.
+pub const ACCENT_CHOICES_LIGHT: [u32; 6] =
+    [0x1F7A7A, 0x2D7A48, 0x6B4FB3, 0xB3416E, 0xA65A12, 0x4A4F57];
+pub const ACCENT_CHOICES_DARK: [u32; 6] =
+    [0x5CB8B2, 0x78CC91, 0xA88BD6, 0xD683B2, 0xE0A060, 0xA7ADB7];
+
+/// Set the accent for the light or the dark theme, or `None` for the
+/// theme's own. Text drawn in it is laid out again by the host.
+pub fn set_accent_color(dark: bool, rgb: Option<u32>) {
+    ACCENT_COLOR[usize::from(dark)].store(
+        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
+        Ordering::Relaxed,
+    );
+}
+
+/// The accent chosen for the light or the dark theme, if any.
+pub fn accent_color(dark: bool) -> Option<u32> {
+    match ACCENT_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value & 0xFF_FFFF),
+    }
+}
+
+/// `base` with its accent replaced by `rgb`. Each palette and colour pair
+/// is made once and kept for the life of the process — a handful at most,
+/// one per swatch tried per theme — so `palette()` can stay `&'static`
+/// and every caller of it keeps working unchanged.
+pub(crate) fn accented(base: &'static Palette, rgb: u32) -> &'static Palette {
+    use std::sync::Mutex;
+    static MADE: Mutex<Vec<(usize, u32, &'static Palette)>> = Mutex::new(Vec::new());
+    let key = std::ptr::from_ref(base) as usize;
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, palette)) = made.iter().find(|(p, c, _)| *p == key && *c == rgb) {
+        return palette;
+    }
+    let mut palette = base.clone();
+    palette.accent = rgb_hex(rgb);
+    let palette: &'static Palette = Box::leak(Box::new(palette));
+    made.push((key, rgb, palette));
+    palette
+}
+
 /// An `0xRRGGBB` value as a colour.
 pub fn rgb_hex(value: u32) -> Color {
     Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -946,9 +1005,19 @@ impl CaretColor {
 }
 
 static CARET_COLOR: AtomicU8 = AtomicU8::new(0);
+static CARET_COLOR_DARK: AtomicU8 = AtomicU8::new(0);
 
 pub fn caret_color() -> CaretColor {
-    match CARET_COLOR.load(Ordering::Relaxed) {
+    caret_color_for(is_dark())
+}
+
+pub fn caret_color_for(dark: bool) -> CaretColor {
+    let color = if dark {
+        &CARET_COLOR_DARK
+    } else {
+        &CARET_COLOR
+    };
+    match color.load(Ordering::Relaxed) {
         1 => CaretColor::Blue,
         2 => CaretColor::Amber,
         3 => CaretColor::Violet,
@@ -957,13 +1026,22 @@ pub fn caret_color() -> CaretColor {
 }
 
 pub fn set_caret_color(c: CaretColor) {
+    set_caret_color_for(is_dark(), c);
+}
+
+pub fn set_caret_color_for(dark: bool, c: CaretColor) {
     let v = match c {
         CaretColor::Default => 0u8,
         CaretColor::Blue => 1,
         CaretColor::Amber => 2,
         CaretColor::Violet => 3,
     };
-    CARET_COLOR.store(v, Ordering::Relaxed);
+    let color = if dark {
+        &CARET_COLOR_DARK
+    } else {
+        &CARET_COLOR
+    };
+    color.store(v, Ordering::Relaxed);
 }
 
 /// Live text-selection fill — tracks [`caret_color`], not a fixed palette blue.
@@ -1175,14 +1253,10 @@ pub fn set_theme_preference(pref: ThemePreference) {
 /// The app font, held exactly the way the theme is and for the same reason: it
 /// is read by a dozen leaf drawing calls that have no setting to be handed.
 ///
-/// Stored as the variant's index into [`FontChoice::ALL`]. The initial value
-/// is [`default_ui_font`] spelled as an index — `System` (SF Pro) on macOS,
-/// `Inter` elsewhere — because a static cannot call `position()`.
-static UI_FONT: AtomicU16 = AtomicU16::new(if cfg!(target_os = "macos") {
-    SYSTEM
-} else {
-    INTER
-});
+/// Starts at [`ROLE_DEFAULT`] so untouched roles resolve live through
+/// [`default_ui_font`] — `System` (SF Pro) on macOS, installed `Segoe UI` on
+/// Windows (falling back to `Inter`), and `Inter` elsewhere.
+static UI_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
 
 /// The typeface the **chrome** is set in. Not what a document row is set in —
 /// that is `Paragraph::font`. A [preview](set_font_preview) stands in for the
@@ -1236,22 +1310,18 @@ fn font_of_value(value: u16) -> Option<FontChoice> {
 }
 
 fn previewed(slot: FontSlot) -> Option<FontChoice> {
-    preview::previewed(preview::PreviewSlot::Font(slot)).and_then(font_of_value)
+    preview::previewed(preview::PreviewSlot::Font(slot))
+        .and_then(|value| u16::try_from(value).ok())
+        .and_then(font_of_value)
 }
 
 /// What `slot` is set to, without any preview: what Settings saves and
 /// what its lists tick.
 pub fn chosen_font(slot: FontSlot) -> FontChoice {
-    let (global, fallback) = match slot {
-        FontSlot::Ui => (&UI_FONT, FontChoice::default()),
-        FontSlot::Body => (&BODY_FONT, FontChoice::default()),
-        FontSlot::Headings => (&HEADINGS_FONT, FontChoice::default()),
-        FontSlot::Code => (&CODE_FONT, FontChoice::JetBrainsMono),
-        FontSlot::Chat => (&CHAT_FONT, FontChoice::default()),
-    };
-    match global.load(Ordering::Relaxed) {
+    match role_global(slot).load(Ordering::Relaxed) {
         FOLLOWS_APP => chosen_font(FontSlot::Ui),
-        value => font_of_value(value).unwrap_or(fallback),
+        ROLE_DEFAULT => role_default(slot),
+        value => font_of_value(value).unwrap_or_else(|| role_default(slot)),
     }
 }
 
@@ -1366,6 +1436,8 @@ pub fn set_font_setting(slot: FontSlot, setting: koru_settings::FontSetting) {
         };
     let value = if follows_app {
         FOLLOWS_APP
+    } else if setting == koru_settings::FontSetting::FollowDefault {
+        ROLE_DEFAULT
     } else {
         font_preview_value(face)
     };
@@ -1401,37 +1473,62 @@ pub fn missing_font(slot: FontSlot) -> Option<String> {
 // the welcome tab or the page menu) must reflow every window. Persisted by the
 // shell from `Settings` on save; loaded here at startup.
 
-/// Index of `Inter` in `FontChoice::ALL`.
-const INTER: u16 = 0;
-/// Index of `Manrope` in `FontChoice::ALL` — the headings role's default.
-const MANROPE: u16 = 5;
-/// Index of `JetBrainsMono` in `FontChoice::ALL` — the code role's default.
-const JETBRAINS_MONO: u16 = 9;
-/// Index of `System` in `FontChoice::ALL` — the app role's default on macOS.
-const SYSTEM: u16 = 12;
+/// Sentinel for an un-overridden role global that resolves through
+/// [`role_default`], allowing runtime-resolved defaults such as installed
+/// `Segoe UI` on Windows without duplicating index tables.
+const ROLE_DEFAULT: u16 = u16::MAX - 1;
 
-static BODY_FONT: AtomicU16 = AtomicU16::new(INTER);
-static HEADINGS_FONT: AtomicU16 = AtomicU16::new(MANROPE);
-static CODE_FONT: AtomicU16 = AtomicU16::new(JETBRAINS_MONO);
+static BODY_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
+static HEADINGS_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
+static CODE_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
 
-/// The shipped default per role, as a value — what the index consts above
-/// spell for the atomics. `Settings::default` reads these so the two homes of
-/// the defaults cannot drift; `defaults_and_indices_agree` holds all four
-/// pairs together.
+/// Windows' default proportional face: installed `Segoe UI`, falling back to
+/// bundled `Inter` if the family is absent. Cached once per process.
+#[cfg(target_os = "windows")]
+fn windows_default_font() -> FontChoice {
+    static SEGOE_UI: std::sync::OnceLock<FontChoice> = std::sync::OnceLock::new();
+    *SEGOE_UI.get_or_init(|| {
+        crate::installed_fonts::resolve("Segoe UI")
+            .map(FontChoice::Installed)
+            .unwrap_or(FontChoice::Inter)
+    })
+}
+
+/// The shipped default per role, as a value. Untouched role globals start at
+/// [`ROLE_DEFAULT`] and read these directly so defaults cannot drift.
 pub fn default_ui_font() -> FontChoice {
-    // The platform's own face for the platform's own chrome; elsewhere Inter,
-    // which macOS keeps as a choice rather than a default.
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         FontChoice::System
-    } else {
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_default_font()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
         FontChoice::Inter
     }
 }
 pub fn default_body_font() -> FontChoice {
-    FontChoice::Inter
+    #[cfg(target_os = "windows")]
+    {
+        windows_default_font()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        FontChoice::Inter
+    }
 }
 pub fn default_headings_font() -> FontChoice {
-    FontChoice::Manrope
+    #[cfg(target_os = "windows")]
+    {
+        windows_default_font()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        FontChoice::Manrope
+    }
 }
 pub fn default_code_font() -> FontChoice {
     FontChoice::JetBrainsMono
@@ -1646,6 +1743,48 @@ pub fn density() -> Density {
 /// layout time, so a change reflows every window.
 pub fn set_density(d: Density) {
     DENSITY.store(d as u8, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------ wheel speed
+//
+// How many steps one mouse-wheel notch moves a pane: 1 is the step every
+// view had before the setting existed, 2 the default (the user, 2026-11-10:
+// "too slow, speed it 2x"). A process global for the reason density is one:
+// the Settings row sets it live, and the window's wheel handler reads it.
+
+static WHEEL_SPEED: AtomicU8 = AtomicU8::new(2);
+
+/// The wheel speed: 1, 2, 3, 4, 8 or 16.
+pub fn wheel_speed() -> u8 {
+    WHEEL_SPEED.load(Ordering::Relaxed)
+}
+
+/// Normalize to an offered speed, using the settings authority's choices.
+pub fn set_wheel_speed(speed: u8) {
+    WHEEL_SPEED.store(
+        koru_settings::ScrollSpeedChoice::from_factor(speed).factor(),
+        Ordering::Relaxed,
+    );
+}
+
+// ------------------------------------------------------ workspace tabs
+//
+// **Settings → Appearance → Workspace tabs** (the user, 2026-11-10): `false`,
+// *Shared*, keeps the open tabs as you switch workspace, which is what Koru
+// does by default; `true`, *Per workspace*, gives each workspace its own tabs,
+// put aside on the way out and back on the way in. Pinned tabs stay in every
+// workspace either way. A process global for density's reason: the Settings
+// row sets it live, and the shell reads it back into `Settings`.
+
+static TABS_PER_WORKSPACE: AtomicBool = AtomicBool::new(false);
+
+/// Whether each workspace keeps its own tabs.
+pub fn tabs_per_workspace() -> bool {
+    TABS_PER_WORKSPACE.load(Ordering::Relaxed)
+}
+
+pub fn set_tabs_per_workspace(on: bool) {
+    TABS_PER_WORKSPACE.store(on, Ordering::Relaxed);
 }
 
 // ----------------------------------------------------- default document view mode
@@ -1868,7 +2007,7 @@ pub const BUNDLED_FAMILIES: &[BundledFamily] = &[
 ];
 
 /// Icon size in the document toolbar, where an icon *is* the control.
-/// The caption row uses the smaller [`CAPTION_ICON`].
+/// The caption row has its own [`CAPTION_ICON`] size.
 #[allow(dead_code)]
 pub const ICON_SIZE: f32 = 17.0;
 
@@ -2041,7 +2180,20 @@ impl FontChoice {
     /// them. `Mono` itself resolves to *system* faces with no `wght` axis, where
     /// 500 would instead set `embolden` and stroke a second pass — faux bold.
     /// See [`Self::weight_for`] for the heading case.
+    ///
+    /// **And the 500 is the dark appearance's.** The sans, serif and rounded
+    /// families take their weight from the theme on screen
+    /// ([`themes::Appearance::body_weight`]): a light ground gets a real
+    /// Regular, because the same missing correction that thins light text
+    /// thickens dark text. A theme change lays every row out again, so the
+    /// weight follows it.
     pub fn weight(self) -> f32 {
+        self.weight_in(themes::active().appearance)
+    }
+
+    /// [`weight`](Self::weight) under a named appearance, for a caller that
+    /// is not asking about the theme on screen.
+    pub fn weight_in(self, appearance: themes::Appearance) -> f32 {
         // **`System` asks for 400, not the sans 500**, for the `Mono` reason
         // in the paragraph above seen from the sans side: Segoe UI is a static
         // family, so 500 would set `embolden` and stroke a faux-bold second
@@ -2054,7 +2206,7 @@ impl FontChoice {
         }
         match self.class() {
             FontClass::Mono => 400.0,
-            _ => 500.0,
+            _ => appearance.body_weight(),
         }
     }
 
@@ -2117,21 +2269,12 @@ impl FontChoice {
     /// The weight a block is drawn at: heavier for a heading, and the family's
     /// own default for body text.
     ///
-    /// **Mono families get 700 at every heading level** rather than the ramp,
-    /// and that is the same trap [`weight`](Self::weight) documents, seen from
-    /// the other side. `Mono` resolves to *system* faces that ship 400 and 700
-    /// and nothing between; the bundled variable monos could take the ramp, but
-    /// asking for a weight that is really there is the only way to stay honest
-    /// about `Mono`. The sans/serif/rounded families are variable and take the
-    /// ramp verbatim.
+    /// Headings use the person's weight preference at every level. A static
+    /// family without that weight uses the font system's nearest available face.
     pub fn weight_for(self, heading: Option<u8>) -> f32 {
         match (self, heading) {
             (_, None) => self.weight(),
-            (Self::Mono, Some(_)) => 700.0,
-            // `System` takes the ramp: SF Pro is variable, and DirectWrite's
-            // Segoe UI family carries real Semibold/Bold members for the
-            // 600–700 the ramp asks for.
-            (_, Some(level)) => HEADING_WEIGHTS[(level.clamp(1, 6) - 1) as usize],
+            (_, Some(_)) => heading_weight() as f32,
         }
     }
 }
@@ -2229,9 +2372,26 @@ const HEADINGS: [TypeStep; 6] = [
     },
 ];
 
-/// The `wght` axis position for each heading level, on a family that has the
-/// axis. Body text's weight is the family's own — see [`FontChoice::weight`].
-const HEADING_WEIGHTS: [f32; 6] = [700.0, 700.0, 650.0, 600.0, 600.0, 600.0];
+static HEADING_WEIGHT: AtomicU16 =
+    AtomicU16::new(koru_settings::text_rendering::DEFAULT_HEADING_WEIGHT);
+
+/// Requested weight of document headings and titles; body and UI are independent.
+pub fn heading_weight() -> u16 {
+    preview::previewed(preview::PreviewSlot::HeadingWeight)
+        .and_then(|value| u16::try_from(value).ok())
+        .unwrap_or_else(chosen_heading_weight)
+}
+
+pub fn chosen_heading_weight() -> u16 {
+    HEADING_WEIGHT.load(Ordering::Relaxed)
+}
+
+pub fn set_heading_weight(weight: u16) {
+    if matches!(weight, 500 | 600) {
+        HEADING_WEIGHT.store(weight, Ordering::Relaxed);
+        preview::clear(preview::PreviewSlot::HeadingWeight);
+    }
+}
 
 /// The step a document's title row is drawn at.
 ///
@@ -2314,7 +2474,7 @@ pub fn doc_text_size() -> f32 {
     preview::previewed(preview::PreviewSlot::DocTextSize)
         .and_then(|px| u8::try_from(px).ok())
         .or_else(chosen_doc_text_size)
-        .map_or(FONT_SIZE, f32::from)
+        .map_or(koru_settings::DocTextSize::DEFAULT.px() as f32, f32::from)
 }
 
 /// [`doc_text_size`] as a factor of the base ramp.
@@ -2525,9 +2685,33 @@ pub mod role {
     pub const fn row() -> TextStyle {
         TextStyle::new(text_metrics::SM, MEDIUM)
     }
+    /// **A row of somebody's own words, shown in a list**: a task's title on
+    /// the Tasks page. The row's size (13/18) at the *document body's*
+    /// weight — 400 on a light ground, 500 on a dark one
+    /// ([`Appearance::body_weight`]).
+    ///
+    /// [`row`](row) is chrome and is always 500. A task's title is content:
+    /// set at 500 on a light theme it read as bolder than the same words in
+    /// the document beside it, which is the fault the body's weight was
+    /// corrected for.
+    pub fn content_row() -> TextStyle {
+        let weight = match themes::active().appearance {
+            Appearance::Light => FontWeight::Regular,
+            Appearance::Dark => FontWeight::Medium,
+        };
+        TextStyle::new(text_metrics::SM, weight)
+    }
     /// Large body, document subtitle. 18/26.
     pub fn subtitle() -> TextStyle {
         TextStyle::new(text_metrics::LG, MEDIUM)
+    }
+    /// **A page's own name, at the size a document's title is**: 24/31, bold
+    /// — the type ramp's second step ([`TITLE_LEVEL`]), which is what a
+    /// document's title row is set at. A list's page and a document open side
+    /// by side are two pages of one app, and their names are one size
+    /// (owner, 2026-11-16); the Tasks page's was the subtitle's 18.
+    pub const fn page_title() -> TextStyle {
+        TextStyle::new(TextMetrics::new(24.0, 31.0), FontWeight::Bold)
     }
     /// A screen's title — *Welcome to Koru*. 24/32. Drawn through
     /// `koru_ui::KoruTextTitle`, so every title is this one size.
@@ -2965,13 +3149,15 @@ pub const ROW_H: f32 = text_metrics::SM.line_height + ROW_PAD_V; // 18 + 8 = 26
 // view, and a collapsible context column on the right. Per-site constants rather
 // than a scale, the same as the toolbar above.
 
-/// The caption row: tabs and the window buttons share it, so it is taller than
-/// a toolbar and about the height of a native title bar.
+/// The caption row: tabs and the window buttons share its 38 px height.
 ///
 /// A literal, **not** derived from a text tier: it is sized by the window
 /// buttons, the drag area, and the tab shape, not by the label inside it. Do
 /// not rewrite it as label-metrics + pad — the exemption is on purpose.
-pub const CAPTION_H: f32 = 36.0;
+pub const CAPTION_H: f32 = 38.0;
+/// Width of a caption icon control. Independent of the lane height so a
+/// taller tab lane keeps Search and the other controls visible in the sidebar.
+pub const CAPTION_CONTROL_W: f32 = 42.0;
 /// A window button (minimise, maximise, close). Square, and full caption height
 /// so the pointer can slam into the top-right corner and still hit close.
 pub const CAPTION_BTN: f32 = 44.0;
@@ -2997,8 +3183,7 @@ pub const SIDEBAR_MAX_W: f32 = 600.0;
 /// The rail at the sidebar's left edge — the apps, and at its foot Settings,
 /// Help and the profile (the review's artboard 11). The pane and its widths
 /// above are what sits after it; the sidebar as a whole is the two together.
-/// 48, not 56: four pixels off each side (the review's note); a 36 px square
-/// keeps six pixels of air either side.
+/// A 36 px square keeps six pixels of air either side.
 pub const RAIL_W: f32 = 48.0;
 pub const CONTEXT_W: f32 = 268.0;
 /// The narrowest the active view may become before a side column is dropped.
@@ -3015,11 +3200,7 @@ pub const PANEL_SLIDE_MS: f32 = 140.0;
 
 /// Icons in the caption row — the tab close box, the `+`, the two panel
 /// toggles and the window buttons.
-///
-/// Smaller than [`ICON_SIZE`]: the caption is a title bar, where an icon is a
-/// small affordance beside a label, rather than a command surface where it is
-/// the whole control.
-pub const CAPTION_ICON: f32 = 15.0;
+pub const CAPTION_ICON: f32 = 14.0;
 
 /// The optical inset either side of a caption's contents.
 ///
@@ -3046,10 +3227,11 @@ pub const PULSE_LOOP_MS: f32 = 1200.0;
 /// current UI font, then clamped here. Below the minimum the strip scrolls
 /// rather than shrinking further; above the maximum the label truncates.
 pub const TAB_MIN_W: f32 = 96.0;
-pub const TAB_MAX_W: f32 = 200.0;
+pub const TAB_MAX_W: f32 = 150.0;
 pub const TAB_PINNED_W: f32 = 36.0;
 pub const TAB_PIN_GAP: f32 = 6.0;
-pub const TAB_GAP: f32 = 2.0;
+/// Gap between adjacent tabs: 2 px margin on each side of the 1 px separator.
+pub const TAB_GAP: f32 = 5.0;
 /// The close box inside a tab, and the `+` that follows the last one.
 pub const TAB_CLOSE: f32 = 16.0;
 pub const TAB_NEW_W: f32 = 28.0;
@@ -3064,10 +3246,17 @@ pub const TAB_SCROLLBAR_H: f32 = SCROLLBAR_W;
 /// two apart is what makes the label's padding even — centring it in the row
 /// while drawing the pill lower is what made the text look like it was sitting
 /// on the floor of its tab.
-pub const TAB_INSET_TOP: f32 = 4.0;
-/// Deeper than the top by the caption's hairline plus a visible gap, so a tab
-/// never sits *on* the line that separates the caption from the content.
-pub const TAB_INSET_BOTTOM: f32 = 5.0;
+/// Matches the 28 px height of the `+` button beside the tabs inside the
+/// 38 px lane (`4.5` above, `5.5` below).
+pub const TAB_INSET_TOP: f32 = 4.5;
+/// One extra pixel below keeps the pill clear of the caption hairline.
+pub const TAB_INSET_BOTTOM: f32 = 5.5;
+/// Horizontal padding inside a non-pinned tab pill, each side.
+pub const TAB_PAD_X: f32 = 10.0;
+
+/// The caption's icon controls and identity chips keep their existing padding.
+pub const CAPTION_INSET_TOP: f32 = 4.0;
+pub const CAPTION_INSET_BOTTOM: f32 = 5.0;
 
 /// How long a tab takes to slide into a new slot after a reorder.
 ///
@@ -3178,32 +3367,59 @@ pub const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 mod tests {
     use super::*;
 
-    /// The defaults live twice — index consts for the atomics, value functions
-    /// for `Settings::default` — and a variant inserted mid-list would move
-    /// every index. Both hazards, one test.
+    /// Each role's shipped default resolves cleanly on this platform and stays
+    /// distinct from the sentinel values stored in the role atomics.
     #[test]
     fn defaults_and_indices_agree() {
-        assert_eq!(FontChoice::ALL[INTER as usize], FontChoice::Inter);
-        assert_eq!(FontChoice::ALL[MANROPE as usize], FontChoice::Manrope);
-        assert_eq!(
-            FontChoice::ALL[JETBRAINS_MONO as usize],
-            FontChoice::JetBrainsMono
+        assert!(
+            (FontChoice::ALL.len() as u16) < ROLE_DEFAULT && ROLE_DEFAULT < FOLLOWS_APP,
+            "sentinel values sit past bundled indices"
         );
-        assert_eq!(FontChoice::ALL[SYSTEM as usize], FontChoice::System);
-        // The UI atomic's literal initial value is default_ui_font's index.
-        let ui_index = FontChoice::ALL
-            .iter()
-            .position(|c| *c == default_ui_font())
-            .unwrap();
+        assert_eq!(default_code_font(), FontChoice::JetBrainsMono);
+        #[cfg(target_os = "windows")]
+        {
+            let expected = crate::installed_fonts::resolve("Segoe UI")
+                .map(FontChoice::Installed)
+                .unwrap_or(FontChoice::Inter);
+            assert_eq!(default_ui_font(), expected);
+            assert_eq!(default_body_font(), expected);
+            assert_eq!(default_headings_font(), expected);
+            if crate::installed_fonts::resolve("Segoe UI").is_some() {
+                assert_eq!(default_ui_font().label(), "Segoe UI");
+                assert_eq!(default_body_font().label(), "Segoe UI");
+                assert_eq!(default_headings_font().label(), "Segoe UI");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(default_ui_font(), FontChoice::System);
+            assert_eq!(default_body_font(), FontChoice::Inter);
+            assert_eq!(default_headings_font(), FontChoice::Manrope);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert_eq!(default_ui_font(), FontChoice::Inter);
+            assert_eq!(default_body_font(), FontChoice::Inter);
+            assert_eq!(default_headings_font(), FontChoice::Manrope);
+        }
         assert_eq!(
-            ui_index as u8,
-            if cfg!(target_os = "macos") { 12 } else { 0 }
+            resolve_font(FontSlot::Ui, &koru_settings::FontSetting::FollowDefault),
+            default_ui_font()
         );
-        assert_eq!(default_body_font(), FontChoice::ALL[INTER as usize]);
-        assert_eq!(default_headings_font(), FontChoice::ALL[MANROPE as usize]);
         assert_eq!(
-            default_code_font(),
-            FontChoice::ALL[JETBRAINS_MONO as usize]
+            resolve_font(FontSlot::Body, &koru_settings::FontSetting::FollowDefault),
+            default_body_font()
+        );
+        assert_eq!(
+            resolve_font(
+                FontSlot::Headings,
+                &koru_settings::FontSetting::FollowDefault
+            ),
+            default_headings_font()
+        );
+        assert_eq!(
+            resolve_font(FontSlot::Code, &koru_settings::FontSetting::FollowDefault),
+            default_code_font()
         );
     }
 
@@ -3270,6 +3486,29 @@ mod tests {
         assert_eq!(FontWeight::Medium.value(), 500.0);
         assert_eq!(FontWeight::SemiBold.value(), 600.0);
         assert_eq!(FontWeight::Bold.value(), 700.0);
+    }
+
+    /// **Body text is a real Regular on a light ground and a real Medium on a
+    /// dark one**, for the variable sans, serif and rounded families; the
+    /// faces that have no axis to move, and the mono class, are 400 under
+    /// both. A heading is heavier than body text under either.
+    #[test]
+    fn body_weight_follows_the_appearance() {
+        use themes::Appearance::{Dark, Light};
+        assert_eq!(FontChoice::Inter.weight_in(Light), 400.0);
+        assert_eq!(FontChoice::Inter.weight_in(Dark), 500.0);
+        for fixed in [FontChoice::Mono, FontChoice::System] {
+            assert_eq!(fixed.weight_in(Light), 400.0, "{fixed:?}");
+            assert_eq!(fixed.weight_in(Dark), 400.0, "{fixed:?}");
+        }
+        for choice in FontChoice::ALL {
+            for appearance in [Light, Dark] {
+                assert!(
+                    choice.weight_for(Some(6)) > choice.weight_in(appearance),
+                    "{choice:?} under {appearance:?}"
+                );
+            }
+        }
     }
 
     /// `with_weight` overrides only the weight, leaving the metrics intact.
@@ -3439,5 +3678,38 @@ mod tests {
         set_code_font(FontChoice::SourceCodePro);
         assert_eq!(terminal_code_font(), FontChoice::SourceCodePro);
         set_code_font(original);
+    }
+}
+
+/// **The accent swap** (2026-11-10), on the pure function: nothing global
+/// moves, so no other test can see it.
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    #[test]
+    fn an_accented_palette_changes_the_accent_alone_and_is_made_once() {
+        let made = accented(&LIGHT, 0x1F7A7A);
+        assert_eq!(made.accent.to_rgba8(), rgb_hex(0x1F7A7A).to_rgba8());
+        assert_eq!(made.on_accent.to_rgba8(), LIGHT.on_accent.to_rgba8());
+        assert_eq!(made.bg.to_rgba8(), LIGHT.bg.to_rgba8());
+        assert!(
+            std::ptr::eq(made, accented(&LIGHT, 0x1F7A7A)),
+            "kept, not remade"
+        );
+        assert!(
+            !std::ptr::eq(made, accented(&DARK, 0x1F7A7A)),
+            "per palette"
+        );
+    }
+
+    #[test]
+    fn every_offered_accent_is_a_distinct_choice_from_the_themes_own() {
+        for (own, choices) in [(&LIGHT, ACCENT_CHOICES_LIGHT), (&DARK, ACCENT_CHOICES_DARK)] {
+            let own = own.accent.to_rgba8();
+            for rgb in choices {
+                assert_ne!(rgb_hex(rgb).to_rgba8(), own, "{rgb:06X}");
+            }
+        }
     }
 }

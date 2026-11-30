@@ -111,11 +111,7 @@ impl SearchSurface {
             if matches!(action, DirectoryAction::Open) {
                 return self.refresh_directory_index();
             }
-            self.directory.refresh_focused = true;
-            self.list.selected = self.page.hits.len();
-            self.list
-                .ensure_visible(self.result_rows().len(), self.results_height());
-            return true;
+            return self.focus_directory_refresh();
         }
         let Some(index) = self
             .directory
@@ -139,6 +135,7 @@ impl SearchSurface {
         }) {
             return false;
         }
+        self.offer.focus = None;
         self.directory.refresh_focused = false;
         self.selected_create = None;
         self.list.selected = self.page.hits.len() + 1 + index;

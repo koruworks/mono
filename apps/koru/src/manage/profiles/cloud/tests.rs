@@ -57,7 +57,9 @@ fn subscribed() -> ProfilesController {
         0,
         AccountOperationResult::CloudSubscription {
             request_id: id,
-            current: Some(true)
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: None,
         }
     ));
     c
@@ -97,6 +99,61 @@ fn subtitle(c: &ProfilesController, index: usize) -> Option<String> {
     let profile = c.profiles[index].clone();
     c.cloud_sync_subtitle(&profile)
 }
+#[test]
+fn email_session_updates_settle_before_cloud_subscription_and_sync_reads() {
+    let mut c = signed_in();
+    c.set_cloud_visible(false);
+    let work = profile("Work", Some(ACCOUNT));
+    c.profiles = vec![work.clone()];
+    let mut account = c.account.clone();
+    account.generation = 1;
+    c.set_account(account.clone());
+    assert_eq!(
+        c.take_request(),
+        Some(AccountCommand::InspectAccountSession)
+    );
+    c.complete_scoped(
+        1,
+        1,
+        AccountOperationResult::SignedInIdentity {
+            provider: "email".into(),
+            verified_email: "person@example.test".into(),
+        },
+    );
+    assert_eq!(c.take_request(), Some(AccountCommand::ListProfiles));
+    for generation in 2..34 {
+        account.generation = generation;
+        c.set_account(account.clone());
+        assert!(c.take_request().is_none(), "session inspection must settle");
+    }
+
+    c.set_cloud_visible(true);
+    let (request_id, submission) = start(&mut c);
+    assert!(c.account_command_admitted(CommandAdmission {
+        submission,
+        owner_scope: 1,
+        generation: 34,
+    }));
+    c.complete_scoped(
+        1,
+        34,
+        AccountOperationResult::CloudSubscription {
+            request_id,
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: None,
+        },
+    );
+    assert_eq!(c.cloud_status(), Status::Manage);
+    answer_sync(&mut c, vec![row(&work, true, 1, 1)]);
+    assert!(c.cloud_sync_on(work.id));
+    assert!(matches!(
+        c.take_request(),
+        Some(AccountCommand::InspectCloudPlan { .. })
+    ));
+    assert!(c.take_request().is_none());
+}
+
 #[test]
 fn cloud_startup_and_outage_leave_local_profile_details_accessible() {
     use koru_agent_wire::{
@@ -141,6 +198,71 @@ fn cloud_startup_and_outage_leave_local_profile_details_accessible() {
 }
 
 #[test]
+fn complimentary_access_enables_sync_without_purchase_actions() {
+    let mut c = signed_in();
+    let work = profile("Work", Some(ACCOUNT));
+    c.profiles = vec![work.clone()];
+    let (request_id, _) = start(&mut c);
+    c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudSubscription {
+            request_id,
+            current: Some(false),
+            access: Some(true),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::Complimentary),
+        },
+    );
+    assert_eq!(c.cloud_status(), Status::Active);
+    assert_eq!(c.cloud_access(), Some(true));
+    assert_eq!(c.cloud_body_text(Lang::En), "Complimentary");
+    assert!(!c.cloud_actionable());
+    assert!(!c.cloud_learn_more_visible());
+    assert!(matches!(
+        c.cloud_sync_availability(&work),
+        SyncAvailability::Enabled
+    ));
+    c.cloud_activate();
+    assert!(c.take_cloud_uri().is_none());
+    answer_sync(&mut c, vec![row(&work, true, 1, 1)]);
+    assert_eq!(
+        c.cloud_body_text(Lang::En),
+        "Complimentary · syncing 1 of 1 profiles"
+    );
+}
+
+#[test]
+fn an_inactive_purchase_keeps_billing_management_but_not_sync_access() {
+    let mut c = signed_in();
+    let work = profile("Work", Some(ACCOUNT));
+    let (request_id, _) = start(&mut c);
+    c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudSubscription {
+            request_id,
+            current: Some(true),
+            access: Some(false),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::PastDue),
+        },
+    );
+    assert_eq!(c.cloud_access(), Some(false));
+    assert_eq!(c.cloud_status(), Status::Manage);
+    assert!(c.cloud_action_is_link());
+    assert_eq!(c.cloud_body_text(Lang::En), "Cloud access is inactive.");
+    assert!(matches!(
+        c.cloud_sync_availability(&work),
+        SyncAvailability::Disabled(TextKey::CloudAccessInactive)
+    ));
+    // Reading retained storage does not require sync or purchase access.
+    assert!(matches!(
+        c.take_request(),
+        Some(AccountCommand::InspectCloudPlan { .. })
+    ));
+    assert!(c.take_request().is_none());
+}
+
+#[test]
 fn hidden_cards_and_busy_command_lanes_never_issue_a_background_cloud_read() {
     let mut c = signed_in();
     c.set_cloud_visible(false);
@@ -163,7 +285,9 @@ fn targeted_results_before_admission_do_not_touch_profile_forms_and_late_replies
         7,
         AccountOperationResult::CloudSubscription {
             request_id: id,
-            current: None
+            current: None,
+            access: None,
+            subscription_kind: None,
         }
     ));
     assert_eq!(c.notice.as_deref(), Some("unrelated profile work"));
@@ -187,7 +311,9 @@ fn targeted_results_before_admission_do_not_touch_profile_forms_and_late_replies
         7,
         AccountOperationResult::CloudSubscription {
             request_id: id,
-            current: Some(false)
+            current: Some(false),
+            access: Some(false),
+            subscription_kind: None,
         }
     ));
     assert!(c.complete_scoped(
@@ -195,10 +321,13 @@ fn targeted_results_before_admission_do_not_touch_profile_forms_and_late_replies
         8,
         AccountOperationResult::CloudSubscription {
             request_id: new_id,
-            current: Some(true)
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::Trialing),
         }
     ));
     assert!(c.cloud.status == Status::Manage);
+    assert_eq!(c.cloud_subscription_label(), "Trial");
     c.cloud_activate();
     assert!(c.take_cloud_uri().unwrap().ends_with("/dashboard"));
     c.refresh_cloud();
@@ -213,7 +342,9 @@ fn targeted_results_before_admission_do_not_touch_profile_forms_and_late_replies
         9,
         AccountOperationResult::CloudSubscription {
             request_id: late,
-            current: Some(true)
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: None,
         }
     ));
     assert!(c.cloud.status == Status::Unknown);
@@ -233,7 +364,9 @@ fn switching_accounts_keeps_targeted_status_off_the_selected_profile_and_new_acc
         3,
         AccountOperationResult::CloudSubscription {
             request_id: id,
-            current: Some(true)
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: None,
         }
     ));
     assert_eq!(c.account.active_scope, 2);
@@ -329,7 +462,7 @@ fn a_refused_write_shows_the_agents_code_verbatim_rather_than_spinning() {
         Some("Cloud sync: cloud_sync_unavailable")
     );
 }
-// ------------------------------------------------- the Profile prompt (D258)
+// ------------------------------------------------- the switch asks nothing
 
 /// A subscribed c with both account Profiles reported off.
 fn ready_to_switch_on() -> ProfilesController {
@@ -342,230 +475,116 @@ fn ready_to_switch_on() -> ProfilesController {
     c
 }
 
-/// **Turning it on is the Profile being spoken about** (D258), so that is
-/// when the question about its Workspaces is asked — and the hosted switch
-/// goes out either way, because the two are different decisions.
+/// **The switch is the whole act** (2026-11-11). Turning it on sends the one
+/// command and raises no question — the Agent opens the Store for a Profile
+/// whose Cloud sync is on — and turning it off never did.
 #[test]
-fn switching_a_profile_on_asks_about_its_workspaces() {
+fn turning_the_switch_on_or_off_asks_nothing() {
     let mut c = ready_to_switch_on();
     let profile = c.profiles[0].id;
     c.cloud_sync_activate(profile);
-
-    let (asked, confirm) = c.cloud.move_prompt.as_ref().expect("the prompt");
-    assert_eq!(*asked, profile);
-    assert_eq!(
-        confirm.title(),
-        "Move this Profile's Workspaces to Koru Cloud?"
-    );
-    assert!(
-        confirm.body().contains("Work"),
-        "the question names the Profile it is about: {}",
-        confirm.body(),
-    );
-    // **Enter answers nothing until a button is chosen** (ADR-265, row four).
-    // The corner answer starts sending gigabytes.
-    assert_eq!(confirm.default_action(), None);
-
-    // The hosted half is a different decision and still goes out.
+    assert_eq!(c.prompts().count(), 0);
     assert!(matches!(
-        c.take_request(),
-        Some(AccountCommand::SetProfileCloudSync {
-            profile_id,
-            enabled: true,
-            ..
-        }) if profile_id == profile.to_storage()
-    ));
-}
-
-/// **Move everything** carries the Workspaces; **Just this Profile** moves the
-/// Profile alone. Both write, because the Profile is moving either way — the
-/// person said so with the switch — and the prompt only ever asked about its
-/// children.
-///
-/// This test used to assert that `Cancel` wrote `(profile, false)`. That was
-/// pinning D259's third defect: the dialog had no dismissal, so Escape and the
-/// close gesture committed a Profile to Cloud. *Just this Profile* is now the
-/// middle answer and carries that meaning; `Cancel` is asserted below to write
-/// nothing at all.
-#[test]
-fn the_two_writing_answers_are_with_the_workspaces_and_without_them() {
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-
-    c.cloud_sync_activate(profile);
-    assert!(c.settle_move_prompt(ConfirmOutcome::Confirm));
-    assert_eq!(c.cloud.move_request, Some((profile, true)));
-    assert!(c.cloud.move_prompt.is_none());
-
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-    c.cloud_sync_activate(profile);
-    assert!(c.settle_move_prompt(ConfirmOutcome::Alternative));
-    assert_eq!(
-        c.cloud.move_request,
-        Some((profile, false)),
-        "its Workspaces stay where they are, capped beneath it",
-    );
-}
-
-/// **Cancel cancels** (D259). No write, no mode change, and the question can
-/// be asked again.
-///
-/// Escape is the same answer — `Confirm::key` maps it to `Cancel`, as it does
-/// in every modal in this app — so this covers the keyboard and the button at
-/// once, which is the whole reason `Confirm` has one `answer` function.
-#[test]
-fn cancelling_the_move_prompt_writes_nothing_and_changes_no_mode() {
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-    c.cloud_sync_activate(profile);
-    assert!(c.cloud.move_prompt.is_some());
-    // The hosted switch is its own decision and has already gone out; the
-    // dialog's dismissal must not take it back and must not add to it.
-    let hosted = c.take_request();
-    assert!(matches!(
-        hosted,
+        c.take_cloud_request(),
         Some(AccountCommand::SetProfileCloudSync { enabled: true, .. })
     ));
-
-    assert!(c.settle_move_prompt(ConfirmOutcome::Cancel));
-    assert!(c.cloud.move_prompt.is_none(), "the dialog is dismissed");
-    assert_eq!(c.cloud.move_request, None, "no transport write queued");
-    assert!(!c.cloud_move_pending(), "nothing is in flight");
-    assert_eq!(c.take_request(), None, "no second hosted command");
-    assert_eq!(
-        c.notice.as_deref(),
-        Some("Nothing moved. Turn Cloud sync off and on again to be asked once more."),
-    );
-
-    // And it may be asked again — the switch is the trigger, and dismissing
-    // the question did not answer it.
-    c.cloud.set_request = None;
-    c.cloud.sync_pending = None;
-    c.cloud_sync_activate(profile);
-    assert!(
-        c.cloud.move_prompt.is_some(),
-        "the question comes back rather than having been answered by Escape",
-    );
 }
 
-/// Escape reaches `settle_move_prompt` as `Cancel`, from the dialog itself.
-///
-/// Asserted on `Confirm` rather than inferred, because the mapping is the
-/// thing that was wrong: the code was right on both sides of it and the
-/// sentence in between — *Cancel means Just this Profile* — was the defect.
+/// M3: an account with no Koru Cloud yet can still turn the switch on, which
+/// is how it asks for its Koru Free place. A full Koru Free is said in words
+/// on the row, with the switch left as the person set it.
 #[test]
-fn escape_answers_the_move_prompt_with_cancel() {
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-    c.cloud_sync_activate(profile);
-    let (_, confirm) = c.cloud.move_prompt.as_mut().expect("the prompt");
-    let outcome = confirm.key(&winit::keyboard::Key::Named(
-        winit::keyboard::NamedKey::Escape,
+fn an_account_without_koru_cloud_can_ask_for_free_and_reads_a_full_refusal() {
+    let mut c = signed_in();
+    let work = profile("Work", Some(ACCOUNT));
+    c.profiles = vec![work.clone()];
+    let (request_id, submission) = start(&mut c);
+    assert!(c.account_command_admitted(CommandAdmission {
+        submission,
+        owner_scope: 1,
+        generation: 0
+    }));
+    assert!(c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudSubscription {
+            request_id,
+            current: Some(false),
+            access: Some(false),
+            subscription_kind: None,
+        }
     ));
-    assert_eq!(outcome, ConfirmOutcome::Cancel);
-    assert!(c.settle_move_prompt(outcome));
-    assert_eq!(c.cloud.move_request, None);
+    assert_eq!(c.cloud_access(), Some(false));
+    assert_eq!(c.cloud_sync_availability(&work), SyncAvailability::Enabled);
+
+    let mut refused = row(&work, true, 0, 1);
+    refused.error = Some("cloud_free_capacity_full".into());
+    answer_sync(&mut c, vec![refused]);
+    assert!(c.cloud_sync_on(work.id));
+    assert_eq!(
+        subtitle(&c, 0).as_deref(),
+        Some(koru_i18n::t(
+            crate::format::lang(),
+            TextKey::CloudSyncFreeFull
+        ))
+    );
 }
 
-/// **Turning it off raises nothing.** That is D227's immediate stop; it
-/// already has its behaviour, and a second dialog there would be a second
-/// answer to a settled question. The row says plainly what it does instead.
 #[test]
-fn switching_a_profile_off_asks_nothing_and_says_what_it_does() {
+fn reopening_cloud_keeps_cached_info_visible_while_refreshing_in_background() {
     let mut c = subscribed();
     let rows = vec![
-        row(&c.profiles[0].clone(), true, 3, 3),
+        row(&c.profiles[0].clone(), true, 2, 2),
         row(&c.profiles[1].clone(), false, 0, 1),
     ];
     answer_sync(&mut c, rows);
-    let profile = c.profiles[0].id;
+    assert_eq!(c.cloud_status(), Status::Manage);
+    assert_eq!(c.cloud_profile_counts(), Some((1, 2)));
+    assert!(c.cloud_actionable());
 
-    c.cloud_sync_activate(profile);
-    assert!(c.cloud.move_prompt.is_none());
-    assert_eq!(c.cloud.move_request, None);
+    // Leaving and re-entering Cloud keeps the cached status, counts and link
+    // visible while issuing a background refresh.
+    c.set_cloud_visible(false);
+    c.set_cloud_visible(true);
+    assert_eq!(c.cloud_status(), Status::Manage);
+    assert_eq!(c.cloud_profile_counts(), Some((1, 2)));
+    assert!(c.cloud_actionable());
+    let (request_id, _) = start(&mut c);
     assert_eq!(
-        subtitle(&c, 0).as_deref(),
-        Some("Turning off — transfers stop on this device now"),
+        c.cloud_status(),
+        Status::Manage,
+        "in-flight refresh keeps the cached subscription status on screen"
     );
-}
+    assert!(c.cloud_actionable());
+    assert!(c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudSubscription {
+            request_id,
+            current: Some(true),
+            access: Some(true),
+            subscription_kind: None,
+        }
+    ));
 
-/// **On, answered, then off leaves the durable state the person last chose.**
-/// Switching off is D227's immediate stop on the hosted side and writes no
-/// transport mode at all, so nothing here queues a second group — the rows
-/// keep what the prompt committed, and turning the switch back on asks again
-/// rather than guessing.
-#[test]
-fn on_then_off_queues_no_second_transport_write() {
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-
-    c.cloud_sync_activate(profile);
-    assert!(c.settle_move_prompt(ConfirmOutcome::Confirm));
-    assert_eq!(c.cloud.move_request, Some((profile, true)));
-    c.drain_transport_answer();
-    assert_eq!(c.cloud.move_request, None);
-
-    // The switch settles on, then the person turns it off again.
-    let rows = vec![
-        row(&c.profiles[0].clone(), true, 3, 3),
-        row(&c.profiles[1].clone(), false, 0, 1),
-    ];
-    c.cloud.sync = Some(rows);
-    c.cloud.set_request = None;
-    c.cloud.sync_pending = None;
-    c.cloud_sync_activate(profile);
-
-    assert!(c.cloud.move_prompt.is_none(), "off asks nothing");
-    assert_eq!(c.cloud.move_request, None, "off writes no mode");
-    assert!(!c.cloud_move_pending());
-}
-
-/// A window that never discovered a Store claims nothing. The hosted toggle
-/// has done its half; the device-local mode has not been written, and the
-/// notice carries the same kind of code a refusal would.
-#[test]
-fn an_answer_with_no_store_reports_a_refusal_rather_than_success() {
-    let mut c = ready_to_switch_on();
-    let profile = c.profiles[0].id;
-    c.cloud_sync_activate(profile);
-    assert!(c.settle_move_prompt(ConfirmOutcome::Confirm));
-
-    assert!(c.drain_transport_answer());
-    assert_eq!(c.cloud.move_request, None);
+    // Closing and reopening the Settings tab seeds a fresh controller from the
+    // cached snapshot and still refreshes session + Cloud in the background.
+    let cache = c.cloud_cache().expect("cached Cloud state");
+    let mut reopened = ProfilesController::new();
+    reopened.pending = None;
+    reopened.set_account(c.account.clone());
+    reopened.profiles = c.profiles.clone();
+    assert!(reopened.seed_cloud_cache(&cache));
+    assert_eq!(reopened.cloud_status(), Status::Manage);
+    assert_eq!(reopened.cloud_profile_counts(), Some((1, 2)));
+    assert!(reopened.cloud_actionable());
+    reopened.set_cloud_visible(true);
+    assert_eq!(reopened.cloud_status(), Status::Manage);
     assert_eq!(
-        c.notice.as_deref(),
-        Some("Could not move to Koru Cloud: store_unreachable"),
+        reopened.take_request(),
+        Some(AccountCommand::InspectAccountSession)
     );
-}
-
-/// The prompt is the only clock this c contributes, and it is gone the
-/// moment the answer has been dealt with — a settings tab nobody is waiting
-/// on wakes the loop for nothing.
-#[test]
-fn an_idle_profiles_tab_contributes_no_clock() {
-    let mut c = ready_to_switch_on();
-    assert_eq!(c.maintenance_deadline(), None);
-
-    let profile = c.profiles[0].id;
-    c.cloud_sync_activate(profile);
-    c.settle_move_prompt(ConfirmOutcome::Confirm);
-    assert!(c.maintenance_deadline().is_some());
-
-    c.drain_transport_answer();
-    assert_eq!(c.maintenance_deadline(), None);
-}
-
-/// One question at a time. A second switch while the first is unanswered is
-/// dropped rather than queued — the Store's answer is the truth, and two
-/// groups in flight would race each other.
-#[test]
-fn a_second_switch_does_not_stack_a_second_prompt() {
-    let mut c = ready_to_switch_on();
-    let first = c.profiles[0].id;
-    let second = c.profiles[1].id;
-    c.cloud_sync_activate(first);
-    c.cloud_sync_activate(second);
-    let (asked, _) = c.cloud.move_prompt.as_ref().expect("one prompt");
-    assert_eq!(*asked, first);
+    let _ = start(&mut reopened);
+    assert_eq!(reopened.cloud_status(), Status::Manage);
+    assert_eq!(reopened.cloud_profile_counts(), Some((1, 2)));
 }

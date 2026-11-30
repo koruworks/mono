@@ -15,6 +15,9 @@ use koru_workspace_host::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+mod ime_tests;
+mod resident;
+
 /// The button's rect. The caption always offers one now: `theme::window_menu`
 /// and the mutex the tests flipping it queued behind are both gone, and the
 /// caption is four stable controls ([ADR-150](../../../docs/decisions/README.md)).
@@ -37,17 +40,28 @@ fn document_tabs_do_not_reserve_a_status_bar() {
 }
 
 #[test]
-fn the_first_paragraph_teaches_dictation_without_hard_coding_its_chord() {
+fn the_first_paragraph_teaches_slash_and_dictation_without_hard_coding_its_chord() {
+    use koru_i18n::Lang;
     let chord = koru_keys::registry::label_of(koru_keys::ShortcutId::Dictate);
     assert_eq!(
-        crate::view::body_placeholder(true, Some(chord.clone())),
-        format!("Start typing, or press {chord} to dictate…")
+        crate::view::body_placeholder(Lang::En, true, Some(chord.clone())),
+        format!("Press / for commands, or {chord} to dictate…")
     );
     assert_eq!(
-        crate::view::body_placeholder(false, Some(chord)),
-        "Start typing…"
+        crate::view::body_placeholder(Lang::En, false, Some(chord)),
+        "Start typing, or press / for commands…"
     );
-    assert_eq!(crate::view::body_placeholder(true, None), "Start typing…");
+    assert_eq!(
+        crate::view::body_placeholder(Lang::En, true, None),
+        "Start typing, or press / for commands…"
+    );
+    // Every language names `/` and keeps the chord's slot.
+    for lang in Lang::ALL {
+        assert!(crate::view::body_placeholder(lang, false, None).contains('/'));
+        assert!(
+            crate::view::body_placeholder(lang, true, Some("Ctrl+Q".into())).contains("Ctrl+Q")
+        );
+    }
 }
 
 #[test]
@@ -4698,8 +4712,10 @@ fn removing_from_tasks_clears_the_task_and_keeps_priority_and_the_check() {
 
     // Through the menu, the way a person reaches it.
     view.editor.body.focus_on(task);
-    let y = view.editor.body.row(task).expect("a row").y - view.editor.view.scroll + 2.0;
-    assert!(View::context_menu(&mut view, &mut ws, 300.0, y));
+    let row = view.editor.body.row(task).expect("a row");
+    let x = view.editor.view.content_x + row.text_x() + 4.0;
+    let y = row.y - view.editor.view.scroll + 2.0;
+    assert!(View::context_menu(&mut view, &mut ws, x, y));
     assert!(
         matches!(
             &view.menu_shape()[REMOVE_ROW],
@@ -5624,6 +5640,25 @@ fn a_lifted_viewer_takes_the_window_and_reads_presses_in_it() {
     assert_eq!(view.diagram_viewer().unwrap().viewport(), (1200.0, 700.0));
     view.set_viewer_lift(None);
     assert_eq!(view.diagram_viewer().unwrap().viewport(), (800.0, 500.0));
+}
+
+#[test]
+fn combined_viewport_catch_up_sizes_native_media_and_preserves_lifted_geometry() {
+    let (ws, mut view, node) = drawn_diagram_document();
+    assert!(view.open_diagram_viewer(node));
+    let before = view.editor.view.reflows;
+    view.catch_up_at_viewport(&ws, 740.0, 480.0);
+    assert_eq!(view.editor.view.reflows, before + 1);
+    assert_eq!(view.editor.view.viewport, (740.0, 480.0));
+    assert_eq!(view.diagram_viewer().unwrap().viewport(), (740.0, 480.0));
+    view.set_viewer_lift(Some(crate::ViewerLift {
+        origin: (100.0, 50.0),
+        size: (1200.0, 700.0),
+    }));
+    view.catch_up_at_viewport(&ws, 640.0, 400.0);
+    assert_eq!(view.editor.view.reflows, before + 2);
+    assert_eq!(view.editor.view.viewport, (640.0, 400.0));
+    assert_eq!(view.diagram_viewer().unwrap().viewport(), (1200.0, 700.0));
 }
 
 /// A click on the dimmed page closes the viewer on release; a press that

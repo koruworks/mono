@@ -126,6 +126,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         let expires_at_seconds = token.expires_at_seconds();
         let account = cloud_id(authority.owner.account.as_uuid());
         let content_permit = CloudPermitV2 {
+            document_removal: false,
             version: koru_sync_control::cloud::CLOUD_PERMIT_VERSION_V2,
             permit_id: self.mint(),
             account_id: account,
@@ -150,6 +151,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                 .map_err(bootstrap_failure)?;
         }
         let profile_permit = CloudPermitV2 {
+            document_removal: false,
             version: koru_sync_control::cloud::CLOUD_PERMIT_VERSION_V2,
             permit_id: self.mint(),
             account_id: account,
@@ -164,6 +166,9 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                     ProfileUnitRef::Identity { profile },
                     ProfileUnitRef::Private { profile },
                 ],
+                // The pair's credential, which this permit shares with the
+                // Workspace's, is issued under this Workspace.
+                authority_workspace_id: Some(cloud_id(workspace.as_uuid())),
             },
             account_generation: self.account_generation,
             authority_generation: 1,

@@ -61,6 +61,7 @@ import app.koru.mobile.BuildConfig
 import app.koru.mobile.R
 import app.koru.mobile.domain.*
 import app.koru.mobile.ui.editor.DocumentViewer
+import app.koru.mobile.ui.editor.CloudCopyScreen
 import app.koru.mobile.ui.run.RunScreen
 import app.koru.mobile.ui.theme.KoruSpacing
 import app.koru.mobile.ui.theme.AppearancePreferences
@@ -97,6 +98,7 @@ private object Routes {
     const val Diagnostics = "diagnostics"
     const val Settings = "settings"
     const val Account = "account"
+    const val CloudFiles = "cloud-files"
     const val CloudProgress = "cloud-progress/{profileId}"
     const val Licenses = "licenses"
     const val License = "license/{file}"
@@ -120,6 +122,17 @@ fun KoruApp(
     val state by model.state.collectAsState()
     val linkState by model.deviceLink.collectAsState()
     val share by model.share.collectAsState()
+    val documentRemovals by model.documentRemovals.collectAsState()
+    val purgedDocumentIds by model.purgedDocumentIds.collectAsState()
+    val preparingRemovals by model.preparingRemovals.collectAsState()
+    val failedRemovalPreparations by model.failedRemovalPreparations.collectAsState()
+    LaunchedEffect(purgedDocumentIds, state.activeDocumentId) {
+        state.activeDocumentId?.takeIf { it in purgedDocumentIds }?.let { document ->
+            model.closeRemovedDocument(document)
+            if (nav.currentBackStackEntry?.arguments?.getString("documentId") == document.value) nav.popBackStack()
+        }
+    }
+    val contentSync by model.contentSyncStatus.collectAsState()
     if (share.receiving || share.pending != null) {
         val shareProfiles by model.visibleProfiles.collectAsState()
         val shareWorkspaces by model.shareWorkspaces.collectAsState()
@@ -136,6 +149,35 @@ fun KoruApp(
             onFinish = { model.clearShare(); onShareFinished() },
         )
         return
+    }
+    documentRemovals.firstOrNull()?.let { prompt ->
+        LaunchedEffect(prompt.documentId, prompt.needsQuiescence) {
+            model.closeRemovedDocument(prompt.documentId)
+            if (nav.currentBackStackEntry?.arguments?.getString("documentId") == prompt.documentId.value) {
+                nav.navigate(Routes.documents(prompt.workspaceId)) {
+                    popUpTo(Routes.Document) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        }
+        val unnamedDocument = stringResource(R.string.document_subtitle)
+        val name = prompt.title.ifBlank { unnamedDocument }
+        if (!prompt.needsQuiescence || prompt.documentId in failedRemovalPreparations) AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.document_deleted_title)) },
+            text = {
+                if (prompt.needsQuiescence) Text(stringResource(R.string.document_delete_pending))
+                else Text(stringResource(if (prompt.unknown) R.string.document_deleted_unknown else R.string.document_deleted_changed, name))
+            },
+            confirmButton = {
+                if (prompt.needsQuiescence) {
+                    if (prompt.documentId !in preparingRemovals) TextButton(onClick = { model.prepareDocumentRemoval(prompt) }) { Text(stringResource(R.string.retry)) }
+                } else TextButton(onClick = { model.answerDocumentRemoval(prompt, true) }) { Text(stringResource(R.string.document_deleted_keep)) }
+            },
+            dismissButton = {
+                if (!prompt.needsQuiescence) TextButton(onClick = { model.answerDocumentRemoval(prompt, false) }) { Text(stringResource(R.string.document_deleted_delete)) }
+            },
+        )
     }
     NavHost(navController = nav, startDestination = Routes.Profiles) {
         composable(Routes.Devices) {
@@ -205,6 +247,7 @@ fun KoruApp(
             }
             val progress by presenter.state.collectAsStateWithLifecycle()
             CloudProgressScreen(
+                pendingDocumentRemovals = contentSync.pendingDocumentRemovals,
                 profileName = profile?.displayLabel.orEmpty(),
                 state = progress,
                 onToggle = presenter::toggle,
@@ -251,6 +294,7 @@ fun KoruApp(
                 onOpenNote = { file -> model.openFileNote(file) { nav.navigate(Routes.document(it)) } },
                 onRename = model::renameDocument,
                 onTrash = model::moveDocumentToTrash,
+                onDeletePermanently = model::deleteDocumentPermanently,
                 fileDetails = model::fileBlob,
                 // The export waits for the bytes, then Android chooses the
                 // handler. A phone with nothing that plays this MIME is a
@@ -293,6 +337,11 @@ fun KoruApp(
         }
         composable(Routes.Account) {
             val account by model.account.collectAsState()
+            val cloudStorage by model.cloudStorage.collectAsStateWithLifecycle()
+            DisposableEffect(model) {
+                model.cloudStorageVisible(true)
+                onDispose { model.cloudStorageVisible(false) }
+            }
             val renderedScope = account.activeScope
             val localProfiles by model.visibleProfiles.collectAsState()
             AccountScreen(account, localProfiles.rows,
@@ -304,7 +353,35 @@ fun KoruApp(
                 },
                 onSwitchAccount = { model.accountAction(AccountIntent.SwitchAccount, appearance.language, renderedScope, accountId = it) },
                 hiddenProfileCount = localProfiles.hiddenCount,
-                onSelectProfiles = { model.accountAction(AccountIntent.SelectProfiles, appearance.language, renderedScope, profiles = it) })
+                onSelectProfiles = { model.accountAction(AccountIntent.SelectProfiles, appearance.language, renderedScope, profiles = it) },
+                cloudStorage = cloudStorage, onRefreshCloudStorage = model::refreshCloudStorage,
+                onCloudFiles = { nav.navigate(Routes.CloudFiles) })
+        }
+        composable(Routes.CloudFiles) {
+            val account by model.account.collectAsState()
+            val inventory by model.cloudInventory.collectAsStateWithLifecycle()
+            val copyState by model.cloudCopy.collectAsStateWithLifecycle()
+            val owner = account.activeScope
+            DisposableEffect(model) {
+                model.cloudInventoryVisible(true)
+                onDispose { model.cloudInventoryVisible(false); model.closeCloudCopy() }
+            }
+            val shownCopy = copyState.forAccount(owner, account.activeAccountId.takeIf { account.signedIn })
+            val copyKey = shownCopy.key
+            if (copyKey != null) {
+                androidx.activity.compose.BackHandler { model.closeCloudCopy() }
+                key(copyKey) {
+                    CloudCopyScreen(copyKey, shownCopy.copy?.document, shownCopy.phase,
+                        shownCopy.copy?.permittedNodes.orEmpty(), shownCopy.copy?.removableFiles?.mapValues { it.value.mode }.orEmpty(), shownCopy.copy?.files.orEmpty(),
+                        shownCopy.copy?.trashedNodes.orEmpty(), shownCopy.copy?.structure.orEmpty(),
+                        model::closeCloudCopy, model::reloadCloudCopy, model::removeCloudFile)
+                }
+            } else CloudInventoryScreen(inventory.forAccount(owner, account.activeAccountId.takeIf { account.signedIn }),
+                account.profiles.associate { it.id.value to it.name }, nav::popBackStack,
+                first = { model.cloudInventoryFirst(owner) }, next = { model.cloudInventoryNext(owner) },
+                previous = { model.cloudInventoryPrevious(owner) }, workspaces = { model.cloudInventoryWorkspaces(owner) },
+                documents = { model.cloudInventoryDocuments(it, owner) },
+                inspect = { row, epoch -> model.openCloudCopy(row, epoch, owner) })
         }
         composable(Routes.Diagnostics) {
             val account by model.accountDiagnostics.collectAsState()
@@ -1311,7 +1388,12 @@ private fun CloudSyncActionRow(
         is CloudSyncDetail.Complete -> stringResource(R.string.account_cloud_sync_complete)
         is CloudSyncDetail.Partial ->
             stringResource(R.string.account_cloud_sync_partial, value.synced, value.total)
-        is CloudSyncDetail.Failed -> value.code
+        is CloudSyncDetail.Failed ->
+            if (value.code == "cloud_free_capacity_full") {
+                stringResource(R.string.account_cloud_sync_free_full)
+            } else {
+                value.code
+            }
         is CloudSyncDetail.Unattached -> stringResource(R.string.account_cloud_sync_unattached)
     }
     val color = if (row.interactive) {
@@ -1548,6 +1630,7 @@ internal fun documentVisible(row: DocumentSummary, projection: DocumentProjectio
     onOpenNote: (DocumentSummary) -> Unit,
     onRename: (DocumentId, String) -> Unit,
     onTrash: (DocumentId) -> Unit,
+    onDeletePermanently: (DocumentId) -> Unit,
     /** The file's details, read once the sheet is open. Null while it loads. */
     fileDetails: suspend (DocumentSummary) -> BlobReference?,
     onOpenFile: (DocumentSummary) -> Unit,
@@ -1556,6 +1639,7 @@ internal fun documentVisible(row: DocumentSummary, projection: DocumentProjectio
     var projection by remember { mutableStateOf(DocumentProjection.Documents) }
     var actionDocument by remember { mutableStateOf<DocumentSummary?>(null) }
     var documentForRename by remember { mutableStateOf<DocumentSummary?>(null) }
+    var documentForPermanentDelete by remember { mutableStateOf<DocumentSummary?>(null) }
     // **Files are newest first; Documents keep the order they arrive in.**
     // A file list is a record of what somebody saved, so the thing they just
     // added is the thing they are looking for. Documents are navigated by name
@@ -1675,8 +1759,23 @@ internal fun documentVisible(row: DocumentSummary, projection: DocumentProjectio
                     onTrash(document.id)
                 },
             )
+            WorkspaceActionRow(
+                label = stringResource(R.string.document_delete_forever_confirm),
+                icon = Icons.Outlined.Delete,
+                destructive = true,
+                onClick = { actionDocument = null; documentForPermanentDelete = document },
+            )
             Spacer(Modifier.height(KoruSpacing.lg))
         }
+    }
+    documentForPermanentDelete?.let { document ->
+        AlertDialog(
+            onDismissRequest = { documentForPermanentDelete = null },
+            title = { Text(stringResource(R.string.document_delete_forever_title)) },
+            text = { Text(stringResource(R.string.document_delete_forever_body, document.title)) },
+            confirmButton = { TextButton(onClick = { documentForPermanentDelete = null; onDeletePermanently(document.id) }) { Text(stringResource(R.string.document_delete_forever_confirm)) } },
+            dismissButton = { TextButton(onClick = { documentForPermanentDelete = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
     documentForRename?.let { document ->
         RenameDocumentDialog(

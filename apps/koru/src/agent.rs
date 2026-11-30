@@ -93,6 +93,13 @@ pub type LocalProfileRemovalResult = (
     String,
     Result<koru_agent_wire::LocalProfileRemovalOutcome, String>,
 );
+/// The Agent's answer to one cleanup acknowledgement: which Profile and
+/// stage, and whether its journal now holds it.
+pub type ProfileCleanupAcknowledgement = (
+    String,
+    koru_agent_wire::ProfileCleanupStage,
+    Result<(), String>,
+);
 pub type LocalProfileBindingResult = (
     String,
     Result<koru_agent_wire::LocalProfileAccountBindingOutcome, String>,
@@ -531,10 +538,19 @@ pub struct AgentLink {
     profile_removal_results: Arc<Mutex<VecDeque<LocalProfileRemovalResult>>>,
     pending_profile_bindings: Arc<Mutex<HashMap<u64, String>>>,
     profile_binding_results: Arc<Mutex<VecDeque<LocalProfileBindingResult>>>,
+    /// Cleanup acknowledgements awaiting the Agent's answer. They were sent
+    /// untracked, so a refusal was dropped on the floor and a journal that
+    /// never advanced looked, from here, exactly like one that had.
+    pending_cleanup_acknowledgements:
+        Arc<Mutex<HashMap<u64, (String, koru_agent_wire::ProfileCleanupStage)>>>,
+    cleanup_acknowledgements: Arc<Mutex<VecDeque<ProfileCleanupAcknowledgement>>>,
     /// Browser-only race state. Each bounded attempt records browser and Agent
     /// terminal sides until both arrive; capacity refusals are also bounded.
     /// Ordinary account results never consume either bound.
     browser_completions: Arc<Mutex<BrowserCompletions>>,
+    /// Most recent verified browser sign-in URL pushed by Agent for an active
+    /// `owner_scope`, so the waiting modal can reopen or copy the exact link.
+    browser_url: Arc<Mutex<Option<(u64, String)>>>,
     /// Whole pairing UI state, updated by either the correlated response or an
     /// unsolicited Agent push. The QR secret never enters application logs.
     pairing: Arc<Mutex<koru_agent_wire::PairingView>>,
@@ -629,7 +645,10 @@ impl AgentLink {
             profile_removal_results: Arc::new(Mutex::new(VecDeque::new())),
             pending_profile_bindings: Arc::new(Mutex::new(HashMap::new())),
             profile_binding_results: Arc::new(Mutex::new(VecDeque::new())),
+            pending_cleanup_acknowledgements: Arc::new(Mutex::new(HashMap::new())),
+            cleanup_acknowledgements: Arc::new(Mutex::new(VecDeque::new())),
             browser_completions: Arc::new(Mutex::new(BrowserCompletions::default())),
+            browser_url: Arc::new(Mutex::new(None)),
             pairing: Arc::new(Mutex::new(koru_agent_wire::PairingView {
                 state: koru_agent_wire::PairingState::Idle,
                 qr_payload: None,
@@ -717,6 +736,14 @@ impl AgentLink {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn account_browser_url(&self, owner_scope: u64) -> Option<String> {
+        let guard = self.browser_url.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|(scope, _)| *scope == owner_scope || owner_scope == 0)
+            .map(|(_, url)| url.clone())
     }
 
     #[allow(dead_code)] // consumed by the supplied Account surface in Plan 3.6
@@ -895,6 +922,63 @@ impl AgentLink {
     }
     pub fn take_local_profile_removal(&self) -> Option<LocalProfileRemovalResult> {
         self.profile_removal_results
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+    }
+
+    /// Tell the Agent's cleanup journal that one stage of a removed Profile's
+    /// local cleanup is durable, and keep the request so its answer can be
+    /// read back through [`Self::take_profile_cleanup_acknowledgement`].
+    ///
+    /// No owner scope: the journal is the device's, not an account view's.
+    pub fn acknowledge_profile_cleanup(
+        &self,
+        profile: ProfileId,
+        stage: koru_agent_wire::ProfileCleanupStage,
+    ) {
+        let profile_id = profile.to_storage();
+        let refuse = |code: &str| {
+            self.cleanup_acknowledgements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push_back((profile_id.clone(), stage, Err(code.into())));
+            let _ = wake_the_loop(&self.wake);
+        };
+        let Some(writer) = self.current_writer() else {
+            refuse("agent_unavailable");
+            return;
+        };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.pending_cleanup_acknowledgements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, (profile_id.clone(), stage));
+        if writer
+            .send(FromShell::Request {
+                id,
+                body: Request::Account {
+                    expected_owner_scope: None,
+                    command: koru_agent_wire::AccountCommand::AcknowledgeProfileCleanup {
+                        profile_id: profile_id.clone(),
+                        stage,
+                    },
+                },
+            })
+            .is_err()
+            && self
+                .pending_cleanup_acknowledgements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&id)
+                .is_some()
+        {
+            refuse("agent_disconnected");
+        }
+    }
+
+    pub fn take_profile_cleanup_acknowledgement(&self) -> Option<ProfileCleanupAcknowledgement> {
+        self.cleanup_acknowledgements
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .pop_front()
@@ -1465,10 +1549,21 @@ impl AgentLink {
             pinned: pinned.to_vec(),
             reopen_claim: self.reopen_claim.clone(),
         };
-        *self
-            .presence
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(hello.clone());
+        {
+            let mut presence = self
+                .presence
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            // **The same presence is not news.** The window calls this when
+            // anything in its context may have moved — the account state
+            // included — and the Agent answers every hello with five pushes,
+            // so an unchanged one sent every few seconds was a loop of its
+            // own (2026-11-17). A reconnect still replays the stored one.
+            if presence.as_ref() == Some(&hello) {
+                return;
+            }
+            *presence = Some(hello.clone());
+        }
         self.request(hello);
     }
 
@@ -1693,7 +1788,10 @@ impl AgentLink {
         let profile_removal_results = Arc::clone(&self.profile_removal_results);
         let pending_profile_bindings = Arc::clone(&self.pending_profile_bindings);
         let profile_binding_results = Arc::clone(&self.profile_binding_results);
+        let pending_cleanup_acknowledgements = Arc::clone(&self.pending_cleanup_acknowledgements);
+        let cleanup_acknowledgements = Arc::clone(&self.cleanup_acknowledgements);
         let browser_completions = Arc::clone(&self.browser_completions);
+        let browser_url = Arc::clone(&self.browser_url);
         let pairing = Arc::clone(&self.pairing);
         let pairing_dirty = Arc::clone(&self.pairing_dirty);
         let root_sync = Arc::clone(&self.root_sync);
@@ -1813,6 +1911,25 @@ impl AgentLink {
                             continue;
                         }
                     }
+                    if let FromAgent::Response { id, body } = &message {
+                        let acknowledged = pending_cleanup_acknowledgements
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .remove(id);
+                        if let Some((profile_id, stage)) = acknowledged {
+                            let result = match body {
+                                Response::Ok => Ok(()),
+                                Response::Failed { code, .. } => Err(code.clone()),
+                                _ => Err("unexpected_agent_response".into()),
+                            };
+                            cleanup_acknowledgements
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .push_back((profile_id, stage, result));
+                            let _ = wake_the_loop(&wake);
+                            continue;
+                        }
+                    }
                     if let FromAgent::Response { id, body } = &message
                         && account_admissions
                             .lock()
@@ -1850,6 +1967,8 @@ impl AgentLink {
                             attempt,
                         ) {
                             BeginBrowser::Accepted => {
+                                *browser_url.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((owner_scope, url.0.clone()));
                                 if browser_tx.try_send((generation, attempt, url.0)).is_err() {
                                     browser_completion(generation, attempt, false);
                                 }
@@ -1871,6 +1990,12 @@ impl AgentLink {
                                     result,
                                 },
                         } => {
+                            {
+                                let mut url = browser_url.lock().unwrap_or_else(|e| e.into_inner());
+                                if url.as_ref().is_some_and(|(scope, _)| *scope == owner_scope) {
+                                    *url = None;
+                                }
+                            }
                             if !accept_owned_agent_account_result(
                                 &browser_completions,
                                 &account_results,
@@ -2164,6 +2289,22 @@ impl AgentLink {
                                         koru_search_ui::Target::Chat { chat, block, .. } => {
                                             format!("open chat={chat} block={block}")
                                         }
+                                        // Which kind, and where; never which
+                                        // list or which task.
+                                        koru_search_ui::Target::List {
+                                            profile, workspace, ..
+                                        } => format!(
+                                            "open task-list profile={} workspace={}",
+                                            profile.to_storage(),
+                                            workspace.to_storage()
+                                        ),
+                                        koru_search_ui::Target::Task {
+                                            profile, workspace, ..
+                                        } => format!(
+                                            "open task profile={} workspace={}",
+                                            profile.to_storage(),
+                                            workspace.to_storage()
+                                        ),
                                     },
                                     FromTheAgent::ReminderSnooze(intent) => format!(
                                         "reminder snooze profile={} workspace={}",
@@ -2313,6 +2454,21 @@ impl AgentLink {
                 .extend(pending_bindings);
             let _ = wake_the_loop(&self.wake);
         }
+        let unanswered = self
+            .pending_cleanup_acknowledgements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .drain()
+            .map(|(_, (profile, stage))| (profile, stage, Err("agent_disconnected".into())))
+            .collect::<Vec<_>>();
+        if !unanswered.is_empty() {
+            self.cleanup_acknowledgements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend(unanswered);
+            let _ = wake_the_loop(&self.wake);
+        }
+        *self.browser_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let browser_failures =
             finish_browser_disconnect(&self.browser_completions, &self.account_results);
         if browser_failures > 0 {
@@ -2946,27 +3102,63 @@ fn translate(push: Push) -> Option<FromTheAgent> {
             },
         }),
         Push::Open { target } => {
-            let profile = uuid_id(&target.profile)?;
-            let workspace = uuid_id(&target.workspace)?;
+            let profile = koru_store_core::ids::ProfileId::from_uuid(uuid_id(&target.profile)?);
+            let workspace =
+                koru_store_core::ids::WorkspaceId::from_uuid(uuid_id(&target.workspace)?);
             let document = match target.document.as_deref() {
                 None => None,
-                Some(raw) => Some(uuid_id(raw)?),
+                Some(raw) => Some(koru_store_core::ids::DocumentId::from_uuid(uuid_id(raw)?)),
             };
-            Some(FromTheAgent::Open(Box::new(
-                koru_search_ui::Target::Store {
-                    profile: koru_store_core::ids::ProfileId::from_uuid(profile),
-                    workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace),
-                    document: document.map(koru_store_core::ids::DocumentId::from_uuid),
+            let disposition = if target.new_window {
+                koru_search_ui::Disposition::NewWindow
+            } else {
+                koru_search_ui::Disposition::CurrentWindow
+            };
+            // A target that lacks what its kind needs is refused and opens
+            // nothing — never the workspace or the document instead. Logged by
+            // kind and reason, never by id.
+            let kind = target.kind;
+            let refuse = |reason: &str| {
+                koru_ipc::ipc_debug!("agent: a {} target {reason} — refused", kind.as_str());
+            };
+            let target = match kind {
+                koru_agent_wire::TargetKind::Document => koru_search_ui::Target::Store {
+                    profile,
+                    workspace,
+                    document,
                     node: target.node,
                     trashed: target.trashed,
                     match_text: target.match_text,
-                    disposition: if target.new_window {
-                        koru_search_ui::Disposition::NewWindow
-                    } else {
-                        koru_search_ui::Disposition::CurrentWindow
-                    },
+                    disposition,
                 },
-            )))
+                koru_agent_wire::TargetKind::Task => {
+                    let (Some(document), Some(node)) = (document, target.node) else {
+                        refuse("without a document or a node");
+                        return None;
+                    };
+                    koru_search_ui::Target::Task {
+                        profile,
+                        workspace,
+                        document,
+                        node,
+                        match_text: target.match_text,
+                        disposition,
+                    }
+                }
+                koru_agent_wire::TargetKind::TaskList => {
+                    let (None, Some(list)) = (document, target.list) else {
+                        refuse("with a document or without a list");
+                        return None;
+                    };
+                    koru_search_ui::Target::List {
+                        profile,
+                        workspace,
+                        list,
+                        disposition,
+                    }
+                }
+            };
+            Some(FromTheAgent::Open(Box::new(target)))
         }
         Push::ReminderSnooze { intent } => {
             let profile = koru_store_core::ProfileId::parse(&intent.profile)?;

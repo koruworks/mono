@@ -37,6 +37,37 @@ fn deferred_removal_navigation_waits_for_exit_or_a_different_adopted_profile() {
 }
 
 #[test]
+fn removing_the_last_profile_returns_to_setup_despite_stale_history() {
+    let removed = koru_core::ProfileId::new();
+    let stale = koru_core::ProfileId::new();
+    assert_eq!(
+        profile_after_removal(removed, &[removed, stale], [].into_iter()),
+        None
+    );
+    assert_eq!(
+        profile_after_removal(removed, &[removed], [removed].into_iter()),
+        None
+    );
+}
+
+#[test]
+fn removing_one_of_several_profiles_opens_a_remaining_profile() {
+    let removed = koru_core::ProfileId::new();
+    let first = koru_core::ProfileId::new();
+    let recent = koru_core::ProfileId::new();
+    let stale = koru_core::ProfileId::new();
+    let catalog = [removed, first, recent];
+    assert_eq!(
+        profile_after_removal(removed, &[removed, stale, recent], catalog.into_iter()),
+        Some(recent)
+    );
+    assert_eq!(
+        profile_after_removal(removed, &[removed, stale], catalog.into_iter()),
+        Some(first)
+    );
+}
+
+#[test]
 fn lost_completion_reply_can_finish_cleanup_only_after_authoritative_absence() {
     assert_eq!(removal_absence(false, false), Ok(()));
     // A retained workspace contradicts removal even if the Profile listing
@@ -45,6 +76,26 @@ fn lost_completion_reply_can_finish_cleanup_only_after_authoritative_absence() {
         removal_absence(false, true),
         Err(CascadeFailure::Incomplete)
     );
+}
+
+/// The grant is for destroying what is still here. A Profile the catalog
+/// has already dropped settles without it, so a window that is not vouched
+/// does not announce that deletion on every launch.
+#[test]
+fn a_profile_already_removed_settles_without_the_destroy_grant() {
+    assert!(matches!(
+        settled_without_destroy(true, false),
+        Ok(Some(CascadeReady::AlreadyRemoved))
+    ));
+    assert!(matches!(
+        settled_without_destroy(false, false),
+        Err(CascadeFailure::NotPermitted)
+    ));
+    assert!(matches!(settled_without_destroy(false, true), Ok(None)));
+    assert!(matches!(
+        settled_without_destroy(true, true),
+        Ok(Some(CascadeReady::AlreadyRemoved))
+    ));
 }
 
 #[test]
@@ -341,5 +392,55 @@ fn the_notice_is_translated_in_every_language_for_every_shape() {
                 lang.tag()
             );
         }
+    }
+}
+
+/// A cleanup that stops has to say so: what happened, why it stopped here,
+/// and what finishes it. It used to be a line in the log.
+#[test]
+fn a_stalled_cleanup_says_why_it_stopped_and_what_finishes_it() {
+    let refused = peer_cleanup_stalled_notice(
+        koru_i18n::Lang::En,
+        Some("Work"),
+        CascadeFailure::NotPermitted,
+    );
+    assert!(
+        refused.starts_with(
+            "Koru could not finish removing \u{201c}Work\u{201d} from this device\n\n"
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Another trusted device deleted this Profile."),
+        "{refused}"
+    );
+    assert!(refused.contains("nothing was removed here"), "{refused}");
+    assert!(refused.contains("Quit Koru and open it again"), "{refused}");
+    assert!(!refused.contains("{}"), "{refused}");
+
+    // The other failure is retried, and says so instead.
+    for failure in [CascadeFailure::Incomplete, CascadeFailure::Unsupported] {
+        let incomplete = peer_cleanup_stalled_notice(koru_i18n::Lang::En, Some("Work"), failure);
+        assert!(incomplete.contains("Koru tries again"), "{incomplete}");
+        assert!(
+            !incomplete.contains("nothing was removed here"),
+            "{incomplete}"
+        );
+    }
+}
+
+/// An unknown or blank name is a different headline, never an empty pair of
+/// quotes.
+#[test]
+fn a_stalled_cleanup_of_an_unnamed_profile_has_no_quotes() {
+    for name in [None, Some("  ")] {
+        let notice =
+            peer_cleanup_stalled_notice(koru_i18n::Lang::En, name, CascadeFailure::Incomplete);
+        assert!(
+            notice.starts_with("Koru could not finish removing a deleted Profile from this device"),
+            "{notice}"
+        );
+        assert!(!notice.contains('\u{201c}'), "{notice}");
+        assert!(!notice.contains("{}"), "{notice}");
     }
 }

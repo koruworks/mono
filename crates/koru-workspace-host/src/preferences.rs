@@ -39,6 +39,7 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
         .icon_pack
         .map(|pack| koru_draw::icons::IconPack::parse(pack.token()));
     into.caret_color = CaretColor::parse(section.caret_color.token());
+    into.caret_color_dark = CaretColor::parse(section.caret_color_dark.token());
     into.caret_width = CaretWidth::parse(section.caret_width.token());
     into.caret_height = CaretHeight::parse(section.caret_height.token());
     into.font = section.ui_font.clone();
@@ -46,14 +47,20 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.headings_font = section.headings_font.clone();
     into.code_font = section.code_font.clone();
     into.chat_font = section.chat_font.clone();
+    into.text_rendering = koru_settings::TextRenderingPreferences::from_section(section);
+    into.heading_weight = section.heading_weight;
     into.doc_text_size = section.document_text_size.chosen().map(|size| size.px());
     into.base_color_light = section.base_color_light.map(RgbColor::rgb);
     into.base_color_dark = section.base_color_dark.map(RgbColor::rgb);
+    into.accent_color_light = section.accent_color_light.map(RgbColor::rgb);
+    into.accent_color_dark = section.accent_color_dark.map(RgbColor::rgb);
     into.density = Density::parse(section.density.token());
+    into.scroll_speed = section.scroll_speed.factor();
     into.zoom = section.zoom.get();
     into.view_mode = view_mode_of(section.default_view_mode);
     into.canvas_bg = canvas_of(section.default_canvas_background);
     into.pinned_show_title = section.pinned_show_title;
+    into.tabs_per_workspace = section.tabs_per_workspace;
     into.popout_close = crate::settings::PopoutClose::parse(section.popout_close.token());
     into.emoji_skin_tone = section.emoji_skin_tone.clone();
     into.close_behavior = close_behavior_of(section.close_behavior);
@@ -74,6 +81,26 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
 /// the whole of what the per-field shape buys.
 pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch {
     let mut patch = GlobalPatch::default();
+    if settings.heading_weight != authoritative.heading_weight {
+        patch.heading_weight = Some(settings.heading_weight);
+    }
+    macro_rules! raster_field {
+        ($theme:ident, $field:ident, $value:ident) => {
+            if settings.text_rendering.$theme.$value != authoritative.$field {
+                patch.$field = Some(settings.text_rendering.$theme.$value);
+            }
+        };
+    }
+    raster_field!(light, text_hinting, hinting);
+    raster_field!(light, text_antialiasing, antialiasing);
+    raster_field!(light, text_offset, offset);
+    raster_field!(light, text_gamma, gamma);
+    raster_field!(light, text_cutoff, cutoff);
+    raster_field!(dark, text_hinting_dark, hinting);
+    raster_field!(dark, text_antialiasing_dark, antialiasing);
+    raster_field!(dark, text_offset_dark, offset);
+    raster_field!(dark, text_gamma_dark, gamma);
+    raster_field!(dark, text_cutoff_dark, cutoff);
     // A choice is named when it differs from what is stored. Following the
     // default is never sent: it is the authority's state, and no control here
     // takes a choice back.
@@ -91,6 +118,10 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     let caret_color = CaretColorChoice::parse(settings.caret_color.key());
     if caret_color != authoritative.caret_color {
         patch.caret_color = Some(caret_color);
+    }
+    let caret_color_dark = CaretColorChoice::parse(settings.caret_color_dark.key());
+    if caret_color_dark != authoritative.caret_color_dark {
+        patch.caret_color_dark = Some(caret_color_dark);
     }
     let caret_width = CaretWidthChoice::parse(settings.caret_width.key());
     if caret_width != authoritative.caret_width {
@@ -156,6 +187,16 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
             authoritative.base_color_dark,
             &mut patch.base_color_dark,
         ),
+        (
+            settings.accent_color_light,
+            authoritative.accent_color_light,
+            &mut patch.accent_color_light,
+        ),
+        (
+            settings.accent_color_dark,
+            authoritative.accent_color_dark,
+            &mut patch.accent_color_dark,
+        ),
     ] {
         let chosen = chosen.and_then(RgbColor::new);
         if chosen != stored {
@@ -165,6 +206,10 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     let density = koru_settings::DensityChoice::parse(settings.density.key());
     if density != authoritative.density {
         patch.density = Some(density);
+    }
+    let scroll_speed = koru_settings::ScrollSpeedChoice::from_factor(settings.scroll_speed);
+    if scroll_speed != authoritative.scroll_speed {
+        patch.scroll_speed = Some(scroll_speed);
     }
     // **Compared as it persists, not as it floats.** `0.1 * 7` and the `0.70`
     // read back out of the file are different `f32`s, and an `!=` on them made
@@ -183,6 +228,9 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     }
     if settings.pinned_show_title != authoritative.pinned_show_title {
         patch.pinned_show_title = Some(settings.pinned_show_title);
+    }
+    if settings.tabs_per_workspace != authoritative.tabs_per_workspace {
+        patch.tabs_per_workspace = Some(settings.tabs_per_workspace);
     }
     let popout = PopoutCloseChoice::parse(settings.popout_close.to_storage());
     if popout != authoritative.popout_close {
@@ -254,6 +302,7 @@ type Preferences = (
     (
         ThemePreference,
         CaretColor,
+        CaretColor,
         CaretWidth,
         CaretHeight,
         Option<koru_draw::icons::IconPack>,
@@ -279,8 +328,11 @@ type Preferences = (
         koru_voice_models::ModelTier,
         koru_voice::InputChoice,
     ),
-    (bool, Option<koru_spell::SpellLang>),
+    (bool, Option<koru_spell::SpellLang>, bool),
+    (Option<u32>, Option<u32>, u8),
     (Option<u32>, Option<u32>),
+    koru_settings::TextRenderingPreferences,
+    u16,
 );
 
 fn snapshot(settings: &Settings) -> Preferences {
@@ -288,6 +340,7 @@ fn snapshot(settings: &Settings) -> Preferences {
         (
             settings.theme,
             settings.caret_color,
+            settings.caret_color_dark,
             settings.caret_width,
             settings.caret_height,
             settings.icon_pack,
@@ -318,8 +371,19 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.dictation_tier,
             settings.dictation_input.clone(),
         ),
-        (settings.spellcheck_enabled, settings.spellcheck_language),
-        (settings.base_color_light, settings.base_color_dark),
+        (
+            settings.spellcheck_enabled,
+            settings.spellcheck_language,
+            settings.tabs_per_workspace,
+        ),
+        (
+            settings.base_color_light,
+            settings.base_color_dark,
+            settings.scroll_speed,
+        ),
+        (settings.accent_color_light, settings.accent_color_dark),
+        settings.text_rendering,
+        settings.heading_weight,
     )
 }
 

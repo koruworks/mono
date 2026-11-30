@@ -174,7 +174,7 @@ pub struct Row {
 /// container sends the typed backend verb — the tree reflects the
 /// `ProjectsChanged`/catalog that comes back on the wake path (Q-E4/Q-E6,
 /// ADR-264).
-#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Debug)]
 pub enum NavigatorMode {
     /// **Home**: Today, with Inbox and Upcoming to come (workspace
     /// foundation, rung 5). First in the row; `Alt+H` (the review's note, E69
@@ -375,6 +375,7 @@ pub enum PopoverKind {
 /// `popover.is_some()` — a menu on its way out must not answer for a click meant
 /// for what is behind it, which is precisely the bug an "is it there" test would
 /// miss.
+#[derive(Clone)]
 struct Popover {
     kind: PopoverKind,
     /// Which row the pointer or the keyboard is on.
@@ -407,8 +408,11 @@ pub enum PopoverAnchor {
     Heading,
     /// Beside the rail's profile square, its foot level with the square's.
     Rail,
-    /// Beside the current workspace square, aligned to its top.
+    /// Beside the rail's `…` under the workspace squares, aligned to its top.
     WorkspaceRail,
+    /// At the mouse: Ctrl+Alt+W's quick switcher opens where the pointer is
+    /// (2026-11-10), its corner on [`ExploreView::switcher_at`].
+    Pointer,
 }
 
 impl Popover {
@@ -440,6 +444,12 @@ pub enum PopoverRow {
     UnassignedMove(usize),
     /// Only for a workspace from a deleted Profile this device can restore.
     UnassignedRestore(usize),
+    /// **In the Trash here, still in the account** (trash-recovery): an
+    /// index into the controller's list for this window's Profile. The row
+    /// says what it is and does nothing; its one action follows it.
+    TrashedInAccount(usize),
+    /// *Restore to {Profile}*: the controller's question, then the restore.
+    TrashedRestoreTo(usize),
     /// Workspace heading with a separate Manage workspaces target.
     WorkspacesHeading,
     /// The one line an empty Profile's list shows (§3.10): furniture, like
@@ -616,9 +626,10 @@ struct RowDrag {
     item_count: usize,
     /// The last drop zone applied, so a relocate only happens when it changes.
     last: Option<DropTarget>,
-    /// A collapsed node the pointer is resting on as a Nest target, and when
-    /// the rest began — held past [`SPRING_OPEN_SECS`] it springs open.
-    spring: Option<(NodeId, Instant)>,
+    /// A collapsed node the pointer is resting on as a Nest target: held past
+    /// [`SPRING_OPEN_SECS`] it springs open. The wait is the shared one
+    /// (`koru_ui::tree_drag`), the tasks rail's too.
+    spring: koru_ui::tree_drag::SpringOpen<NodeId>,
 }
 
 /// The part of `F6`'s focus the column draws a ring for: an apps-row chip
@@ -628,8 +639,13 @@ struct RowDrag {
 pub enum ExploreChromeFocus {
     RailOverflow,
     Workspace(Option<WorkspaceId>),
+    /// The `…` under the workspace squares.
+    WorkspaceMenu,
     App(usize),
+    Pin(koru_settings::pins::PinId),
+    PinOverflow,
     RailHelp,
+    RailSettings,
     RailProfile,
 }
 
@@ -654,9 +670,9 @@ pub struct WorkspaceRowParts {
 /// **A list, not a special case.** The column's standing places, as against
 /// the library's contents. They are reserved out of the rows' band, so the
 /// library scrolls *above* them, and adding one grows the stack upward without
-/// a second draw path. Trash was the first and is pinned no more (E63): it is
-/// the floor menu's row, and the Trash tab still names itself through
-/// [`ExploreView::set_footer_active`].
+/// a second draw path. Trash is the one row (back since 2026-11-18, after E63
+/// had moved it to a floor menu that no longer carries it); the Trash tab
+/// names itself through [`ExploreView::set_footer_active`].
 ///
 /// They are ordinary nav rows: no separator, no panel, the same hover fill and
 /// the same icon lane as a document row. A band with a rule over it would read
@@ -710,6 +726,7 @@ pub struct RowParts {
 #[derive(Default)]
 pub struct ExploreView {
     pub directory_tree: super::directory_tree::Tree,
+    floating: bool,
     mode: NavigatorMode,
     /// Which rail control the pointer is on, if any.
     rail_hover: Option<apps_rail::Hit>,
@@ -718,6 +735,12 @@ pub struct ExploreView {
     rail_order: RailOrder,
     /// A view's square held by the pointer.
     rail_drag: Option<apps_rail_drag::RailDrag>,
+    pub(crate) mini_app_pins: Vec<koru_settings::pins::Pin>,
+    pub(crate) pins_busy: bool,
+    pub(crate) pins_menu_needed: bool,
+    pin_drag: Option<apps_rail_drag::PinDrag>,
+    pin_slides: TabSlides,
+    pin_move: Option<(koru_settings::pins::PinId, koru_settings::pins::Placement)>,
     workspace_drag: Option<apps_rail_drag::workspaces::WorkspaceDrag>,
     workspace_slides: TabSlides,
     /// The slide the rail's views ride when the order changes under them —
@@ -869,7 +892,22 @@ pub struct ExploreView {
     /// How many items are in the Trash, as of the last [`rebuild`](Self::rebuild).
     /// **Never asked per frame** — see where it is set.
     trash_count: usize,
+    pending_document_deletions: usize,
     workspace_notice: Option<String>,
+    /// **The quick switcher's query** (2026-11-10): `Some` while Ctrl+Alt+W
+    /// shows the workspace page as a filtered list under a search field,
+    /// like the `/` menu. The field itself is the container's, which owns
+    /// the keyboard; it hands each change here.
+    workspace_filter: Option<String>,
+    /// The quick switcher's search field, painted inside the panel by the
+    /// page's own element so it is part of the floating panel (2026-11-10).
+    workspace_filter_field: Option<std::rc::Rc<std::cell::RefCell<koru_ui::text_field::TextField>>>,
+    /// Where the pointer was when Ctrl+Alt+W opened the quick switcher.
+    switcher_at: Option<(f32, f32)>,
+    /// **The visiting workspace**: the last workspace opened that is not
+    /// pinned, which keeps its square after the pins while a pinned one is
+    /// open, until another unpinned one takes its place (2026-11-10).
+    rail_visitor: Option<WorkspaceId>,
     workspace_controller: Option<crate::manage::SharedWorkspaces>,
     workspace_waiting: Option<String>,
     /// Which row's `…` menu is open, so the button stays visible while it is.
@@ -915,6 +953,9 @@ pub struct ExploreView {
     /// on every change: an index would point at a different node the moment
     /// anything above it expanded.
     focus: Option<NodeId>,
+    /// A focus whose row a rebuild did not hold, waiting for one that does.
+    /// See [`restore_focus`](Self::restore_focus).
+    focus_parked: Option<NodeId>,
 
     // ---------------------------------------------------- header and popovers
     /// **Every** profile on the machine, not only the open one.
@@ -925,9 +966,16 @@ pub struct ExploreView {
     /// Every Profile's workspaces from the Store catalog, so the switcher can
     /// list a Profile that is not open. The open one reads `workspaces`.
     catalog: HashMap<ProfileId, Vec<WorkspaceEntry>>,
+    profile_workspace_counts: HashMap<ProfileId, usize>,
     current: Option<WorkspaceId>,
     /// Which popover is open, and which of its rows is highlighted.
     popover: Option<Popover>,
+    /// The profile menu retained behind its Help flyout. The active popover
+    /// continues to own Help's existing input, scroll and accessibility.
+    help_parent: Option<Popover>,
+    /// Pointer anchor for the diagonal aim corridor from the Profile menu's
+    /// *Help* row toward the Help flyout.
+    help_aim: Option<(f32, f32)>,
     /// The Workspaces page's own text engine and shaping cache, for the
     /// frame that answers input and the accessibility tree.
     page_layout: RefCell<popover_elements::PageLayout>,
@@ -952,6 +1000,26 @@ pub struct ExploreView {
     /// The fixed end of the next Shift+click range. A node id rather than an
     /// index because rebuilding the row cache can move every index.
     selection_anchor: Option<NodeId>,
+    /// The quick filter's text, while it is showing (`quick_filter`).
+    quick: Option<String>,
+    /// The field it is typed in: the shared one-line input.
+    quick_input: Option<koru_ui::text_input::TextInput>,
+    /// Quick filters parked for other navigator modes so switching views
+    /// preserves each view's filter until its text is deleted or Escape clears it.
+    quick_parked: HashMap<NavigatorMode, (String, Option<koru_ui::text_input::TextInput>)>,
+    /// Whether typing in the sidebar goes to the quick filter.
+    quick_armed: bool,
+    /// The filter holds the keyboard when no row can: nothing matched, so
+    /// there is nowhere to land the focus ring, and Escape still has to be
+    /// able to put the filter away.
+    quick_holds_keyboard: bool,
+    /// Rows the filter kept only because a match is inside them.
+    quick_dim: HashSet<NodeId>,
+    quick_matches: usize,
+    /// The filter moved and the rows have not been built since.
+    quick_stale: bool,
+    /// *Search everywhere* was pressed, with this text.
+    wants_search: Option<String>,
     /// A press on a document row, latent until it moves past `DRAG_ARM_PX`.
     drag: Option<RowDrag>,
     /// The vertical slide rows make into their new slots during a drag. Empty
@@ -1084,47 +1152,6 @@ impl ExploreView {
             }
             Some(_) if cloud == SyncStatus::NotSetUp => SyncStatus::UpToDate,
             _ => cloud,
-        }
-    }
-
-    /// The second line under a profile's name. The open Profile says where
-    /// it syncs and how many other devices hold it; another says its email,
-    /// or that it is on this computer (the review's artboard).
-    ///
-    /// **Two facts at most**: the line has about 180 px, and *Needs
-    /// attention · Koru Cloud · 2 devices* was cut mid-word on screen. The
-    /// device count stands in for *Koru Cloud* when there is one — a Profile
-    /// other devices hold is a cloud Profile.
-    fn profile_detail(&self, profile: &ProfileSummary, lang: koru_i18n::Lang) -> String {
-        use koru_i18n::{Key, fill, t};
-        if self.current_profile != Some(profile.id) {
-            return if profile.email.is_empty() {
-                t(lang, Key::OnThisComputer).to_owned()
-            } else {
-                profile.email.clone()
-            };
-        }
-        let status = self.sync_status();
-        let first = match status {
-            SyncStatus::NotSetUp => t(lang, Key::OnThisComputer),
-            status => t(lang, status.key()),
-        };
-        let n = self.linked_count;
-        let second = if n > 0 {
-            let key = if n == 1 {
-                Key::DevicesCountOne
-            } else {
-                Key::DevicesCountMany
-            };
-            Some(fill(t(lang, key), &[&n.to_string()]))
-        } else if status != SyncStatus::NotSetUp {
-            Some(t(lang, Key::CloudTitle).to_owned())
-        } else {
-            None
-        };
-        match second {
-            Some(second) => format!("{first} · {second}"),
-            None => first.to_owned(),
         }
     }
 
@@ -1261,8 +1288,9 @@ impl ExploreView {
     /// it when the list that does arrives.
     pub fn reveal_chat(&mut self, chat: koru_chats_ui::ChatId, area: Rect) -> bool {
         self.show_chats();
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.chats.reveal(chat, area, top)
+        self.chats.reveal(chat, inner, top)
     }
 
     /// Where the container's rename field goes over a chat's row in the
@@ -1274,8 +1302,9 @@ impl ExploreView {
         if self.mode != NavigatorMode::Chats {
             return None;
         }
+        let inner = self.content_area(area);
         self.chats
-            .rename_rect(area, self.rows_top(area), chat, koru_ui::text_field::PAD)
+            .rename_rect(inner, self.rows_top(area), chat, koru_ui::text_field::PAD)
     }
 
     /// The chat under a point in the Chats view — what `F2` renames.
@@ -1283,8 +1312,9 @@ impl ExploreView {
         if self.mode != NavigatorMode::Chats {
             return None;
         }
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.chats.chat_at(area, top, x, y)
+        self.chats.chat_at(inner, top, x, y)
     }
 
     /// What the Chats surface asked for on the press or key just handled,
@@ -1353,8 +1383,9 @@ impl ExploreView {
         area: Rect,
     ) -> bool {
         self.show_artifacts();
+        let inner = self.content_area(area);
         let top = self.rows_top(area);
-        self.artifacts.reveal_version(version, area, top)
+        self.artifacts.reveal_version(version, inner, top)
     }
 
     /// The tasks rail, for the container to push counts and lists into and to
@@ -1458,9 +1489,13 @@ impl ExploreView {
         if self.mode == mode {
             return;
         }
+        // Each view keeps its own quick filter across view switches; only
+        // deleting its text, clicking ×, Escape, or a workspace switch clears it.
+        self.switch_quick_filter_mode(mode);
         self.mode = mode;
         self.scroll = 0.0;
         self.focus = None;
+        self.focus_parked = None;
         self.selection.clear();
         // The anchor is the fixed end of a selection that has just gone; a
         // Shift+click in the new mode extends from the row it lands on.
@@ -1652,6 +1687,11 @@ impl ExploreView {
         if self.directory_tree.has_focus() {
             return true;
         }
+        // A filter with nothing under it still holds the keyboard, so Escape
+        // reaches it. Cleared with the filter and with every other give-back.
+        if self.quick_holds_keyboard && self.quick.is_some() {
+            return true;
+        }
         // The artifacts column holds the keyboard on its own terms — its
         // rows are not `self.rows` — and *the column has the keyboard* is
         // one question however the mode answers it.
@@ -1669,10 +1709,38 @@ impl ExploreView {
         }
     }
 
+    /// Put the keyboard back on the row it was on, after a rebuild.
+    ///
+    /// A focus naming a node that has gone must not keep the keyboard — the
+    /// arrows would be swallowed. But **a rebuild can be without a row for a
+    /// moment**: opening a document rebuilds the list more than once as the
+    /// document lands, and dropping the focus on the first of those is what
+    /// handed the arrows to the document straight after a click. So a focus
+    /// whose row is missing is *parked*, holds no keyboard while it is, and
+    /// is taken up again by the next rebuild that has the row.
+    fn restore_focus(&mut self, keep: Option<NodeId>) {
+        let has = |id: &NodeId| self.rows.iter().any(|r| r.node == *id);
+        let wanted = keep.or(self.focus_parked);
+        match wanted {
+            Some(id) if has(&id) => {
+                self.focus = Some(id);
+                self.focus_parked = None;
+            }
+            Some(id) => {
+                self.focus = None;
+                self.focus_parked = Some(id);
+            }
+            None => self.focus = None,
+        }
+    }
+
     /// Give the keyboard back. Returns whether the tree had it, so a caller can
     /// decide whether the press that did it was worth a repaint.
     pub fn clear_focus(&mut self) -> bool {
         let local = self.directory_tree.clear_focus();
+        self.focus_parked = None;
+        let filter_had = self.quick_holds_keyboard;
+        self.quick_holds_keyboard = false;
         let artifacts = self.mode == NavigatorMode::Artifacts
             && self.artifacts.key(
                 Rect::new(0.0, 0.0, 1.0, 1.0),
@@ -1688,7 +1756,7 @@ impl ExploreView {
         });
         let rail_had_focus = self.rail.clear_queue_focus();
         let tree_had_focus = self.focus.take().is_some();
-        local || tree_had_focus || artifacts || chats || socials || rail_had_focus
+        local || tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
     }
 
     /// Take the keyboard, landing on the row that is already open if one is —
@@ -1697,29 +1765,38 @@ impl ExploreView {
     /// focus ring below the fold is a focus you cannot see.
     pub fn focus_tree(&mut self, area: Rect) -> bool {
         self.directory_tree.clear_focus();
+        // Coming in on the keyboard: letters filter.
+        self.quick_armed = true;
         if self.showing_socials() {
             return self.socials.as_ref().is_some_and(|surface| {
                 surface.borrow_mut().navigation_focus();
                 true
             });
         }
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            return self.artifacts.focus_first(area, top);
+            return self.artifacts.focus_first(inner, top);
         }
         // **Focus enters on open**: on the chat in front of you when the
         // list holds it, else the newest.
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            return self.chats.focus_first(area, top) || self.chats.has_keyboard();
+            if self.chats.focus_first(inner, top) || self.chats.has_keyboard() {
+                return true;
+            }
+            return self.hold_keyboard_for_filter();
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
             self.focus = None;
-            return self.rail.focus_queues(area, top);
+            if self.rail.focus_queues(inner, top) {
+                return true;
+            }
+            return self.hold_keyboard_for_filter();
         }
         if self.rows.is_empty() {
-            return false;
+            return self.hold_keyboard_for_filter();
         }
         let landing = self
             .selected
@@ -1728,6 +1805,25 @@ impl ExploreView {
         self.focus = Some(self.rows[landing].node);
         self.scroll_into_view(area, landing);
         true
+    }
+
+    /// No row can take the keyboard, but a showing filter still has to, so
+    /// Escape can put it away. `false` when there is no filter.
+    fn hold_keyboard_for_filter(&mut self) -> bool {
+        if self.quick.is_none() {
+            return false;
+        }
+        self.quick_holds_keyboard = true;
+        true
+    }
+
+    /// A press on empty ground while a filter is showing: the pane takes the
+    /// keyboard, the way a press on a row does, so the next Escape clears it.
+    fn take_quick_filter_keyboard(&mut self, area: Rect) {
+        if self.quick.is_none() || self.has_focus() {
+            return;
+        }
+        let _ = self.focus_tree(area);
     }
 
     /// Which row the keyboard is on, as an index into the visible rows.
@@ -1790,6 +1886,28 @@ impl ExploreView {
         }
         let area = self.special_content_area(area);
         use winit::keyboard::{Key, NamedKey};
+        // Moving by keyboard is being in the sidebar: letters filter from
+        // here. Enter opens what the keyboard is on, and in the views whose
+        // rows are pages the letters after it are that page's.
+        match key {
+            Key::Named(
+                NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Home
+                | NamedKey::End,
+            ) => self.quick_armed = true,
+            Key::Named(NamedKey::Enter)
+                if matches!(
+                    self.mode,
+                    NavigatorMode::Documents | NavigatorMode::Canvases | NavigatorMode::Chats
+                ) =>
+            {
+                self.quick_armed = false
+            }
+            _ => {}
+        }
         if self.showing_socials() {
             let surface = self.socials.as_ref()?;
             let outcome = surface.borrow_mut().navigation_key(key, mods);
@@ -1800,12 +1918,13 @@ impl ExploreView {
         }
         // The artifacts column claims the same keys and no others, and
         // answers them itself.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Artifacts {
             let press = koru_artifacts_ui::Press::of(key)?;
             let top = self.rows_top(area);
             return self
                 .artifacts
-                .key(area, top, press)
+                .key(inner, top, press)
                 .then_some(Outcome::Consumed);
         }
         // The Chats view claims its contract's keys — the arrows, Home/End,
@@ -1813,20 +1932,26 @@ impl ExploreView {
         if self.mode == NavigatorMode::Chats {
             let press = koru_chats_ui::Press::of_with(key, mods)?;
             let top = self.rows_top(area);
-            if !self.chats.key(area, top, press) {
+            if !self.chats.key(inner, top, press) {
                 return None;
             }
             return Some(self.chats_outcome());
         }
         if self.showing_tasks() {
             let top = self.rows_top(area);
-            return self.rail.queue_key(area, top, key);
+            return self.rail.queue_key(inner, top, key);
         }
         let i = self.focus_index()?;
         match key {
             Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::ArrowUp) => {
-                let next = if matches!(key, Key::Named(NamedKey::ArrowDown)) {
-                    (i + 1).min(self.rows.len().saturating_sub(1))
+                let down = matches!(key, Key::Named(NamedKey::ArrowDown));
+                let n = self.rows.len().max(1);
+                // **Filtered, the answers are a ring**: Down from the last is
+                // the first. The whole tree stops at its ends, as it did.
+                let next = if self.quick.is_some() {
+                    if down { (i + 1) % n } else { (i + n - 1) % n }
+                } else if down {
+                    (i + 1).min(n - 1)
                 } else {
                     i.saturating_sub(1)
                 };
@@ -2037,7 +2162,8 @@ impl ExploreView {
         // [`collapsed`](Self::collapsed).
         self.collapsed.retain(|id| ws.kind_of(*id).is_some());
         self.push_entries(ws, &entries);
-        self.focus = keep.filter(|id| self.rows.iter().any(|r| r.node == *id));
+        self.restore_focus(keep);
+        self.apply_quick_filter();
         // Drop selection entries naming nodes that have left the tree, the way
         // `collapsed` is filtered — a slow leak of ids naming nothing.
         self.selection
@@ -2242,7 +2368,7 @@ impl ExploreView {
                 }
                 skip_below = None;
             }
-            let expanded = !self.collapsed.contains(&node);
+            let expanded = self.quick_opens_folds() || !self.collapsed.contains(&node);
             if !expanded {
                 skip_below = Some(depth);
             }
@@ -2282,7 +2408,8 @@ impl ExploreView {
             });
         }
 
-        self.focus = keep.filter(|id| self.rows.iter().any(|r| r.node == *id));
+        self.restore_focus(keep);
+        self.apply_quick_filter();
         self.selection
             .retain(|id| self.rows.iter().any(|r| r.node == *id));
         self.selection_anchor = self
@@ -3091,7 +3218,8 @@ impl ExploreView {
                 .or_else(|| Some(Instant::now()))
         };
 
-        self.focus = keep.filter(|id| self.rows.iter().any(|r| r.node == *id));
+        self.restore_focus(keep);
+        self.apply_quick_filter();
         self.selection
             .retain(|id| self.rows.iter().any(|r| r.node == *id));
         self.selection_anchor = self
@@ -3141,7 +3269,7 @@ impl ExploreView {
             let Ok(read) = ws.read(*node) else { continue };
             self.document_appearances
                 .insert(*node, DocumentAppearance::from_node(&read));
-            let expanded = !self.collapsed.contains(node);
+            let expanded = self.quick_opens_folds() || !self.collapsed.contains(node);
             if !expanded {
                 skip_below = Some(depth);
             }
@@ -3270,6 +3398,7 @@ impl ExploreView {
         self.current_profile = Some(current_profile);
         self.workspaces = workspaces;
         self.current = current;
+        self.note_rail_visitor();
         self.check_workspace_drag_membership();
         if let Some(id) = focused_workspace {
             let rows = self.popover_rows();
@@ -3325,12 +3454,15 @@ impl ExploreView {
                 .map(|(index, _)| *index);
             if let Some(popover) = self.popover.as_mut() {
                 popover.hover = next.or_else(|| {
-                    rows.iter()
-                        .position(|row| *row == PopoverRow::ProfilesHeading)
+                    rows.iter().position(|row| {
+                        *row == PopoverRow::ProfileAction(
+                            popover_elements::profiles::MenuAction::New,
+                        )
+                    })
                 });
             }
-            if next.is_none() {
-                self.popover_part = Some(PopoverPart::Gear);
+            if next.is_none() || next.is_some_and(|index| matches!(rows[index], PopoverRow::Profile(i) if Some(self.profiles[i].id) == self.current_profile)) {
+                self.popover_part = None;
             }
         }
         changed
@@ -3362,6 +3494,24 @@ impl ExploreView {
             .borrow()
             .deletion_of(former)?;
         Some((crate::manage::workspaces::app_profile(former), deletion))
+    }
+
+    /// The workspaces in this device's Trash that the account still keeps
+    /// under **this window's Profile** (trash-recovery PLAN.final P2) — the
+    /// only Profile's menu they are listed in, because it is where *Restore*
+    /// puts them. Empty without a controller or a Profile.
+    pub(crate) fn trashed_in_account_rows(&self) -> Vec<koru_workspaces_ui::TrashedInAccountRow> {
+        let (Some(controller), Some(profile)) =
+            (self.workspace_controller.as_ref(), self.current_profile)
+        else {
+            return Vec::new();
+        };
+        controller
+            .borrow()
+            .trashed_in_account_of(crate::manage::workspaces::catalog_profile(profile))
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn set_workspace_controller(&mut self, controller: crate::manage::SharedWorkspaces) {
@@ -3400,6 +3550,14 @@ impl ExploreView {
             return false;
         }
         self.catalog = workspaces;
+        true
+    }
+
+    pub fn set_profile_workspace_counts(&mut self, counts: HashMap<ProfileId, usize>) -> bool {
+        if self.profile_workspace_counts == counts {
+            return false;
+        }
+        self.profile_workspace_counts = counts;
         true
     }
 
@@ -3445,6 +3603,13 @@ impl ExploreView {
 
     pub(crate) fn popover_is(&self, kind: PopoverKind) -> bool {
         self.live().is_some_and(|p| p.kind == kind)
+    }
+
+    /// Retain the heading anchor through dismissal so its fade does not jump.
+    pub(crate) fn popover_anchors_to_heading(&self) -> bool {
+        self.popover
+            .as_ref()
+            .is_some_and(|p| p.anchor == PopoverAnchor::Heading)
     }
 
     /// Which row of the open popover is highlighted, if any.
@@ -3585,6 +3750,12 @@ impl ExploreView {
     /// It stays in `Some` until the fade finishes, but stops taking input on
     /// this call — so the press that dismissed it cannot also choose a row.
     pub fn close_popover(&mut self) -> bool {
+        // A cascade opens and closes as one unit. Removing its anchor while
+        // fading the child would relocate Help to the standalone position.
+        self.help_aim = None;
+        if self.help_parent.take().is_some() {
+            return self.popover.take().is_some();
+        }
         let Some(p) = self.popover.as_mut() else {
             return false;
         };
@@ -3652,6 +3823,8 @@ impl ExploreView {
     /// closing — one panel, two pages — and moves the panel to the other
     /// anchor.
     fn toggle_popover_from(&mut self, kind: PopoverKind, anchor: PopoverAnchor) {
+        self.help_parent = None;
+        self.help_aim = None;
         let now = Instant::now();
         let switcher = |k: PopoverKind| k != PopoverKind::LibraryActions;
         match self.popover.as_mut() {
@@ -3704,22 +3877,17 @@ impl ExploreView {
     /// both are drawn.
     fn rows_for(&self, kind: PopoverKind) -> Vec<PopoverRow> {
         match kind {
-            PopoverKind::Help => help::Action::ALL
-                .into_iter()
-                .filter(|action| {
-                    *action != help::Action::Offer || self.help.projection().action.is_some()
-                })
-                .map(PopoverRow::Help)
-                .collect(),
+            PopoverKind::Help => self.help.rows().into_iter().map(PopoverRow::Help).collect(),
+            PopoverKind::Summary if self.workspace_filter.is_some() => {
+                self.filtered_workspace_rows()
+            }
             PopoverKind::Summary => {
                 let list = &self.workspaces;
                 let mut out = Vec::with_capacity(list.len() + 1);
-                out.extend(
-                    self.sync_channels()
-                        .controls()
-                        .into_iter()
-                        .map(|(action, _)| PopoverRow::WorkspaceAction(action)),
-                );
+                // No Profile card and its sync controls at the top, and no
+                // Trash at the foot: the menu is the rail's `…` now, and it
+                // lists workspaces. Sync is the Profile menu's, Trash the
+                // column's floor row.
                 // **Unassigned first** (root-catalog §3.6): a workspace no
                 // Profile lists is reachable before this Profile's own rows,
                 // and only while there is one.
@@ -3729,6 +3897,12 @@ impl ExploreView {
                     if self.unassigned_restorable(row).is_some() {
                         out.push(PopoverRow::UnassignedRestore(i));
                     }
+                }
+                // Then what is in the Trash here while the account still
+                // keeps it under this Profile: the row and its one action.
+                for i in 0..self.trashed_in_account_rows().len() {
+                    out.push(PopoverRow::TrashedInAccount(i));
+                    out.push(PopoverRow::TrashedRestoreTo(i));
                 }
                 out.push(PopoverRow::WorkspacesHeading);
                 // **Pinned first, archived not at all — except the one you are
@@ -3755,8 +3929,12 @@ impl ExploreView {
                 out.extend([
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::New),
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
-                    PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Trash),
                 ]);
+                if self.pending_document_deletions > 0 {
+                    out.push(PopoverRow::WorkspaceAction(
+                        workspace_menu_elements::MenuAction::ReviewDeletions,
+                    ));
+                }
                 if self.workspace_waiting.is_some() || self.workspace_notice.is_some() {
                     out.push(PopoverRow::WorkspaceNotice);
                 }
@@ -3773,17 +3951,19 @@ impl ExploreView {
             // its tick, as the chip's page lists workspaces — and the foot
             // (the review's note, E78).
             PopoverKind::Profiles => {
-                use popover_elements::profiles::MenuAction;
-                let mut out = vec![PopoverRow::ProfilesHeading];
+                let mut out = Vec::new();
                 out.extend((0..self.profiles.len()).map(PopoverRow::Profile));
-                out.push(PopoverRow::ProfileAction(MenuAction::New));
+                use popover_elements::profiles::MenuAction;
                 out.extend(
-                    self.sync_channels()
-                        .controls()
-                        .into_iter()
-                        .map(|(action, _)| PopoverRow::WorkspaceAction(action)),
+                    [
+                        MenuAction::New,
+                        MenuAction::Sync,
+                        MenuAction::Settings,
+                        MenuAction::Help,
+                    ]
+                    .into_iter()
+                    .map(PopoverRow::ProfileAction),
                 );
-                out.extend([MenuAction::Sync, MenuAction::Settings].map(PopoverRow::ProfileAction));
                 out
             }
             PopoverKind::LibraryActions => actions::available(self.mode)
@@ -3836,6 +4016,13 @@ impl ExploreView {
 
     fn panel_at(&self, area: Rect, viewport: (f32, f32), page: f32) -> Option<Rect> {
         let p = self.popover.as_ref()?;
+        self.panel_for(area, viewport, page, p)
+    }
+
+    fn panel_for(&self, area: Rect, viewport: (f32, f32), page: f32, p: &Popover) -> Option<Rect> {
+        if p.kind == PopoverKind::Help && self.help_parent.is_some() {
+            return self.help_flyout_panel(area, viewport);
+        }
         if area.w <= 0.0 && p.anchor == PopoverAnchor::Heading {
             return None;
         }
@@ -3860,6 +4047,8 @@ impl ExploreView {
             p.kind != PopoverKind::LibraryActions && p.anchor != PopoverAnchor::Heading;
         let w = if p.kind == PopoverKind::LibraryActions {
             ACTIONS_POPOVER_W
+        } else if p.kind == PopoverKind::Profiles {
+            theme::metrics::PROFILE_MENU_W.value
         } else if beside_rail {
             POPOVER_W
         } else {
@@ -3888,14 +4077,19 @@ impl ExploreView {
             PopoverKind::LibraryActions => self.actions_button(area).x.max(POPOVER_EDGE),
         };
         let x = x.min((viewport.0 - w - POPOVER_EDGE).max(POPOVER_EDGE));
+        // **The quick switcher at the mouse**: its corner on the pointer,
+        // pulled back inside the window wherever it would cross an edge.
+        if p.anchor == PopoverAnchor::Pointer
+            && let Some((px, py)) = self.switcher_at
+        {
+            let x = px.min(viewport.0 - w - POPOVER_EDGE).max(POPOVER_EDGE);
+            let y = py.min(viewport.1 - h - POPOVER_EDGE).max(POPOVER_EDGE);
+            return Some(Rect::new(x, y, w, h));
+        }
         let y = match p.kind {
             PopoverKind::Summary => {
-                let square = self
-                    .apps_rail_rects(rail)
-                    .workspaces
-                    .first()
-                    .map(|(_, r)| *r)
-                    .unwrap_or(rail);
+                let menu = self.apps_rail_rects(rail).workspace_menu;
+                let square = if menu.w > 0.0 { menu } else { rail };
                 square
                     .y
                     .min((viewport.1 - h - POPOVER_EDGE).max(POPOVER_EDGE))
@@ -3908,11 +4102,7 @@ impl ExploreView {
             }
             PopoverKind::Profiles | PopoverKind::Help => {
                 let rects = self.apps_rail_rects(rail);
-                let square = if p.kind == PopoverKind::Help {
-                    rects.help
-                } else {
-                    rects.profile
-                };
+                let square = rects.profile;
                 let foot = (square.y + square.h).min(viewport.1 - POPOVER_EDGE);
                 h = h.min((foot - POPOVER_EDGE).max(POPOVER_ROW_H));
                 (foot - h).max(POPOVER_EDGE)
@@ -4180,10 +4370,14 @@ impl ExploreView {
             // so the row it is about stays lit.
             PopoverRow::UnassignedMove(_) => true,
             PopoverRow::Unassigned(_) | PopoverRow::UnassignedRestore(_) => false,
+            // The row is words; its action closes the page for the question.
+            PopoverRow::TrashedInAccount(_) => true,
+            PopoverRow::TrashedRestoreTo(_) => false,
             PopoverRow::WorkspacesHeading => part != PopoverPart::Gear,
             PopoverRow::ProfilesHeading => part != PopoverPart::Gear,
             // The foot's words do nothing; each button is a destination —
             // Settings, the Manage tab, the website, a creator.
+            PopoverRow::ProfileAction(popover_elements::profiles::MenuAction::Help) => true,
             PopoverRow::ProfileAction(_) | PopoverRow::Help(_) => false,
             PopoverRow::Profile(_) | PopoverRow::Workspace(_) | PopoverRow::LibraryAction(_) => {
                 false
@@ -4245,6 +4439,15 @@ impl ExploreView {
                 Some((profile, deletion)) => Outcome::RestoreProfile { profile, deletion },
                 None => Outcome::Consumed,
             },
+            PopoverRow::TrashedInAccount(_) => Outcome::Consumed,
+            // Into the Profile the row names, which is this window's.
+            PopoverRow::TrashedRestoreTo(i) => match self.trashed_in_account_rows().get(i) {
+                Some(row) => Outcome::RestoreWorkspaceTo {
+                    workspace: crate::manage::workspaces::app_workspace(row.id),
+                    profile: crate::manage::workspaces::app_profile(row.profile),
+                },
+                None => Outcome::Consumed,
+            },
             PopoverRow::Workspace(i) => {
                 let Some(id) = self.workspaces.get(i).map(|w| w.id) else {
                     return Outcome::Consumed;
@@ -4262,13 +4465,13 @@ impl ExploreView {
                 }
             }
             // The host resolves the Profile's usable remembered workspace.
-            // Its gear opens Manage on that Profile instead.
+            // The trailing action opens it separately without switching here.
             PopoverRow::Profile(i) => {
                 let Some(id) = self.profiles.get(i).map(|p| p.id) else {
                     return Outcome::Consumed;
                 };
                 if part == PopoverPart::Gear {
-                    return Outcome::ManageProfile(id);
+                    return Outcome::OpenProfileInNewWindow(id);
                 }
                 if self.current_profile == Some(id) {
                     Outcome::Consumed
@@ -4287,6 +4490,19 @@ impl ExploreView {
             PopoverRow::Help(action) => Outcome::Help(action),
             PopoverRow::ProfileAction(action) => action.outcome(),
             PopoverRow::LibraryAction(action) => self.choose_library_action(action),
+        }
+    }
+
+    fn open_heading_actions(&mut self, area: Rect) -> Outcome {
+        if self.mode == NavigatorMode::Files {
+            self.close_popover();
+            let button = self.actions_button(area);
+            Outcome::LibraryMenu {
+                at: (button.x, button.y + button.h),
+            }
+        } else {
+            self.toggle_popover(PopoverKind::LibraryActions);
+            Outcome::Consumed
         }
     }
 
@@ -4325,7 +4541,138 @@ impl ExploreView {
     ///
     /// Enter on a Profile row switches with the list left up; on the
     /// heading it opens the ⋯ menu; on a workspace it switches and shuts.
+    /// **Ctrl+Alt+W: the workspaces as a filtered list** (2026-11-10). The
+    /// workspace page with only its rows under a search field — no heading,
+    /// no unassigned group, no New or Import — so typing narrows it and
+    /// Enter switches. Shut again when it is already what is showing.
+    ///
+    /// **At the mouse** when it is over the window: the corner of the panel
+    /// on the pointer, kept inside the window. With no pointer to go by it
+    /// hangs off the rail as the menu does.
+    pub fn open_workspace_switcher(
+        &mut self,
+        engine: &mut TextEngine,
+        pointer: Option<(f32, f32)>,
+    ) -> bool {
+        if self.workspace_filter_active() {
+            return self.close_popover();
+        }
+        self.workspace_filter = Some(String::new());
+        self.workspace_filter_field = Some(std::rc::Rc::new(std::cell::RefCell::new(
+            koru_ui::text_field::TextField::new(engine, theme::role::ui()),
+        )));
+        self.switcher_at = pointer;
+        let anchor = if pointer.is_some() {
+            PopoverAnchor::Pointer
+        } else {
+            PopoverAnchor::WorkspaceRail
+        };
+        if self.live().is_some_and(|p| p.kind == PopoverKind::Summary) {
+            if let Some(p) = self.popover.as_mut() {
+                p.anchor = anchor;
+            }
+            self.hover_current_workspace();
+            return true;
+        }
+        self.toggle_popover_from(PopoverKind::Summary, anchor);
+        self.hover_current_workspace();
+        true
+    }
+
+    /// A key for the quick switcher's field: typed in, and the list narrowed
+    /// to what it now says.
+    pub fn workspace_filter_key(
+        &mut self,
+        engine: &mut TextEngine,
+        key: &winit::keyboard::Key,
+        text: Option<&str>,
+        mods: winit::keyboard::ModifiersState,
+    ) -> bool {
+        let Some(field) = self.workspace_filter_field.clone() else {
+            return false;
+        };
+        field.borrow_mut().key(engine, key, text, mods);
+        let query = field.borrow().value();
+        self.set_workspace_filter(&query);
+        true
+    }
+
+    /// Whether the quick switcher is the page showing.
+    pub fn workspace_filter_active(&self) -> bool {
+        self.workspace_filter.is_some()
+            && self.live().is_some_and(|p| p.kind == PopoverKind::Summary)
+    }
+
+    /// The field's text changed: narrow the list, and put the keyboard on
+    /// the first match — what Enter then opens.
+    pub fn set_workspace_filter(&mut self, query: &str) {
+        if self.workspace_filter.as_deref() == Some(query) {
+            return;
+        }
+        self.workspace_filter = Some(query.to_owned());
+        let first = (!self.filtered_workspace_rows().is_empty()).then_some(0);
+        if let Some(p) = self.popover.as_mut() {
+            p.hover = first;
+            p.scroll = 0.0;
+        }
+        self.popover_part = None;
+    }
+
+    /// The rows the quick switcher lists: the workspace page's own — pinned
+    /// first, archived only when it is the one open, deleted never — whose
+    /// names hold the query, ignoring case.
+    fn filtered_workspace_rows(&self) -> Vec<PopoverRow> {
+        let query = self
+            .workspace_filter
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let list = &self.workspaces;
+        let mut shown: Vec<usize> = (0..list.len())
+            .filter(|&i| {
+                let w = &list[i];
+                w.deleted_at.is_none()
+                    && (!w.archived || self.current == Some(w.id))
+                    && (query.is_empty() || w.name.to_lowercase().contains(&query))
+            })
+            .collect();
+        shown.sort_by_key(|&i| !list[i].pinned);
+        shown.into_iter().map(PopoverRow::Workspace).collect()
+    }
+
+    /// Where the quick switcher's field is, while it shows. Tests only: the
+    /// field paints itself as an element of the page.
+    #[cfg(test)]
+    pub fn popover_filter_rect(&self, area: Rect, viewport: (f32, f32)) -> Option<Rect> {
+        if !self.workspace_filter_active() {
+            return None;
+        }
+        self.with_page(area, viewport, |frame| {
+            frame
+                .node(popover_elements::WORKSPACE_FILTER)
+                .map(|node| node.rect)
+        })
+        .flatten()
+    }
+
     pub fn popover_key(&mut self, key: &winit::keyboard::Key) -> Option<Outcome> {
+        if matches!(
+            key,
+            winit::keyboard::Key::Named(
+                winit::keyboard::NamedKey::Escape | winit::keyboard::NamedKey::ArrowLeft
+            )
+        ) && self.restore_help_parent()
+        {
+            return Some(Outcome::Consumed);
+        }
+        if matches!(
+            key,
+            winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowRight)
+        ) && self.hovering_profile_help()
+        {
+            return Some(Outcome::OpenHelp);
+        }
         use winit::keyboard::{Key, NamedKey};
         self.live()?;
         let rows = self.popover_rows();
@@ -4370,7 +4717,8 @@ impl ExploreView {
                 if matches!(
                     hovered,
                     Some(PopoverRow::Workspace(_) | PopoverRow::Profile(_))
-                ) && self.popover_part.is_none() =>
+                ) && self.popover_part.is_none()
+                    && !matches!(hovered, Some(PopoverRow::Profile(i)) if self.profiles.get(i).is_some_and(|p| Some(p.id) == self.current_profile)) =>
             {
                 self.popover_part = Some(PopoverPart::Gear);
                 Some(Outcome::Consumed)
@@ -4443,7 +4791,7 @@ impl ExploreView {
     /// the tab row have, owned by the shell's stack and visible in the
     /// inspector as a `Gap`.
     fn rows_top(&self, area: Rect) -> f32 {
-        self.heading_band(area).y + HEADER_H + theme::NAV_PAD
+        self.heading_band(area).y + HEADER_H + theme::NAV_PAD + self.quick_band()
     }
 
     /// The rail beside this pane: `RAIL_W` wide to its left, under the lane.
@@ -4485,14 +4833,39 @@ impl ExploreView {
     ///
     /// Zero-width in a collapsed column, so heading actions decline it — the same
     /// guard `row_rects` and `header_at` use, and for the same reason.
+    pub(crate) fn set_floating(&mut self, floating: bool) {
+        self.floating = floating;
+    }
+
+    fn lane_height(&self) -> f32 {
+        if self.floating { 0.0 } else { WORKSPACE_ROW_H }
+    }
+
+    /// The pane's horizontal content band: `area` inset by [`PANE_PAD_X`] on
+    /// both sides so the heading, quick filter, rows and mode subviews breathe
+    /// off the rail hairline and the document border.
+    ///
+    /// The pane's background fill, right border hairline, scrollbar and popover
+    /// anchoring keep the outer `area`.
+    pub fn content_area(&self, area: Rect) -> Rect {
+        let inset = PANE_PAD_X.min(area.w * 0.5).max(0.0);
+        Rect::new(
+            area.x + inset,
+            area.y,
+            (area.w - inset * 2.0).max(0.0),
+            area.h,
+        )
+    }
+
     fn heading_band(&self, area: Rect) -> Rect {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Rect::new(area.x, area.y, 0.0, 0.0);
         }
         Rect::new(
-            area.x,
-            area.y + WORKSPACE_ROW_H + HEADER_PAD,
-            area.w,
+            inner.x,
+            inner.y + self.lane_height() + HEADER_PAD,
+            inner.w,
             HEADER_H,
         )
     }
@@ -4546,12 +4919,17 @@ impl ExploreView {
     pub fn apps_rail_mouse_down(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
         let rects = self.apps_rail_rects(rail);
         match self.rail_hit(rail, x, y) {
-            Some(apps_rail::Hit::Workspace(id)) if self.current != Some(id) => {
+            // **A square switches, and can be carried** — the open one too,
+            // so the run can be put in any order. The switch happens on
+            // release, which is what lets the same press start a drag.
+            Some(apps_rail::Hit::Workspace(id)) => {
                 self.close_popover();
                 self.begin_workspace_drag(id, &rects, y);
                 Outcome::Consumed
             }
-            Some(apps_rail::Hit::Workspace(_)) | Some(apps_rail::Hit::WaitingWorkspace) => {
+            // No workspace open: the waiting square still opens the menu,
+            // the one way to choose one.
+            Some(apps_rail::Hit::WaitingWorkspace) | Some(apps_rail::Hit::WorkspaceMenu) => {
                 self.toggle_popover(PopoverKind::Summary);
                 Outcome::Consumed
             }
@@ -4568,8 +4946,19 @@ impl ExploreView {
                     Outcome::Consumed
                 }
             }
+            Some(apps_rail::Hit::Pin(id)) => {
+                if let Some((_, square)) = rects.pins.iter().find(|(pin, _)| *pin == id) {
+                    self.begin_pin_drag(id, *square, y);
+                }
+                Outcome::OpenMiniAppPin(id)
+            }
+            Some(apps_rail::Hit::PinOverflow) => Outcome::OpenMiniAppPins,
             Some(apps_rail::Hit::Overflow) => Outcome::OpenRailOverflow,
             Some(apps_rail::Hit::Help) => Outcome::OpenHelp,
+            Some(apps_rail::Hit::Settings) => {
+                self.close_popover();
+                Outcome::OpenSettings
+            }
             Some(apps_rail::Hit::Profile) => {
                 self.toggle_profile_popover();
                 Outcome::Consumed
@@ -4669,17 +5058,24 @@ impl ExploreView {
         scene::fill(
             scene,
             root,
-            // The theme's ground, or the base colour chosen for this theme.
             theme::base_fill(),
             &scene::rect(r.band.x, r.band.y - lane_h, r.band.w, r.band.h + lane_h),
         );
-        // Hairline between the rail and the pane.
-        scene::fill(
-            scene,
-            root,
-            p.panel_border,
-            &scene::rect(r.band.x + r.band.w - 1.0, r.band.y, 1.0, r.band.h),
-        );
+        // Hairline between the rail and the docked pane, meeting the explorer's
+        // top hairline cleanly at 90 degrees.
+        if !self.floating {
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(
+                    r.band.x + r.band.w - 0.5,
+                    r.band.y - 0.5,
+                    0.5,
+                    (r.band.h + 0.5).max(0.0),
+                ),
+            );
+        }
         self.paint_rail_elements(scene, root, engine, rail);
     }
 
@@ -4691,8 +5087,9 @@ impl ExploreView {
     /// be able to find and reveal. Two callers, one sum, so a row can never be
     /// published somewhere other than where it is drawn.
     pub fn row_band(&self, area: Rect, i: usize) -> Rect {
+        let inner = self.content_area(area);
         let y = self.rows_top(area) + i as f32 * theme::NAV_ROW_H - self.scroll;
-        Rect::new(area.x, y, area.w, theme::NAV_ROW_H)
+        Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)
     }
 
     /// The one function that owns the row geometry. Drawing and hit-testing
@@ -4705,7 +5102,7 @@ impl ExploreView {
         // A collapsed column has no rows to offer. `Rect::contains` is
         // inclusive on every edge, so a zero-width row at x=0 would otherwise
         // answer for clicks meant for the view beside it.
-        if area.w <= 0.0 {
+        if self.content_area(area).w <= 0.0 {
             return Vec::new();
         }
         let top = self.rows_top(area);
@@ -4852,13 +5249,16 @@ impl ExploreView {
     /// row at `x = 0` would answer for a click meant for the view beside it.
     /// Which rows are pinned to the floor, top to bottom.
     ///
-    /// **None, since the Trash row left** (the review's note, E63): the Trash is
-    /// the floor menu's row now, with its count, and a second door at the
-    /// nav's foot was one more thing on every glance. The stack stays —
-    /// the band the library gets, the hit test, the hover, the drawing all
-    /// follow from this one list — for the next standing place.
+    /// **The Trash, again** (CTO, 2026-11-18). E63 moved it to the floor
+    /// menu's row; that menu no longer carries it, which left the Trash
+    /// reachable from nowhere. It is back at the nav's foot until the floor
+    /// menu offers it. A Socials column shows no library, so no footer.
     fn footer_rows(&self) -> &'static [FooterRow] {
-        &[]
+        if self.showing_socials() {
+            &[]
+        } else {
+            &[FooterRow::Trash]
+        }
     }
 
     /// Where each pinned row sits.
@@ -4869,17 +5269,18 @@ impl ExploreView {
     /// inclusive on every edge and a zero-width row at `x = 0` would answer for
     /// a click meant for the view beside it.
     pub fn footer_rects(&self, area: Rect) -> Vec<(FooterRow, Rect)> {
-        if area.w <= 0.0 {
+        let inner = self.content_area(area);
+        if inner.w <= 0.0 {
             return Vec::new();
         }
         let rows = self.footer_rows();
         let mut out = Vec::with_capacity(rows.len());
         // Above the floor band (QUESTIONS.md Q-P): the pinned rows keep
         // their place at the nav's foot, and the floor is the window's.
-        let mut y = area.y + area.h - FOOTER_PAD;
+        let mut y = inner.y + inner.h - FOOTER_PAD;
         for row in rows.iter().rev() {
             y -= theme::NAV_ROW_H;
-            out.push((*row, Rect::new(area.x, y, area.w, theme::NAV_ROW_H)));
+            out.push((*row, Rect::new(inner.x, y, inner.w, theme::NAV_ROW_H)));
         }
         out.reverse();
         out
@@ -5082,6 +5483,13 @@ impl ExploreView {
         mods: PressMods,
     ) -> Outcome {
         let PressMods { ctrl, shift, .. } = mods;
+        // A click outside the trigger/bridge chooses that parent row directly
+        // rather than being swallowed by the hover aim corridor.
+        self.help_aim = None;
+        self.help_pointer_to_parent(area, viewport, x, y);
+        if self.help_parent_or_bridge_contains(area, viewport, x, y) {
+            return Outcome::Consumed;
+        }
         // The popover first: it floats *over* the pane, so a row underneath it
         // would otherwise answer for a press meant for a menu item — the same
         // ordering a tab's close box needs against the tab it sits in.
@@ -5097,6 +5505,9 @@ impl ExploreView {
         let action = self.directory_tree.press(band, x, y);
         if band.contains(x, y) {
             return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
+        }
+        if let Some(out) = self.quick_press(area, x, y) {
+            return out;
         }
         let area = self.special_content_area(area);
         // Match the document scrollbar: the wider invisible gutter claims the
@@ -5121,13 +5532,13 @@ impl ExploreView {
             if self.mode == NavigatorMode::Chats {
                 return Outcome::NewAiChat;
             }
-            self.toggle_popover(PopoverKind::LibraryActions);
-            return Outcome::Consumed;
+            return self.open_heading_actions(area);
         }
 
         // The rail owns everything below the heading in tasks mode — including
         // the background, which is still ours: a press on it must not fall
         // through to the view beside the column.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
             // Alt alone on a queue, a list or Reminders asks where its page
@@ -5135,11 +5546,22 @@ impl ExploreView {
             // sees the press, so nothing is selected and no list drag is
             // armed.
             if mods.asks_where()
-                && let Some(target) = self.rail.target_at(area, top, x, y)
+                && let Some(target) = self.rail.target_at(inner, top, x, y)
             {
                 return Outcome::Tasks(rail::TasksRailRequest::ChoosePlace { target, at: (x, y) });
             }
-            return match self.rail.mouse_down(area, top, x, y, ctrl) {
+            // A queue or a list opens a page with nothing to type in: the
+            // next letters are the filter's.
+            self.quick_armed = true;
+            let request = self
+                .rail
+                .mouse_down(inner, top, x, y, mods.ctrl, mods.shift);
+            // Nothing matched: the press is on empty ground, and that is
+            // still activating the pane.
+            if request.is_none() {
+                self.take_quick_filter_keyboard(area);
+            }
+            return match request {
                 Some(request) => Outcome::Tasks(request),
                 None => Outcome::Consumed,
             };
@@ -5148,14 +5570,14 @@ impl ExploreView {
         // rail's terms.
         if self.mode == NavigatorMode::Home {
             let top = self.rows_top(area);
-            return self.home_nav.mouse_down(area, top, x, y);
+            return self.home_nav.mouse_down(inner, top, x, y);
         }
         // The artifacts surface owns everything below the heading in its
         // mode, on the rail's terms and for the rail's reason — and reports
         // no request, because it performs what it offers itself.
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            self.artifacts.mouse_down(area, top, x, y);
+            self.artifacts.mouse_down(inner, top, x, y);
             return Outcome::Consumed;
         }
         // The Chats view owns everything below the heading in its mode, and
@@ -5166,7 +5588,7 @@ impl ExploreView {
             // document row — off the row's pin and ⋯, which keep their own
             // meaning. Nothing is picked: the chooser is the answer.
             if mods.asks_where()
-                && let Some(chat) = self.chats.chat_pressed_at(area, top, x, y)
+                && let Some(chat) = self.chats.chat_pressed_at(inner, top, x, y)
             {
                 return Outcome::ChoosePlace {
                     reference: koru_editor::Reference::Chat(koru_editor::ChatTarget {
@@ -5176,7 +5598,16 @@ impl ExploreView {
                     at: (x, y),
                 };
             }
-            self.chats.mouse_down_with(area, top, x, y, ctrl, shift);
+            // A press on a chat row is being in the sidebar too.
+            self.quick_armed = true;
+            // A press off every row is the pane's empty ground. A press on a
+            // row keeps the meaning it already had and does not also pull the
+            // keyboard off the chat it just opened.
+            let on_row = self.chats.chat_at(inner, top, x, y).is_some();
+            self.chats.mouse_down_with(inner, top, x, y, ctrl, shift);
+            if !on_row {
+                self.take_quick_filter_keyboard(area);
+            }
             return self.chats_outcome();
         }
 
@@ -5208,7 +5639,9 @@ impl ExploreView {
 
         let Some(i) = self.row_at(area, x, y) else {
             // Still ours — a press on the column's background must not fall
-            // through to whatever is behind it.
+            // through to whatever is behind it. While a filter is showing,
+            // that press is also how the pane takes the keyboard.
+            self.take_quick_filter_keyboard(area);
             return Outcome::Consumed;
         };
         // Pointing at a row is also how the tree takes the keyboard, so the
@@ -5355,7 +5788,7 @@ impl ExploreView {
                     carried_order: Vec::new(),
                     item_count: 1,
                     last: None,
-                    spring: None,
+                    spring: Default::default(),
                 });
                 return Outcome::Consumed;
             }
@@ -5382,6 +5815,11 @@ impl ExploreView {
         // release; files stay selected because opening or saving a file is an
         // explicit action. Non-manifest landmarks open immediately.
         if matches!(row.kind, Kind::Document | Kind::File) {
+            // **A press on a row is being in the sidebar**: the letters that
+            // follow filter it (owner, 2026-11-16, after the first build
+            // gave them to the document a press had opened). A press in the
+            // page gives the keyboard back, as it always has.
+            self.quick_armed = true;
             self.press_selection(i, ctrl, shift);
             self.drag = Some(RowDrag {
                 grab: row.node,
@@ -5402,7 +5840,7 @@ impl ExploreView {
                 carried_order: Vec::new(),
                 item_count: 1,
                 last: None,
-                spring: None,
+                spring: Default::default(),
             });
             return Outcome::Consumed;
         }
@@ -5590,9 +6028,10 @@ impl ExploreView {
         // gesture for the reason it owns `mouse_down`: `self.rows` is the
         // library's, and asking it where a right-click landed in tasks mode
         // would answer with a document nothing on screen is showing.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
-            return match self.rail.context_menu(area, top, x, y) {
+            return match self.rail.context_menu(inner, top, x, y) {
                 Some(request) => Outcome::Tasks(request),
                 None => Outcome::Consumed,
             };
@@ -5608,7 +6047,7 @@ impl ExploreView {
         // built — the boundary every other row menu here keeps.
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            return match self.chats.context_menu(area, top, x, y) {
+            return match self.chats.context_menu(inner, top, x, y) {
                 Some(chats) => Outcome::AiChatMenu { chats, at: (x, y) },
                 None => Outcome::Consumed,
             };
@@ -5767,6 +6206,49 @@ impl ExploreView {
     /// A double-click on an image row asks the container to open its rename
     /// field. A double-click on a file whose bytes are here opens it in the
     /// associated app. Document rows already navigated on the first click.
+    /// **A double-click on a row that holds rows opens it, or shuts it** — a
+    /// document with documents inside, or a list with lists inside. Answers
+    /// whether it did, so the caller rebuilds and repaints.
+    ///
+    /// Not on the chevron's own slot: a press there already toggled, twice,
+    /// and a third would undo the gesture.
+    pub fn toggle_fold_at(&mut self, area: Rect, viewport: (f32, f32), x: f32, y: f32) -> bool {
+        if self.popover_at(area, viewport, x, y).is_some() {
+            return false;
+        }
+        if self.showing_tasks() {
+            let inner = self.content_area(area);
+            let top = self.rows_top(area);
+            return self.rail.toggle_fold_at(inner, top, x, y);
+        }
+        if self.mode != NavigatorMode::Documents {
+            return false;
+        }
+        let Some(i) = self.row_at(area, x, y) else {
+            return false;
+        };
+        let row = self.rows[i].clone();
+        if !row.has_children {
+            return false;
+        }
+        let on_caret = self
+            .row_rects(area)
+            .into_iter()
+            .find(|(r, _)| *r == i)
+            .is_some_and(|(_, rect)| self.row_parts(&row, rect).caret.contains(x, y));
+        if on_caret {
+            return false;
+        }
+        let opening = self.fold_set_ref().contains(&row.node);
+        if opening {
+            self.fold_set().remove(&row.node);
+        } else {
+            self.fold_set().insert(row.node);
+        }
+        self.start_turn(row.node, opening);
+        true
+    }
+
     pub fn mouse_double_click(&self, area: Rect, viewport: (f32, f32), x: f32, y: f32) -> Outcome {
         // The header and the popover acted on the first click. Without this,
         // the second click of a double-click would re-toggle the popover and it
@@ -5801,11 +6283,11 @@ impl ExploreView {
     }
 
     pub fn mouse_move(&mut self, area: Rect, viewport: (f32, f32), x: f32, y: f32) -> bool {
-        let band = self.directory_band(area);
-        let local_changed = self.directory_tree.hover(band, x, y);
-        if band.contains(x, y) {
-            return local_changed;
+        let returned_to_parent = self.help_pointer_to_parent(area, viewport, x, y);
+        if returned_to_parent {
+            self.popover_part = None;
         }
+        let directory_band = self.directory_band(area);
         let area = self.special_content_area(area);
         // A grabbed thumb follows the pointer outside its narrow lane, exactly
         // like the document scrollbar and the row drag below.
@@ -5820,11 +6302,15 @@ impl ExploreView {
         // A drag in flight follows the pointer wherever it goes — including out
         // of the column, the way a leaf row-drag does — so it is settled before
         // any hover tracking that would otherwise move a highlight under it.
+        // **Nothing is carried while the quick filter is on**: the rows
+        // shown are not neighbours, and a drop between two of them would
+        // land somewhere the reader cannot see.
+        let filtering = self.quick.is_some();
         if let Some(d) = self.drag.as_mut() {
             d.y = y;
             d.area = area;
             if !d.armed {
-                if (y - d.origin_y).abs() < DRAG_ARM_PX {
+                if filtering || (y - d.origin_y).abs() < DRAG_ARM_PX {
                     // Still latent: track the hover the way a click would, so
                     // the row under the pointer reads as active.
                     let hover = self.row_at(area, x, y);
@@ -5841,6 +6327,11 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
+        let local_changed = if popover.is_some() {
+            self.directory_tree.hover(directory_band, -1.0, -1.0)
+        } else {
+            self.directory_tree.hover(directory_band, x, y)
+        };
         let actions = popover.is_none() && self.actions_at(area, x, y);
         let on_footer = if popover.is_some() {
             None
@@ -5861,12 +6352,13 @@ impl ExploreView {
         // The rail's own rows, tracked on the same pass and under the same
         // exclusions — the heading, the mode buttons and an open popover all
         // outrank it.
+        let inner = self.content_area(area);
         let artifacts_moved = if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
             if popover.is_some() || actions {
                 self.artifacts.clear_hover()
             } else {
-                self.artifacts.mouse_move(area, top, x, y)
+                self.artifacts.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -5876,7 +6368,7 @@ impl ExploreView {
             if popover.is_some() || actions {
                 self.chats.clear_hover()
             } else {
-                self.chats.mouse_move(area, top, x, y)
+                self.chats.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -5886,7 +6378,7 @@ impl ExploreView {
             if popover.is_some() || actions {
                 self.home_nav.clear_hover()
             } else {
-                self.home_nav.mouse_move(area, top, x, y)
+                self.home_nav.mouse_move(inner, top, x, y)
             }
         } else {
             false
@@ -5899,7 +6391,7 @@ impl ExploreView {
                 if !self.rail.dragging() && (popover.is_some() || actions) {
                     self.rail.clear_hover()
                 } else {
-                    self.rail.mouse_move(area, top, x, y)
+                    self.rail.mouse_move(inner, top, x, y)
                 }
             } else {
                 false
@@ -5912,7 +6404,9 @@ impl ExploreView {
                     if blocked { -1. } else { y },
                 )
             });
-        let mut moved = socials_moved
+        let mut moved = returned_to_parent
+            || local_changed
+            || socials_moved
             || rail_moved
             || artifacts_moved
             || chats_moved
@@ -5935,6 +6429,11 @@ impl ExploreView {
         if let Some(p) = self.popover.as_mut().filter(|p| !p.closing) {
             moved |= p.hover != popover;
             p.hover = popover;
+        }
+        if self.hovering_profile_help() {
+            self.help_aim = Some((x, y));
+        } else if self.help_parent.is_none() {
+            self.help_aim = None;
         }
         moved
     }
@@ -6028,6 +6527,7 @@ impl ExploreView {
             || self.hold_reveal_pending()
             || self.rail.animating()
             || self.rail_slides.animating()
+            || self.pin_slides.animating()
             || self.workspace_slides.animating()
             || self.runs_turning()
     }
@@ -6082,6 +6582,7 @@ impl ExploreView {
         let mut moved = self.slides.advance(now)
             | self.rail.advance(now)
             | self.rail_slides.advance(now)
+            | self.pin_slides.advance(now)
             | self.workspace_slides.advance(now);
         if !self.drag_armed() {
             self.drag_tick = Some(now);
@@ -6104,19 +6605,17 @@ impl ExploreView {
         // not the Trash footer. `scroll_by` is `scroll -= dy`, so positive dy
         // reveals content above (same sign the wheel uses).
         let bottom = self.rows_bottom(area);
-        let band = theme::AUTO_SCROLL_BAND;
-        let speed = theme::AUTO_SCROLL_MAX_SPEED;
-        let mut dy = 0.0_f32;
         // Only inside the rows' own region: a grab held in the header above, or
         // over the pinned Trash footer below, must not keep the list crawling —
         // the band is the last few library rows at each end, nothing past them.
-        if y >= top && y - top < band {
-            let strength = ((band - (y - top)) / band).clamp(0.0, 1.0);
-            dy += strength * speed * dt;
-        } else if y < bottom && bottom - y < band {
-            let strength = ((band - (bottom - y)) / band).clamp(0.0, 1.0);
-            dy -= strength * speed * dt;
-        }
+        let dy = koru_ui::tree_drag::edge_scroll(
+            y,
+            top,
+            bottom,
+            theme::AUTO_SCROLL_BAND,
+            theme::AUTO_SCROLL_MAX_SPEED,
+            dt,
+        );
         if dy != 0.0 {
             self.scroll_by(area, dy);
             // The list moved under the pointer, so the drop zone may have too.
@@ -6125,21 +6624,14 @@ impl ExploreView {
         }
         // Spring-open: a collapsed Nest target held past the threshold opens in
         // place, so the drag can descend into it.
-        let spring = match self.drag.as_ref().and_then(|d| d.spring) {
-            Some((node, since))
-                if now.duration_since(since).as_secs_f32() >= SPRING_OPEN_SECS
-                    && self.collapsed.contains(&node) =>
-            {
-                Some(node)
-            }
-            _ => None,
-        };
+        let spring = self
+            .drag
+            .as_mut()
+            .and_then(|d| d.spring.due(now, SPRING_OPEN_SECS))
+            .filter(|node| self.collapsed.contains(node));
         if let Some(node) = spring {
             self.collapsed.remove(&node);
             self.rebuild_during_drag(ws, now);
-            if let Some(d) = self.drag.as_mut() {
-                d.spring = None;
-            }
             moved = true;
         }
         moved
@@ -6289,7 +6781,7 @@ impl ExploreView {
                     node,
                     zone: DropZone::Nest,
                 });
-                d.spring = None;
+                d.spring.clear();
             }
             return;
         }
@@ -6301,7 +6793,7 @@ impl ExploreView {
             // spring-open candidate so a later valid one starts fresh.
             if let Some(d) = self.drag.as_mut() {
                 d.last = None;
-                d.spring = None;
+                d.spring.clear();
             }
             return;
         };
@@ -6319,13 +6811,14 @@ impl ExploreView {
             // A Nest target that is collapsed is a spring-open candidate: rest
             // on it past `SPRING_OPEN_SECS` and it opens in place. Anything else
             // cancels the wait.
-            d.spring = match target {
+            let candidate = match target {
                 DropTarget::Row {
                     node,
                     zone: DropZone::Nest,
-                } if self.collapsed.contains(&node) => Some((node, now)),
+                } if self.collapsed.contains(&node) => Some(node),
                 _ => None,
             };
+            d.spring.rest_on(candidate, now);
         }
     }
 
@@ -6347,59 +6840,30 @@ impl ExploreView {
         }
         let top = self.rows_top(area);
         let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
-        // Dropping past the end of the list appends at the top level (the
-        // library root), however deep the last visible row is — so a tree whose
-        // last node is open still lets a drag land after it at depth 0 rather
-        // than nesting inside the open branch.
-        let last_bottom = top + self.rows.len() as f32 * theme::NAV_ROW_H - self.scroll;
-        if centre > last_bottom {
-            for r in self.rows.iter().rev() {
-                if r.depth == 0 && !carried.contains(&r.node) {
-                    return Some(DropTarget::Row {
-                        node: r.node,
-                        zone: DropZone::After,
-                    });
-                }
-            }
+        // The arithmetic is the shared one (`koru_ui::tree_drag`); what is
+        // this tree's own is which rows may take a child — a document, and
+        // nothing else.
+        let rows: Vec<koru_ui::tree_drag::Row> = self
+            .rows
+            .iter()
+            .map(|r| koru_ui::tree_drag::Row {
+                depth: usize::from(r.depth),
+                carried: carried.contains(&r.node),
+                can_nest: r.kind == Kind::Document,
+            })
+            .collect();
+        use koru_ui::tree_drag::{Target, Zone};
+        match koru_ui::tree_drag::drop_target(&rows, theme::NAV_ROW_H, top - self.scroll, centre)? {
+            Target::Root => Some(DropTarget::Library),
+            Target::Row { index, zone } => Some(DropTarget::Row {
+                node: self.rows[index].node,
+                zone: match zone {
+                    Zone::Before => DropZone::Before,
+                    Zone::After => DropZone::After,
+                    Zone::Nest => DropZone::Nest,
+                },
+            }),
         }
-        // The non-carried row whose slot centre is nearest the grab's centre.
-        // The carried block follows the pointer, so the pointer is always over
-        // one of its own rows; the meaningful question is which *other* row the
-        // block has reached.
-        let mut best: Option<(usize, f32)> = None;
-        for (i, r) in self.rows.iter().enumerate() {
-            if carried.contains(&r.node) {
-                continue;
-            }
-            let slot_c = top + i as f32 * theme::NAV_ROW_H - self.scroll + theme::NAV_ROW_H * 0.5;
-            let dist = (centre - slot_c).abs();
-            match best {
-                Some((_, d)) if dist >= d => {}
-                _ => best = Some((i, dist)),
-            }
-        }
-        let Some((i, _)) = best else {
-            return (!carried.is_empty()).then_some(DropTarget::Library);
-        };
-        let slot_y = top + i as f32 * theme::NAV_ROW_H - self.scroll;
-        let rel = ((centre - slot_y) / theme::NAV_ROW_H).clamp(0.0, 1.0);
-        let zone = if rel < 0.25 {
-            DropZone::Before
-        } else if rel > 0.75 {
-            DropZone::After
-        } else if self.rows[i].kind == Kind::Document {
-            DropZone::Nest
-        } else if rel < 0.5 {
-            // A non-document row cannot take a child, so the middle band falls
-            // back to the nearer edge rather than refusing the drop.
-            DropZone::Before
-        } else {
-            DropZone::After
-        };
-        Some(DropTarget::Row {
-            node: self.rows[i].node,
-            zone,
-        })
     }
 
     /// The project group an Agents drag is resting on: the group row itself,
@@ -6802,7 +7266,10 @@ impl ExploreView {
     }
 
     pub fn clear_hover(&mut self) -> bool {
+        self.help_aim = None;
+        let restored_parent = self.restore_help_parent();
         let had = self.rail.clear_hover()
+            || restored_parent
             || self.hover.is_some()
             || self.rail_hover.is_some()
             || self.actions_hover
@@ -6843,19 +7310,20 @@ impl ExploreView {
         // The rail keeps its own offset: a workspace with forty lists scrolls,
         // and the library's scroll is a different position over a different
         // list — sharing one number would make switching modes jump.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             let top = self.rows_top(area);
-            self.rail.scroll_by(area, top, dy);
+            self.rail.scroll_by(inner, top, dy);
             return;
         }
         if self.mode == NavigatorMode::Artifacts {
             let top = self.rows_top(area);
-            self.artifacts.scroll_by(area, top, dy);
+            self.artifacts.scroll_by(inner, top, dy);
             return;
         }
         if self.mode == NavigatorMode::Chats {
             let top = self.rows_top(area);
-            self.chats.scroll_by(area, top, dy);
+            self.chats.scroll_by(inner, top, dy);
             return;
         }
         self.scroll -= dy;
@@ -7041,24 +7509,30 @@ impl ExploreView {
         scene::fill(
             scene,
             root,
-            pane_fill(),
+            if self.floating {
+                p.panel_bg
+            } else {
+                pane_fill()
+            },
             &scene::rect(area.x, area.y, area.w, area.h),
         );
         // Hairline down the inside edge, separating the column from the view
         // — from under the lane, which is the header's ground and has no
         // seam in it (the review's artboard); the card's corner meets it there.
-        let lane_h = theme::CAPTION_H.min(area.h);
-        scene::fill(
-            scene,
-            root,
-            p.panel_border,
-            &scene::rect(
-                area.x + area.w - 1.0,
-                area.y + lane_h,
-                1.0,
-                (area.h - lane_h).max(0.0),
-            ),
-        );
+        let lane_h = self.lane_height().min(area.h);
+        if !self.floating {
+            scene::fill(
+                scene,
+                root,
+                p.panel_border,
+                &scene::rect(
+                    area.x + area.w - 0.5,
+                    area.y + lane_h - 0.5,
+                    0.5,
+                    (area.h - lane_h + 0.5).max(0.0),
+                ),
+            );
+        }
 
         // The explore shell is one section structure for every tab: the
         // lane, the heading band, and the nodes band. Only the nodes band's
@@ -7074,7 +7548,7 @@ impl ExploreView {
                 "KoruLane",
                 "container",
                 root,
-                scene::rect(area.x, area.y, area.w.max(0.0), WORKSPACE_ROW_H.max(0.0)),
+                scene::rect(area.x, area.y, area.w.max(0.0), self.lane_height()),
                 |r| {
                     r.property("drawn by", "MainView::draw_lane", "window chrome");
                 },
@@ -7089,7 +7563,7 @@ impl ExploreView {
                 "Gap",
                 "part",
                 root,
-                scene::rect(area.x, area.y + WORKSPACE_ROW_H, area.w, HEADER_PAD),
+                scene::rect(area.x, area.y + self.lane_height(), area.w, HEADER_PAD),
                 |r| {
                     r.property("height", HEADER_PAD, "the rail's pad");
                     r.property("separates", "KoruLane / ExploreTabs", "shell stack");
@@ -7107,6 +7581,7 @@ impl ExploreView {
             );
             self.paint_heading_elements(scene, root, engine, area);
         }
+        self.draw_quick_filter(scene, root, engine, area);
         if area.w > 0.0 {
             let top = self.rows_top(area);
             let _gap = koru_draw::inspect::scope(
@@ -7166,17 +7641,18 @@ impl ExploreView {
         // The tasks mode's whole content. It comes before the empty-state
         // branch below on purpose: the rail has no rows in `self.rows` and
         // never will, so falling through would draw "Nothing here yet" over it.
+        let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
             self.empty_cta = None;
             self.empty_subscribe = None;
-            self.rail.draw(scene, root, engine, area, top);
+            self.rail.draw(scene, root, engine, inner, top);
             return false;
         }
         // Home's nav, for the rail's reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Home {
             self.empty_cta = None;
             self.empty_subscribe = None;
-            self.home_nav.draw(scene, root, engine, area, top);
+            self.home_nav.draw(scene, root, engine, inner, top);
             return false;
         }
         // The artifacts mode's whole content, before the empty-state branch
@@ -7187,7 +7663,7 @@ impl ExploreView {
             self.empty_cta = None;
             self.empty_subscribe = None;
             self.artifacts.set_lang(crate::format::lang());
-            self.artifacts.draw(scene, root, engine, area, top);
+            self.artifacts.draw(scene, root, engine, inner, top);
             return false;
         }
         // The Chats view's whole content, before the empty-state branch for
@@ -7196,38 +7672,32 @@ impl ExploreView {
             self.empty_cta = None;
             self.empty_subscribe = None;
             self.chats.set_lang(crate::format::lang());
-            self.chats.draw(scene, root, engine, area, top);
+            self.chats.draw(scene, root, engine, inner, top);
             return false;
         }
 
         if self.showing_socials() {
             self.empty_cta = None;
             if let Some(surface) = &self.socials {
-                let band = Rect::new(area.x, top, area.w, (area.y + area.h - top).max(0.));
+                let band = Rect::new(inner.x, top, inner.w, (inner.y + inner.h - top).max(0.));
                 surface.borrow_mut().navigation_draw(scene, root, band);
             }
             return false;
         }
 
         if self.rows.is_empty() {
-            let x = area.x + theme::NAV_PAD * 2.0;
+            let lead = leading_x(0.0);
+            let x = inner.x + lead;
+            let max_w = (inner.w - lead * 2.0).max(1.0);
             if let Some(waiting) = &self.workspace_waiting {
                 self.empty_cta = None;
                 self.empty_subscribe = None;
-                let hint = engine.simple_layout_wrapped(
-                    waiting,
-                    theme::role::meta(),
-                    (area.w - theme::NAV_PAD * 4.0).max(1.0),
-                );
+                let hint = engine.simple_layout_wrapped(waiting, theme::role::meta(), max_w);
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return true;
             }
             let (hint_text, cta_label, _) = self.empty_state();
-            let hint = engine.simple_layout_wrapped(
-                hint_text,
-                theme::role::meta(),
-                (area.w - theme::NAV_PAD * 4.0).max(1.0),
-            );
+            let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
             scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
 
             // The way out of the empty state, under the sentence that describes
@@ -7250,7 +7720,7 @@ impl ExploreView {
             let cta = Rect::new(
                 x,
                 top + hint.height() + CTA_GAP,
-                (label.width() + CTA_PAD_X * 2.0).min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                (label.width() + CTA_PAD_X * 2.0).min(max_w),
                 CTA_H,
             );
             self.empty_cta = Some(cta);
@@ -7263,8 +7733,7 @@ impl ExploreView {
                 let rect = Rect::new(
                     x,
                     cta.y + cta.h + SUBSCRIBE_GAP,
-                    koru_ui::button::button_width(engine, label)
-                        .min((area.w - theme::NAV_PAD * 4.0).max(1.0)),
+                    koru_ui::button::button_width(engine, label).min(max_w),
                     CTA_H,
                 );
                 koru_ui::button::draw_button(
@@ -7479,7 +7948,7 @@ impl ExploreView {
             // The mode's own lane: a pinned row reserves no caret lane, as no
             // row above it does any more, so the footer cannot drift a lane
             // right of the list it is pinned under.
-            let icon_x = icon_lane(area.x, 0, false);
+            let icon_x = icon_lane(r.x, 0, false);
             draw_icon(
                 scene,
                 root,
@@ -7514,11 +7983,13 @@ impl ExploreView {
         if self.mode == NavigatorMode::Agents && row.node == Self::agent_projects_header_node() {
             return RowTreatment::Heading;
         }
-        // Open **or** picked. One treatment, because a multi-selection and the
-        // document you have open are the same claim on this column; splitting
-        // them put a chosen row in the hover's clothes, and then `draw_carried`
-        // promoted the very same set to cards the instant a drag armed.
-        if self.selected == Some(row.node) || self.selection.contains(&row.node) {
+        // Files have one selection: the explicit picked set. A search/reveal
+        // must not leave the active-tab marker painting a second, untoggleable
+        // selection after the person picks another file. Documents still show
+        // which tab is open as well as the rows selected for a batch gesture.
+        if self.selection.contains(&row.node)
+            || (row.kind != Kind::File && self.selected == Some(row.node))
+        {
             return RowTreatment::Card;
         }
         if self.hover == Some(i) {
@@ -7696,13 +8167,18 @@ impl ExploreView {
                 icon_colour,
             );
         } else if let Some(icon) = &row.icon {
-            let label_bl = label_metrics.map(|m| label_y + m.baseline);
-            draw_page_emoji(scene, root, engine, icon, icon_x, r, label_bl);
+            let label_centre_y =
+                label_metrics.map(|m| label_y + m.baseline - (m.ascent - m.descent) * 0.5);
+            draw_page_emoji(scene, root, engine, icon, icon_x, r, label_centre_y);
         } else {
             // Every row under Canvases is a canvas; its row wears the glyph the
             // section's icon and the canvas's tab wear.
+            // **A document that holds documents wears the stacked glyph**, so
+            // a group reads as one before its chevron is found by hovering.
             let glyph = if self.mode == NavigatorMode::Canvases {
                 icons::CANVAS
+            } else if row.kind == Kind::Document && row.has_children {
+                icons::FILES
             } else {
                 icon_for(row.kind)
             };
@@ -7724,7 +8200,32 @@ impl ExploreView {
             FileState::Present if emphasised => p.text,
             FileState::Present => p.text_dim,
         };
-        scene::draw_layout_first_line(scene, root, &label, text_x, label_y, Some(label_colour));
+        // While the quick filter is on: a row kept only for what is inside
+        // it is dim, and a match wears its highlight.
+        let label_colour = if self.quick_dim.contains(&row.node) {
+            p.placeholder
+        } else {
+            label_colour
+        };
+        let quick = self.quick_spans(&row.label);
+        if quick.is_empty() {
+            scene::draw_layout_first_line(scene, root, &label, text_x, label_y, Some(label_colour));
+        } else {
+            koru_ui::highlighted_text::draw_highlighted_line(
+                scene,
+                root,
+                engine,
+                &row.label,
+                quick,
+                text_x,
+                label_y,
+                parts.label.w,
+                theme::role::row(),
+                label_colour,
+                p.text,
+                p.highlights[0].1,
+            );
+        }
         // The note marker is **always** drawn on a row that has one, not
         // hover-only like the `…`: it says something true about the file, and
         // it is the way into the note. Dim like the type glyph — it is an
@@ -7796,13 +8297,14 @@ impl ExploreView {
         // Keep the block for the rows band even if the pointer has left it, so
         // a drag past the top or bottom does not paint over the header.
         let _ = top;
+        let inner = self.content_area(area);
         for j in first_start..end {
             let mut row = self.rows[j].clone();
             if d.item_count > 1 {
                 row.label = multi_drag_label(&row.label, d.item_count);
             }
             let ry = block_top + (j - first_start) as f32 * theme::NAV_ROW_H;
-            let r = Rect::new(area.x, ry, area.w, theme::NAV_ROW_H);
+            let r = Rect::new(inner.x, ry, inner.w, theme::NAV_ROW_H);
             // Lifted, so it wears a card: the sheet colour, outlined. That is
             // what "off the column" looks like here, and a carried row is off
             // the column by definition.
@@ -7825,7 +8327,26 @@ impl ExploreView {
         viewport: (f32, f32),
         avatar: Option<&peniko::ImageBrush>,
     ) {
-        let Some(panel) = self.popover_panel(area, viewport) else {
+        if let Some(parent) = self.help_parent.as_ref() {
+            self.draw_popover_state(scene, root, engine, area, viewport, avatar, parent);
+        }
+        if let Some(state) = self.popover.as_ref() {
+            self.draw_popover_state(scene, root, engine, area, viewport, avatar, state);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_popover_state(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        area: Rect,
+        viewport: (f32, f32),
+        avatar: Option<&peniko::ImageBrush>,
+        state: &Popover,
+    ) {
+        let Some(panel) = self.panel_for(area, viewport, state.page, state) else {
             return;
         };
         // **It appears and goes rather than blinking.** Two things at once, both
@@ -7836,7 +8357,7 @@ impl ExploreView {
         // Shadowing `root` is deliberate: everything below draws under the same
         // transform the group is clipped by, so nothing can be left behind by
         // the motion.
-        let t = self.popover.as_ref().map_or(0.0, |x| x.progress);
+        let t = state.progress;
         if t <= 0.0 {
             return;
         }
@@ -7878,9 +8399,6 @@ impl ExploreView {
             &scene::Panel::popover(POPOVER_RADIUS),
         );
 
-        let Some(state) = self.popover.as_ref() else {
-            return;
-        };
         if state.slide.is_some() {
             // **Both pages, side by side, sliding together.** The main page
             // leaves to the left as the Profiles page arrives from the right,
@@ -8193,6 +8711,10 @@ fn next_selectable(rows: &[PopoverRow], from: Option<usize>, forward: bool) -> O
 const HEADER_H: f32 = apps_rail::SQUARE;
 /// Above the heading band: the rail's own pad, for the same reason.
 const HEADER_PAD: f32 = apps_rail::PAD_TOP;
+/// Horizontal breathing room inside the explorer pane, separating its heading,
+/// quick filter, rows and mode subviews from the rail hairline on the left and
+/// the document border on the right.
+pub(super) const PANE_PAD_X: f32 = 8.0;
 
 /// The lane's band at the top of the pane: `CAPTION_H` tall, one row with the
 /// caption across the divide, drawn by the window (`MainView::draw_lane`).
@@ -8472,6 +8994,7 @@ mod canvases;
 mod heading_elements;
 pub mod home_nav;
 pub(crate) mod organization_sync;
+pub(crate) mod quick_filter;
 pub mod rail;
 mod rail_overflow;
 mod slides;

@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The Manage tab's nav: this device's Profiles, the account's Profiles that
-//! are not here yet, *New profile*, and what belongs to this computer.
+//! The Manage tab's nav: how this device syncs, then this device's Profiles
+//! and *New profile*.
+//!
+//! **The account's Profiles that are not on this computer are not here**
+//! (maintainer, 2026-11-11). They used to sit under *Other Profiles* with a
+//! *Connect* beside each, which read as Profiles already on the device. They
+//! are rows of *Which profiles sync* on the Koru Cloud page now, each with a
+//! switch that brings it here (`manage::cloud`).
 //!
 //! ```text
-//! Profiles                    caption, as Settings captions a card
+//! Sync options                caption, as Settings captions a card
+//! │Koru Cloud       •   On
+//! │Linked devices        3
+//! Profiles                    caption
 //! ┃[tile] Personal      •     current Profile: an accent dot (decision 19)
 //! │[tile] Work          ⚠     needs attention: a warning mark
-//! Other Profiles              the account's Profiles not on this device
-//! │[tile] Family   Connect    Connect / Retry (decision: under the list)
 //!  2 Profiles hidden          a quiet line (decision 16)
 //! │[+]   New profile          the dashed add square
-//! This computer               caption
-//! │Linked devices        3
-//! │Koru Cloud       •   On
 //! ```
+//!
+//! *Sync options* leads (maintainer, 2026-11-17; it was *This computer*,
+//! under the Profiles): what the device does comes before the Profiles it
+//! does it for. *Koru Cloud* is its first row, above *Linked devices*
+//! (maintainer, the same day).
 //!
 //! **Settings' nav** (maintainers, 2026-10-07): no panel and no edge — the rows sit on
 //! the page's own background, each on the shared `koru_ui::NavList`'s 2 px
 //! rule, the current page's in the accent. Where the column goes is the
 //! shared `koru_ui::PageShell`; narrower than its compact width the nav is
-//! `ChipNav` chips across the top instead — the Profiles, *New profile*,
-//! *Linked devices* and *Koru Cloud*.
+//! `ChipNav` chips across the top instead, in the same order — *Koru Cloud*
+//! and *Linked devices*, then the Profiles and *New profile*.
 //!
 //! **One function places all of it** — [`layout`], or the chips the last
 //! relayout made — and drawing, the hit test, keyboard order and the
@@ -48,8 +57,10 @@ const END_PAD: f32 = 16.0;
 
 /// The words on the nav, and on its chips.
 const PROFILES: &str = "Profiles";
-const OTHERS: &str = "Other Profiles";
-const THIS_COMPUTER: &str = "This computer";
+const SYNC_OPTIONS: &str = "Sync options";
+/// The *Sync options* rows, top to bottom. One order for where they are
+/// placed, how they are drawn and which chip comes first.
+const SYNC_ENTRIES: [Entry; 2] = [Entry::Cloud, Entry::Devices];
 pub(super) const NEW_PROFILE: &str = "New profile";
 pub(super) const DEVICES: &str = "Linked devices";
 pub(super) const CLOUD: &str = "Koru Cloud";
@@ -57,10 +68,10 @@ pub(super) const CLOUD: &str = "Koru Cloud";
 /// One row of the nav.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
+    Profiles,
+    Workspaces,
     /// A Profile on this device: its page.
     Profile(ProfileId),
-    /// An account Profile that is not on this device: Connect.
-    Other(ProfileId),
     /// The quiet *{n} Profiles hidden* line.
     Hidden,
     NewProfile,
@@ -72,6 +83,7 @@ impl Entry {
     /// The row that leads to `page`.
     pub(crate) fn of(page: Page) -> Self {
         match page {
+            Page::Workspaces(_) => Self::Workspaces,
             Page::Profile(profile) => Self::Profile(profile),
             Page::NewProfile => Self::NewProfile,
             Page::Devices => Self::Devices,
@@ -89,12 +101,12 @@ pub(crate) struct Laid {
     pub profiles_caption: Rect,
     /// The `NavList` area of this device's Profiles.
     pub profiles: Rect,
-    pub others_heading: Option<Rect>,
-    pub others: Rect,
     pub hidden: Option<Rect>,
     pub new_profile: Rect,
-    pub computer_caption: Rect,
-    pub computer: Rect,
+    /// *Sync options*: how this device syncs, above the Profiles it syncs.
+    pub sync_caption: Rect,
+    /// The `NavList` area of *Koru Cloud* and *Linked devices*.
+    pub sync: Rect,
     /// Every pressable row (or chip), top to bottom — which is also keyboard
     /// order.
     pub rows: Vec<(Entry, Rect)>,
@@ -102,16 +114,9 @@ pub(crate) struct Laid {
     pub height: f32,
 }
 
-/// Lay the nav's column out from `area`'s top-left for these Profiles, these
-/// account Profiles not on this device, and whether any are hidden, scrolled
-/// by `scroll`.
-pub(crate) fn layout(
-    area: Rect,
-    profiles: &[ProfileId],
-    others: &[ProfileId],
-    hidden: bool,
-    scroll: f32,
-) -> Laid {
+/// Lay the nav's column out from `area`'s top-left for these Profiles and
+/// whether any are hidden, scrolled by `scroll`.
+pub(crate) fn layout(area: Rect, profiles: &[ProfileId], hidden: bool, scroll: f32) -> Laid {
     let (x, w) = (area.x, area.w);
     let mut y = area.y - scroll;
     let mut rows = Vec::new();
@@ -127,16 +132,20 @@ pub(crate) fn layout(
         area
     };
 
+    let sync_caption = Rect::new(x, y, w, Card::TITLE_H);
+    y += CAPTION_H;
+    // *Koru Cloud* is a row only in a build that shows it (koru-features);
+    // *Linked devices* is peer-to-peer and always is.
+    let sync = list(
+        &mut y,
+        &mut SYNC_ENTRIES
+            .into_iter()
+            .filter(|entry| *entry != Entry::Cloud || koru_features::cloud_sync()),
+    );
+    y += GROUP_GAP;
     let profiles_caption = Rect::new(x, y, w, Card::TITLE_H);
     y += CAPTION_H;
     let profiles = list(&mut y, &mut profiles.iter().copied().map(Entry::Profile));
-    let others_heading = (!others.is_empty()).then(|| {
-        y += SMALL_GAP;
-        let heading = Rect::new(x, y, w, Card::TITLE_H);
-        y += CAPTION_H;
-        heading
-    });
-    let others = list(&mut y, &mut others.iter().copied().map(Entry::Other));
     let hidden = hidden.then(|| {
         y += SMALL_GAP * 0.5;
         let line = Rect::new(x, y, w, QUIET_H);
@@ -145,20 +154,9 @@ pub(crate) fn layout(
     });
     y += SMALL_GAP;
     let new_profile = list(&mut y, &mut std::iter::once(Entry::NewProfile));
-    y += GROUP_GAP;
-    let computer_caption = Rect::new(x, y, w, Card::TITLE_H);
-    y += CAPTION_H;
-    // *Koru Cloud* is a row only in a build that shows it (koru-features);
-    // *Linked devices* is peer-to-peer and always is.
-    let computer = list(
-        &mut y,
-        &mut [Entry::Devices, Entry::Cloud]
-            .into_iter()
-            .filter(|entry| *entry != Entry::Cloud || koru_features::cloud_sync()),
-    );
     if let Some(line) = hidden {
-        // In order: the hidden line sits between the account's Profiles and
-        // *New profile*, so keyboard order is visual order.
+        // In order: the hidden line sits between the Profiles and *New
+        // profile*, so keyboard order is visual order.
         let at = rows
             .iter()
             .position(|(entry, _)| *entry == Entry::NewProfile)
@@ -169,58 +167,54 @@ pub(crate) fn layout(
         chips: false,
         profiles_caption,
         profiles,
-        others_heading,
-        others,
         hidden,
         new_profile,
-        computer_caption,
-        computer,
+        sync_caption,
+        sync,
         rows,
         height: y + scroll - area.y + END_PAD,
     }
 }
 
 impl ManageView {
-    /// The account's Profiles that are not on this device, by id.
-    fn other_ids(&self) -> Vec<ProfileId> {
-        self.c
-            .missing_account_profiles()
-            .iter()
-            .filter_map(|row| ProfileId::parse(&row.profile_id))
-            .collect()
-    }
-
     /// The nav's column, from where its first line goes down.
     fn nav_area(&self) -> Rect {
         page::SHELL.nav_area(self.viewport, self.band_h, PageShell::TOP)
     }
 
     fn nav_layout_scrolled(&self, scroll: f32) -> Laid {
-        if self.compact() {
+        if self.compact() || self.embedded.is_some() {
             let none = Rect::new(0.0, 0.0, 0.0, 0.0);
             return Laid {
                 chips: true,
                 profiles_caption: none,
                 profiles: none,
-                others_heading: None,
-                others: none,
                 hidden: None,
                 new_profile: none,
-                computer_caption: none,
-                computer: none,
-                rows: self.nav_chips.clone(),
+                sync_caption: none,
+                sync: none,
+                rows: if self.embedded.is_some() {
+                    self.embedded_nav
+                        .iter()
+                        .copied()
+                        .chain(
+                            self.profile_tabs
+                                .iter()
+                                .map(|(entry, _, rect)| (*entry, *rect)),
+                        )
+                        .collect()
+                } else {
+                    self.nav_chips.clone()
+                },
                 height: 0.0,
             };
         }
-        // *Other Profiles* and *{n} Profiles hidden* are the account's — Koru
-        // Cloud's — so a build that hides it lists neither (koru-features).
-        let cloud = koru_features::cloud_sync();
-        let others = if cloud { self.other_ids() } else { Vec::new() };
+        // *{n} Profiles hidden* is the account's — Koru Cloud's — so a build
+        // that hides it has no such line (koru-features).
         layout(
             self.nav_area(),
             &profile_ids(&self.c),
-            &others,
-            cloud && self.c.hidden_profile_count() > 0,
+            koru_features::cloud_sync() && self.c.hidden_profile_count() > 0,
             scroll,
         )
     }
@@ -233,25 +227,33 @@ impl ManageView {
         self.nav_layout_scrolled(0.0)
     }
 
-    /// What the compact chips are, in order: the Profiles, then *New
-    /// profile*, *Linked devices* and *Koru Cloud*.
+    /// What the compact chips are, in the column's order: *Koru Cloud* and
+    /// *Linked devices*, then the Profiles and *New profile*.
     fn chip_entries(&self) -> Vec<(Entry, String)> {
-        self.c
-            .profiles()
-            .iter()
-            .map(|row| (Entry::Profile(row.id), row.name.clone()))
-            .chain([
-                (Entry::NewProfile, NEW_PROFILE.to_owned()),
-                (Entry::Devices, DEVICES.to_owned()),
-                (Entry::Cloud, CLOUD.to_owned()),
-            ])
-            .filter(|(entry, _)| *entry != Entry::Cloud || koru_features::cloud_sync())
-            .collect()
+        [
+            (Entry::Cloud, CLOUD.to_owned()),
+            (Entry::Devices, DEVICES.to_owned()),
+        ]
+        .into_iter()
+        .chain(
+            self.c
+                .profiles()
+                .iter()
+                .map(|row| (Entry::Profile(row.id), row.name.clone())),
+        )
+        .chain([(Entry::NewProfile, NEW_PROFILE.to_owned())])
+        .filter(|(entry, _)| *entry != Entry::Cloud || koru_features::cloud_sync())
+        .collect()
     }
 
     /// Lay the compact chips out, and so the band's height — before the
     /// page, which starts under the band. Wide, there are none.
     pub(super) fn relayout_nav(&mut self) {
+        if self.embedded.is_some() {
+            self.nav_chips.clear();
+            self.band_h = 0.0;
+            return;
+        }
         if !self.compact() {
             self.nav_chips.clear();
             self.band_h = 0.0;
@@ -280,32 +282,32 @@ impl ManageView {
         self.nav_layout()
             .rows
             .into_iter()
-            .find(|(entry, rect)| rect.contains(x, y) && self.pressable(*entry))
+            .find(|(_, rect)| rect.contains(x, y))
             .map(|(entry, _)| entry)
-    }
-
-    /// An account Profile's row is pressable only while it can be connected;
-    /// every other row always is.
-    fn pressable(&self, entry: Entry) -> bool {
-        match entry {
-            Entry::Other(profile) => self.c.connect_label(profile).is_some(),
-            _ => true,
-        }
     }
 
     /// The rows the keyboard visits, top to bottom.
     pub(super) fn focus_order(&self) -> Vec<Entry> {
+        if self.embedded.is_some() {
+            return self
+                .profile_tabs
+                .iter()
+                .map(|(entry, _, _)| *entry)
+                .collect();
+        }
         self.nav_layout_unscrolled()
             .rows
             .into_iter()
             .map(|(entry, _)| entry)
-            .filter(|entry| self.pressable(*entry))
             .collect()
     }
 
     /// Scroll the nav's column so the focused row is in view. The chips do
     /// not scroll.
     pub(super) fn reveal_focus(&mut self) {
+        if self.embedded.is_some() {
+            return;
+        }
         let Some(focus) = self.focus else {
             return;
         };
@@ -360,24 +362,7 @@ impl ManageView {
         canvas.push_clip_layer(Fill::NonZero, root, &panel);
         let _clip = inspect::clip(root, panel);
         let laid = self.nav_layout();
-        self.paint_nav_caption(canvas, root, laid.profiles_caption, PROFILES);
-        self.paint_profiles(canvas, root, &laid);
-        if let Some(heading) = laid.others_heading {
-            self.paint_nav_caption(canvas, root, heading, OTHERS);
-            self.paint_others(canvas, root, laid.others);
-        }
-        if let Some(line) = laid.hidden {
-            self.paint_hidden(canvas, root, line);
-        }
-        let new_items = [NavItem::new(NEW_PROFILE).with_add()];
-        self.paint_list(
-            canvas,
-            root,
-            laid.new_profile,
-            &new_items,
-            &[Entry::NewProfile],
-        );
-        self.paint_nav_caption(canvas, root, laid.computer_caption, THIS_COMPUTER);
+        self.paint_nav_caption(canvas, root, laid.sync_caption, SYNC_OPTIONS);
         let devices = self.linked_count().to_string();
         let cloud = self.cloud_word();
         // A computer and a cloud left of the labels (the review's note).
@@ -388,18 +373,29 @@ impl ManageView {
                 cloud_item = cloud_item.with_dot(dot_on());
             }
         }
-        let computer = [
-            NavItem::new(DEVICES)
-                .with_glyph(koru_draw::icons::DESKTOP)
-                .with_trailing(&devices),
-            cloud_item,
-        ];
+        let devices_item = NavItem::new(DEVICES)
+            .with_glyph(koru_draw::icons::DESKTOP)
+            .with_trailing(&devices);
+        // The same order `layout` placed them in; a build with no Koru Cloud
+        // has the one row.
+        let (sync, entries): (Vec<NavItem<'_>>, &[Entry]) = if koru_features::cloud_sync() {
+            (vec![cloud_item, devices_item], &SYNC_ENTRIES)
+        } else {
+            (vec![devices_item], &[Entry::Devices])
+        };
+        self.paint_list(canvas, root, laid.sync, &sync, entries);
+        self.paint_nav_caption(canvas, root, laid.profiles_caption, PROFILES);
+        self.paint_profiles(canvas, root, &laid);
+        if let Some(line) = laid.hidden {
+            self.paint_hidden(canvas, root, line);
+        }
+        let new_items = [NavItem::new(NEW_PROFILE).with_add()];
         self.paint_list(
             canvas,
             root,
-            laid.computer,
-            &computer,
-            &[Entry::Devices, Entry::Cloud],
+            laid.new_profile,
+            &new_items,
+            &[Entry::NewProfile],
         );
         canvas.pop_layer();
     }
@@ -438,16 +434,15 @@ impl ManageView {
     /// with a green dot while the account is subscribed, *Off* once it is
     /// known not to be, and nothing while that is still unknown — unknown is
     /// not *Off*.
-    fn cloud_word(&self) -> Option<(&'static str, bool)> {
-        use profiles::CloudStatus;
+    pub(crate) fn cloud_word(&self) -> Option<(&'static str, bool)> {
         // A build with no Koru Cloud: known, and off — the page says why.
         if self.c.account().stage == AccountStage::NotConfigured {
             return Some(("Off", false));
         }
-        match self.c.cloud_status() {
-            CloudStatus::Manage => Some(("On", true)),
-            CloudStatus::Subscribe => Some(("Off", false)),
-            CloudStatus::Unknown | CloudStatus::Loading | CloudStatus::Unavailable => None,
+        match self.c.cloud_access() {
+            Some(true) => Some(("On", true)),
+            Some(false) => Some(("Off", false)),
+            None => None,
         }
     }
 
@@ -510,39 +505,6 @@ impl ManageView {
             .collect();
         let entries: Vec<Entry> = rows.iter().map(|row| Entry::Profile(row.0)).collect();
         self.paint_list(canvas, root, laid.profiles, &items, &entries);
-    }
-
-    fn paint_others(&mut self, canvas: &mut Scene, root: Affine, area: Rect) {
-        let rows: Vec<(ProfileId, String, Option<&'static str>)> = self
-            .c
-            .missing_account_profiles()
-            .iter()
-            .filter_map(|row| {
-                let id = ProfileId::parse(&row.profile_id)?;
-                let name = row.name.clone().unwrap_or_else(|| "Profile".into());
-                let trailing = self
-                    .c
-                    .connect_label(id)
-                    .or_else(|| self.c.profile_connection_status(id));
-                Some((id, name, trailing))
-            })
-            .collect();
-        let items: Vec<NavItem<'_>> = rows
-            .iter()
-            .map(|(_, name, trailing)| {
-                let mut item = NavItem::new(name).with_tile(Tile {
-                    icon: None,
-                    color: None,
-                    name,
-                });
-                if let Some(trailing) = trailing {
-                    item = item.with_trailing(trailing);
-                }
-                item
-            })
-            .collect();
-        let entries: Vec<Entry> = rows.iter().map(|row| Entry::Other(row.0)).collect();
-        self.paint_list(canvas, root, area, &items, &entries);
     }
 
     fn paint_hidden(&mut self, canvas: &mut Scene, root: Affine, line: Rect) {

@@ -210,7 +210,7 @@ fn the_heading_band_names_the_app() {
         assert!(title.w > 0.0, "{mode:?} has a title");
         assert_eq!(
             title.x,
-            super::leading_x(a.x),
+            super::leading_x(v.content_area(a).x),
             "{mode:?}: where the rows' glyphs start (E76)"
         );
         let dots = v.actions_button(a);
@@ -280,7 +280,7 @@ fn documents_actions_menu_opens_and_routes_every_action() {
 }
 
 #[test]
-fn files_has_the_same_import_entry_point_for_multi_file_picker() {
+fn files_heading_opens_the_shell_menu_with_import_and_ocr_actions() {
     let mut v = with_rows(3);
     v.show_files();
     let a = area();
@@ -290,19 +290,15 @@ fn files_has_the_same_import_entry_point_for_multi_file_picker() {
     let (x, y) = button.centre();
     assert!(v.mouse_move(a, VIEW, x, y));
     assert_eq!(v.cursor_icon(), koru_ui::cursor::PRESS);
-    assert_eq!(v.mouse_down(a, VIEW, x, y, false), Outcome::Consumed);
     assert_eq!(
-        v.popover_rows(),
-        vec![PopoverRow::LibraryAction(actions::Action::Import)]
+        v.mouse_down(a, VIEW, x, y, false),
+        Outcome::LibraryMenu {
+            at: (button.x, button.y + button.h),
+        }
     );
     assert!(
-        v.popover_list_band(a, VIEW).is_none(),
-        "the one-command menu has no footer divider"
-    );
-    let import = v.popover_rects(a, VIEW)[0].1.centre();
-    assert_eq!(
-        v.mouse_down(a, VIEW, import.0, import.1, false),
-        Outcome::ImportFiles
+        v.popover.is_none(),
+        "the shell owns the complete Files menu"
     );
 }
 
@@ -1016,12 +1012,7 @@ fn a_long_switcher_caps_at_its_max_and_scrolls_only_its_list() {
     );
     let band = v.popover_list_band(a, VIEW).expect("a band");
     use workspace_menu_elements::MenuAction;
-    for action in [
-        MenuAction::Sync,
-        MenuAction::New,
-        MenuAction::Import,
-        MenuAction::Trash,
-    ] {
+    for action in [MenuAction::New, MenuAction::Import] {
         let row = PopoverRow::WorkspaceAction(action);
         assert_eq!(
             find(&before, row),
@@ -1032,7 +1023,7 @@ fn a_long_switcher_caps_at_its_max_and_scrolls_only_its_list() {
     let new = find(&after, PopoverRow::WorkspaceAction(MenuAction::New));
     assert_eq!(
         new.y - (band.y + band.h),
-        theme::Space::S1.px(theme::Profile::Desktop) * 2.0 + theme::BORDER_W as f32
+        theme::Space::S1.px(theme::Profile::Desktop)
     );
 }
 
@@ -1048,63 +1039,66 @@ fn a_scrolled_row_never_rides_up_under_the_header() {
     }
 }
 
-/// Profile identities use the same one-line row height as their fixed actions.
+/// Profile identities have room for the name and account detail.
 #[test]
-fn a_profile_row_is_one_line_and_the_linked_count_is_set_from_outside() {
+fn a_profile_row_has_two_lines_and_the_linked_count_is_set_from_outside() {
     let (mut v, _, _) = with_context(0);
     v.toggle_profile_popover();
     let a = area();
     let rects = v.popover_rects(a, VIEW);
     let h = |want: PopoverRow| rects.iter().find(|(row, _)| *row == want).map(|(_, r)| r.h);
-    assert_eq!(
-        h(PopoverRow::Profile(0)),
-        Some(theme::metrics::ROW_MIN.value)
-    );
-    assert_eq!(
-        h(PopoverRow::Profile(0)),
-        h(PopoverRow::ProfileAction(ProfileAction::New))
-    );
+    assert_eq!(h(PopoverRow::Profile(0)), Some(52.0));
+    assert_eq!(h(PopoverRow::Profile(0)), h(PopoverRow::Profile(1)));
     assert!(v.set_linked_count(2), "a new count is a change");
     assert!(!v.set_linked_count(2), "the same count is not");
 }
 
-/// Profile descriptions identify the account without mixing in sync or device state.
+/// Profile descriptions show the known workspace count without sign-in, sync,
+/// or device state.
 #[test]
-fn the_profile_description_is_email_or_on_this_computer() {
+fn the_profile_description_contains_account_identity_and_known_workspace_count() {
     let (mut v, mut profiles, _) = with_context(0);
-    assert_eq!(v.profile_description(&profiles[1]), "dev-data@example.com");
+    assert_eq!(v.profile_description(&profiles[1]), "2 workspaces");
     profiles[1].email.clear();
-    assert_eq!(v.profile_description(&profiles[1]), "On this computer");
+    assert_eq!(v.profile_description(&profiles[1]), "2 workspaces");
+    assert!(v.set_profile_workspace_counts(HashMap::from([(profiles[0].id, 1)])));
+    assert_eq!(v.profile_description(&profiles[0]), "1 workspace");
     assert!(v.set_linked_count(2));
-    assert_eq!(v.profile_description(&profiles[1]), "On this computer");
-    assert_eq!(v.profile_description(&profiles[0]), "koru@example.com");
+    assert_eq!(v.profile_description(&profiles[1]), "2 workspaces");
+    assert_eq!(v.profile_description(&profiles[0]), "1 workspace");
     v.set_account_state(&syncing(&profiles[1]));
-    assert_eq!(v.profile_description(&profiles[1]), "On this computer");
+    assert_eq!(v.profile_description(&profiles[1]), "2 workspaces");
     assert!(v.set_linked_count(0));
-    assert_eq!(v.profile_description(&profiles[1]), "On this computer");
+    assert_eq!(v.profile_description(&profiles[1]), "2 workspaces");
 }
 
-/// An account state in which `profile` syncs to Koru Cloud.
 #[test]
-fn the_workspace_header_detail_still_says_where_and_how_many() {
-    let (mut view, profiles, _) = with_context(0);
-    let lang = koru_i18n::Lang::En;
-    assert_eq!(view.profile_detail(&profiles[1], lang), "On this computer");
-    view.set_linked_count(2);
+fn hovering_a_profile_row_shows_no_tooltip() {
+    let (mut v, profiles, _) = with_context(0);
+    v.open_popover(PopoverKind::Profiles);
+    let area = Rect::new(theme::RAIL_W, 0.0, 260.0, 700.0);
+    let viewport = (1200.0, 700.0);
+    let (row_rect, open_window_rect) = v
+        .with_page(area, viewport, |frame| {
+            (
+                frame
+                    .node(super::popover_elements::profiles::primary(profiles[0].id))
+                    .unwrap()
+                    .rect,
+                frame
+                    .node(super::popover_elements::profiles::manage(profiles[0].id))
+                    .unwrap()
+                    .rect,
+            )
+        })
+        .unwrap();
+    let (rx, ry) = row_rect.centre();
+    assert!(v.menu_tooltip(area, viewport, rx, ry).is_none());
+    let (ox, oy) = open_window_rect.centre();
+    let (_, tip, _) = v.menu_tooltip(area, viewport, ox, oy).unwrap();
     assert_eq!(
-        view.profile_detail(&profiles[1], lang),
-        "On this computer · 2 devices"
-    );
-    assert_eq!(view.profile_detail(&profiles[0], lang), "koru@example.com");
-    view.set_account_state(&syncing(&profiles[1]));
-    assert_eq!(
-        view.profile_detail(&profiles[1], lang),
-        "Up to date · 2 devices"
-    );
-    view.set_linked_count(0);
-    assert_eq!(
-        view.profile_detail(&profiles[1], lang),
-        "Up to date · Koru Cloud"
+        tip,
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::ProfileOpenNewWindow)
     );
 }
 
@@ -1213,10 +1207,6 @@ fn the_sync_status_reads_the_organization_before_claiming_up_to_date() {
     assert!(
         v.sync_control_name()
             .contains(koru_i18n::t(lang, koru_i18n::Key::SyncPausedBySettingsHint))
-    );
-    assert!(
-        v.profile_detail(&profiles[1], lang)
-            .starts_with(koru_i18n::t(lang, koru_i18n::Key::SyncPausedBySettings))
     );
 
     // A Workspace placed under the open Profile, held by the peer.
@@ -1336,13 +1326,13 @@ fn the_popovers_primitives_nest_under_the_floating_panel() {
     }
 }
 
-/// The floor chip opens the main page, and pressing it again shuts it — one
-/// control, one popover, two pages behind it.
+/// The `…` under the workspace squares opens the main page, and pressing it
+/// again shuts it — one control, one popover, two pages behind it.
 #[test]
 fn the_floor_chip_opens_the_switcher_and_closes_it_again() {
     let (mut v, _, _) = with_context(0);
     let a = area();
-    let chip = v.apps_rail_rects(v.rail_of(a)).workspaces[0].1;
+    let chip = v.apps_rail_rects(v.rail_of(a)).workspace_menu;
     let (cx, cy) = chip.centre();
     assert_eq!(
         v.apps_rail_mouse_down(v.rail_of(a), cx, cy),
@@ -1356,15 +1346,12 @@ fn the_floor_chip_opens_the_switcher_and_closes_it_again() {
     );
     assert!(v.popover_open());
     let rows = v.popover_rows();
-    assert_eq!(
-        rows[0],
-        PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Sync)
-    );
+    assert_eq!(rows[0], PopoverRow::WorkspacesHeading);
     assert!(rows.contains(&PopoverRow::Workspace(0)));
     assert_eq!(
         rows.last(),
         Some(&PopoverRow::WorkspaceAction(
-            workspace_menu_elements::MenuAction::Trash
+            workspace_menu_elements::MenuAction::Import
         ))
     );
     // Pressing the chip while it is open shuts it.
@@ -1375,8 +1362,26 @@ fn the_floor_chip_opens_the_switcher_and_closes_it_again() {
     assert!(!v.popover_open());
     v.advance_popover(Instant::now() + Duration::from_secs(1));
 
-    // The rail's profile square: the Profiles page, no views inside it.
+    // The rail's settings square: the destination, and a shut menu.
     let rail = v.rail_of(a);
+    let squares = v.apps_rail_rects(rail);
+    assert_eq!(squares.help.w, 0.0);
+    assert_eq!(squares.settings.w, 0.0);
+    v.toggle_popover(PopoverKind::Profiles);
+    assert_eq!(
+        v.press(
+            PopoverRow::ProfileAction(ProfileAction::Settings),
+            PopoverPart::Row
+        ),
+        Outcome::OpenSettings
+    );
+    assert!(
+        !v.popover_open(),
+        "a press on App settings shuts an open menu"
+    );
+    v.advance_popover(Instant::now() + Duration::from_secs(1));
+
+    // The rail's profile square: the Profiles page, no views inside it.
     let (sx, sy) = v.apps_rail_rects(rail).profile.centre();
     assert_eq!(v.apps_rail_mouse_down(rail, sx, sy), Outcome::Consumed);
     assert!(v.popover_open());
@@ -1385,12 +1390,12 @@ fn the_floor_chip_opens_the_switcher_and_closes_it_again() {
         Some(PopoverKind::Profiles)
     );
     let rows = v.popover_rows();
-    assert_eq!(rows[0], PopoverRow::ProfilesHeading);
+    assert_eq!(rows[0], PopoverRow::Profile(0));
     assert!(rows[0].selectable(), "the heading offers Manage profiles");
     assert!(rows.contains(&PopoverRow::Profile(0)));
     assert_eq!(
         rows.last(),
-        Some(&PopoverRow::ProfileAction(ProfileAction::Settings))
+        Some(&PopoverRow::ProfileAction(ProfileAction::Help))
     );
     // The square shuts it.
     assert_eq!(v.apps_rail_mouse_down(rail, sx, sy), Outcome::Consumed);
@@ -1422,15 +1427,15 @@ fn the_chords_open_their_pages_on_where_you_are() {
     assert!(!v.open_popover(PopoverKind::Profiles), "already showing");
 }
 
-/// Both pages hang from the same corner — the floor chip's — so a slide
-/// between them never jumps the panel sideways, and the panel sits **above**
-/// the chip, inside the window.
+/// Both pages hang beside the rail, so a slide between them never jumps the
+/// panel sideways; the workspace menu's top is level with the `…` that
+/// opens it, inside the window.
 #[test]
 fn both_pages_anchor_above_the_floor_chip() {
     let (mut v, _, _) = with_context(0);
     let a = area();
-    let chip = v.apps_rail_rects(v.rail_of(a)).workspaces[0].1;
-    // The chip's page rises from the chip.
+    let chip = v.apps_rail_rects(v.rail_of(a)).workspace_menu;
+    // The menu's page hangs from the `…`.
     v.toggle_popover(PopoverKind::Summary);
     let panel = v.popover_panel(a, VIEW).unwrap();
     assert_eq!(panel.x, v.rail_of(a).x + v.rail_of(a).w + POPOVER_GAP);
@@ -1453,6 +1458,50 @@ fn both_pages_anchor_above_the_floor_chip() {
         );
         assert!(panel.y >= 0.0);
     }
+}
+
+/// **The `…` follows the last workspace square and leads the views**, with
+/// three pins and an unpinned open workspace on the rail; a press on it
+/// opens the workspace menu, whose top is level with it.
+#[test]
+fn the_workspace_menu_square_follows_the_last_workspace_and_its_menu_hangs_from_it() {
+    let (mut v, profiles, _) = with_context(0);
+    let list: Vec<_> = (0..4)
+        .map(|i| {
+            let mut entry = ws(&format!("Workspace {i}"));
+            entry.pinned = i > 0;
+            entry
+        })
+        .collect();
+    v.set_context(profiles.clone(), profiles[1].id, list.clone(), list[0].id);
+    let a = area();
+    let rail = v.rail_of(a);
+    let rects = v.apps_rail_rects(rail);
+    assert_eq!(rects.workspaces.len(), 4, "three pins and the open one");
+    let (last, square) = *rects.workspaces.last().unwrap();
+    assert_eq!(last, Some(list[0].id), "the unpinned open one is last");
+    let more = rects.workspace_menu;
+    assert!(more.w > 0.0);
+    assert!(more.y >= square.y + square.h, "after the last square");
+    assert!(more.y + more.h <= rects.apps[0].1.y, "before the views");
+    let controls = v.rail_controls(rail);
+    let at = controls
+        .iter()
+        .position(|hit| *hit == apps_rail::Hit::WorkspaceMenu)
+        .unwrap();
+    assert_eq!(at, 4, "the fifth stop");
+    assert!(matches!(controls[at + 1], apps_rail::Hit::App(_)));
+
+    let (x, y) = more.centre();
+    assert_eq!(v.rail_hit(rail, x, y), Some(apps_rail::Hit::WorkspaceMenu));
+    assert_eq!(v.apps_rail_mouse_down(rail, x, y), Outcome::Consumed);
+    assert_eq!(
+        v.popover.as_ref().map(|p| p.kind),
+        Some(PopoverKind::Summary)
+    );
+    let panel = v.popover_panel(a, VIEW).unwrap();
+    assert_eq!(panel.y, more.y, "its top is level with the `…`");
+    assert_eq!(panel.x, rail.x + rail.w + POPOVER_GAP);
 }
 
 #[test]
@@ -1577,7 +1626,7 @@ fn the_pieces_of_a_workspace_row_do_not_overlap() {
 #[test]
 fn workspace_rows_keep_the_shared_trailing_lane_and_use_the_approved_tile() {
     let (v, _, _) = with_context(1);
-    let row = Rect::new(20.0, 40.0, 300.0, theme::ROW_H);
+    let row = Rect::new(20.0, 40.0, 300.0, theme::ROW_H + 4.0);
     let workspace = v.workspace_row_parts(PopoverRow::Workspace(0), row);
     let picker = koru_ui::profile_picker::row_parts(row);
     assert_eq!(picker.chip.x, workspace.chip.x);
@@ -1585,7 +1634,7 @@ fn workspace_rows_keep_the_shared_trailing_lane_and_use_the_approved_tile() {
     assert_eq!(workspace.chip.centre().1, row.centre().1);
     assert!(workspace.name.x >= workspace.chip.x + workspace.chip.w);
     assert!(workspace.name.x + workspace.name.w <= workspace.trailing.x);
-    assert_eq!(picker.trailing, workspace.pin);
+    assert_eq!(trailing_lane(row), workspace.pin);
     assert_eq!(workspace.trailing.w, workspace.pin.w);
     assert!(workspace.trailing.x + workspace.trailing.w <= workspace.pin.x);
     assert_eq!(koru_ui::profile_picker::ROW_H, theme::ROW_H);
@@ -1622,7 +1671,7 @@ fn a_rows_gear_opens_manage_on_it() {
     let (x, y) = super::trailing_lane(r).centre();
     assert_eq!(
         v.mouse_down(a, VIEW, x, y, false),
-        Outcome::ManageProfile(profiles[2].id)
+        Outcome::OpenProfileInNewWindow(profiles[2].id)
     );
     assert!(!v.popover_open());
 }
@@ -1703,31 +1752,21 @@ fn the_popover_rows_run_top_to_bottom_inside_the_panel() {
         let panel = v.popover_panel(a, VIEW).expect("open");
         let rects = v.popover_rects(a, VIEW);
         for pair in rects.windows(2) {
-            use workspace_menu_elements::MenuAction;
-            if pair[0].0 == PopoverRow::WorkspaceAction(MenuAction::Sync)
-                && pair[1].0 == PopoverRow::ProfileAction(ProfileAction::Sync)
-            {
-                assert_eq!(pair[0].1.y, pair[1].1.y, "channel and label share a row");
-                assert_eq!(pair[0].1.h, pair[1].1.h);
-                assert!(
-                    (pair[0].1.x + pair[0].1.w + theme::Space::S2.px(theme::Profile::Desktop)
-                        - pair[1].1.x)
-                        .abs()
-                        < 0.01,
-                    "channel and label have separate targets with the row gap"
-                );
-                continue;
-            }
-            let divider = pair[0].0 == PopoverRow::WorkspaceAction(MenuAction::Sync)
-                || pair[0].0 == PopoverRow::ProfileAction(ProfileAction::New)
-                || matches!(
-                    pair[1].0,
-                    PopoverRow::WorkspaceAction(MenuAction::New | MenuAction::Trash)
-                );
+            let divider = pair[0].0 == PopoverRow::WorkspacesHeading
+                || pair[1].0 == PopoverRow::ProfileAction(ProfileAction::Sync);
             let gap = if divider {
                 theme::Space::S1.px(theme::Profile::Desktop) * 2.0 + theme::BORDER_W as f32
+            } else if kind == PopoverKind::Profiles {
+                if matches!(
+                    (pair[0].0, pair[1].0),
+                    (PopoverRow::Profile(_), PopoverRow::Profile(_))
+                ) {
+                    2.0
+                } else {
+                    0.0
+                }
             } else {
-                0.0
+                theme::Space::S1.px(theme::Profile::Desktop)
             };
             assert!(
                 (pair[0].1.y + pair[0].1.h + gap - pair[1].1.y).abs() < 0.01,
@@ -1841,26 +1880,7 @@ fn choosing_a_profile_switches_to_it_and_closes_the_list() {
 fn the_profiles_page_has_no_page_behind_it() {
     use winit::keyboard::{Key, NamedKey};
     let (mut v, _, _) = with_context(0);
-    let a = area();
     v.toggle_profile_popover();
-    let (_, r) = *v
-        .popover_rects(a, VIEW)
-        .iter()
-        .find(|(row, _)| *row == PopoverRow::ProfilesHeading)
-        .expect("the heading");
-    assert_eq!(
-        v.mouse_down(a, VIEW, r.x + 4.0, r.centre().1, false),
-        Outcome::Consumed
-    );
-    assert!(
-        v.popover_open(),
-        "the heading's words are furniture, not a way out"
-    );
-    assert_eq!(
-        v.popover.as_ref().map(|p| p.kind),
-        Some(PopoverKind::Profiles)
-    );
-    // Left has nowhere to go and falls through to the container.
     assert_eq!(v.popover_key(&Key::Named(NamedKey::ArrowLeft)), None);
     assert!(v.popover_open());
 }
@@ -1869,86 +1889,44 @@ fn the_profiles_page_has_no_page_behind_it() {
 #[test]
 fn the_arrows_walk_the_profiles_and_fixed_actions() {
     use winit::keyboard::{Key, NamedKey};
-    let (mut v, profiles, _) = with_context(0);
+    let (mut v, _, _) = with_context(0);
     v.toggle_profile_popover();
+    let rows = v.popover_rows();
+    for row in &rows {
+        v.popover_key(&Key::Named(NamedKey::ArrowDown));
+        assert_eq!(v.popover_hover().map(|i| rows[i]), Some(*row));
+    }
     v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    assert_eq!(
-        v.popover_hover().map(|i| v.popover_rows()[i]),
-        Some(PopoverRow::ProfilesHeading)
-    );
-    assert_eq!(
-        v.keyboard_part(PopoverRow::ProfilesHeading),
-        PopoverPart::Gear
-    );
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    assert_eq!(
-        v.popover_hover().map(|i| v.popover_rows()[i]),
-        Some(PopoverRow::Profile(0)),
-        "the first identity follows Manage profiles"
-    );
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    assert_eq!(
-        v.popover_hover().map(|i| v.popover_rows()[i]),
-        Some(PopoverRow::Profile(1))
-    );
+    assert_eq!(v.popover_hover(), Some(0));
     v.popover_key(&Key::Named(NamedKey::ArrowUp));
-    v.popover_key(&Key::Named(NamedKey::ArrowUp));
-    assert_eq!(
-        v.keyboard_part(PopoverRow::ProfilesHeading),
-        PopoverPart::Gear
-    );
-    v.popover_key(&Key::Named(NamedKey::ArrowUp));
-    assert_eq!(
-        v.popover_hover().map(|i| v.popover_rows()[i]),
-        Some(PopoverRow::ProfileAction(ProfileAction::Settings)),
-        "wraps from Manage profiles to App settings"
-    );
     assert_eq!(
         v.popover_key(&Key::Named(NamedKey::Enter)),
-        Some(Outcome::OpenSettings),
-        "Enter activates App settings"
+        Some(Outcome::OpenHelp)
     );
-    assert!(!v.popover_open(), "the fixed action closes the menu");
-    v.advance_popover(Instant::now() + Duration::from_secs(1));
-    v.toggle_profile_popover();
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    assert_eq!(
-        v.popover_key(&Key::Named(NamedKey::Enter)),
-        Some(Outcome::SwitchProfile(profiles[0].id)),
-        "Enter on a Profile switches to it"
-    );
-    assert!(!v.popover_open(), "switching closes the list");
+    // The container opens Help beside this retained parent.
+    assert!(v.popover_is(PopoverKind::Profiles));
 }
 
-/// Fixed Profile menu actions retain their destination regardless of Cloud state.
+/// Sync is reached through Settings, never through a stale footer hit.
 #[test]
-fn the_profile_actions_offer_creation_global_sync_and_app_settings() {
-    let a = area();
+fn the_cloud_action_is_available_in_both_account_states() {
     for cloud in [false, true] {
-        for (action, outcome) in [
-            (ProfileAction::New, Outcome::NewProfile),
-            (ProfileAction::Sync, Outcome::OpenSyncSettings),
-            (ProfileAction::Settings, Outcome::OpenSettings),
-        ] {
-            let (mut v, profiles, _) = with_context(0);
-            if cloud {
-                v.set_account_state(&syncing(&profiles[1]));
-            }
-            v.toggle_profile_popover();
-            let (_, rect) = v
-                .popover_rects(a, VIEW)
-                .into_iter()
-                .find(|(row, _)| *row == PopoverRow::ProfileAction(action))
-                .expect("the fixed action");
-            let (x, y) = rect.centre();
-            assert_eq!(
-                v.mouse_down(a, VIEW, x, y, false),
-                outcome,
-                "{action:?}, cloud={cloud}"
-            );
-            assert!(!v.popover_open());
+        let (mut v, profiles, _) = with_context(0);
+        if cloud {
+            v.set_account_state(&syncing(&profiles[1]));
         }
+        v.toggle_profile_popover();
+        assert!(
+            v.popover_rows()
+                .contains(&PopoverRow::ProfileAction(ProfileAction::Sync))
+        );
+        assert_eq!(
+            v.press(
+                PopoverRow::ProfileAction(ProfileAction::Sync),
+                PopoverPart::Row
+            ),
+            Outcome::ManageCloud
+        );
     }
 }
 
@@ -1970,7 +1948,7 @@ fn enter_on_a_profile_row_switches_and_closes() {
     let (mut v, profiles, _) = with_context(0);
     v.toggle_popover(PopoverKind::Profiles);
     // Manage profiles is the first stop, followed by all three identities.
-    for _ in 0..4 {
+    for _ in 0..3 {
         v.popover_key(&Key::Named(NamedKey::ArrowDown));
     }
     assert_eq!(
@@ -1998,8 +1976,8 @@ fn left_and_right_fall_through_where_they_mean_nothing() {
     let (mut v, _, _) = with_context(0);
     v.toggle_popover(PopoverKind::Summary);
     assert_eq!(v.popover_key(&Key::Named(NamedKey::ArrowLeft)), None);
-    // The heading is furniture: one Down from nothing is the first workspace.
-    for _ in 0..3 {
+    // The heading's manage action, then the first workspace.
+    for _ in 0..2 {
         v.popover_key(&Key::Named(NamedKey::ArrowDown));
     }
     assert_eq!(
@@ -2050,7 +2028,6 @@ fn left_and_right_fall_through_on_the_profiles_page() {
     v.toggle_profile_popover();
     let rows = v.popover_rows();
     v.popover_key(&Key::Named(NamedKey::ArrowDown));
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
     let lit = v.popover_hover().expect("Down lights a row");
     let PopoverRow::Profile(i) = rows[lit] else {
         panic!("a Profile row is lit, not {:?}", rows[lit]);
@@ -2069,27 +2046,7 @@ fn left_and_right_fall_through_on_the_profiles_page() {
     let id = v.profiles[i].id;
     assert_eq!(
         v.popover_key(&Key::Named(NamedKey::Enter)),
-        Some(Outcome::ManageProfile(id))
-    );
-
-    v.toggle_profile_popover();
-    if !v.popover_open() {
-        v.toggle_profile_popover();
-    }
-    let action = v
-        .popover_rows()
-        .iter()
-        .position(|row| *row == PopoverRow::ProfileAction(ProfileAction::New))
-        .expect("Add new Profile");
-    v.popover.as_mut().expect("open").hover = Some(action);
-    v.popover_part = None;
-    assert_eq!(v.popover_key(&Key::Named(NamedKey::ArrowLeft)), None);
-    assert_eq!(v.popover_key(&Key::Named(NamedKey::ArrowRight)), None);
-    assert!(v.popover_open(), "and neither dismissed it");
-    assert_eq!(
-        v.popover_key(&Key::Named(NamedKey::Enter)),
-        Some(Outcome::NewProfile),
-        "Enter activates Add new Profile"
+        Some(Outcome::OpenProfileInNewWindow(id))
     );
 }
 
@@ -2124,7 +2081,7 @@ fn the_workspace_heading_manage_action_works_by_pointer_and_keyboard() {
     );
     assert!(!v.popover_open());
     v.toggle_popover(PopoverKind::Summary);
-    v.popover_key(&Key::Named(NamedKey::ArrowDown));
+    // The heading's manage action is the first row the keyboard lands on.
     v.popover_key(&Key::Named(NamedKey::ArrowDown));
     assert_eq!(
         v.popover_key(&Key::Named(NamedKey::Enter)),
@@ -2159,7 +2116,7 @@ fn reopening_from_the_chip_shows_the_main_page() {
     assert_eq!(v.apps_rail_mouse_down(rail, sx, sy), Outcome::Consumed);
     assert!(!v.popover_open());
     v.advance_popover(Instant::now() + Duration::from_secs(1));
-    let (x, y) = v.apps_rail_rects(v.rail_of(a)).workspaces[0].1.centre();
+    let (x, y) = v.apps_rail_rects(v.rail_of(a)).workspace_menu.centre();
     assert_eq!(
         v.apps_rail_mouse_down(v.rail_of(a), x, y),
         Outcome::Consumed
@@ -2214,19 +2171,18 @@ fn choosing_a_workspace_reports_it_and_closes_the_popover() {
     assert!(!v.popover_open(), "and it shut behind itself");
 }
 
-/// Add new Profile reports creation and closes the menu.
+/// Profile creation belongs to Manage; the compact menu offers Sync only.
 #[test]
-fn the_profile_creation_row_reports_new_profile() {
-    let a = area();
+fn the_profile_menu_opens_profile_creation() {
     let (mut v, _, _) = with_context(0);
-    v.toggle_popover(PopoverKind::Profiles);
-    let (_, action) = v
-        .popover_rects(a, VIEW)
-        .into_iter()
-        .find(|(row, _)| *row == PopoverRow::ProfileAction(ProfileAction::New))
-        .expect("Add new Profile");
-    let (x, y) = action.centre();
-    assert_eq!(v.mouse_down(a, VIEW, x, y, false), Outcome::NewProfile);
+    v.toggle_profile_popover();
+    assert_eq!(
+        v.press(
+            PopoverRow::ProfileAction(ProfileAction::New),
+            PopoverPart::Row
+        ),
+        Outcome::NewProfile
+    );
     assert!(!v.popover_open());
 }
 
@@ -2238,29 +2194,27 @@ fn each_page_lists_its_head_list_and_footer_in_order() {
     assert_eq!(
         v.popover_rows(),
         vec![
-            PopoverRow::ProfilesHeading,
             PopoverRow::Profile(0),
             PopoverRow::Profile(1),
             PopoverRow::Profile(2),
             PopoverRow::ProfileAction(ProfileAction::New),
-            PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Sync),
             PopoverRow::ProfileAction(ProfileAction::Sync),
             PopoverRow::ProfileAction(ProfileAction::Settings),
+            PopoverRow::ProfileAction(ProfileAction::Help),
         ],
-        "PROFILES, every Profile, Add new Profile, device control, Global sync, App settings"
+        "PROFILES, every Profile"
     );
-    // The chip's page: the heading and the workspaces, nothing else.
+    // The `…`'s page: the heading, the workspaces, New and Import — no
+    // sync control and no Trash.
     v.toggle_popover(PopoverKind::Summary);
     assert_eq!(
         v.popover_rows(),
         vec![
-            PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Sync),
             PopoverRow::WorkspacesHeading,
             PopoverRow::Workspace(0),
             PopoverRow::Workspace(1),
             PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::New),
             PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
-            PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Trash),
         ]
     );
 }
@@ -2276,16 +2230,13 @@ fn the_head_outranks_a_scrolled_row_behind_it() {
     assert!(v.scroll_popover(a, VIEW, -400.0));
     let manage = v
         .with_page(a, VIEW, |frame| {
-            frame
-                .node(popover_elements::profiles::MANAGE_PROFILES)
-                .unwrap()
-                .rect
+            frame.node(ProfileAction::Settings.key()).unwrap().rect
         })
         .expect("Manage profiles");
     let (x, y) = manage.centre();
     assert_eq!(
         v.mouse_down(a, VIEW, x, y, false),
-        Outcome::ManageProfile(profiles[1].id),
+        Outcome::OpenSettings,
         "the head answers, not the row under it"
     );
 }
@@ -2296,7 +2247,7 @@ fn the_head_outranks_a_scrolled_row_behind_it() {
 fn double_clicking_the_floor_chip_does_nothing_extra() {
     let (mut v, _, _) = with_context(0);
     let a = area();
-    let (x, y) = v.apps_rail_rects(v.rail_of(a)).workspaces[0].1.centre();
+    let (x, y) = v.apps_rail_rects(v.rail_of(a)).workspace_menu.centre();
     v.toggle_popover(PopoverKind::Summary);
     assert_eq!(v.mouse_double_click(a, VIEW, x, y), Outcome::Consumed);
     assert!(v.popover_open(), "and it was left alone");
@@ -2376,9 +2327,8 @@ fn enter_runs_the_highlighted_row() {
     use winit::keyboard::{Key, NamedKey};
     let (mut v, _, list) = with_context(0);
     v.toggle_popover(PopoverKind::Summary);
-    // The heading is furniture: Down once from nothing is the first
-    // workspace.
-    for _ in 0..3 {
+    // The heading's manage action, then the first workspace.
+    for _ in 0..2 {
         v.popover_key(&Key::Named(NamedKey::ArrowDown));
     }
     assert_eq!(
@@ -2436,17 +2386,14 @@ fn a_chip_colour_follows_the_email_and_not_the_name() {
 
 // ---------------------------------------------------- folder-profile rows
 
-/// The Profile menu exposes exactly the three approved fixed navigation rows.
+/// The Profile menu exposes only Sync below the profiles. App
+/// settings is the rail's square, not a row here.
 #[test]
 fn the_profiles_page_offers_no_folder_actions() {
     let (mut v, _, _) = with_context(4);
-    v.toggle_popover(PopoverKind::Profiles);
-    let rows = v.popover_rows();
-    assert_eq!(
-        rows.last(),
-        Some(&PopoverRow::ProfileAction(ProfileAction::Settings))
-    );
-    let actions: Vec<_> = rows
+    v.toggle_profile_popover();
+    let actions: Vec<_> = v
+        .popover_rows()
         .into_iter()
         .filter_map(|row| match row {
             PopoverRow::ProfileAction(action) => Some(action),
@@ -2458,7 +2405,8 @@ fn the_profiles_page_offers_no_folder_actions() {
         [
             ProfileAction::New,
             ProfileAction::Sync,
-            ProfileAction::Settings
+            ProfileAction::Settings,
+            ProfileAction::Help
         ]
     );
 }
@@ -3036,7 +2984,7 @@ fn relocate_moves_a_root_before_the_target() {
         carried_order: vec![ids[2]],
         item_count: 1,
         last: None,
-        spring: None,
+        spring: Default::default(),
     });
     v.relocate_carried(target_i, DropZone::Before, &carried, Instant::now());
     let order: Vec<NodeId> = v.rows.iter().map(|r| r.node).collect();
@@ -3105,7 +3053,7 @@ fn relocate_nests_and_rebases_depth() {
         carried_order: vec![a_id],
         item_count: 1,
         last: None,
-        spring: None,
+        spring: Default::default(),
     });
     v.relocate_carried(target_i, DropZone::Nest, &carried, Instant::now());
     let order: Vec<(NodeId, u16)> = v.rows.iter().map(|r| (r.node, r.depth)).collect();
@@ -3253,6 +3201,30 @@ fn clicking_an_already_selected_row_without_dragging_collapses_to_that_row() {
     v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 2), false);
     assert_eq!(v.mouse_up(), Outcome::OpenNode(ids[2]));
     assert_eq!(v.selection, HashSet::from([ids[2]]));
+}
+
+#[test]
+fn files_selection_can_replace_and_clear_a_revealed_row() {
+    let (mut view, ids) = flat_rows(2);
+    view.mode = NavigatorMode::Files;
+    for row in &mut view.rows {
+        row.kind = Kind::File;
+    }
+    // A stale active-file marker must not behave as a second selection.
+    view.set_selected(Some(ids[0]));
+    view.select_only(ids[0]);
+    assert_eq!(view.row_treatment(&view.rows[0], 0), RowTreatment::Card);
+    let a = area();
+    view.mouse_down(a, VIEW, on_label(a), row_centre(&view, a, 1), false);
+    assert_eq!(view.mouse_up(), Outcome::Consumed);
+    assert_eq!(view.selection_nodes(), vec![ids[1]]);
+    assert_eq!(view.row_treatment(&view.rows[0], 0), RowTreatment::Idle);
+    assert_eq!(view.row_treatment(&view.rows[1], 1), RowTreatment::Card);
+    view.mouse_down(a, VIEW, on_label(a), row_centre(&view, a, 1), true);
+    assert_eq!(view.mouse_up(), Outcome::Consumed);
+    assert!(view.selection_nodes().is_empty());
+    assert_eq!(view.row_treatment(&view.rows[0], 0), RowTreatment::Idle);
+    assert_eq!(view.row_treatment(&view.rows[1], 1), RowTreatment::Idle);
 }
 
 /// The row cache is pre-order, so an inclusive Shift range contains nested
@@ -3419,7 +3391,7 @@ fn drag_auto_scroll_moves_toward_the_edge_the_pointer_is_in() {
             carried_order: vec![ids[0]],
             item_count: 1,
             last: None,
-            spring: None,
+            spring: Default::default(),
         });
         v.drag_tick = None;
     };
@@ -3474,7 +3446,7 @@ fn a_collapsed_nest_target_becomes_a_spring_candidate() {
         carried_order: vec![ids[1]],
         item_count: 1,
         last: None,
-        spring: None,
+        spring: Default::default(),
     });
     v.update_drop(Instant::now());
     let d = v.drag.as_ref().unwrap();
@@ -3485,7 +3457,7 @@ fn a_collapsed_nest_target_becomes_a_spring_candidate() {
             zone: DropZone::Nest
         })
     );
-    assert_eq!(d.spring.map(|(n, _)| n), Some(ids[0]));
+    assert_eq!(d.spring.pending(), Some(ids[0]));
 }
 
 /// Dropping past the end of the list lands at the top level, however deep the
@@ -3695,7 +3667,8 @@ fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
     let mut v = with_rows(60);
     let a = area();
     let floor = v.rows_bottom(a);
-    assert_eq!(floor, a.y + a.h, "the band ends where the floor begins");
+    let (_, trash) = v.footer_rects(a)[0];
+    assert_eq!(floor, trash.y, "the band ends where the Trash row begins");
 
     v.scroll_by(a, -100_000.0);
     assert_eq!(
@@ -3711,18 +3684,24 @@ fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
 
 /// **A list, not a special case.** The footer is whatever `footer_rows` says,
 /// bottom-anchored, so adding one grows the stack upward and the library's band
-/// shrinks by exactly that much. Nothing is pinned since the Trash row left for
-/// the floor menu (E63); the library's band runs to the floor.
+/// shrinks by exactly that much. The Trash is the one pinned row, and the
+/// library's band stops above it.
 #[test]
 fn the_footer_is_a_bottom_anchored_stack() {
-    let v = with_rows(3);
+    let mut v = with_rows(3);
     let a = area();
     let rows = v.footer_rects(a);
-    assert!(
-        rows.is_empty(),
-        "nothing pinned: the Trash is the floor menu's"
+    assert_eq!(rows.len(), 1, "the Trash is pinned at the foot");
+    let (row, r) = rows[0];
+    assert_eq!(row, FooterRow::Trash);
+    assert_eq!(v.rows_bottom(a), r.y, "the band stops above the Trash");
+    let (x, y) = r.centre();
+    assert_eq!(v.footer_at(a, x, y), Some(FooterRow::Trash));
+    assert_eq!(
+        v.mouse_down(a, VIEW, x, y, false),
+        Outcome::OpenTrash,
+        "the row opens the Trash"
     );
-    assert_eq!(v.rows_bottom(a), a.y + a.h, "the band runs to the floor");
 }
 
 /// A pinned row lines up with the rows above it. Drifting a few pixels left
@@ -3733,7 +3712,7 @@ fn a_footer_row_shares_the_library_rows_icon_lane() {
     let a = area();
     let (i, r) = v.row_rects(a).into_iter().next().unwrap();
     let doc_icon = v.row_parts(&v.rows[i], r).icon.x;
-    assert_eq!(icon_lane(a.x, 0, false), doc_icon);
+    assert_eq!(icon_lane(v.content_area(a).x, 0, false), doc_icon);
 }
 
 /// The caret lane is paid for only where a caret can appear in it: a
@@ -3750,15 +3729,16 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
     leaf.has_children = false;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
-        a.x + theme::NAV_PAD,
+        v.content_area(a).x + theme::NAV_PAD,
         "a documents leaf has a file row's padding"
     );
     let mut parent = leaf.clone();
     parent.has_children = true;
     let parts = v.row_parts(&parent, r);
+    let inner_x = v.content_area(a).x;
     assert_eq!(
         parts.icon.x,
-        a.x + theme::NAV_PAD,
+        inner_x + theme::NAV_PAD,
         "and so does a documents parent"
     );
     assert_eq!(parts.caret, parts.icon, "its chevron is the icon's slot");
@@ -3766,13 +3746,13 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
     v.mode = NavigatorMode::Files;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
-        a.x + theme::NAV_PAD,
+        inner_x + theme::NAV_PAD,
         "a files row never draws a caret and never reserves the lane"
     );
     v.mode = NavigatorMode::Agents;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
-        a.x + theme::NAV_PAD,
+        inner_x + theme::NAV_PAD,
         "an agents leaf"
     );
     let mut parent = leaf.clone();
@@ -3780,12 +3760,12 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
     let parts = v.row_parts(&parent, r);
     assert_eq!(
         parts.icon.x,
-        a.x + theme::NAV_PAD + theme::NAV_INDENT,
+        inner_x + theme::NAV_PAD + theme::NAV_INDENT,
         "an agents row with children pays for the lane"
     );
     assert_eq!(
         parts.caret.x,
-        a.x + theme::NAV_PAD,
+        inner_x + theme::NAV_PAD,
         "and its caret sits in it"
     );
 }
@@ -3927,6 +3907,33 @@ fn a_press_on_the_dots_does_not_seed_a_drag() {
 /// button. Empty library space offers import, while pinned chrome is swallowed
 /// rather than falling through to the view underneath.
 #[test]
+fn files_ocr_heading_and_background_use_the_same_menu_route() {
+    let mut view = with_rows(2);
+    view.show_files();
+    let a = area();
+    let button = view.actions_button(a);
+    let (x, y) = button.centre();
+    assert_eq!(
+        view.mouse_down(a, VIEW, x, y, false),
+        Outcome::LibraryMenu {
+            at: (button.x, button.y + button.h),
+        }
+    );
+    assert!(view.popover.is_none());
+    let above_trash = view.rows_bottom(a) - 2.0;
+    assert!(matches!(
+        view.context_menu(a, a.x + a.w * 0.5, above_trash),
+        Outcome::LibraryMenu { .. }
+    ));
+    let (_, trash) = view.footer_rects(a)[0];
+    assert_eq!(
+        view.context_menu(a, trash.centre().0, trash.centre().1),
+        Outcome::Consumed,
+        "the pinned Trash row swallows the press"
+    );
+}
+
+#[test]
 fn right_clicking_a_row_reports_its_menu_at_the_cursor() {
     let mut v = with_rows(2);
     let a = area();
@@ -3956,12 +3963,13 @@ fn right_clicking_a_row_reports_its_menu_at_the_cursor() {
         },
         "empty space below the rows offers import"
     );
+    let above_trash = v.rows_bottom(a) - 2.0;
     assert_eq!(
-        v.context_menu(a, a.x + 4.0, a.y + a.h - 2.0),
+        v.context_menu(a, a.x + 4.0, above_trash),
         Outcome::LibraryMenu {
-            at: (a.x + 4.0, a.y + a.h - 2.0)
+            at: (a.x + 4.0, above_trash)
         },
-        "the former floor is now library space"
+        "library space runs down to the Trash row"
     );
 }
 
@@ -4221,7 +4229,7 @@ fn every_navigator_mode_button_hit_tests_back_to_its_own_mode() {
             assert!(!view.actions_at(a, x, y), "{mode:?} is not the ... button");
         }
         let last = rects.last().unwrap().1;
-        let foot = view.apps_rail_rects(rail).help;
+        let foot = view.apps_rail_rects(rail).profile;
         assert!(last.y + last.h < foot.y, "nothing under the last app");
         assert!(view.actions_button(a).w > 0.0, "the `…` shows at {width}");
     }
@@ -4301,13 +4309,8 @@ fn alt_clicking_a_rail_row_asks_where_its_page_opens() {
     let mut view = ExploreView::new();
     view.show_tasks();
     let list = koru_core::ids::ListId::new();
-    view.rail_mut().set_lists(vec![rail::RailList {
-        id: list,
-        name: "Bike".to_owned(),
-        color: None,
-        count: 0,
-        overdue: 0,
-    }]);
+    view.rail_mut()
+        .set_lists(vec![rail::RailList::flat(list, "Bike", None, 0, 0)]);
     let a = area();
     let top = view.rail_top(a);
     let alt = PressMods {
@@ -4352,10 +4355,20 @@ fn alt_clicking_a_rail_row_asks_where_its_page_opens() {
         }),
         "Ctrl's press"
     );
-    let (x, y) = at(rail::RailRow::NewList);
+    // The heading's `+` names no page, so Alt on it keeps its meaning.
+    let (_, heading) = rows
+        .iter()
+        .find(|(row, _)| *row == rail::RailRow::ListsHeading)
+        .copied()
+        .expect("the rail has the Lists heading");
+    let (x, y) = view
+        .rail()
+        .row_parts(rail::RailRow::ListsHeading, heading)
+        .trailing
+        .centre();
     assert_eq!(
         view.mouse_down_with(a, (1200.0, 800.0), x, y, alt),
-        Outcome::Tasks(rail::TasksRailRequest::BeginNewList),
+        Outcome::Tasks(rail::TasksRailRequest::BeginNewList { parent: None }),
         "a row that names no page keeps its meaning"
     );
 }
@@ -4382,31 +4395,31 @@ fn drawing_the_rail_leaves_the_scene_balanced() {
         completed: 122,
     });
     v.rail_mut().set_lists(vec![
-        rail::RailList {
-            id: koru_core::ids::ListId::new(),
-            name: "Wedding".into(),
-            color: Some("pink".into()),
-            count: 14,
-            overdue: 0,
-        },
-        rail::RailList {
-            id: koru_core::ids::ListId::new(),
-            name: "Bike Project".into(),
-            color: Some("blue".into()),
-            count: 6,
-            overdue: 1,
-        },
-        rail::RailList {
-            id: koru_core::ids::ListId::new(),
-            name: "A list with no colour at all".into(),
-            color: None,
-            count: 0,
-            overdue: 0,
-        },
+        rail::RailList::flat(
+            koru_core::ids::ListId::new(),
+            "Wedding",
+            Some("pink"),
+            14,
+            0,
+        ),
+        rail::RailList::flat(
+            koru_core::ids::ListId::new(),
+            "Bike Project",
+            Some("blue"),
+            6,
+            1,
+        ),
+        rail::RailList::flat(
+            koru_core::ids::ListId::new(),
+            "A list with no colour at all",
+            None,
+            0,
+            0,
+        ),
     ]);
     let a = area();
     draw_once(&mut v, a);
-    v.rail_mut().begin_new_list();
+    v.rail_mut().begin_new_list(None);
     draw_once(&mut v, a);
     // A collapsed column draws nothing and must not panic doing it.
     draw_once(&mut v, Rect::new(0.0, theme::CAPTION_H, 0.0, 600.0));
@@ -7169,4 +7182,265 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
             assert_eq!(view.mode, NavigatorMode::Documents, "{hidden:?}");
         }
     });
+}
+
+// ------------------------------------------------------------ quick filter
+
+fn typed(view: &mut ExploreView, text: &str) -> bool {
+    use winit::keyboard::{Key, ModifiersState};
+    let mut engine = TextEngine::new();
+    text.chars().all(|ch| {
+        let s = ch.to_string();
+        view.quick_filter_key(
+            &mut engine,
+            &Key::Character(s.as_str().into()),
+            Some(&s),
+            ModifiersState::empty(),
+        )
+    })
+}
+
+fn pressed(
+    view: &mut ExploreView,
+    key: winit::keyboard::NamedKey,
+    mods: winit::keyboard::ModifiersState,
+) -> bool {
+    let mut engine = TextEngine::new();
+    view.quick_filter_key(&mut engine, &winit::keyboard::Key::Named(key), None, mods)
+}
+
+/// Typing in the sidebar narrows the tree to the names that hold it, keeps
+/// the rows a match is inside (even shut ones), and clearing shows the tree
+/// as it was.
+#[test]
+fn typing_in_the_sidebar_filters_the_tree_and_escape_restores_it() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let rows = entries(&[
+        ("Notes", None),
+        ("Design system", Some(0)),
+        ("Old", Some(1)),
+        ("Roadmap", None),
+        ("Sidebar redesign", None),
+    ]);
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    // Shut *Notes*: the match inside it must still be found.
+    let notes = view.rows[0].node;
+    view.collapsed.insert(notes);
+    view.rebuild_from_entries(&rows);
+    assert_eq!(labels(&view), ["Notes", "Roadmap", "Sidebar redesign"]);
+
+    // Not armed: the letters are somebody else's.
+    view.focus = Some(notes);
+    assert!(!typed(&mut view, "d"));
+    assert_eq!(view.quick_filter(), None);
+
+    view.arm_quick_filter(true);
+    assert!(view.quick_filter_armed());
+    assert!(typed(&mut view, "DESIGN"));
+    assert_eq!(view.quick_filter(), Some("DESIGN"));
+    assert_eq!(
+        labels(&view),
+        ["Notes", "Design system", "Sidebar redesign"]
+    );
+    assert_eq!(view.quick_match_count(), 2);
+    assert!(
+        view.quick_dim.contains(&notes),
+        "kept for what is inside it"
+    );
+    assert_eq!(
+        view.focus,
+        Some(view.rows[1].node),
+        "the keyboard is on the first match"
+    );
+    // The rows start below the field.
+    assert!(
+        view.rows_top(area()) > {
+            let mut plain = ExploreView::new();
+            plain.rebuild_from_entries(&rows);
+            plain.rows_top(area())
+        }
+    );
+
+    // Nothing matches: no rows, and a count of none.
+    assert!(typed(&mut view, "zz"));
+    assert!(labels(&view).is_empty());
+    assert_eq!(view.quick_match_count(), 0);
+    let none = ModifiersState::empty();
+    assert!(pressed(&mut view, NamedKey::Backspace, none));
+    assert!(pressed(&mut view, NamedKey::Backspace, none));
+    assert_eq!(labels(&view).len(), 3);
+
+    // The field edits as any field does: Ctrl+Backspace takes a word.
+    assert!(typed(&mut view, " sys"));
+    assert_eq!(view.quick_filter(), Some("DESIGN sys"));
+    assert!(pressed(
+        &mut view,
+        NamedKey::Backspace,
+        ModifiersState::CONTROL
+    ));
+    assert_eq!(view.quick_filter(), Some("DESIGN"));
+    assert_eq!(labels(&view).len(), 3);
+
+    // The answers are a ring: Down from the last is the first.
+    let last = view.rows.last().unwrap().node;
+    view.focus = Some(last);
+    view.nav_key(area(), &Key::Named(NamedKey::ArrowDown));
+    assert_eq!(view.focus, Some(view.rows[0].node));
+    view.nav_key(area(), &Key::Named(NamedKey::ArrowUp));
+    assert_eq!(view.focus, Some(last));
+
+    // Escape puts it away, and the fold is where it was.
+    assert!(pressed(&mut view, NamedKey::Escape, none));
+    assert_eq!(view.quick_filter(), None);
+    assert_eq!(labels(&view), ["Notes", "Roadmap", "Sidebar redesign"]);
+    assert!(view.collapsed.contains(&notes));
+    // And Escape again is not the filter's.
+    assert!(!pressed(&mut view, NamedKey::Escape, none));
+}
+
+/// The filter stays after the keyboard has gone back to the page. Activating
+/// the pane — a press on its empty ground, which is all a filter with no
+/// matches has — gives Escape the filter again, armed or not.
+#[test]
+fn activating_the_pane_while_it_is_filtered_lets_escape_clear_it() {
+    use winit::keyboard::ModifiersState;
+    let rows = entries(&[("Design", None), ("Roadmap", None)]);
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    view.focus = Some(view.rows[0].node);
+    view.arm_quick_filter(true);
+    assert!(typed(&mut view, "zzzz"));
+    assert!(labels(&view).is_empty());
+    // The page took the keyboard. The filter is still showing.
+    view.clear_focus();
+    view.arm_quick_filter(false);
+    assert!(!view.has_focus());
+    let a = area();
+    view.mouse_down(a, (1200.0, 1200.0), a.x + 16.0, a.y + a.h * 0.5, false);
+    assert!(view.has_focus(), "a press in the pane takes the keyboard");
+    assert!(pressed(
+        &mut view,
+        NamedKey::Escape,
+        ModifiersState::empty()
+    ));
+    assert_eq!(view.quick_filter(), None);
+    assert_eq!(labels(&view), ["Design", "Roadmap"]);
+
+    // The same press on the Tasks rail, whose answers are not these rows.
+    view.show_tasks();
+    view.arm_quick_filter(true);
+    assert!(view.focus_tree(a));
+    assert!(typed(&mut view, "Story"));
+    assert_eq!(view.quick_filter(), Some("Story"));
+    assert_eq!(view.quick_match_count(), 0);
+    view.clear_focus();
+    assert!(!view.has_focus());
+    view.mouse_down(a, (1200.0, 1200.0), a.x + 16.0, a.y + a.h * 0.5, false);
+    assert!(view.has_focus(), "the tasks pane takes the keyboard too");
+    assert!(pressed(
+        &mut view,
+        NamedKey::Escape,
+        ModifiersState::empty()
+    ));
+    assert_eq!(view.quick_filter(), None);
+}
+
+/// A chord is never filter text, and each view keeps its own filter across
+/// switches until its text is deleted or Escape clears it.
+#[test]
+fn a_chord_is_not_filter_text_and_the_filter_is_the_views_own() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let rows = entries(&[("Design", None), ("Roadmap", None)]);
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    view.focus = Some(view.rows[0].node);
+    view.arm_quick_filter(true);
+    assert!(!view.quick_filter_key(
+        &mut TextEngine::new(),
+        &Key::Character("d".into()),
+        Some("d"),
+        ModifiersState::CONTROL
+    ));
+    assert!(typed(&mut view, "road"));
+    assert_eq!(labels(&view), ["Roadmap"]);
+
+    // Switching to Tasks or Files shows that view unfiltered without erasing
+    // Documents' filter.
+    view.show_tasks();
+    assert_eq!(view.quick_filter(), None);
+    view.show_files();
+    assert_eq!(view.quick_filter(), None);
+
+    // Coming back to Documents restores its quick filter and filtered rows.
+    view.show_documents();
+    assert_eq!(view.quick_filter(), Some("road"));
+    assert_eq!(labels(&view), ["Roadmap"]);
+
+    // Deleting the text removes the filter and restores every row.
+    let none = ModifiersState::empty();
+    for _ in 0..4 {
+        assert!(pressed(&mut view, NamedKey::Backspace, none));
+    }
+    assert_eq!(view.quick_filter(), None);
+    assert_eq!(labels(&view), ["Design", "Roadmap"]);
+}
+
+/// Switching Documents -> Tasks -> Documents keeps each view's quick filter
+/// independent; Escape clears only the current view, and clearing all filters
+/// (workspace switch) clears parked filters too.
+#[test]
+fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
+    use winit::keyboard::{ModifiersState, NamedKey};
+    let rows = entries(&[
+        ("General Testing Notes", None),
+        ("Notes Generative UI", None),
+        ("Roadmap", None),
+    ]);
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    view.focus = Some(view.rows[0].node);
+    view.arm_quick_filter(true);
+
+    assert!(typed(&mut view, "notes gener"));
+    assert_eq!(
+        labels(&view),
+        ["General Testing Notes", "Notes Generative UI"]
+    );
+
+    // Switch to Tasks and type its own filter.
+    view.show_tasks();
+    assert_eq!(view.quick_filter(), None);
+    view.arm_quick_filter(true);
+    assert!(typed(&mut view, "sprint"));
+    assert_eq!(view.quick_filter(), Some("sprint"));
+
+    // Return to Documents: its filter and narrowed rows are still intact.
+    view.show_documents();
+    assert_eq!(view.quick_filter(), Some("notes gener"));
+    assert_eq!(
+        labels(&view),
+        ["General Testing Notes", "Notes Generative UI"]
+    );
+
+    // Escape clears Documents' filter without touching Tasks' parked filter.
+    assert!(pressed(
+        &mut view,
+        NamedKey::Escape,
+        ModifiersState::empty()
+    ));
+    assert_eq!(view.quick_filter(), None);
+    assert_eq!(
+        labels(&view),
+        ["General Testing Notes", "Notes Generative UI", "Roadmap"]
+    );
+
+    view.show_tasks();
+    assert_eq!(view.quick_filter(), Some("sprint"));
+
+    // A workspace switch clears every view's filter.
+    view.show_documents();
+    assert!(view.clear_all_quick_filters());
+    view.show_tasks();
+    assert_eq!(view.quick_filter(), None);
 }

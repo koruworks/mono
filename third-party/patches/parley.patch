@@ -31,6 +31,21 @@ index f21d24bd..efe09999 100644
          });
  
      if needs_bidi_resolution {
+diff --git a/src/bidi.rs b/src/bidi.rs
+index 1229a32c..fd39ecf8 100644
+--- a/src/bidi.rs
++++ b/src/bidi.rs
+@@ -889,6 +889,10 @@ impl BracketStack {
+     }
+ }
+ 
++#[expect(
++    deprecated,
++    reason = "ICU4X 2.3 has no const replacement; these masks require const evaluation."
++)]
+ const fn mask(t: BidiClass) -> u32 {
+     1 << (t.to_icu4c_value() as u32)
+ }
 diff --git a/src/layout/line_break.rs b/src/layout/line_break.rs
 index c06032ad..ff84273d 100644
 --- a/src/layout/line_break.rs

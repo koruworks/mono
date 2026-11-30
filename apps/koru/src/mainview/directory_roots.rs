@@ -173,6 +173,10 @@ impl DirectoryUi {
         kind: RequestKind,
         f: impl FnOnce(koru_api_client::Client) -> Result<Answer, String> + Send + 'static,
     ) {
+        // Unit tests inject directory replies without starting a Store transport.
+        if cfg!(test) {
+            return;
+        }
         let ticket = self.generations.issue(kind);
         let root = crate::search::gateway_root();
         let (tx, rx) = mpsc::channel();

@@ -43,6 +43,9 @@ use koru_store_server::cloud_sync::{self, Progress};
 use uuid::Uuid;
 
 use crate::MobileHost;
+mod inspection;
+#[cfg(test)]
+mod tests;
 
 /// Shared carrier accounting across this phone's Cloud subscriptions. It is a
 /// cap over real allocations, not a preallocation: a peer record write
@@ -94,6 +97,7 @@ pub struct MobileCloudHost {
     /// means something if it outlives the pass that counted one.
     deferrals: cloud_sync::DeferralLedger,
     sessions: Mutex<BTreeMap<Uuid, Subscription>>,
+    inspections: Arc<koru_store_server::cloud_inspection_host::InspectionHub>,
 }
 
 struct Subscription {
@@ -152,7 +156,20 @@ impl Drop for Subscription {
 }
 
 impl MobileCloudHost {
+    pub(crate) fn inspection_port(
+        &self,
+    ) -> Arc<dyn koru_account_runtime::account::cloud_document::CloudDocumentPort> {
+        Arc::new(inspection::Port {
+            hub: self.inspections.clone(),
+            session: self.control_session_id,
+        })
+    }
     pub fn new(host: Weak<MobileHost>, region: Region, issuer: String, api_origin: String) -> Self {
+        let runtime = host
+            .upgrade()
+            .expect("composing a live mobile host")
+            .tokio()
+            .clone();
         Self {
             host,
             region,
@@ -164,6 +181,7 @@ impl MobileCloudHost {
             budget: transfer::MemoryBudget::new(HOST_BUDGET_BYTES),
             deferrals: Arc::new(Mutex::new(cloud_sync::Deferrals::new())),
             sessions: Mutex::new(BTreeMap::new()),
+            inspections: koru_store_server::cloud_inspection_host::InspectionHub::new(runtime),
         }
     }
 
@@ -328,6 +346,60 @@ impl Host for MobileCloudHost {
             manifest_document_id: manifest.as_uuid(),
             allows_cloud,
         }))
+    }
+
+    /// The same Store call the gateway makes for the desktop Agent's
+    /// request, in process: there is no control socket on a phone.
+    fn reconcile_account_live(
+        &self,
+        account: KoruIdentityId,
+        listed: &[(WorkspaceId, ProfileId)],
+    ) -> Result<std::collections::BTreeSet<WorkspaceId>, Failure> {
+        let account = account.as_uuid();
+        let listed = listed.to_vec();
+        let outcome = self.with_store(move |store| {
+            store
+                .reconcile_account_live(account, &listed, koru_store_core::Timestamp::now())
+                .map_err(|_| "store_unavailable")
+        })?;
+        if outcome.changed {
+            self.host()?.store().notify_catalog_change();
+        }
+        Ok(outcome.trashed)
+    }
+
+    /// The Profiles that are on this phone, bound to this account and not
+    /// removed from it: the only ones a Cloud pass asks for. The service no
+    /// longer requires a device to be bound to a Profile before it issues a
+    /// credential (ADR-000-cloudneedsnopeer), so without this a phone would
+    /// be handed every Profile the account owns. A Store that cannot answer
+    /// gives the empty list, so a pass that cannot tell asks for nothing.
+    fn held_profiles(
+        &self,
+        account: KoruIdentityId,
+    ) -> Option<std::collections::BTreeSet<ProfileId>> {
+        let Ok(binding) =
+            koru_store_core::ProfileAccountBinding::from_identity_uuid(account.as_uuid())
+        else {
+            return Some(Default::default());
+        };
+        Some(
+            self.with_store(move |store| {
+                store
+                    .profile_lifecycle_inventory()
+                    .map(|inventory| {
+                        inventory
+                            .iter()
+                            .filter(|stored| {
+                                stored.account_binding == binding && stored.removed_at.is_none()
+                            })
+                            .map(|stored| stored.profile)
+                            .collect()
+                    })
+                    .map_err(|_| "store_unavailable")
+            })
+            .unwrap_or_default(),
+        )
     }
 
     /// The Profile whose Identity/Private units are about to sync must be
@@ -578,6 +650,16 @@ impl Host for MobileCloudHost {
             held.session_generation = principal.session_generation;
             held.session_connection_id = connection_id;
         }
+        // The worker admitted this credential: its signed issue time is the
+        // time the trash sweep may trust for this Workspace, as on the desktop.
+        if let (CloudReplicaPrincipalV1::Workspace { workspace_id, .. }, Some(issued_at)) =
+            (dataset, principal.credential_issued_at_seconds)
+        {
+            host.trash_times().record(
+                WorkspaceId::from_uuid(workspace_id.as_uuid()),
+                issued_at.saturating_mul(1000),
+            );
+        }
         // Which Workspace's pictures this pass makes worth walking. A
         // Profile dataset carries no blobs of its own: the personal
         // Workspaces beside it are datasets in their own right and get their
@@ -604,6 +686,7 @@ impl Host for MobileCloudHost {
             return Err(Failure::Unavailable);
         };
         let session = cloud_sync::Session {
+            document_removal: permit.document_removal,
             accepted: dialed.prepared,
             scope,
             // TECHNICAL §4.4 on a phone: the network policy operation exists
@@ -642,11 +725,58 @@ impl Host for MobileCloudHost {
         let downloads: Arc<dyn cloud_sync::Downloads> = Arc::new(OpenDocument(self.host.clone()));
         let blobs = host.blobs().cloned();
         let deferrals = Arc::clone(&self.deferrals);
+        if let (Some(workspace), Some(incarnation), Some(blobs)) =
+            (blob_workspace, blob_incarnation, blobs.as_ref())
+        {
+            let holds = deferrals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .admissions
+                .entry(workspace)
+                .or_default()
+                .clone();
+            let live = Arc::clone(&self.live);
+            blobs.bind_admission(
+                &host.tokio(),
+                permit,
+                holds,
+                Arc::new(move |_| {
+                    lock(&live)
+                        .get(&permit_id)
+                        .is_some_and(|held| {
+                            held.session_generation == generation
+                                && held.session_connection_id == session_connection_id
+                        })
+                        .then_some(incarnation)
+                }),
+            );
+        }
         let live = Arc::clone(&self.live);
         let (reports, report) = tokio::sync::watch::channel::<Option<SessionReport>>(None);
         let (completed, mut completed_rx) =
             tokio::sync::watch::channel::<Option<cloud_sync::Outcome>>(None);
         let task_reports = reports.clone();
+        let inspections = self.inspections.clone();
+        let inspection_session = koru_store_server::cloud_inspection_host::Session {
+            control_session: self.control_session_id,
+            account: permit.account_id,
+            account_generation: permit.account_generation,
+            scope,
+        };
+        let inspection_live = Arc::clone(&self.live);
+        let inspection_expiry = principal
+            .expires_at_seconds
+            .min(permit.expires_at_seconds)
+            .checked_mul(1000)
+            .and_then(|v| v.checked_sub(now_millis()))
+            .unwrap_or(0)
+            .max(0);
+        let inspection_deadline = tokio::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(inspection_expiry as u64))
+            .unwrap_or_else(tokio::time::Instant::now);
+        let removal_pending = Arc::clone(&host.document_removal_pending);
+        let removal_host = self.host.clone();
+        let document_removal = permit.document_removal;
         let task = host.tokio().spawn(async move {
             let blob_work = async {
                 while completed_rx.changed().await.is_ok() {
@@ -679,61 +809,97 @@ impl Host for MobileCloudHost {
                 }
                 std::future::pending::<()>().await;
             };
-            let work = cloud_sync::subscribe_dataset(
-                recv,
-                send,
-                session,
-                plan,
-                worker,
-                authorize,
-                downloads,
-                deferrals,
-                |_start| transfer::Decision::Accept,
-                move |progress| match progress {
-                    Progress::PassStarted => {
-                        task_reports.send_if_modified(|report| {
-                            if let Some(report) = report {
-                                report.stage = Stage::Reconciling;
-                                true
-                            } else {
-                                false
+            let driver = cloud_sync::driver::Driver::spawn(
+                cloud_sync::driver::OnceSource::new(recv, send, session),
+                cloud_sync::driver::Parts {
+                    plan,
+                    stage: cloud_sync::Stage::Full,
+                    jobs: worker,
+                    authorize,
+                    downloads,
+                    deferrals,
+                    permission: |_start: &transfer::Start| transfer::Decision::Accept,
+                    uploads: None,
+                    interest: None,
+                    progress: move |progress| match progress {
+                        Progress::Removing { pending } => {
+                            if let Some(workspace) = blob_workspace {
+                                removal_pending
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(workspace, pending);
                             }
-                        });
-                    }
-                    Progress::PassFinished(outcome) => {
-                        task_reports.send_replace(Some(SessionReport {
-                            stage: if outcome.unavailable.is_empty() {
-                                Stage::Settled
-                            } else {
-                                Stage::Unavailable
-                            },
-                            error_code: (!outcome.unavailable.is_empty())
-                                .then_some("cloud_unit_unavailable"),
-                            ..SessionReport::default()
-                        }));
-                        completed.send_replace(Some(*outcome));
-                    }
-                    Progress::Refused { unit, code } | Progress::Unavailable { unit, code } => {
-                        tracing::warn!(
-                            ?unit,
-                            code = code.as_str(),
-                            "cloud subscription: unit refused"
-                        )
-                    }
-                    _ => {}
+                        }
+                        Progress::PassStarted => {
+                            task_reports.send_if_modified(|report| {
+                                if let Some(report) = report {
+                                    report.stage = Stage::Reconciling;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        }
+                        Progress::PassFinished(outcome) => {
+                            task_reports.send_replace(Some(SessionReport {
+                                stage: if outcome.unavailable.is_empty() {
+                                    Stage::Settled
+                                } else {
+                                    Stage::Unavailable
+                                },
+                                error_code: (!outcome.unavailable.is_empty())
+                                    .then_some("cloud_unit_unavailable"),
+                                ..SessionReport::default()
+                            }));
+                            completed.send_replace(Some(*outcome));
+                        }
+                        Progress::Refused { unit, code } | Progress::Unavailable { unit, code } => {
+                            tracing::warn!(
+                                ?unit,
+                                code = code.as_str(),
+                                "cloud subscription: unit refused"
+                            )
+                        }
+                        _ => {}
+                    },
                 },
             );
+            let _inspection_registration = inspections.register(
+                inspection_session,
+                &driver,
+                Arc::new(move || {
+                    tokio::time::Instant::now() < inspection_deadline
+                        && lock(&inspection_live).get(&permit_id).is_some_and(|held| {
+                            held.account_id == inspection_session.account
+                                && held.account_generation == inspection_session.account_generation
+                                && held.session_generation == generation
+                                && held.session_connection_id == session_connection_id
+                        })
+                }),
+            );
             let result = tokio::select! {
-                result = work => result,
+                result = driver.join() => result,
                 () = blob_work => unreachable!("file follower stays alive with the stream"),
             };
+            if let Some(registration) = &_inspection_registration {
+                registration.finish_delivery().await;
+            }
             let error_code = result.err().map(|error| cloud::static_code(error.code()));
             tracing::info!(?dataset, error_code, "cloud subscription: ended");
+            let refresh_removals = document_removal && error_code == Some(cloud::DOCUMENT_REMOVED);
             reports.send_replace(Some(SessionReport {
-                stage: Stage::Unavailable,
+                stage: if refresh_removals {
+                    Stage::CheckingCoverage
+                } else {
+                    Stage::Unavailable
+                },
+                remote_hint: refresh_removals,
                 error_code,
                 ..SessionReport::default()
             }));
+            if refresh_removals && let Some(host) = removal_host.upgrade() {
+                host.wake_cloud();
+            }
         });
         let subscription = Subscription {
             connection,

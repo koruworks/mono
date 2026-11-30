@@ -78,7 +78,7 @@ fn replacement_waits_for_ack_reuses_endpoint_and_never_extends_old_expiry() {
 #[test]
 fn old_control_is_refused_before_any_state_change_and_peer_framing_is_unchanged() {
     use crate::*;
-    assert_eq!(CONTROL_PROTOCOL_VERSION, 8);
+    assert_eq!(CONTROL_PROTOCOL_VERSION, 10);
     assert_eq!(CONTROL_FRAME_VERSION, 1);
     // The peer number is pinned here so that a control change cannot move it
     // unnoticed; it is 6 since the root-catalog exchange, and the control
@@ -149,6 +149,7 @@ fn descriptor_v2(placement: Option<CloudId>) -> CloudWorkspaceDescriptorV2 {
 
 fn permit_v2(scope: CloudPermitScopeV2) -> CloudPermitV2 {
     CloudPermitV2 {
+        document_removal: false,
         version: CLOUD_PERMIT_VERSION_V2,
         permit_id: Uuid::new_v4(),
         account_id: v4(5),
@@ -162,6 +163,25 @@ fn permit_v2(scope: CloudPermitScopeV2) -> CloudPermitV2 {
 
 fn profile_id(id: CloudId) -> koru_store_core::ProfileId {
     koru_store_core::ProfileId::from_uuid(uuid::Uuid::from_bytes(*id.as_bytes()))
+}
+
+#[test]
+fn installed_permit_removal_capability_defaults_off_and_round_trips_when_issued() {
+    let mut permit = permit_v2(CloudPermitScopeV2::Workspace {
+        descriptor: descriptor_v2(None),
+    });
+    let old_json = serde_json::to_value(&permit).unwrap();
+    assert!(old_json.get("document_removal").is_none());
+    assert!(
+        !serde_json::from_value::<CloudPermitV2>(old_json)
+            .unwrap()
+            .document_removal
+    );
+    permit.document_removal = true;
+    let decoded: CloudPermitV2 =
+        serde_json::from_value(serde_json::to_value(&permit).unwrap()).unwrap();
+    assert!(decoded.document_removal);
+    decoded.validate().unwrap();
 }
 
 #[test]
@@ -239,9 +259,34 @@ fn v2_permits_are_one_scope_each_and_need_no_profile_pair() {
                 profile: profile_id(profile),
             },
         ],
+        authority_workspace_id: Some(v4(1)),
     });
     units.validate().unwrap();
     assert_eq!(units.dataset(), Some(dataset));
+    // The Workspace the credential is issued under is a v4 id when present.
+    let mut malformed = units.clone();
+    if let CloudPermitScopeV2::ProfileUnits {
+        authority_workspace_id,
+        ..
+    } = &mut malformed.scope
+    {
+        *authority_workspace_id = Some(koru_device::cloud::CloudId::from_bytes([0; 16]));
+    }
+    assert_eq!(malformed.validate(), Err(HostCloudError::PermitIdentity));
+    // A permit serialized before the field existed still reads, as `None`.
+    let mut encoded = serde_json::to_value(&units).unwrap();
+    encoded["scope"]
+        .as_object_mut()
+        .unwrap()
+        .remove("authority_workspace_id");
+    let older: CloudPermitV2 = serde_json::from_value(encoded).unwrap();
+    assert!(matches!(
+        older.scope,
+        CloudPermitScopeV2::ProfileUnits {
+            authority_workspace_id: None,
+            ..
+        }
+    ));
     // Personal is never a Profile unit here, another Profile's unit is
     // refused, the legacy private unit is refused, and an empty list is
     // not a permit.
@@ -272,6 +317,7 @@ fn v2_permits_are_one_scope_each_and_need_no_profile_pair() {
             permit_v2(CloudPermitScopeV2::ProfileUnits {
                 dataset,
                 allowed_profile_units: allowed,
+                authority_workspace_id: Some(v4(1)),
             })
             .validate(),
             Err(HostCloudError::PermitProfileUnits)
@@ -284,6 +330,7 @@ fn v2_permits_are_one_scope_each_and_need_no_profile_pair() {
             allowed_profile_units: vec![ProfileUnitRef::Identity {
                 profile: profile_id(profile),
             }],
+            authority_workspace_id: Some(v4(1)),
         })
         .validate(),
         Err(HostCloudError::PermitScope)

@@ -47,6 +47,9 @@ fn tasks_sidebar_chord_focuses_toggles_and_navigates_from_open_or_closed() {
         if view.sidebar.is_open() != initially_open {
             view.toggle_sidebar();
         }
+        // The fixture's press on Today leaves the keyboard on that row, as a
+        // press on a sidebar row does; start from the page holding it.
+        view.explore.clear_focus();
         assert!(!view.explore.has_focus());
         let mods = koru_keys::PRIMARY_SHIFT;
         chord(&mut view, &mut workspace, "e", mods);
@@ -72,10 +75,18 @@ fn alt_three_enters_queue_navigation_from_a_document_with_open_or_closed_sidebar
         }
         view.explore.clear_focus();
         chord(&mut view, &mut workspace, "3", koru_keys::VIEW);
-        assert!(view.sidebar.is_open() && view.explore.showing_tasks());
+        assert_eq!(view.sidebar.is_open(), initially_open);
+        assert_eq!(view.explore_preview, !initially_open);
+        assert!(view.explore.showing_tasks());
         assert!(view.explore.has_focus());
         assert!(matches!(view.tabs().active_tab().view, TabView::Leaf(_)));
         next_queue(&mut view, &mut workspace);
+        assert!(
+            !view.explore_preview,
+            "Enter dismisses the floating navigator"
+        );
+        assert!(view.explore_preview_deadline.is_none());
+        assert_eq!(view.sidebar.is_open(), initially_open);
     }
 }
 

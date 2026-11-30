@@ -46,6 +46,29 @@ impl Appearance {
             Self::Dark => "dark",
         }
     }
+
+    /// The `wght` a variable sans, serif or rounded family draws body text at
+    /// under this appearance: **a real Regular on a light ground, a real
+    /// Medium on a dark one.**
+    ///
+    /// vello does no gamma correction and no stem darkening, and what that
+    /// does to a glyph depends on which way the contrast runs. Light text on
+    /// a dark ground comes out thin, and Medium is the way back: that is what
+    /// 500 was chosen for, and it was 500 under both appearances. Dark text
+    /// on a light ground comes out *heavy* by the same arithmetic, so there
+    /// the correction stacked on the fault it was correcting, and body text
+    /// read as nearly semibold beside the same words in a browser (seen
+    /// 2026-11-11, a document beside its MCP view).
+    ///
+    /// Two numbers to tune by eye, one per appearance, and nothing else reads
+    /// them: [`FontChoice::weight`](super::FontChoice::weight) is the one
+    /// caller. Headings and bold keep their own, heavier, positions.
+    pub fn body_weight(self) -> f32 {
+        match self {
+            Self::Light => 400.0,
+            Self::Dark => 500.0,
+        }
+    }
 }
 
 /// Which of a theme's two tables applies.
@@ -77,7 +100,7 @@ pub struct CaretSet {
 
 pub(super) static LIGHT_CARETS: CaretSet = CaretSet {
     colors: [
-        rgb(0x19, 0x19, 0x19),
+        rgb(0x00, 0x00, 0x00),
         rgb(0x25, 0x63, 0xEB),
         rgb(0xD9, 0x77, 0x06),
         rgb(0x7C, 0x3A, 0xED),
@@ -85,7 +108,7 @@ pub(super) static LIGHT_CARETS: CaretSet = CaretSet {
     // The caret's hue at about a quarter opacity over the page; the neutral
     // caret casts a neutral wash, not a leftover blue.
     selections: [
-        Color::from_rgba8(0x19, 0x19, 0x19, 0x40),
+        Color::from_rgba8(0x00, 0x00, 0x00, 0x40),
         Color::from_rgba8(0x25, 0x63, 0xEB, 0x40),
         Color::from_rgba8(0xD9, 0x77, 0x06, 0x40),
         Color::from_rgba8(0x7C, 0x3A, 0xED, 0x40),
@@ -142,9 +165,16 @@ impl std::fmt::Debug for Theme {
 impl Theme {
     /// This theme's table at `contrast`.
     pub fn palette(&self, contrast: Contrast) -> &'static Palette {
-        match contrast {
+        let base = match contrast {
             Contrast::Standard => self.standard,
             Contrast::High => self.high_contrast,
+        };
+        // The person's accent for this theme's appearance, when they chose
+        // one: every palette read goes through here, so nothing else needs
+        // to know (2026-11-10).
+        match super::accent_color(self.is_dark()) {
+            Some(rgb) => super::accented(base, rgb),
+            None => base,
         }
     }
 
@@ -220,11 +250,13 @@ static FIXTURE_HIGH_TABLE: Palette = FIXTURE_HIGH;
 const FIXTURE_STANDARD: Palette = Palette {
     bg: sepia(LIGHT_TABLE.bg),
     canvas: sepia(LIGHT_TABLE.canvas),
-    text: sepia(LIGHT_TABLE.text),
+    // Pure black stays #000000 under multiplicative tinting; keep a distinct
+    // warm/cool dark ink in the test fixture so contrast/theme checks hold.
+    text: sepia(rgb(0x19, 0x19, 0x19)),
     text_dim: sepia(LIGHT_TABLE.text_dim),
     placeholder: sepia(LIGHT_TABLE.placeholder),
     selection: sepia(LIGHT_TABLE.selection),
-    caret: sepia(LIGHT_TABLE.caret),
+    caret: sepia(rgb(0x19, 0x19, 0x19)),
     checkbox: sepia(LIGHT_TABLE.checkbox),
     checkbox_done: sepia(LIGHT_TABLE.checkbox_done),
     checkbox_mark: sepia(LIGHT_TABLE.checkbox_mark),
@@ -275,11 +307,11 @@ const FIXTURE_STANDARD: Palette = Palette {
 const FIXTURE_HIGH: Palette = Palette {
     bg: slate(LIGHT_TABLE.bg),
     canvas: slate(LIGHT_TABLE.canvas),
-    text: slate(LIGHT_TABLE.text),
+    text: slate(rgb(0x19, 0x19, 0x19)),
     text_dim: slate(LIGHT_TABLE.text_dim),
     placeholder: slate(LIGHT_TABLE.placeholder),
     selection: slate(LIGHT_TABLE.selection),
-    caret: slate(LIGHT_TABLE.caret),
+    caret: slate(rgb(0x19, 0x19, 0x19)),
     checkbox: slate(LIGHT_TABLE.checkbox),
     checkbox_done: slate(LIGHT_TABLE.checkbox_done),
     checkbox_mark: slate(LIGHT_TABLE.checkbox_mark),

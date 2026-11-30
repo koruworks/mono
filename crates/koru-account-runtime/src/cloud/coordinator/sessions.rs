@@ -85,7 +85,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
     /// Re-admit one session's scope and replace its permit on the host.
     fn renew_session(&mut self, session: &mut Session) -> Result<(), Failure> {
         let authority = self.current_authority()?;
-        tracing::info!(owner = ?session.owner, "cloud session: renewing worker admission");
+        tracing::debug!(owner = ?session.owner, "cloud session: renewing worker admission");
         let replacement = match session.owner {
             Owner::Workspace(workspace) => {
                 let candidate = self
@@ -170,6 +170,10 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         let now = clock.now_millis().ok_or(Failure::Unavailable)? / 1000;
         if attempt > 0 || !session.scoped.fresh(now) {
             self.renew_session(session)?;
+        }
+        if self.removal_refresh.contains(&session.owner) && !session.scoped.permit.document_removal
+        {
+            return Err(Failure::WorkerUnavailable);
         }
         let now = clock.now_millis().ok_or(Failure::Unavailable)? / 1000;
         if !session.scoped.fresh(now) {

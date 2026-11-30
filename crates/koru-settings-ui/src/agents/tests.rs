@@ -2,7 +2,7 @@
 
 use crate::page::{Block, Target, Widget};
 use crate::state::{AgentAttention, AgentDefaults, AgentProviderRow, AgentProviderStatus};
-use crate::tests::{GLOBALS, koru, page_lines, press, switch};
+use crate::tests::{GLOBALS, koru, page_lines, press, press_on, switch};
 use crate::{PageGroup, PageId, Request, SettingsSurface};
 use koru_draw::geometry::Rect;
 use koru_i18n::{Key, Lang, t};
@@ -20,6 +20,7 @@ fn rows() -> Vec<AgentProviderRow> {
         // The host offers *Install* for what is missing and installable;
         // here, Grok's missing CLI.
         install: key == "grok",
+        update: None,
     };
     vec![
         row("claude", "Claude", AgentProviderStatus::Ready, true),
@@ -94,7 +95,7 @@ fn the_page_lists_every_agent_with_its_status() {
     let surface = on_page(rows());
     let lines = page_lines(&surface);
     for line in [
-        "Agent providers",
+        "Agent runtimes",
         "Choose which coding agents Koru shows, and check their CLI tools.",
         "Restore defaults",
         "Enabled agents",
@@ -159,7 +160,11 @@ fn a_switch_turns_an_agent_off_and_asks_the_host() {
 fn restore_defaults_turns_every_agent_on() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let mut surface = on_page(rows());
-    assert!(press(&mut surface, "Restore defaults"));
+    assert!(press_on(
+        &mut surface,
+        PageId::AgentProviders,
+        "Restore defaults"
+    ));
     assert_eq!(surface.take_requests(), [Request::RestoreAgentDefaults]);
     assert!(surface.agent_providers().iter().all(|row| row.on));
     surface.show_page(PageId::AgentProviders);
@@ -270,9 +275,15 @@ fn the_page_sits_under_the_coding_heading_and_opens_from_the_sidebar() {
     surface.relayout();
     let listed = surface.listed();
     let runs = surface.nav_runs(&listed);
-    assert_eq!(runs.len(), 2, "the ungrouped pages, then Coding");
-    assert_eq!(runs[0].group, None);
-    assert_eq!(runs[1].group, Some(PageGroup::Coding));
+    assert_eq!(runs.len(), 2, "Preferences, then Coding");
+    assert_eq!(
+        runs[0].group,
+        Some(PageGroup::Preferences.label(Lang::En).to_owned())
+    );
+    assert_eq!(
+        runs[1].group,
+        Some(PageGroup::Coding.label(Lang::En).to_owned())
+    );
     let heading = runs[1].heading.expect("a heading over Coding");
     assert!(heading.y >= runs[0].area.y + runs[0].area.h);
     assert!(runs[1].area.y > heading.y);
@@ -335,6 +346,10 @@ fn the_default_permission_card_offers_its_choices_and_asks_the_host() {
         assert_eq!(on, word == "Manual", "{word}");
     }
     assert!(
+        !lines.iter().any(|l| l == "Not recommended"),
+        "not recommended appears only once Yolo is picked"
+    );
+    assert!(
         segment(&surface, "Other agents", "Auto").is_none(),
         "no Auto"
     );
@@ -356,6 +371,7 @@ fn the_default_permission_card_offers_its_choices_and_asks_the_host() {
         segment(&surface, "Supported agents", "Auto").map(|(_, on)| on),
         Some(true)
     );
+    assert!(!page_lines(&surface).iter().any(|l| l == "Not recommended"));
     assert!(press_segment(&mut surface, "Other agents", "Yolo"));
     assert_eq!(
         surface.take_requests(),
@@ -364,15 +380,41 @@ fn the_default_permission_card_offers_its_choices_and_asks_the_host() {
             permission: AgentPermission::Yolo
         }]
     );
-    // The same choice again asks for nothing.
+    // The same choice again asks for nothing, and "Not recommended" sits below the control.
     surface.relayout();
+    assert_eq!(
+        page_lines(&surface)
+            .iter()
+            .filter(|l| l.as_str() == "Not recommended")
+            .count(),
+        1,
+        "Not recommended appears below Other agents when Yolo is picked"
+    );
     assert!(press_segment(&mut surface, "Other agents", "Yolo"));
     assert!(surface.take_requests().is_empty());
 
-    // Restore defaults puts both back on Manual.
-    assert!(press(&mut surface, "Restore defaults"));
+    // Picking Yolo on Supported agents too shows "Not recommended" below both controls.
+    assert!(press_segment(&mut surface, "Supported agents", "Yolo"));
+    let _ = surface.take_requests();
+    surface.relayout();
+    assert_eq!(
+        page_lines(&surface)
+            .iter()
+            .filter(|l| l.as_str() == "Not recommended")
+            .count(),
+        2
+    );
+
+    // Restore defaults puts both back on Manual and removes the warning.
+    assert!(press_on(
+        &mut surface,
+        PageId::AgentProviders,
+        "Restore defaults"
+    ));
     assert_eq!(surface.take_requests(), [Request::RestoreAgentDefaults]);
     assert_eq!(*surface.agent_defaults(), AgentDefaults::default());
+    surface.relayout();
+    assert!(!page_lines(&surface).iter().any(|l| l == "Not recommended"));
 }
 
 /// The *Default agent* chips, as `(label, mark, selected, hit)`.
@@ -460,7 +502,11 @@ fn the_default_agent_chips_offer_auto_and_every_agent_that_is_on() {
             .any(|l| l == "Antigravity is turned off.")
     );
 
-    assert!(press(&mut surface, "Restore defaults"));
+    assert!(press_on(
+        &mut surface,
+        PageId::AgentProviders,
+        "Restore defaults"
+    ));
     assert_eq!(surface.take_requests(), [Request::RestoreAgentDefaults]);
     assert_eq!(surface.agent_defaults().agent, None);
 }
@@ -630,5 +676,91 @@ fn the_page_reads_in_every_language() {
     // *Install* is said in every language too.
     for lang in Lang::ALL {
         assert!(!t(lang, Key::SettingsAgentInstall).is_empty());
+    }
+}
+
+/// **An agent whose CLI is behind its channel says so on its row and offers
+/// *Update* there.** This row is where the offer lives: nothing announces it
+/// on its own, so a person who never opens this page is never interrupted,
+/// and one who does finds it beside the agent it is about.
+#[test]
+fn an_agent_behind_its_channel_says_update_available_and_offers_update() {
+    use crate::state::AgentUpdate;
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut list = rows();
+    list.iter_mut()
+        .find(|row| row.key == "claude")
+        .expect("Claude's row")
+        .update = Some(AgentUpdate {
+        installed: "2.5.2".into(),
+        latest: "2.5.3".into(),
+        running: false,
+    });
+    let mut surface = on_page(list.clone());
+    let lines = page_lines(&surface);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "Ready — Update available: v2.5.2 → v2.5.3"),
+        "{lines:?}"
+    );
+    let update = t(Lang::En, Key::AgentCliUpdate);
+    assert!(press(&mut surface, update));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::UpdateAgent("claude".into())]
+    );
+    assert_eq!(
+        switch_of(&surface, "Claude"),
+        Some(true),
+        "the switch stays"
+    );
+
+    // While its updater runs the row says that, and offers nothing to press:
+    // a running updater cannot be run again.
+    list.iter_mut()
+        .find(|row| row.key == "claude")
+        .expect("Claude's row")
+        .update = Some(AgentUpdate {
+        installed: "2.5.2".into(),
+        latest: "2.5.3".into(),
+        running: true,
+    });
+    let surface = on_page(list);
+    let lines = page_lines(&surface);
+    assert!(
+        lines.iter().any(|line| line == "Updating Claude"),
+        "{lines:?}"
+    );
+    let claude = surface
+        .laid
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Card(card) => Some(card.rows.iter()),
+            _ => None,
+        })
+        .flatten()
+        .find(|row| row.label == "Claude")
+        .expect("Claude's row");
+    assert!(
+        matches!(claude.widget, Widget::Toggle { .. }),
+        "no Update beside the switch while one runs"
+    );
+}
+
+/// The offer's words exist in every language the app ships.
+#[test]
+fn the_update_offer_is_translated_in_every_language() {
+    for lang in Lang::ALL {
+        let words = t(lang, Key::SettingsAgentUpdateAvailable);
+        assert_eq!(words.matches("{}").count(), 2, "{lang:?}: {words}");
+        if lang != Lang::En {
+            assert_ne!(
+                words,
+                t(Lang::En, Key::SettingsAgentUpdateAvailable),
+                "{lang:?}"
+            );
+        }
     }
 }

@@ -49,9 +49,6 @@ pub(super) enum Purpose {
     Workspace,
     /// The taskbar's ask: create and open a document under this title.
     Document,
-    /// A sidebar row's `+`: create and open a document **inside** this one,
-    /// as its last child (the review's note).
-    ChildDocument(NodeId),
     /// The Agents tree's `+`: create a project (client-minted id, scoped to
     /// the window's workspace — both the container's business).
     NewAgentProject,
@@ -101,11 +98,6 @@ impl NewDocument {
 
     pub(super) fn new(engine: &mut TextEngine) -> Self {
         Self::with_purpose(engine, Purpose::Document, "")
-    }
-
-    /// The same prompt, for a document inside `parent`.
-    pub(super) fn child(engine: &mut TextEngine, parent: NodeId) -> Self {
-        Self::with_purpose(engine, Purpose::ChildDocument(parent), "")
     }
 
     pub(super) fn workspace(engine: &mut TextEngine) -> Self {
@@ -289,7 +281,6 @@ impl NewDocument {
                         Purpose::DirectoryFile => "local file",
                         Purpose::DirectoryFolder => "local folder",
                         Purpose::DirectoryRename => "rename local entry",
-                        Purpose::ChildDocument(_) => "child document",
                         Purpose::Workspace => "workspace",
                         Purpose::NewAgentProject => "new project",
                         Purpose::RenameAgentProject(_) => "rename project",
@@ -339,7 +330,7 @@ impl NewDocument {
                             koru_i18n::t(lang, koru_i18n::Key::DirectoryEntryHint)
                         }),
                     ),
-                    Purpose::Document | Purpose::ChildDocument(_) => (
+                    Purpose::Document => (
                         "New document",
                         "Document name",
                         "Enter to create · Esc to cancel",

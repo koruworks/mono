@@ -84,6 +84,9 @@ pub(crate) mod parts {
     pub const TRASH: ControlPart = ControlPart::new("trash");
     /// The rail's foot: Help, Settings and the profile square.
     pub const RAIL_HELP: ControlPart = ControlPart::new("rail-help");
+    /// The `…` under the workspace squares.
+    pub const RAIL_WORKSPACE_MENU: ControlPart = ControlPart::new("rail-workspace-menu");
+    pub const RAIL_SETTINGS: ControlPart = ControlPart::new("rail-settings");
     pub const RAIL_OVERFLOW: ControlPart = ControlPart::new("rail-overflow");
     pub const RAIL_PROFILE: ControlPart = ControlPart::new("rail-profile");
     /// The open popover, and the rows of it that name no object.
@@ -143,24 +146,35 @@ impl ExploreView {
                 self.with_rail_frame(cx.rail, |_, frame| self.element_semantics(cx, frame)),
             );
         }
-        children.extend(self.heading_semantics(cx));
-        if self.showing_home() {
-            children.push(self.home_nav.semantics(cx, self.rows_top(cx.area)));
-        } else if self.showing_tasks() {
-            children.push(self.rail.queue_semantics(cx, self.rows_top(cx.area)));
-        } else if self.showing_chats() {
-            // The Chats view replaces the tree, on the rail's model: a list
-            // of rows that are chats, each with Open and Delete.
-            children.push(chats::semantics(&self.chats, cx, self.rows_top(cx.area)));
-        } else if !self.showing_socials() {
-            children.push(self.tree_semantics(cx));
-        }
-        children.extend(self.footer_semantics(cx));
-        if self.directory_tree.enabled {
-            children.push(
-                self.directory_tree
-                    .semantics(cx, self.directory_band(cx.area)),
-            );
+        if cx.area.w > 0.0 {
+            let inner_cx = Context {
+                area: self.content_area(self.special_content_area(cx.area)),
+                ..*cx
+            };
+            children.extend(self.heading_semantics(cx));
+            if self.showing_home() {
+                children.push(self.home_nav.semantics(&inner_cx, self.rows_top(cx.area)));
+            } else if self.showing_tasks() {
+                children.push(self.rail.queue_semantics(&inner_cx, self.rows_top(cx.area)));
+                children.push(self.rail.lists_semantics(&inner_cx, self.rows_top(cx.area)));
+            } else if self.showing_chats() {
+                // The Chats view replaces the tree, on the rail's model: a list
+                // of rows that are chats, each with Open and Delete.
+                children.push(chats::semantics(
+                    &self.chats,
+                    &inner_cx,
+                    self.rows_top(cx.area),
+                ));
+            } else if !self.showing_socials() {
+                children.push(self.tree_semantics(cx));
+            }
+            if self.directory_tree.enabled {
+                children.push(
+                    self.directory_tree
+                        .semantics(cx, self.directory_band(cx.area)),
+                );
+            }
+            children.extend(self.footer_semantics(cx));
         }
         children.extend(self.popover_semantics(cx));
         SemanticNode::new(cx.surface(EXPLORE, parts::COLUMN), Role::Group)
@@ -181,8 +195,15 @@ impl ExploreView {
     /// rebuilding the tree for it is the per-frame cost §7.3 forbids.
     pub(crate) fn revise(&self, rev: &mut Revision) {
         self.directory_tree.revise(rev);
+        rev.bool(self.pins_menu_needed);
         let rail = self.rail_model();
-        for item in rail.workspaces.iter().chain(&rail.views).chain(&rail.foot) {
+        for item in rail
+            .workspaces
+            .iter()
+            .chain(&rail.views)
+            .chain(&rail.pins)
+            .chain(&rail.foot)
+        {
             let key = crate::panes::sidebar::rail_elements::key(item.hit);
             match key.object {
                 koru_draw::el::Object::Model(id) => {
@@ -351,8 +372,9 @@ impl ExploreView {
         // Tasks replaces the document tree. A retained document-row request
         // must not fall through to hidden library content in this mode.
         if self.showing_tasks() {
+            let inner = self.content_area(area);
             let top = self.rows_top(area);
-            return self.rail.queue_action(area, top, target, action);
+            return self.rail.queue_action(inner, top, target, action);
         }
         // Home's nav replaces the tree the same way; a press is the row's.
         if self.showing_home() {
@@ -365,8 +387,9 @@ impl ExploreView {
         // Chats replaces the tree the same way, and a request for a hidden
         // document row must not reach the library behind it either.
         if self.showing_chats() {
+            let inner = self.content_area(area);
             let top = self.rows_top(area);
-            return chats::action(&mut self.chats, area, top, target, action);
+            return chats::action(&mut self.chats, inner, top, target, action);
         }
         // A row. Everything below reaches `nav_key`, so there is exactly one
         // implementation of open, fold and step.
@@ -468,7 +491,7 @@ impl ExploreView {
                 // everywhere would leave a client unable to open *any* row.
                 // The one row that does carry it is the one already open,
                 // which is the one nothing needs to open.
-                if self.selected == Some(row.node) {
+                if row.kind != koru_core::Kind::File && self.selected == Some(row.node) {
                     node = node.with_selected(true);
                 }
                 if row.has_children {
@@ -578,8 +601,14 @@ impl ExploreView {
                 cx.surface(MODE, ControlPart::new(mode.token()))
             }
             ExploreChromeFocus::RailHelp => cx.surface(EXPLORE, parts::RAIL_HELP),
+            ExploreChromeFocus::WorkspaceMenu => cx.surface(EXPLORE, parts::RAIL_WORKSPACE_MENU),
+            ExploreChromeFocus::RailSettings => cx.surface(EXPLORE, parts::RAIL_SETTINGS),
             ExploreChromeFocus::RailOverflow => cx.surface(EXPLORE, parts::RAIL_OVERFLOW),
             ExploreChromeFocus::RailProfile => cx.surface(EXPLORE, parts::RAIL_PROFILE),
+            ExploreChromeFocus::Pin(id) => {
+                cx.model(uuid::Uuid::from_u128(id.0), ControlPart::new("rail-pin"))
+            }
+            ExploreChromeFocus::PinOverflow => cx.surface("rail", ControlPart::new("pin-overflow")),
         })
     }
 
@@ -660,6 +689,20 @@ impl ExploreView {
                 }
                 None => cx.surface(POPOVER, parts::POPOVER),
             },
+            PopoverRow::TrashedInAccount(i) | PopoverRow::TrashedRestoreTo(i) => {
+                match self.trashed_in_account_rows().get(i) {
+                    Some(w) => {
+                        let part = match row {
+                            PopoverRow::TrashedInAccount(_) => {
+                                super::workspace_menu_elements::TRASHED
+                            }
+                            _ => super::workspace_menu_elements::TRASHED_RESTORE,
+                        };
+                        cx.model(w.id.as_uuid(), ControlPart::new(part))
+                    }
+                    None => cx.surface(POPOVER, parts::POPOVER),
+                }
+            }
             PopoverRow::Workspace(i) => match self.workspaces.get(i) {
                 Some(w) => cx.model(w.id.as_uuid(), ControlPart::ROOT),
                 None => cx.surface(POPOVER, parts::POPOVER),
@@ -711,6 +754,20 @@ impl ExploreView {
                 .unwrap_or_default(),
             PopoverRow::UnassignedMove(_) => t(lang, Key::WorkspacesMoveTo).to_string(),
             PopoverRow::UnassignedRestore(_) => t(lang, Key::WorkspacesRestoreProfile).to_string(),
+            PopoverRow::TrashedInAccount(i) => self
+                .trashed_in_account_rows()
+                .get(i)
+                .map(|w| w.name.clone())
+                .unwrap_or_default(),
+            PopoverRow::TrashedRestoreTo(i) => {
+                let profile = self
+                    .trashed_in_account_rows()
+                    .get(i)
+                    .zip(self.workspace_controller.as_ref())
+                    .map(|(w, controller)| controller.borrow().profile_name(w.profile))
+                    .unwrap_or_default();
+                koru_i18n::fill(t(lang, Key::WorkspacesRestoreTo), &[&profile])
+            }
             PopoverRow::ProfilesHeading => t(lang, Key::ProfileManageProfiles).to_string(),
             PopoverRow::ProfileAction(action) => t(lang, action.words()).to_string(),
             PopoverRow::Help(action) => self.help.action_label(action),
@@ -803,6 +860,15 @@ impl ExploreView {
                     target.object == object_of(w.id.as_uuid()) && target.part.name() == part
                 })
             }
+            PopoverRow::TrashedInAccount(i) | PopoverRow::TrashedRestoreTo(i) => {
+                let part = match row {
+                    PopoverRow::TrashedInAccount(_) => super::workspace_menu_elements::TRASHED,
+                    _ => super::workspace_menu_elements::TRASHED_RESTORE,
+                };
+                self.trashed_in_account_rows().get(i).is_some_and(|w| {
+                    target.object == object_of(w.id.as_uuid()) && target.part.name() == part
+                })
+            }
             PopoverRow::Workspace(i) => self
                 .workspaces
                 .get(i)
@@ -838,12 +904,23 @@ impl ExploreView {
         if action != Action::Click {
             return None;
         }
+        if target.part.name() == "rail-pin"
+            && let koru_workspace_host::accessibility::ObjectKey::Model(id) = target.object
+        {
+            let id = koru_settings::pins::PinId(id.as_u128());
+            return self
+                .mini_app_pins
+                .iter()
+                .any(|p| p.id == id)
+                .then_some(Outcome::OpenMiniAppPin(id));
+        }
         if target.part.name() == "rail"
             && let koru_workspace_host::accessibility::ObjectKey::Model(id) = target.object
         {
             let id = koru_core::WorkspaceId::from_uuid(id);
+            // The open workspace's square is already answered; the menu is
+            // the `…` under the squares.
             if self.current == Some(id) {
-                self.toggle_workspace_menu();
                 return Some(Outcome::Consumed);
             }
             if self.workspaces.iter().any(|workspace| workspace.id == id) {
@@ -857,6 +934,7 @@ impl ExploreView {
             _ => return None,
         };
         match surface {
+            "rail" if target.part.name() == "pin-overflow" => Some(Outcome::OpenMiniAppPins),
             "rail" if target.part.name() == "waiting-workspace" => {
                 self.toggle_workspace_menu();
                 Some(Outcome::Consumed)
@@ -877,6 +955,14 @@ impl ExploreView {
             }
             EXPLORE => match target.part {
                 p if p == parts::RAIL_HELP => Some(Outcome::OpenHelp),
+                p if p == parts::RAIL_WORKSPACE_MENU => {
+                    self.toggle_workspace_menu();
+                    Some(Outcome::Consumed)
+                }
+                p if p == parts::RAIL_SETTINGS => {
+                    self.close_popover();
+                    Some(Outcome::OpenSettings)
+                }
                 p if p == parts::RAIL_OVERFLOW => {
                     (!self.view_projection(self.rail_of(area).h).folded.is_empty())
                         .then_some(Outcome::OpenRailOverflow)
@@ -885,10 +971,7 @@ impl ExploreView {
                     self.toggle_profile_popover();
                     Some(Outcome::Consumed)
                 }
-                p if p == parts::ACTIONS => {
-                    self.toggle_popover(PopoverKind::LibraryActions);
-                    Some(Outcome::Consumed)
-                }
+                p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
                 p if p == parts::TRASH => Some(Outcome::OpenTrash),
                 p if p == parts::EMPTY_ACTION => Some(self.empty_state().2),
                 _ => None,
@@ -938,7 +1021,10 @@ impl ExploreView {
                 .iter()
                 .find(|p| node.occurrence.object == object_of(p.id.as_uuid()))
             {
-                node.description = Some(self.profile_description(profile));
+                let description = self.profile_description(profile);
+                if !description.is_empty() {
+                    node.description = Some(description);
+                }
             }
         } else if [
             super::popover_elements::profiles::MenuAction::Sync.key(),
@@ -976,6 +1062,8 @@ fn element_occurrence(cx: &Context, key: koru_draw::el::Key) -> Occurrence {
         match key.part {
             "views" => return cx.surface(EXPLORE, parts::MODES),
             "help" => return cx.surface(EXPLORE, parts::RAIL_HELP),
+            "workspace-menu" => return cx.surface(EXPLORE, parts::RAIL_WORKSPACE_MENU),
+            "settings" => return cx.surface(EXPLORE, parts::RAIL_SETTINGS),
             "overflow" => return cx.surface(EXPLORE, parts::RAIL_OVERFLOW),
             "profile" => return cx.surface(EXPLORE, parts::RAIL_PROFILE),
             part if NavigatorMode::parse(part).is_some() => {

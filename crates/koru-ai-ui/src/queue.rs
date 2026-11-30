@@ -60,6 +60,8 @@ const TOOLTIP_BASE: u64 = 0x5155_0000;
 
 /// One message set aside whole, as the composer held it.
 pub(crate) struct Queued {
+    /// Native target captured with the person's intent, never persisted.
+    pub(crate) mini_app_target: crate::mini_apps::QueuedTarget,
     /// The composer's document, quote chips (D88) and all.
     pub(crate) composer: composer::Draft,
     pub(crate) attachments: Vec<attachments::Draft>,
@@ -197,6 +199,11 @@ impl ChatSurface {
     pub(crate) fn reply_busy(&self) -> bool {
         let shown = self.shown_chat_id();
         self.attempt.is_some()
+            // A queued message waiting on its workspace grant is on its way.
+            || self
+                .queued_awaiting_grant
+                .as_ref()
+                .is_some_and(|(chat, _)| Some(*chat) == shown)
             || self
                 .sent_message
                 .as_ref()
@@ -271,6 +278,7 @@ impl ChatSurface {
             }
         }
         let item = Queued {
+            mini_app_target: self.queued_mini_app_target(),
             composer: self.composer.stash(),
             attachments,
             markdown: message.markdown.trim().to_owned(),
@@ -303,6 +311,22 @@ impl ChatSurface {
     /// after. An item the send would not take — an attachment still being
     /// stored — goes back to the head of the queue, paused.
     fn send_queued(&mut self, chat: ChatId, item: Queued) -> bool {
+        self.send_queued_item(chat, item)
+    }
+
+    /// Put `item` back first in line, paused: a queued send that did not go.
+    pub(crate) fn queue_back_paused(&mut self, chat: ChatId, item: Queued) {
+        self.queues.push_front(chat, item);
+        self.queues.pause(chat);
+    }
+
+    /// [`Self::send_queued`]'s body, also what a granted workspace calls to
+    /// send the item that was waiting on it.
+    pub(crate) fn send_queued_item(&mut self, chat: ChatId, item: Queued) -> bool {
+        if !self.accepts_queued_mini_app_target(item.mini_app_target.clone()) {
+            self.queue_back_paused(chat, item);
+            return true;
+        }
         let typing = self.composer.stash();
         let walk = (self.history_cursor.take(), self.history_draft.take());
         self.composer.unstash(item.composer);
@@ -311,17 +335,32 @@ impl ChatSurface {
             self.strips.push(chat, draft);
         }
         self.sending_queued = true;
+        self.capture_queued_mini_app(Some(item.mini_app_target.clone()));
         self.send_composer();
+        self.capture_queued_mini_app(None);
         self.sending_queued = false;
         if self.composer_has_content() {
             let item = Queued {
+                mini_app_target: item.mini_app_target,
                 composer: self.composer.stash(),
                 attachments: self.strips.take(chat),
                 markdown: item.markdown,
                 documents: item.documents,
             };
-            self.queues.push_front(chat, item);
-            self.queues.pause(chat);
+            // **Waiting on the workspace grant is not a refusal**
+            // (2026-11-10): an agent's send asks for the context workspace
+            // first and goes when it is granted. Read as a refusal, every
+            // queued message to such a chat — and Steer with no reply
+            // running — came back paused and never went.
+            let awaiting_grant = self
+                .pending_grants
+                .as_ref()
+                .is_some_and(|(key, _)| key.chat == chat && key.markdown == item.markdown);
+            if awaiting_grant {
+                self.queued_awaiting_grant = Some((chat, item));
+            } else {
+                self.queue_back_paused(chat, item);
+            }
         }
         self.composer.unstash(typing);
         for draft in strip {
@@ -416,6 +455,7 @@ impl ChatSurface {
         if self.composer_has_content() {
             let message = self.composer.message();
             let displaced = Queued {
+                mini_app_target: self.queued_mini_app_target(),
                 markdown: message.markdown.trim().to_owned(),
                 documents: !message.documents.is_empty() || !message.skills.is_empty(),
                 composer: self.composer.stash(),

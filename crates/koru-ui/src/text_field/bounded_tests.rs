@@ -130,6 +130,46 @@ fn final_composition_is_bounded_and_preserves_prior_undo() {
 }
 
 #[test]
+fn native_ime_validates_against_authored_text_and_preserves_undo() {
+    use winit::event::Ime;
+
+    let (mut a, mut e) = area("ab", 5);
+    assert!(a.insert_text(&mut e, "c"));
+    let selection = 3..3;
+    assert_eq!(a.selection_range(), selection);
+
+    assert!(
+        a.field
+            .ime(&mut e, &Ime::Preedit("xy".into(), Some((2, 2))))
+    );
+    assert_eq!(a.field.editor.raw_text(), "abcxy");
+    assert_eq!(a.raw_text(), "abc");
+    assert!(!a.take_edit_rejected());
+
+    assert!(a.field.ime(&mut e, &Ime::Preedit("xyz".into(), None)));
+    assert!(a.take_edit_rejected());
+    assert_eq!(a.field.editor.raw_text(), "abcxy");
+
+    assert!(a.field.ime(&mut e, &Ime::Commit("xyz".into())));
+    assert!(a.take_edit_rejected());
+    assert!(!a.is_composing());
+    assert_eq!(a.raw_text(), "abc");
+    assert_eq!(a.selection_range(), selection);
+
+    assert!(a.field.ime(&mut e, &Ime::Preedit("xy".into(), None)));
+    // The displayed text is already at the limit. The new commit fits
+    // because it replaces the preedit and is measured from the original.
+    assert!(a.field.ime(&mut e, &Ime::Commit("uv".into())));
+    assert!(!a.take_edit_rejected());
+    assert_eq!(a.raw_text(), "abcuv");
+    undo(&mut a, &mut e, false);
+    assert_eq!(a.raw_text(), "abc");
+    assert_eq!(a.selection_range(), selection);
+    undo(&mut a, &mut e, false);
+    assert_eq!(a.raw_text(), "ab");
+}
+
+#[test]
 fn refused_redo_keeps_history_for_a_later_allowed_redo() {
     let (mut a, mut e) = area("ab", 3);
     a.insert_text(&mut e, "c");

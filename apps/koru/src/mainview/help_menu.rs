@@ -8,14 +8,34 @@ use koru_agent_wire::{UpdateChoice, UpdateStage};
 mod tests;
 
 impl MainView {
-    /// Adopt whole reports before layout/input. Opening the menu does not mark
-    /// release notes read; only opening their page does that.
+    /// Adopt whole reports before layout/input. Opening Help acknowledges
+    /// the release notes; an active update offer keeps its own indication.
     pub(super) fn refresh_help(&mut self) {
         if let Some(rx) = self.help_headlines_rx.as_ref()
             && let Ok(answer) = rx.try_recv()
         {
             self.help_headlines = answer;
             self.help_headlines_rx = None;
+        }
+        // Fetch only when Help opens, and keep a successful list. A failed
+        // attempt keeps this build's row and can retry on the next opening.
+        if !self.help_releases_asked
+            && self
+                .explore
+                .popover_is(crate::panes::explore::PopoverKind::Help)
+        {
+            self.help_releases_asked = true;
+            self.help_releases_rx = Some(crate::whatsnew::fetch_releases_async());
+        }
+        if let Some(rx) = self.help_releases_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.help_releases = answer;
+                    self.help_releases_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.help_releases_rx = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
         let report = self.updates.report();
         self.update_was_offered |= self.updates.was_offered()
@@ -40,6 +60,7 @@ impl MainView {
                 .help_headlines
                 .as_ref()
                 .and_then(|h| h.first().cloned()),
+            releases: self.help_releases.clone(),
         });
     }
 
@@ -48,7 +69,7 @@ impl MainView {
         match action {
             Action::Offer => self.help_offer_action(),
             Action::Current => {
-                let url = crate::whatsnew::release_url(
+                let url = crate::whatsnew::release_link(
                     koru_channel::build_info().version,
                     koru_channel::ReleaseChannel::of_this_build(),
                 );
@@ -56,8 +77,28 @@ impl MainView {
                 self.refresh_help();
                 self.ask_pane(PaneRequest::OpenWebsite(url))
             }
+            Action::Release(index) => {
+                let Some(release) = self
+                    .help_releases
+                    .as_ref()
+                    .and_then(|list| list.get(usize::from(index)))
+                else {
+                    return false;
+                };
+                let tag = release.version.as_ref().map(|v| format!("v{v}"));
+                let url =
+                    crate::whatsnew::app_link("release", Some(tag.as_deref().unwrap_or("nightly")));
+                // The running build's notes are the ones the dot is about.
+                if help::Model::is_running(release) {
+                    self.help_notes_read = true;
+                    self.refresh_help();
+                }
+                self.ask_pane(PaneRequest::OpenWebsite(url))
+            }
             Action::Releases => {
-                self.ask_pane(PaneRequest::OpenUri(crate::whatsnew::RELEASES_URL));
+                self.ask_pane(PaneRequest::OpenWebsite(crate::whatsnew::app_link(
+                    "releases", None,
+                )));
                 true
             }
             Action::Feedback => {

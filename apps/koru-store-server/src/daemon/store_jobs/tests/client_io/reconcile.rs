@@ -11,6 +11,7 @@ use loro::{ExportMode, LoroDoc, VersionVector};
 
 type SyncClient = Reconciler<'static, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>>;
 
+mod admission;
 mod claim;
 mod live;
 
@@ -367,6 +368,9 @@ async fn exercise(
                         assert!(if upload { hold_upload } else { hold_download });
                         deferred += 1;
                     }
+                    Event::AdmissionHeld { unit, reason } => {
+                        panic!("no admission refuses here: {unit:?} {reason:?}")
+                    }
                     Event::Refused { unit, code } => {
                         panic!("no Store job refuses here: {unit:?} {code}")
                     }
@@ -634,6 +638,7 @@ async fn dataset_driver_settles_a_profile_plan_and_reports_the_remote_hint() {
             reader,
             writer,
             cloud_sync::Session {
+                document_removal: false,
                 accepted,
                 scope: f.scope,
                 automatic_limit: transfer::MAX_PAYLOAD,
@@ -806,6 +811,7 @@ async fn agreeing_pass(
             reader,
             writer,
             cloud_sync::Session {
+                document_removal: false,
                 accepted,
                 scope: f.scope,
                 automatic_limit: transfer::MAX_PAYLOAD,

@@ -91,6 +91,8 @@ pub(crate) fn install(
     rooms: Arc<koru_store_api::rooms::Rooms>,
     activity: Arc<Mutex<CloudActivity>>,
     blobs: BlobEngineSlot,
+    inspections: Arc<crate::cloud_inspection_host::InspectionHub>,
+    trash_times: Arc<super::trash_sweep::TrustedTimes>,
 ) {
     // One ledger for the whole gateway, minted here rather than inside a
     // session: a bound on consecutive refusals only means something if it
@@ -105,9 +107,20 @@ pub(crate) fn install(
         let deferrals = Arc::clone(&deferrals);
         let blobs = Arc::clone(&blobs);
         let budget = budget.clone();
+        let inspections = inspections.clone();
+        let trash_times = Arc::clone(&trash_times);
         tokio::spawn(async move {
             run_session(
-                session, host, store, rooms, activity, deferrals, blobs, budget,
+                session,
+                host,
+                store,
+                rooms,
+                activity,
+                deferrals,
+                blobs,
+                budget,
+                inspections,
+                trash_times,
             )
             .await;
         });
@@ -269,6 +282,8 @@ async fn run_session(
     deferrals: cloud_sync::DeferralLedger,
     blobs: BlobEngineSlot,
     budget: MemoryBudget,
+    inspections: Arc<crate::cloud_inspection_host::InspectionHub>,
+    trash_times: Arc<super::trash_sweep::TrustedTimes>,
 ) {
     let Some(principal) = session.principal.cloud().copied() else {
         session.reset(1);
@@ -331,7 +346,37 @@ async fn run_session(
         session.reset(1);
         return;
     }
+    if let (Some(workspace), Some(incarnation), Some(blobs)) =
+        (blob_workspace, blob_incarnation, blobs.get())
+    {
+        let holds = deferrals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admissions
+            .entry(workspace)
+            .or_default()
+            .clone();
+        let live = host.clone();
+        blobs.bind_admission(
+            &tokio::runtime::Handle::current(),
+            &permit,
+            holds,
+            Arc::new(move |_| {
+                lock(&live)
+                    .cloud_permit_live(permit_id, generation)
+                    .then_some(incarnation)
+            }),
+        );
+    }
     set_stage(&host, permit_id, CloudStage::Reconciling, None);
+    // The worker admitted this credential, so its signed issue time is a time
+    // the Cloud vouches for: what the trash sweep may trust for this
+    // Workspace (`trash_sweep`). An older Agent carries none.
+    if let (Some(workspace), Some(issued_at)) =
+        (blob_workspace, principal.credential_issued_at_seconds)
+    {
+        trash_times.record(workspace, issued_at.saturating_mul(1000));
+    }
 
     let (reader, writer) = session_io::split(session);
     // The gateway never saw the worker's `SessionAccepted` message: the Agent
@@ -356,6 +401,7 @@ async fn run_session(
         return;
     };
     let dataset_session = cloud_sync::Session {
+        document_removal: permit.document_removal,
         accepted,
         scope,
         // TECHNICAL §4.4: the desktop is unmetered, so every payload up to
@@ -463,7 +509,7 @@ async fn run_session(
         cloud_sync::driver::Parts {
             plan,
             stage: cloud_sync::Stage::Full,
-            jobs: store,
+            jobs: store.clone(),
             authorize,
             downloads,
             deferrals,
@@ -472,6 +518,12 @@ async fn run_session(
             interest: None,
             progress: move |progress| {
                 let step = match progress {
+                    Progress::Removing { pending } => {
+                        record(&progress_activity, |a| {
+                            a.document_removal_progress(dataset, pending, now_millis())
+                        });
+                        None
+                    }
                     Progress::PassStarted => {
                         counted.0.store(0, Ordering::Relaxed);
                         counted.1.store(0, Ordering::Relaxed);
@@ -571,13 +623,54 @@ async fn run_session(
             },
         },
     );
+    let inspection_host = host.clone();
+    let inspection_expiry = principal
+        .expires_at_seconds
+        .min(permit.expires_at_seconds)
+        .checked_mul(1000)
+        .and_then(|v| v.checked_sub(now_millis()))
+        .unwrap_or(0)
+        .max(0);
+    let inspection_deadline = Instant::now()
+        .checked_add(std::time::Duration::from_millis(inspection_expiry as u64))
+        .unwrap_or_else(Instant::now);
+    let _inspection_registration = inspections.register(
+        crate::cloud_inspection_host::Session {
+            control_session: principal.control_session_id,
+            account: permit.account_id,
+            account_generation: permit.account_generation,
+            scope,
+        },
+        &driver,
+        Arc::new(move || {
+            Instant::now() < inspection_deadline
+                && lock(&inspection_host)
+                    .installed_cloud_permit(&principal)
+                    .is_ok()
+        }),
+    );
     let outcome = tokio::select! {
         result = driver.join() => result,
         () = blob_work => unreachable!("file follower stays alive with the stream"),
     };
 
+    if let Some(registration) = &_inspection_registration {
+        registration.finish_delivery().await;
+    }
     if let Err(error) = outcome {
         let code = error.code();
+        if ended_with_its_permit(code, lock(&host).cloud_permit_live(permit_id, generation)) {
+            tracing::debug!(code, "cloud session: ended with its permit");
+            return;
+        }
+        if error == transfer::Error::CloudDocumentRemoved && permit.document_removal {
+            // A refresh instruction, not an unavailable document. Wake the
+            // existing catalog follower so a retained device session is
+            // re-admitted and reads the removal list before its next pass.
+            set_stage(&host, permit_id, CloudStage::CheckingCoverage, Some(code));
+            store.notify_catalog_change();
+            return;
+        }
         tracing::warn!(code, "cloud session: pass ended with a refusal");
         let touched = started_documents
             .lock()
@@ -623,18 +716,37 @@ fn report_pass(
     } else {
         CloudStage::Settled
     };
-    tracing::info!(
-        %dataset,
-        %permit_id,
-        settled = outcome.settled.len(),
-        uploaded = uploaded,
-        downloaded = downloaded,
-        deferred = outcome.deferred.len(),
-        refused = outcome.refused.len(),
-        unavailable = outcome.unavailable.len(),
-        remote_hint = outcome.remote_hint,
-        "cloud session: pass finished"
-    );
+    // News, not activity: a pass that moved something, was held back, or
+    // was told to look again is worth a line; one of the twenty-odd quiet
+    // passes a healthy device runs every minute is not (it was 6 MB of log a
+    // day on one device, 2026-11-17). Per-dataset presence is in the Store's
+    // Cloud activity (`…/cloud-sync`), not in this file.
+    let quiet = uploaded == 0
+        && downloaded == 0
+        && outcome.deferred.is_empty()
+        && outcome.refused.is_empty()
+        && outcome.unavailable.is_empty()
+        && !outcome.remote_hint;
+    if quiet {
+        tracing::debug!(
+            %dataset,
+            settled = outcome.settled.len(),
+            "cloud session: pass finished, nothing moved"
+        );
+    } else {
+        tracing::info!(
+            %dataset,
+            %permit_id,
+            settled = outcome.settled.len(),
+            uploaded = uploaded,
+            downloaded = downloaded,
+            deferred = outcome.deferred.len(),
+            refused = outcome.refused.len(),
+            unavailable = outcome.unavailable.len(),
+            remote_hint = outcome.remote_hint,
+            "cloud session: pass finished"
+        );
+    }
     let counts = PassCounts {
         settled: outcome.settled.len().try_into().unwrap_or(u32::MAX),
         uploaded: uploaded.try_into().unwrap_or(u32::MAX),
@@ -698,9 +810,13 @@ pub fn plan_for(permit: &CloudPermitV2) -> Result<(Plan, Scope), &'static str> {
         CloudPermitScopeV2::ProfileUnits {
             dataset,
             allowed_profile_units,
+            authority_workspace_id,
         } => {
             let CloudReplicaPrincipalV1::Profile { profile_id, .. } = *dataset else {
                 return Err("cloud_permit_scope");
+            };
+            let Some(authority_workspace) = authority_workspace_id else {
+                return Err("cloud_permit_authority_workspace");
             };
             let profile = ProfileId::from_uuid(profile_id.as_uuid());
             let mut private = false;
@@ -724,11 +840,13 @@ pub fn plan_for(permit: &CloudPermitV2) -> Result<(Plan, Scope), &'static str> {
                 },
                 Scope {
                     principal: *dataset,
-                    // No authorizing Workspace in v2: the Profile's units are
-                    // eligible on the Profile's own placement facts. The
-                    // carrier consults this for Document and Personal units
-                    // only, neither of which a Profile-units plan carries.
-                    eligibility_workspace: WorkspaceId::from_uuid(uuid::Uuid::nil()),
+                    // Not an eligibility input in v2 (the Profile's units are
+                    // eligible on its own placement facts), but the carrier's
+                    // addressing: every frame names this Workspace, and the
+                    // worker scopes the session to the one its credential is
+                    // issued under and refuses any other. Nil here made every
+                    // Profile session `sync_transfer_invalid`.
+                    eligibility_workspace: WorkspaceId::from_uuid(authority_workspace.as_uuid()),
                     profile: profile_id,
                     // A Profile dataset carries no manifest; the scope's
                     // manifest field is consulted for Document units only.
@@ -888,6 +1006,24 @@ pub(crate) async fn seed_root_placement(
         })
         .await
         .map_err(|_| "store_worker_unavailable")?
+}
+
+/// **A session that outlived its permit ended as designed, and was refused
+/// by nobody.**
+///
+/// The Agent replaces every permit when credentials rotate — about every
+/// eight minutes — and on any fence. The old permit's session then asks
+/// `authorize` for its next unit, is answered `replica_fenced` because the
+/// permit is no longer the live one, and stops; the new permit's session
+/// carries the dataset on. That is not a refused pass. It was logged as a
+/// warning and recorded as one, which marked every workspace *held* and its
+/// documents refused until the next pass finished, once per rotation
+/// (found 2026-11-17: 22 warnings every eight minutes on a healthy device).
+///
+/// `replica_fenced` while the permit **is** still live is the other thing —
+/// the service's own answer — and stays a refusal.
+fn ended_with_its_permit(code: &str, permit_live: bool) -> bool {
+    code == Refusal::ReplicaFenced.code() && !permit_live
 }
 
 #[cfg(test)]

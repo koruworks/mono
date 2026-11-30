@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! `F6`'s stops over the sidebar's chrome: the lane and the rail.
+//! `F6`'s stops over the sidebar's chrome: the lane and the rail — and,
+//! while it is up, the answers of a toast's line (an import's summary
+//! offering to read its pictures, OCR Plan 3.3), which come first because
+//! that stop goes away on its own.
 //!
 //! The rotation was two stops — a failed reminder pill and the bell — and
 //! [ADR-348](../../../../docs/decisions/ADR-326-350.md) made it a rotation
@@ -40,6 +43,10 @@ pub(super) enum ChromeStop {
     /// and the profile square. `MainView::rail_focus` is the one reading of
     /// it, for the ring and for Enter alike.
     Apps(usize),
+    /// An index along the answers of the toast's line — an import's summary
+    /// offering to read its pictures, *Turn on · Not now* (OCR Plan 3.3).
+    /// Standing only while that toast is up.
+    Toast(usize),
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -52,18 +59,25 @@ pub(super) enum LaneControl {
 
 /// The rotation's order, as the eye reads the chrome: the reminder pill and
 /// the bell (when reminders are shown), then the lane and the visible rail.
+/// A toast with a line to answer comes first while it is up: it is the one
+/// stop that goes away on its own.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Stop {
+    Toast,
     Pill,
     Bell,
     Lane,
     Apps,
     FileContent,
+    MiniApp,
 }
 
 impl MainView {
     fn standing_stops(&self) -> Vec<Stop> {
-        let mut out = Vec::with_capacity(5);
+        let mut out = Vec::with_capacity(6);
+        if self.toast_line_count() > 0 {
+            out.push(Stop::Toast);
+        }
         if koru_features::reminders() {
             if self.reminder_creation.has_failed_pill() {
                 out.push(Stop::Pill);
@@ -77,10 +91,18 @@ impl MainView {
         if self.tabs().active_tab().notepad_view().is_some() {
             out.push(Stop::FileContent);
         }
+        if matches!(self.tabs().active_tab().view, super::TabView::MiniApp(_)) {
+            out.push(Stop::MiniApp);
+        }
         out
     }
 
     fn current_stop(&self) -> Option<Stop> {
+        if let super::TabView::MiniApp(app) = &self.tabs().active_tab().view
+            && app.header_focused()
+        {
+            return Some(Stop::MiniApp);
+        }
         if self.reminder_creation.pill_focused() {
             return Some(Stop::Pill);
         }
@@ -91,6 +113,7 @@ impl MainView {
             .map(|stop| match stop {
                 ChromeStop::Lane(_) => Stop::Lane,
                 ChromeStop::Apps(_) => Stop::Apps,
+                ChromeStop::Toast(_) => Stop::Toast,
             })
             .or_else(|| {
                 self.tabs()
@@ -120,6 +143,9 @@ impl MainView {
         let mut moved = self.reminder_shell.blur_bell();
         moved |= self.reminder_creation.blur_pill();
         moved |= self.chrome_focus.take().is_some();
+        if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
+            app.blur_header();
+        }
         match next {
             Stop::FileContent => {
                 self.ai_focused = false;
@@ -127,6 +153,16 @@ impl MainView {
                 if let Some(file) = self.tabs_mut().active_mut().notepad_view_mut() {
                     file.focus_editor();
                 }
+                moved = true;
+            }
+            Stop::MiniApp => {
+                if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
+                    app.focus_header();
+                    moved = true;
+                }
+            }
+            Stop::Toast => {
+                self.chrome_focus = Some(ChromeStop::Toast(0));
                 moved = true;
             }
             Stop::Pill => moved |= self.reminder_creation.focus_first_failed_pill(),
@@ -172,6 +208,20 @@ impl MainView {
         let Some(stop) = self.chrome_focus else {
             return false;
         };
+        // The toast it was on went (it faded, was replaced or answered): the
+        // stop goes with it, and the key is not this stop's.
+        if matches!(stop, ChromeStop::Toast(_)) && self.toast_line_count() == 0 {
+            self.chrome_focus = None;
+            return false;
+        }
+        if let ChromeStop::Apps(i) = stop
+            && let ExploreChromeFocus::Pin(id) = self.rail_focus(i)
+            && let Some(up) = move_chord(key, text, mods)
+        {
+            self.explore.nudge_pin(self.rail_area(), id, up);
+            self.retain_pin_focus(id);
+            return true;
+        }
         // An open switcher owns the keyboard (its own Esc, arrows and Enter)
         // until it shuts; the stop takes over again after.
         if self.explore.popover_open() {
@@ -286,6 +336,15 @@ impl MainView {
                     (i + n - 1) % n
                 })
             }
+            ChromeStop::Toast(i) => {
+                // The line's answers, as drawn: Turn on, then Not now.
+                let n = self.toast_line_count().max(1);
+                ChromeStop::Toast(if forward {
+                    (i + 1) % n
+                } else {
+                    (i + n - 1) % n
+                })
+            }
         }
     }
 
@@ -313,7 +372,10 @@ impl MainView {
                 ExploreChromeFocus::Workspace(Some(id)) if Some(id) != self.current_workspace() => {
                     self.open_workspace(id);
                 }
-                ExploreChromeFocus::Workspace(_) => {
+                // The open workspace is already answered; the menu is the
+                // `…` under the squares.
+                ExploreChromeFocus::Workspace(Some(_)) => {}
+                ExploreChromeFocus::Workspace(None) | ExploreChromeFocus::WorkspaceMenu => {
                     self.open_workspaces_popover();
                 }
                 ExploreChromeFocus::App(i) => {
@@ -324,11 +386,25 @@ impl MainView {
                 ExploreChromeFocus::RailHelp => {
                     self.open_help_beside();
                 }
+                ExploreChromeFocus::RailSettings => {
+                    self.open_settings_tab();
+                }
                 ExploreChromeFocus::RailOverflow => {
                     self.open_rail_overflow();
                 }
                 ExploreChromeFocus::RailProfile => self.explore.toggle_profile_popover(),
+                ExploreChromeFocus::Pin(id) => {
+                    self.open_mini_app_pin(id);
+                }
+                ExploreChromeFocus::PinOverflow => {
+                    self.open_mini_app_pins(None);
+                }
             },
+            // What a press on that answer does; the keyboard leaves with it,
+            // since the line it was on is gone once answered.
+            ChromeStop::Toast(i) => {
+                self.press_toast_line(i);
+            }
         }
         let _ = ws;
     }
@@ -338,7 +414,7 @@ impl MainView {
     pub(super) fn explore_chrome_focus(&self) -> Option<ExploreChromeFocus> {
         match self.chrome_focus? {
             ChromeStop::Apps(i) => Some(self.rail_focus(i)),
-            ChromeStop::Lane(_) => None,
+            ChromeStop::Lane(_) | ChromeStop::Toast(_) => None,
         }
     }
 

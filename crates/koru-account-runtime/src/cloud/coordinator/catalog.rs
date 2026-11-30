@@ -133,8 +133,9 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         self.ensure_catalog_permit(clock)?;
         let account = self.current_authority()?.owner.account;
         let inventory = self.host.root_inventory()?;
+        // Debug: the same count on every pass, every 30 s (2026-11-10).
         if inventory.held > 0 {
-            tracing::info!(
+            tracing::debug!(
                 target: "koru_cloud",
                 held = inventory.held,
                 "cloud pass: root units held back from Cloud"
@@ -440,7 +441,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
             .join_root_unit(account, join_unit(unit), &updates.updates, Some(theirs))
         {
             Ok(CloudRootJoin::Applied { .. }) => {
-                tracing::info!(target: "koru_cloud", unit = ?unit, "cloud pass: root unit joined");
+                tracing::debug!(target: "koru_cloud", unit = ?unit, "cloud pass: root unit joined");
             }
             Ok(CloudRootJoin::Pending { .. }) => {
                 tracing::info!(
@@ -475,6 +476,16 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         }
         let theirs = self.service_units.get(&unit).cloned();
         if theirs.as_deref() == Some(ours) {
+            return Ok(());
+        }
+        // Refused on an earlier start, unchanged here, and the account's
+        // Profiles unchanged since: the same question has the same answer.
+        // Still reported by id, as a refusal heard this pass is.
+        let account = self.current_authority()?.owner.account;
+        if self.remembered_for(account).holds(unit, ours) {
+            self.refused_units
+                .insert(unit, UnitRefusal::PlacementForeign.code());
+            self.record_deferred(unit, &Failure::UnitRefused(UnitRefusal::PlacementForeign));
             return Ok(());
         }
         self.gate(unit, clock)?;
@@ -530,8 +541,18 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                 Ok(receipt) => receipt,
                 // Q12 (a), (b): the service will not take this unit, and a
                 // retry cannot change its mind. Recorded by id; the rest of
-                // the inventory still goes.
+                // the inventory still goes. A placement refusal is also kept
+                // across restarts (`Host::remembered_refusals`): it depends
+                // only on this unit and the account's Profiles.
                 Err(error @ (Failure::UnitFormatTooNew | Failure::UnitRefused(_))) => {
+                    if matches!(error, Failure::UnitRefused(UnitRefusal::PlacementForeign)) {
+                        let account = self.current_authority()?.owner.account;
+                        let remembered = self.remembered_for(account);
+                        remembered.units.retain(|(held, _)| *held != unit);
+                        remembered.units.push((unit, ours.to_vec()));
+                        let remembered = remembered.clone();
+                        self.host.remember_refusals(account, &remembered);
+                    }
                     self.defer_unit(unit, &error);
                     return Ok(());
                 }
@@ -543,7 +564,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                     redacted_ops,
                     ..
                 } => {
-                    tracing::info!(
+                    tracing::debug!(
                         target: "koru_cloud",
                         unit = ?unit,
                         redacted_ops,
