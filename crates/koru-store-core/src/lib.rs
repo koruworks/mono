@@ -54,6 +54,7 @@ pub mod ids;
 pub mod lifecycle;
 pub mod manifest;
 pub mod model;
+pub mod peer_lease;
 pub mod personal_attributes;
 pub mod ports;
 pub mod profile_account;
