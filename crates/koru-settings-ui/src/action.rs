@@ -201,6 +201,15 @@ pub(crate) enum Action {
     InstallAgent(String),
     /// *Update*: run the agent CLI's own updater, by key.
     UpdateAgent(String),
+    /// *Use* on an account: the agent's key and the account (`None`: the
+    /// person's own login).
+    UseAgentAccount(String, Option<String>),
+    /// *Add account* under an agent's accounts.
+    AddAgentAccount(String),
+    /// *Sign in again* on an account.
+    SignInAgentAccount(String),
+    /// *Remove* on an account.
+    RemoveAgentAccount(String),
     /// *Default permission for new chats*: `true` for the *Other agents*
     /// row, and the permission chosen.
     AgentPermission(bool, koru_settings::AgentPermission),
@@ -292,6 +301,20 @@ pub enum Request {
     RefreshAgentStatus,
     /// Open an agent's setup guide in the browser: a fixed vendor page.
     OpenAgentGuide(&'static str),
+    /// Make an account the agent's active one (`None`: the person's own
+    /// login). New chats, an open chat's next message, a Bot's next run and
+    /// a new terminal tab use it (docs/features/agent-accounts).
+    UseAgentAccount {
+        key: String,
+        account: Option<String>,
+    },
+    /// Add an account: the host makes its home and opens a terminal tab
+    /// running the agent's own sign-in there.
+    AddAgentAccount(String),
+    /// Sign an account in again, in a terminal tab.
+    SignInAgentAccount(String),
+    /// Remove an account and its login.
+    RemoveAgentAccount(String),
     /// Install an agent, by key: the host opens a terminal tab running the
     /// vendor's install command, where the person sees its output and
     /// answers its prompts, and checks the agent again when it ends.

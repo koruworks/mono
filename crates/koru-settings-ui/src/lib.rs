@@ -102,8 +102,9 @@ pub use reader::{
     ReaderPartlyRow, ReaderRow, ReaderStatus,
 };
 pub use state::{
-    AgentAttention, AgentDefaults, AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot,
-    Availability, DictionaryRow, NeededVersion, Notice, RendererRow, VoiceFacts,
+    AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults, AgentProviderRow,
+    AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow, NeededVersion, Notice,
+    RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -381,6 +382,8 @@ pub struct SettingsSurface {
     renderer: RendererRow,
     /// The coding agents on *Agent runtimes*, as the host last read them.
     agent_providers: Vec<AgentProviderRow>,
+    /// Each agent's accounts on *Agent runtimes*, as the host last read them.
+    agent_accounts: Vec<AgentAccounts>,
     /// Where a new chat starts, as the host last read it.
     agent_defaults: AgentDefaults,
     /// The host's Koru AI slot. Held but **not drawn** while the card is off
@@ -459,6 +462,7 @@ impl SettingsSurface {
             voice: VoiceFacts::default(),
             renderer: RendererRow::none(),
             agent_providers: Vec::new(),
+            agent_accounts: Vec::new(),
             agent_defaults: AgentDefaults::default(),
             ai: AiSlot::default(),
             availability: Availability::Live,
@@ -617,6 +621,14 @@ impl SettingsSurface {
     pub fn set_agent_providers(&mut self, rows: Vec<AgentProviderRow>) -> bool {
         let moved = self.agent_providers != rows;
         self.agent_providers = rows;
+        moved
+    }
+
+    /// Each agent's accounts, as the host reads them. Answers whether
+    /// anything moved.
+    pub fn set_agent_accounts(&mut self, accounts: Vec<AgentAccounts>) -> bool {
+        let moved = self.agent_accounts != accounts;
+        self.agent_accounts = accounts;
         moved
     }
 
@@ -1096,6 +1108,7 @@ impl SettingsSurface {
             voice,
             renderer,
             agent_providers,
+            agent_accounts,
             agent_defaults,
             availability,
             notice,
@@ -1152,9 +1165,13 @@ impl SettingsSurface {
             PageId::System => global::system(&mut b, &rows),
             PageId::Bots => global::bots(&mut b, &rows),
             PageId::Shortcuts => shortcuts::lay_out(&mut b, lang, &query),
-            PageId::AgentProviders => {
-                agents::lay_out(&mut b, lang, agent_providers, agent_defaults)
-            }
+            PageId::AgentProviders => agents::lay_out(
+                &mut b,
+                lang,
+                agent_providers,
+                agent_defaults,
+                agent_accounts,
+            ),
         }
         *laid = b.finish();
         // A relayout can drop the dropdown a list was opened from — the page
@@ -2655,6 +2672,12 @@ impl SettingsSurface {
             Action::AgentGuide(url) => self.requests.push(Request::OpenAgentGuide(url)),
             Action::InstallAgent(key) => self.requests.push(Request::InstallAgent(key)),
             Action::UpdateAgent(key) => self.requests.push(Request::UpdateAgent(key)),
+            Action::UseAgentAccount(key, account) => self
+                .requests
+                .push(Request::UseAgentAccount { key, account }),
+            Action::AddAgentAccount(key) => self.requests.push(Request::AddAgentAccount(key)),
+            Action::SignInAgentAccount(id) => self.requests.push(Request::SignInAgentAccount(id)),
+            Action::RemoveAgentAccount(id) => self.requests.push(Request::RemoveAgentAccount(id)),
             // The control moves at once; the host stores it and hands every
             // chat surface the new default.
             Action::AgentPermission(other, permission) => {
@@ -2855,6 +2878,12 @@ fn clone_action(action: &Action) -> Action {
         Action::AgentGuide(url) => Action::AgentGuide(url),
         Action::InstallAgent(key) => Action::InstallAgent(key.clone()),
         Action::UpdateAgent(key) => Action::UpdateAgent(key.clone()),
+        Action::UseAgentAccount(key, account) => {
+            Action::UseAgentAccount(key.clone(), account.clone())
+        }
+        Action::AddAgentAccount(key) => Action::AddAgentAccount(key.clone()),
+        Action::SignInAgentAccount(id) => Action::SignInAgentAccount(id.clone()),
+        Action::RemoveAgentAccount(id) => Action::RemoveAgentAccount(id.clone()),
         Action::AgentPermission(other, permission) => Action::AgentPermission(*other, *permission),
         Action::DefaultAgent(agent) => Action::DefaultAgent(agent.clone()),
     }

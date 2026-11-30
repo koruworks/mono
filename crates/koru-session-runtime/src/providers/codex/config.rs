@@ -42,6 +42,8 @@ pub struct CodexConfig {
     /// koru-ai D108): `request_user_input` becomes a question set. Off, the
     /// request is answered "unsupported" as it always was.
     pub(super) questions: bool,
+    /// The account the agent runs on; `None` is System default.
+    pub(super) account: Option<koru_agent_accounts::AccountEnv>,
 }
 
 impl CodexConfig {
@@ -74,6 +76,7 @@ impl CodexConfig {
             selection: None,
             mcp_servers: Vec::new(),
             questions: false,
+            account: None,
         })
     }
 
@@ -81,6 +84,12 @@ impl CodexConfig {
     #[must_use]
     pub fn with_questions(mut self, questions: bool) -> Self {
         self.questions = questions;
+        self
+    }
+
+    /// The account the agent runs on (agent-accounts).
+    pub fn with_account(mut self, account: Option<koru_agent_accounts::AccountEnv>) -> Self {
+        self.account = account;
         self
     }
 

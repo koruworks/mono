@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **Several logins for one coding agent** (docs/features/agent-accounts,
+//! TECHNICAL.final).
+//!
+//! An account is a private home folder for the agent's own CLI: Claude Code
+//! keeps its login in `CLAUDE_CONFIG_DIR`, Codex in `CODEX_HOME`. Starting
+//! the agent with that variable pointing at the account's folder is the
+//! whole of "running on that account" (D1). The person's own login (*System
+//! default*) is the agent started with neither variable changed, and is
+//! never touched.
+//!
+//! **One active account per agent, for the device** (Agreed 2026-11-27). The
+//! registry, `<root>/agent/sessions/accounts.json`, says which; every
+//! launcher — a chat's session, a Bot's run, a terminal tab running the CLI
+//! — reads it at launch ([`Accounts::launch_env`]).
+//!
+//! What this crate does not do: it never reads or copies a token except to
+//! ask Claude for usage ([`usage`], D8), never refreshes one, and never
+//! moves a login between homes.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+mod home;
+#[cfg(feature = "usage")]
+pub mod usage;
+
+pub use home::default_home;
+
+/// The agents accounts are offered for (Agreed 2026-11-27: Claude and Codex
+/// first). Each is the managed provider kind and built-in profile key.
+pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
+pub const KINDS: [&str; 2] = [CLAUDE, CODEX];
+
+/// The registry's file name, beside the session host's other files.
+pub const REGISTRY_FILE: &str = "accounts.json";
+/// Its format. A file of a newer format is read as empty and never written.
+pub const FORMAT: u32 = 1;
+
+/// Whether `kind` is an agent accounts are offered for.
+pub fn supported(kind: &str) -> bool {
+    KINDS.contains(&kind)
+}
+
+/// Where an account stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Created; its sign-in has not finished. Not launchable.
+    SigningIn,
+    /// Signed in, and launchable.
+    Ready,
+    /// Its login is gone or expired: *Sign in again*. Not launchable.
+    NeedsSignIn,
+    /// Being removed. Not launchable.
+    Removing,
+}
+
+/// Who an account is signed in as, as the agent last reported it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The plan as the agent names it: `max`, `pro`, `plus`, …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+}
+
+impl Identity {
+    /// What a person reads for it: the email, else the plan, else nothing.
+    pub fn label(&self) -> Option<String> {
+        self.email.clone().or_else(|| self.plan.clone())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub kind: String,
+    pub state: State,
+    #[serde(default)]
+    pub identity: Identity,
+    pub created_at_ms: i64,
+}
+
+impl Account {
+    pub fn launchable(&self) -> bool {
+        self.state == State::Ready
+    }
+}
+
+/// `<root>/agent/sessions/accounts.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registry {
+    pub format: u32,
+    /// Grows with every change of an active account.
+    pub generation: u64,
+    /// The active account of each agent, by its id. Absent: System default.
+    #[serde(default)]
+    pub active: BTreeMap<String, String>,
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            generation: 0,
+            active: BTreeMap::new(),
+            accounts: Vec::new(),
+        }
+    }
+}
+
+impl Registry {
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.id == id)
+    }
+    fn account_mut(&mut self, id: &str) -> Option<&mut Account> {
+        self.accounts.iter_mut().find(|account| account.id == id)
+    }
+    /// The accounts of one agent, oldest first.
+    pub fn of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Account> + 'a {
+        self.accounts
+            .iter()
+            .filter(move |account| account.kind == kind)
+    }
+    /// The active account of `kind`, `None` for System default.
+    pub fn active(&self, kind: &str) -> Option<&Account> {
+        self.account(self.active.get(kind)?)
+    }
+    /// The id a launch of `kind` uses now: the active account's when it is
+    /// ready, `None` (System default) when there is none. An active account
+    /// that is not ready refuses the launch rather than fall back (D12).
+    pub fn launch_account(&self, kind: &str) -> Result<Option<&Account>, LaunchRefusal> {
+        match self.active.get(kind) {
+            None => Ok(None),
+            Some(id) => match self.account(id) {
+                Some(account) if account.launchable() => Ok(Some(account)),
+                Some(account) if account.state == State::NeedsSignIn => {
+                    Err(LaunchRefusal::NeedsSignIn)
+                }
+                _ => Err(LaunchRefusal::Unavailable),
+            },
+        }
+    }
+}
+
+/// Why a launch on the active account was refused. Never a fallback to
+/// another login: the account shown is the account used, or the work stops
+/// (D10, D12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchRefusal {
+    NeedsSignIn,
+    Unavailable,
+}
+
+impl std::fmt::Display for LaunchRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NeedsSignIn => "The selected account needs to sign in again.",
+            Self::Unavailable => "The selected account is not available.",
+        })
+    }
+}
+
+/// What a launch on an account changes in the agent's environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountEnv {
+    /// The account it is, for the launcher to remember.
+    pub account: String,
+    pub set: Vec<(OsString, OsString)>,
+    pub unset: Vec<OsString>,
+}
+
+/// The variable that names an agent's home.
+pub fn home_variable(kind: &str) -> Option<&'static str> {
+    match kind {
+        CLAUDE => Some("CLAUDE_CONFIG_DIR"),
+        CODEX => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// **Credentials that would outrank the account's login** (D10), removed
+/// from a launch on a managed account so the account shown is the account
+/// used. A System default launch keeps them: that is the person's own setup.
+pub fn outranking_variables(kind: &str) -> &'static [&'static str] {
+    match kind {
+        CLAUDE => &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ],
+        CODEX => &["OPENAI_API_KEY", "CODEX_API_KEY"],
+        _ => &[],
+    }
+}
+
+/// The environment of a launch of `kind` on the home at `home`.
+pub fn env_for(kind: &str, account: &str, home: &Path) -> AccountEnv {
+    AccountEnv {
+        account: account.to_owned(),
+        set: home_variable(kind)
+            .map(|name| vec![(OsString::from(name), home.as_os_str().to_owned())])
+            .unwrap_or_default(),
+        unset: outranking_variables(kind)
+            .iter()
+            .map(OsString::from)
+            .collect(),
+    }
+}
+
+/// The command that signs an agent in, run in a terminal tab with the
+/// account's environment (D9).
+pub fn sign_in_argv(kind: &str) -> Option<Vec<OsString>> {
+    match kind {
+        CLAUDE => Some(vec!["claude".into(), "auth".into(), "login".into()]),
+        CODEX => Some(vec!["codex".into(), "login".into()]),
+        _ => None,
+    }
+}
+
+/// The device's accounts: the registry and the account folders, under the
+/// session host's directory, `<root>/agent/sessions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accounts {
+    sessions: PathBuf,
+    /// Where the person's own homes are, by agent, when not the CLIs'
+    /// defaults: a test's folder, so no test reads or links a real one.
+    person_homes: Option<PathBuf>,
+}
+
+impl Accounts {
+    /// From the session host's own directory, `<root>/agent/sessions`.
+    pub fn in_sessions_dir(sessions: impl Into<PathBuf>) -> Self {
+        Self {
+            sessions: sessions.into(),
+            person_homes: None,
+        }
+    }
+
+    /// The person's own homes under `dir/<kind>` instead of the CLIs'
+    /// defaults. For tests.
+    pub fn with_person_homes(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.person_homes = Some(dir.into());
+        self
+    }
+
+    /// The person's own home for `kind` ([`default_home`]).
+    pub fn person_home(&self, kind: &str) -> Option<PathBuf> {
+        match &self.person_homes {
+            Some(dir) => Some(dir.join(kind)),
+            None => default_home(kind),
+        }
+    }
+
+    /// From a channel root (`<root>`).
+    pub fn in_root(root: &Path) -> Self {
+        Self::in_sessions_dir(root.join("agent").join("sessions"))
+    }
+
+    pub fn registry_path(&self) -> PathBuf {
+        self.sessions.join(REGISTRY_FILE)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.sessions.join("accounts.lock")
+    }
+
+    /// The folder every account folder lives under.
+    pub fn accounts_dir(&self) -> PathBuf {
+        self.sessions.join("accounts")
+    }
+
+    fn account_dir(&self, kind: &str, id: &str) -> PathBuf {
+        self.accounts_dir().join(kind).join(id)
+    }
+
+    /// The agent's home for an account.
+    pub fn home(&self, kind: &str, id: &str) -> PathBuf {
+        self.account_dir(kind, id).join("home")
+    }
+
+    /// The registry as it is on disk. A missing or unreadable file, or one
+    /// of a newer format, reads as no accounts: every launch is then on
+    /// System default, which is what the device did before accounts.
+    pub fn read(&self) -> Registry {
+        match fs::read(self.registry_path()) {
+            Ok(bytes) => match serde_json::from_slice::<Registry>(&bytes) {
+                Ok(registry) if registry.format <= FORMAT => registry,
+                Ok(_) => Registry::default(),
+                Err(error) => {
+                    tracing::warn!(target: "koru::accounts", %error, "account registry unreadable");
+                    Registry::default()
+                }
+            },
+            Err(_) => Registry::default(),
+        }
+    }
+
+    /// Change the registry under its lock, written whole by rename.
+    /// Returns what was written. A newer format is never overwritten.
+    pub fn update<T>(&self, change: impl FnOnce(&mut Registry) -> T) -> io::Result<(Registry, T)> {
+        fs::create_dir_all(&self.sessions)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.lock_path())?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        let mut registry = match fs::read(self.registry_path()) {
+            Ok(bytes) => serde_json::from_slice::<Registry>(&bytes).unwrap_or_default(),
+            Err(_) => Registry::default(),
+        };
+        if registry.format > FORMAT {
+            let _ = fs2::FileExt::unlock(&lock);
+            return Err(io::Error::other("the account registry is of a newer Koru"));
+        }
+        let active_before = registry.active.clone();
+        let answer = change(&mut registry);
+        if registry.active != active_before {
+            registry.generation += 1;
+        }
+        let bytes = serde_json::to_vec_pretty(&registry).map_err(io::Error::other)?;
+        let temp = self.sessions.join(format!("{REGISTRY_FILE}.tmp"));
+        fs::write(&temp, &bytes)?;
+        fs::rename(&temp, self.registry_path())?;
+        let _ = fs2::FileExt::unlock(&lock);
+        Ok((registry, answer))
+    }
+
+    /// **What a launch of `kind` runs on now**: `Ok(None)` for System
+    /// default, the account's environment for an active ready account, a
+    /// refusal for an active account that cannot run. The account's
+    /// copies of the person's settings are brought up to date first (D2).
+    pub fn launch_env(&self, kind: &str) -> Result<Option<AccountEnv>, LaunchRefusal> {
+        if !supported(kind) {
+            return Ok(None);
+        }
+        let registry = self.read();
+        let Some(account) = registry.launch_account(kind)? else {
+            return Ok(None);
+        };
+        let home = self.home(kind, &account.id);
+        if !home.is_dir() {
+            return Err(LaunchRefusal::Unavailable);
+        }
+        if let Err(error) = home::refresh_copies(kind, &home, self.person_home(kind).as_deref()) {
+            tracing::warn!(target: "koru::accounts", %error, kind, "account copies not refreshed");
+        }
+        Ok(Some(env_for(kind, &account.id, &home)))
+    }
+
+    /// **Add an account**: its folder with `owner.json` first, its home
+    /// set up from the person's own (D2), and a registry row `signing_in`.
+    /// The sign-in itself runs in a terminal tab with
+    /// [`env_for`] and [`sign_in_argv`]; [`Accounts::finish_sign_in`] then
+    /// reads who it is.
+    pub fn add(&self, kind: &str) -> io::Result<Account> {
+        if !supported(kind) {
+            return Err(io::Error::other("accounts are not offered for this agent"));
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+        let dir = self.account_dir(kind, &id);
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("owner.json"),
+            serde_json::to_vec(&serde_json::json!({ "id": id, "kind": kind }))
+                .map_err(io::Error::other)?,
+        )?;
+        let home = self.home(kind, &id);
+        fs::create_dir_all(&home)?;
+        home::provision(kind, &home, self.person_home(kind).as_deref())?;
+        let account = Account {
+            id: id.clone(),
+            kind: kind.to_owned(),
+            state: State::SigningIn,
+            identity: Identity::default(),
+            created_at_ms: now_ms(),
+        };
+        let row = account.clone();
+        self.update(move |registry| registry.accounts.push(row))?;
+        Ok(account)
+    }
+
+    /// **Sign an account in again**: it is not launchable until the sign-in
+    /// has finished and been checked (R2-Q1).
+    pub fn begin_sign_in(&self, id: &str) -> io::Result<Option<Account>> {
+        let (_, account) = self.update(|registry| {
+            let account = registry.account_mut(id)?;
+            account.state = State::SigningIn;
+            Some(account.clone())
+        })?;
+        Ok(account)
+    }
+
+    /// **After a sign-in ends, however it ended**: ask the agent who the
+    /// home is signed in as, and record what it says (R2-Q1). Signed in:
+    /// `ready`, with its identity. Not: `needs_sign_in`. Blocks for the
+    /// probe — call it off any thread that answers a person.
+    pub fn finish_sign_in(&self, id: &str) -> io::Result<Option<Account>> {
+        let Some(account) = self.read().account(id).cloned() else {
+            return Ok(None);
+        };
+        let home = self.home(&account.kind, id);
+        let probed = probe_identity(&account.kind, &home);
+        let (_, account) = self.update(|registry| {
+            let account = registry.account_mut(id)?;
+            match probed {
+                Ok(Some(identity)) => {
+                    account.state = State::Ready;
+                    account.identity = identity;
+                }
+                Ok(None) | Err(_) => account.state = State::NeedsSignIn,
+            }
+            Some(account.clone())
+        })?;
+        Ok(account)
+    }
+
+    /// **Make `id` the active account of `kind`**, or System default with
+    /// `None`. Only a ready account can be made active.
+    pub fn set_active(&self, kind: &str, id: Option<&str>) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| match id {
+            None => registry.active.remove(kind).is_some(),
+            Some(id) => {
+                let ready = registry
+                    .account(id)
+                    .is_some_and(|account| account.kind == kind && account.launchable());
+                if !ready || registry.active.get(kind).map(String::as_str) == Some(id) {
+                    return false;
+                }
+                registry.active.insert(kind.to_owned(), id.to_owned());
+                true
+            }
+        })?;
+        Ok(changed)
+    }
+
+    /// **Remove an account**: its row first marked `removing` so nothing
+    /// launches on it, then its folder deleted — only a folder that is
+    /// provably this account's (`owner.json` names it, under the accounts
+    /// folder) — then its row dropped. The active account falls back to
+    /// System default. Signing out is the folder's deletion: its login lives
+    /// nowhere else.
+    pub fn remove(&self, id: &str) -> io::Result<()> {
+        let (_, kind) = self.update(|registry| {
+            let kind = registry.account(id).map(|account| account.kind.clone());
+            if let Some(kind) = &kind {
+                if registry.active.get(kind).map(String::as_str) == Some(id) {
+                    registry.active.remove(kind);
+                }
+                if let Some(account) = registry.account_mut(id) {
+                    account.state = State::Removing;
+                }
+            }
+            kind
+        })?;
+        let Some(kind) = kind else {
+            return Ok(());
+        };
+        let dir = self.account_dir(&kind, id);
+        if self.owns(&dir, id) {
+            remove_dir_retrying(&dir)?;
+        } else if dir.exists() {
+            tracing::warn!(target: "koru::accounts", "an account folder that is not provably Koru's was left alone");
+        }
+        self.update(|registry| registry.accounts.retain(|account| account.id != id))?;
+        Ok(())
+    }
+
+    /// Whether `dir` is this account's own folder: under the accounts
+    /// folder, with no link among its parts, and its `owner.json` naming it.
+    fn owns(&self, dir: &Path, id: &str) -> bool {
+        let Ok(root) = fs::canonicalize(self.accounts_dir()) else {
+            return false;
+        };
+        let Ok(resolved) = fs::canonicalize(dir) else {
+            return false;
+        };
+        if !resolved.starts_with(&root) {
+            return false;
+        }
+        let mut walk = dir.to_path_buf();
+        while walk.starts_with(self.accounts_dir()) && walk != self.accounts_dir() {
+            if fs::symlink_metadata(&walk).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return false;
+            }
+            if !walk.pop() {
+                break;
+            }
+        }
+        fs::read(dir.join("owner.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|owner| {
+                owner
+                    .get("id")
+                    .and_then(|id| id.as_str().map(str::to_owned))
+            })
+            .is_some_and(|owner| owner == id)
+    }
+}
+
+/// Delete a folder, unlinking (never following) directory links first, and
+/// retrying briefly while a just-exited process lets its files go.
+fn remove_dir_retrying(dir: &Path) -> io::Result<()> {
+    home::unlink_links(dir);
+    let mut last = Ok(());
+    for _ in 0..10 {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => last = Err(error),
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    last
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// **Who `home` is signed in as**, asked of the agent itself: `None` when
+/// it is not signed in to a subscription. Blocks for at most a few seconds.
+pub fn probe_identity(kind: &str, home: &Path) -> io::Result<Option<Identity>> {
+    match kind {
+        CLAUDE => probe_claude(home),
+        CODEX => Ok(read_codex_identity(home)),
+        _ => Ok(None),
+    }
+}
+
+/// `claude auth status --json` on the home (Claude Code 2.1).
+fn probe_claude(home: &Path) -> io::Result<Option<Identity>> {
+    let program = koru_session_profiles::resolve_executable("claude")
+        .map(PathBuf::into_os_string)
+        .unwrap_or_else(|| "claude".into());
+    let mut command = Command::new(program);
+    koru_session_profiles::with_effective_path(&mut command);
+    let env = env_for(CLAUDE, "", home);
+    for name in &env.unset {
+        command.env_remove(name);
+    }
+    command
+        .envs(env.set.iter().map(|(name, value)| (name, value)))
+        .args(["auth", "status", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_window(&mut command);
+    let output = run_with_deadline(command, Duration::from_secs(20))?;
+    let status: serde_json::Value = serde_json::from_slice(&output).map_err(io::Error::other)?;
+    Ok(claude_identity(&status))
+}
+
+/// The identity in `claude auth status --json`, when it is a subscription
+/// login (`authMethod` `claude.ai`); an API key is not an account (D10).
+pub fn claude_identity(status: &serde_json::Value) -> Option<Identity> {
+    let text = |key: &str| status.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    if status.get("loggedIn").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    if text("authMethod")
+        .as_deref()
+        .is_some_and(|method| method != "claude.ai")
+    {
+        return None;
+    }
+    Some(Identity {
+        email: text("email"),
+        plan: text("subscriptionType").or_else(|| text("planTier")),
+        organization: text("orgName"),
+    })
+}
+
+/// Codex keeps its login in `<home>/auth.json` once its credential store is
+/// the file (D11, set by provisioning). The ChatGPT login's id token says who.
+fn read_codex_identity(home: &Path) -> Option<Identity> {
+    let auth: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()?;
+    codex_identity(&auth)
+}
+
+/// The identity in Codex's `auth.json`: a ChatGPT login's id token claims.
+/// An API key login is not an account (D10).
+pub fn codex_identity(auth: &serde_json::Value) -> Option<Identity> {
+    use base64::Engine as _;
+    let token = auth.pointer("/tokens/id_token")?.as_str()?;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let openai = claims.get("https://api.openai.com/auth");
+    Some(Identity {
+        email: claims
+            .get("email")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        plan: openai
+            .and_then(|auth| auth.get("chatgpt_plan_type"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        organization: None,
+    })
+}
+
+/// Run `command` to completion, its stdout collected, killed past
+/// `deadline`.
+pub(crate) fn run_with_deadline(mut command: Command, deadline: Duration) -> io::Result<Vec<u8>> {
+    let mut child = command.spawn()?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(stdout) = stdout.as_mut() {
+            let _ = io::Read::read_to_end(stdout, &mut out);
+        }
+        out
+    });
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if started.elapsed() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the agent did not answer",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    reader
+        .join()
+        .map_err(|_| io::Error::other("the agent's output could not be read"))
+}
+
+/// No console window flashes up for a probe on Windows.
+pub(crate) fn hide_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+#[cfg(test)]
+mod tests;

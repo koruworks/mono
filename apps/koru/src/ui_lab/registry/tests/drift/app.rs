@@ -1695,6 +1695,12 @@ pub(super) const ROOTS: &[Root] = &[
                     "io: the window's link to the Agent process (AgentLink, update and CLI feeds)",
                 ),
             ),
+            (
+                "agent_accounts",
+                Module::Excluded(
+                    "data: the window's agent accounts, their operations and plan usage; draws nothing",
+                ),
+            ),
             ("ai_chat_view", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "app_menu",
@@ -2056,6 +2062,12 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("accessibility", Module::Records(&["H-MAIN-VIEW"])),
             ("agent_cli_updates", Module::Records(&["C-AGENT-CLI-CARDS"])),
+            (
+                "agent_account_ops",
+                Module::Excluded(
+                    "orchestration: the Settings accounts cards, the chats' account rows and the sign-in tab; draws nothing",
+                ),
+            ),
             (
                 "agent_install",
                 Module::Excluded(

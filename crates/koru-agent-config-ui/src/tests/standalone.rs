@@ -95,6 +95,7 @@ impl Host {
         let offers_footer = self.model == "opus";
         Inputs {
             report: None,
+            accounts: Vec::new(),
             lang: Lang::En,
             agents: vec![
                 Agent {
@@ -161,7 +162,11 @@ impl Host {
             Outcome::Context(long) => self.long = long,
             Outcome::Favorites(next) => self.favorites = next,
             Outcome::Catalog(agent) | Outcome::Refresh(agent) => self.asked.push(agent),
-            Outcome::BuiltinModel(_) | Outcome::EffortLocked | Outcome::Setup => {}
+            Outcome::BuiltinModel(_)
+            | Outcome::EffortLocked
+            | Outcome::Setup
+            | Outcome::Account { .. }
+            | Outcome::AddAccount(_) => {}
         }
     }
 }

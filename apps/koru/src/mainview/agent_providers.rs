@@ -455,9 +455,11 @@ impl MainView {
         let rows = self.agent_provider_rows();
         let defaults = self.agent_defaults(&rows);
         let capacity = self.delegate_folder.authoritative().bots_session_capacity;
+        let cards = self.agent_account_cards();
         self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Settings(view) => {
-                let rows_moved = view.set_agent_providers(rows.clone());
+                let rows_moved =
+                    view.set_agent_providers(rows.clone()) | view.set_agent_accounts(cards.clone());
                 let capacity_moved = view.set_bots_capacity(capacity);
                 view.set_agent_defaults(defaults.clone()) || capacity_moved || rows_moved
             }

@@ -227,6 +227,7 @@ impl StdioJsonRpc {
         executable: &OsString,
         argv: &[OsString],
         env: &[(OsString, OsString)],
+        unset: &[OsString],
         cwd: &Path,
         maximum_inbound_frame_bytes: usize,
         maximum_outbound_frame_bytes: usize,
@@ -239,6 +240,11 @@ impl StdioJsonRpc {
         // `#!/usr/bin/env node` script, which a Finder-launched Koru's
         // inherited `PATH` cannot run.
         koru_session_profiles::with_effective_path(&mut command);
+        // A launch on an account removes what would outrank its login
+        // (agent-accounts D10) before its own variables go on.
+        for name in unset {
+            command.env_remove(name);
+        }
         command
             .args(argv)
             .envs(env.iter().map(|(name, value)| (name, value)))

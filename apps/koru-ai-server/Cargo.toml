@@ -24,6 +24,7 @@ koru-ai-api = { path = "../../crates/koru-ai-api" }
 koru-ai-core = { path = "../../crates/koru-ai-core" }
 koru-ai-provider = { path = "../../crates/koru-ai-provider" }
 koru-ai-provider-agent = { path = "../../crates/koru-ai-provider-agent" }
+koru-agent-accounts = { path = "../../crates/koru-agent-accounts" }
 koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite" }
 koru-ai-wire = { path = "../../crates/koru-ai-wire" }
 koru-delegate-preamble = { path = "../../crates/koru-delegate-preamble" }

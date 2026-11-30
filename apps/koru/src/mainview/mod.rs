@@ -62,6 +62,7 @@ mod profile_menu_tests;
 /// inside this file (§7.10); this file gets four small `impl View` methods
 /// that call into it.
 pub(crate) mod accessibility;
+mod agent_account_ops;
 mod agent_cli_updates;
 mod agent_install;
 mod agent_mcp;
@@ -1580,6 +1581,10 @@ pub struct MainView {
     /// when one ends the agents are checked again. See
     /// `mainview/agent_install.rs`.
     agent_installs: Vec<agent_install::AgentInstall>,
+    /// Sign-in tabs of agent accounts that have not ended yet.
+    account_signins: Vec<agent_account_ops::AccountSignIn>,
+    /// The agent accounts' generation this window last showed.
+    accounts_generation: u64,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
     /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
     /// and `MainView::begin_delegation` is the only thing that opens it.
@@ -2342,6 +2347,8 @@ impl MainView {
             wants_session_popout: None,
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
+            account_signins: Vec::new(),
+            accounts_generation: 0,
             provider_readiness: None,
             delegation: None,
             recording_modal: None,
@@ -11106,6 +11113,18 @@ impl MainView {
             Request::UpdateAgent(key) => {
                 self.update_agent_cli(&key);
             }
+            Request::UseAgentAccount { key, account } => {
+                self.use_agent_account(&key, account.as_deref());
+            }
+            Request::AddAgentAccount(key) => {
+                self.add_agent_account(&key);
+            }
+            Request::SignInAgentAccount(id) => {
+                self.sign_in_agent_account(&id);
+            }
+            Request::RemoveAgentAccount(id) => {
+                self.remove_agent_account(&id);
+            }
             Request::SetAgentPermission { other, permission } => {
                 self.set_agent_permission(other, permission);
             }
@@ -17865,6 +17884,8 @@ impl View for MainView {
         // the next pass would find it moved again.
         let clis_moved = self.agent_cli_report_moved();
         let agent_rows_changed = (probe_changed || clis_moved) && self.sync_agent_providers();
+        // Agent accounts moved — a reading, a sign-in checked, a switch.
+        let accounts_changed = self.maintain_agent_accounts();
         // An open *Agents* flyout drops the agents the answer says are not
         // here (`refresh_open_agent_flyout`); the repaint is `probe_changed`'s.
         if probe_changed {
@@ -17930,6 +17951,8 @@ impl View for MainView {
         // A star pressed in a chat's model picker: stored, roaming, and
         // handed to every other chat.
         let favorites_saved = self.save_favorite_models_from_chat();
+        // An account chosen in a chat's picker, and the usage it shows.
+        let chat_accounts_changed = self.maintain_chat_accounts();
         self.ask_pending_ai_chat_folder();
         self.ask_pending_ai_computer();
         self.ask_pending_ai_import();
@@ -18110,8 +18133,10 @@ impl View for MainView {
             || reminder_geometry_changed
             || delegate_folder
             || agent_rows_changed
+            || accounts_changed
             || agent_settings_opened
             || favorites_saved
+            || chat_accounts_changed
             || fonts_arrived
             || delegation_requested
             || delegation_answered

@@ -5165,6 +5165,7 @@ dependencies = [
  "emojis",
  "image",
  "koru-account-wire",
+ "koru-agent-accounts",
  "koru-agent-wire",
  "koru-agents-ui",
  "koru-ai-core",
@@ -5473,6 +5474,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-agent-accounts"
+version = "0.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "fs2",
+ "koru-session-profiles",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "koru-agent-config-ui"
 version = "0.0.3"
 dependencies = [
@@ -5568,6 +5584,7 @@ dependencies = [
 name = "koru-ai-provider-agent"
 version = "0.0.3"
 dependencies = [
+ "koru-agent-accounts",
  "koru-ai-core",
  "koru-delegate-preamble",
  "koru-i18n",
@@ -5636,6 +5653,7 @@ dependencies = [
  "blake3",
  "bytes",
  "image",
+ "koru-agent-accounts",
  "koru-ai-api",
  "koru-ai-core",
  "koru-ai-provider",
@@ -6022,6 +6040,7 @@ dependencies = [
  "axum",
  "blake3",
  "chrono",
+ "koru-agent-accounts",
  "koru-agent-worker",
  "koru-ai-core",
  "koru-channel",
@@ -7402,6 +7421,7 @@ name = "koru-session-host"
 version = "0.0.3"
 dependencies = [
  "base64 0.22.1",
+ "koru-agent-accounts",
  "koru-agent-worker",
  "koru-api-client",
  "koru-channel",
@@ -7470,6 +7490,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "base64 0.22.1",
  "blake3",
+ "koru-agent-accounts",
  "koru-delegate-preamble",
  "koru-env",
  "koru-events",

@@ -81,6 +81,7 @@ fn registry() -> SessionRegistry {
         resources: std::sync::Arc::new(NoopResourceLifecycle),
         attachment_paths: std::sync::Arc::new(koru_session_runtime::NoopAttachmentPathResolver),
         managed_providers: std::sync::Arc::new(ManagedProviderRegistry::default()),
+        accounts: None,
     })
 }
 
@@ -188,6 +189,7 @@ fn failed_spawn_creates_neither_a_registry_row_nor_a_lifecycle_fact() {
         resources: std::sync::Arc::new(NoopResourceLifecycle),
         attachment_paths: std::sync::Arc::new(koru_session_runtime::NoopAttachmentPathResolver),
         managed_providers: std::sync::Arc::new(ManagedProviderRegistry::default()),
+        accounts: None,
     });
     let spawn = SpawnRequest::new(
         ["koru-definitely-missing-session-executable"],

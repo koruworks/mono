@@ -345,7 +345,10 @@ pub async fn serve(
             SessionRuntimeConfig::from_env(Arc::clone(&lifecycle))
                 .with_resources(resources.clone())
                 .with_attachment_paths(resources.clone())
-                .with_managed_providers(managed_providers),
+                .with_managed_providers(managed_providers)
+                .with_accounts(koru_agent_accounts::Accounts::in_sessions_dir(
+                    bootstrap.sessions_directory.clone(),
+                )),
         ),
         projects: ProjectRegistry::open(&paths, lifecycle),
         attachments,

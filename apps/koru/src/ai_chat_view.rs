@@ -56,6 +56,7 @@ impl AiChatView {
         surface.set_agent_defaults(agent_defaults());
         surface.set_agent_order(agent_order());
         surface.set_favorite_models(favorite_models());
+        surface.set_agent_accounts(agent_accounts());
         surface.set_link_previews(link_previews());
         // Koru has a Settings tab: the picker's + opens *Agent providers*.
         surface.offer_agent_settings(true);
@@ -607,6 +608,21 @@ impl AiChatView {
 
     /// The picker's **+** was pressed: the container opens Settings on
     /// Agent providers.
+    /// Each agent's accounts, for the picker (agent-accounts).
+    pub fn set_agent_accounts(&mut self, accounts: Vec<koru_ai_ui::AgentAccountsView>) -> bool {
+        self.surface.set_agent_accounts(accounts)
+    }
+
+    /// An account chosen or *Add account…* pressed in the picker.
+    pub fn take_account_request(&mut self) -> Option<koru_ai_ui::AccountRequest> {
+        self.surface.take_account_request()
+    }
+
+    /// Whether the model picker is open.
+    pub fn model_picker_open(&self) -> bool {
+        self.surface.model_picker_open()
+    }
+
     pub fn take_agent_settings_request(&mut self) -> bool {
         self.surface.take_agent_settings_request()
     }
@@ -736,6 +752,23 @@ pub(crate) fn set_favorite_models(favorites: Vec<koru_ai_ui::FavoriteModel>) {
 
 fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
     FAVORITE_MODELS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// **Each agent's accounts, for chat tabs opened later** (agent-accounts).
+static AGENT_ACCOUNTS: std::sync::Mutex<Vec<koru_ai_ui::AgentAccountsView>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_agent_accounts(accounts: Vec<koru_ai_ui::AgentAccountsView>) {
+    *AGENT_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = accounts;
+}
+
+fn agent_accounts() -> Vec<koru_ai_ui::AgentAccountsView> {
+    AGENT_ACCOUNTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()

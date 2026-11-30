@@ -147,6 +147,29 @@ pub(crate) fn readout(
     )
 }
 
+/// **One agent's accounts, for the picker** (agent-accounts), by the agent's
+/// key (`claude`, `codex`): the host reads them; the chat only lends them.
+#[derive(Clone)]
+pub struct AgentAccountsView {
+    pub key: String,
+    pub choices: Vec<cfg::AccountChoice>,
+    /// The active account's usage, drawn below the model controls.
+    pub report: Option<cfg::report::Report>,
+}
+
+/// **What the person did with an account** in the picker, for the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountRequest {
+    /// Make an account the agent's active one (`None`: the person's own
+    /// login), by the agent's key.
+    Use {
+        key: String,
+        account: Option<String>,
+    },
+    /// *Add account…* under the agent, by its key.
+    Add(String),
+}
+
 /// What the chat works out before it lends the picker its fields: where the
 /// picker opens, what the footer offers, whom the rail opens on, a begun
 /// chat's built-in provider, and what the choosing applies to.
@@ -188,31 +211,46 @@ fn chat_inputs<'a>(
     favorites: &'a [FavoriteModel],
     owned: &'a Option<crate::OwnedConversation>,
     manage: bool,
+    accounts: &'a [AgentAccountsView],
     pre: Precomputed,
 ) -> Inputs<'a, AiProviderId> {
-    let agents = crate::agents::ordered_views(settings.as_ref(), order)
-        .into_iter()
-        .map(|view| Agent {
-            id: view.id.clone(),
-            key: agent_key(&view.id),
-            label: &view.label,
-            mark: provider_profile_mark(&view.id, true),
-            readiness: agent_status
-                .get(&view.id)
-                .copied()
-                .map(crate::agents::readiness),
-            hidden: agent_key(&view.id).is_some_and(|key| hidden.contains(key)),
-            listing: match agent_models.get(&view.id) {
-                Some(AgentModels::Listed(models)) => {
-                    Listing::Listed(models.iter().map(record).collect())
-                }
-                Some(AgentModels::Failed) => Listing::Failed,
-                None | Some(AgentModels::Loading) => Listing::Loading,
-            },
+    let agents: Vec<Agent<'a, AiProviderId>> =
+        crate::agents::ordered_views(settings.as_ref(), order)
+            .into_iter()
+            .map(|view| Agent {
+                id: view.id.clone(),
+                key: agent_key(&view.id),
+                label: &view.label,
+                mark: provider_profile_mark(&view.id, true),
+                readiness: agent_status
+                    .get(&view.id)
+                    .copied()
+                    .map(crate::agents::readiness),
+                hidden: agent_key(&view.id).is_some_and(|key| hidden.contains(key)),
+                listing: match agent_models.get(&view.id) {
+                    Some(AgentModels::Listed(models)) => {
+                        Listing::Listed(models.iter().map(record).collect())
+                    }
+                    Some(AgentModels::Failed) => Listing::Failed,
+                    None | Some(AgentModels::Loading) => Listing::Loading,
+                },
+            })
+            .collect();
+    let accounts = agents
+        .iter()
+        .filter_map(|agent| {
+            let key = agent.key?;
+            let view = accounts.iter().find(|view| view.key == key)?;
+            Some(cfg::AgentAccounts {
+                agent: agent.id.clone(),
+                choices: view.choices.clone(),
+                report: view.report.clone(),
+            })
         })
         .collect();
     Inputs {
         report: pre.report,
+        accounts,
         lang,
         agents,
         builtin: pre.builtin,
@@ -249,6 +287,7 @@ macro_rules! inputs_of {
             &$surface.favorite_models,
             &$surface.owned,
             $surface.agent_settings_offered,
+            &$surface.agent_accounts,
             $pre,
         )
     };
@@ -402,6 +441,21 @@ impl crate::ChatSurface {
                 self.ask_agent_models(agent);
                 true
             }
+            Outcome::Account { provider, account } => {
+                if let Some(key) = agent_key(&provider) {
+                    self.account_request = Some(AccountRequest::Use {
+                        key: key.to_owned(),
+                        account,
+                    });
+                }
+                true
+            }
+            Outcome::AddAccount(provider) => {
+                if let Some(key) = agent_key(&provider) {
+                    self.account_request = Some(AccountRequest::Add(key.to_owned()));
+                }
+                true
+            }
             Outcome::Refresh(agent) => {
                 let sent = self.reader.as_ref().is_some_and(|reader| {
                     reader
@@ -433,6 +487,24 @@ impl crate::ChatSurface {
 
     /// The rail's **+** was pressed since the last ask: the host opens
     /// Settings on Coding → Agent providers.
+    /// **Each agent's accounts** for the picker (agent-accounts). Answers
+    /// whether the open picker shows them.
+    pub fn set_agent_accounts(&mut self, accounts: Vec<AgentAccountsView>) -> bool {
+        self.agent_accounts = accounts;
+        self.chat_model_open
+    }
+
+    /// An account chosen or *Add account…* pressed, taken once.
+    pub fn take_account_request(&mut self) -> Option<AccountRequest> {
+        self.account_request.take()
+    }
+
+    /// Whether the model picker is open: the host asks for the usage it
+    /// shows.
+    pub fn model_picker_open(&self) -> bool {
+        self.chat_model_open
+    }
+
     pub fn take_agent_settings_request(&mut self) -> bool {
         std::mem::take(&mut self.agent_settings_request)
     }

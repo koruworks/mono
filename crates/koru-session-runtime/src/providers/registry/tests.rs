@@ -38,6 +38,7 @@ fn request(kind: &str) -> ManagedProviderRequest {
         selection: None,
         mcp_servers: Vec::new(),
         questions: false,
+        account: None,
     }
 }
 

@@ -177,7 +177,7 @@ pub use dictation::{DictationPress, DictationShown};
 /// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
 pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
 pub use microphone::{MicrophoneAsk, MicrophoneDevice, Microphones};
-pub use model_picker::FavoriteModel;
+pub use model_picker::{AccountRequest, AgentAccountsView, FavoriteModel};
 pub use owned::{
     HostPaint as EmptyTranscriptPaint, OwnedConversation, OwnedOffers, Refusals as OwnedRefusals,
     Unavailable as ConversationUnavailable,
@@ -886,6 +886,11 @@ pub struct ChatSurface {
     agent_settings_offered: bool,
     /// The **+** was pressed: the host opens Settings on Agent providers.
     agent_settings_request: bool,
+    /// Each agent's accounts, as the host reads them (agent-accounts).
+    agent_accounts: Vec<AgentAccountsView>,
+    /// An account chosen or *Add account…* pressed in the picker, for the
+    /// host, taken once.
+    account_request: Option<AccountRequest>,
     /// The host can show a path in the file manager (D62). Off until a host
     /// says so; without it a changed file's folder is opened instead.
     reveal_paths_offered: bool,
@@ -1423,6 +1428,8 @@ impl ChatSurface {
             agent_order: Vec::new(),
             agent_settings_offered: false,
             agent_settings_request: false,
+            agent_accounts: Vec::new(),
+            account_request: None,
             reveal_paths_offered: false,
             reveal_path_request: None,
             favorite_models: Vec::new(),

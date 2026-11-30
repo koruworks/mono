@@ -395,10 +395,18 @@ impl AcpControl {
             } else {
                 None
             };
+            let unset = match &self.config.account {
+                Some(account) => {
+                    environment.extend(account.set.iter().cloned());
+                    account.unset.clone()
+                }
+                None => Vec::new(),
+            };
             let spawned = StdioJsonRpc::spawn(
                 &self.config.executable,
                 &self.config.route.arguments,
                 &environment,
+                &unset,
                 &self.config.working_directory,
                 self.config.maximum_inbound_frame_bytes,
                 self.config.maximum_prompt_frame_bytes,

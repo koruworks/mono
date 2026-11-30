@@ -94,6 +94,8 @@ pub struct AcpConfig {
     /// an `elicitation/create` becomes a question set. Off, nothing is
     /// advertised and Claude is not offered its question tool.
     pub(super) questions: bool,
+    /// The account the agent runs on; `None` is System default.
+    pub(super) account: Option<koru_agent_accounts::AccountEnv>,
     /// The bound on a frame read from the agent.
     pub(super) maximum_inbound_frame_bytes: usize,
     /// The bound on a frame written to it: a prompt carries its pictures.
@@ -143,6 +145,7 @@ impl AcpConfig {
             selection: None,
             mcp_servers: Vec::new(),
             questions: false,
+            account: None,
             maximum_inbound_frame_bytes: super::super::DEFAULT_PROVIDER_FRAME_BYTES,
             maximum_prompt_frame_bytes: super::super::DEFAULT_PROVIDER_PROMPT_FRAME_BYTES,
             maximum_input_bytes: 1024 * 1024,
@@ -175,6 +178,12 @@ impl AcpConfig {
     #[must_use]
     pub fn with_questions(mut self, questions: bool) -> Self {
         self.questions = questions;
+        self
+    }
+
+    /// The account the agent runs on (agent-accounts).
+    pub fn with_account(mut self, account: Option<koru_agent_accounts::AccountEnv>) -> Self {
+        self.account = account;
         self
     }
 

@@ -216,6 +216,7 @@ fn main() {
                 selection: None,
                 mcp_servers: vec![],
                 questions: false,
+                account: None,
             },
         })
         .unwrap();

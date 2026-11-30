@@ -23,7 +23,7 @@ use koru_settings::AgentPermission;
 
 use crate::action::Action;
 use crate::page::Builder;
-use crate::state::{AgentDefaults, AgentProviderRow};
+use crate::state::{AgentAccounts, AgentDefaults, AgentProviderRow};
 
 /// Lay the page's content out under its title.
 pub(crate) fn lay_out(
@@ -31,9 +31,13 @@ pub(crate) fn lay_out(
     lang: Lang,
     rows: &[AgentProviderRow],
     defaults: &AgentDefaults,
+    accounts: &[AgentAccounts],
 ) {
     default_agent(b, lang, rows, defaults);
     permissions(b, lang, defaults);
+    for agent in accounts {
+        agent_accounts(b, lang, agent);
+    }
     let on = rows.iter().filter(|row| row.on).count();
     b.caption_with_link(
         t(lang, Key::SettingsEnabledAgents),
@@ -92,6 +96,65 @@ pub(crate) fn lay_out(
         }
     }
     b.note(&order_hint(lang));
+}
+
+/// **An agent's accounts** (docs/features/agent-accounts): the person's own
+/// login, each account added in Koru — the active one says so, the others
+/// offer *Use* — and *Add account*. An account whose login is gone offers
+/// *Sign in again*; every added account offers *Remove*.
+fn agent_accounts(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts) {
+    b.card(Some(&koru_i18n::fill(
+        t(lang, Key::AgentAccountsCaption),
+        &[&agent.name],
+    )));
+    b.row_text(t(lang, Key::AgentAccountsHint), None);
+    for row in &agent.rows {
+        let use_it = Action::UseAgentAccount(agent.key.clone(), row.id.clone());
+        match &row.id {
+            None if row.active => b.row_text(&row.label, Some(&row.detail)),
+            None => b.row_button(
+                &row.label,
+                Some(&row.detail),
+                use_it,
+                t(lang, Key::AgentAccountUse),
+            ),
+            Some(id) => {
+                let remove = (
+                    t(lang, Key::AgentAccountRemove),
+                    Action::RemoveAgentAccount(id.clone()),
+                );
+                if row.needs_sign_in {
+                    b.row_text_buttons(
+                        &row.label,
+                        Some(&row.detail),
+                        (
+                            t(lang, Key::AgentAccountSignInAgain),
+                            Action::SignInAgentAccount(id.clone()),
+                        ),
+                        remove,
+                    );
+                } else if row.usable && !row.active {
+                    b.row_text_buttons(
+                        &row.label,
+                        Some(&row.detail),
+                        (t(lang, Key::AgentAccountUse), use_it),
+                        remove,
+                    );
+                } else {
+                    b.row_text_button(&row.label, Some(&row.detail), remove.1, remove.0);
+                }
+            }
+        }
+    }
+    b.row_button(
+        t(lang, Key::AgentAccountAdd),
+        Some(&koru_i18n::fill(
+            t(lang, Key::AgentAccountAddHint),
+            &[&agent.name],
+        )),
+        Action::AddAgentAccount(agent.key.clone()),
+        t(lang, Key::AgentAccountAdd),
+    );
 }
 
 /// The row's sentence: its readiness, and — when its CLI is behind its

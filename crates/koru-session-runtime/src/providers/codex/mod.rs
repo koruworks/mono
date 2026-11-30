@@ -225,11 +225,19 @@ impl CodexControl {
                 &self.config.mcp_servers,
                 &self.config.executable_version,
             );
-            let env = launch::child_env(self.config.delegation.as_ref());
+            let mut env = launch::child_env(self.config.delegation.as_ref());
+            let unset = match &self.config.account {
+                Some(account) => {
+                    env.extend(account.set.iter().cloned());
+                    account.unset.clone()
+                }
+                None => Vec::new(),
+            };
             self.transport = Some(Box::new(StdioJsonRpc::spawn(
                 &self.config.executable,
                 &argv,
                 &env,
+                &unset,
                 &self.config.working_directory,
                 self.config.maximum_frame_bytes,
                 self.config.maximum_frame_bytes,

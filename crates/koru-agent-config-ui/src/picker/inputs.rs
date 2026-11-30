@@ -224,7 +224,34 @@ pub struct Inputs<'a, P> {
     pub footer: FooterOffer,
     /// Optional read-only report, inside the same panel below model controls.
     pub report: Option<super::report::Report>,
+    /// **Each agent's accounts** (docs/features/agent-accounts): listed under
+    /// the agent's models, the active one marked, with *Add account…*; and
+    /// the active account's usage as a report. Empty for an agent accounts
+    /// are not offered for.
+    pub accounts: Vec<AgentAccounts<P>>,
     pub place: Place,
+}
+
+/// One agent's accounts as the picker shows them.
+#[derive(Clone)]
+pub struct AgentAccounts<P> {
+    pub agent: P,
+    pub choices: Vec<AccountChoice>,
+    /// The active account's usage: its bars, below the model controls.
+    pub report: Option<super::report::Report>,
+}
+
+/// One account in [`AgentAccounts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountChoice {
+    /// `None` is the person's own login (System default).
+    pub id: Option<String>,
+    pub label: String,
+    /// How much of its plan is left, or why it cannot be used.
+    pub detail: String,
+    pub active: bool,
+    /// Signed in, so choosing it makes it active.
+    pub usable: bool,
 }
 
 impl<P: AgentId> Inputs<'_, P> {
@@ -239,6 +266,11 @@ impl<P: AgentId> Inputs<'_, P> {
             Some(Listing::Listed(models)) => models,
             _ => &[],
         }
+    }
+
+    /// `id`'s accounts, when the host offers them.
+    pub fn accounts(&self, id: &P) -> Option<&AgentAccounts<P>> {
+        self.accounts.iter().find(|accounts| &accounts.agent == id)
     }
 
     pub(crate) fn readiness(&self, id: &P) -> Option<Readiness> {
@@ -275,6 +307,14 @@ pub enum Outcome<P> {
     /// ↻: rebuild an agent's list now. Say [`super::PickerState::refresh_started`]
     /// once it is asked for.
     Refresh(P),
+    /// An account chosen: make it the agent's active one (`None`: the
+    /// person's own login).
+    Account {
+        provider: P,
+        account: Option<String>,
+    },
+    /// *Add account…* under an agent's accounts.
+    AddAccount(P),
 }
 
 impl<P> Outcome<P> {

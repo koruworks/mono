@@ -260,13 +260,30 @@ impl AgentSessions {
     /// connection is made on first use, so a host that is not up yet costs
     /// nothing until a person picks an agent.
     pub fn spawn(endpoint: koru_ipc::Endpoint) -> Result<Self, String> {
+        Self::spawn_with_accounts(endpoint, None)
+    }
+
+    /// [`Self::spawn`], knowing the device's agent accounts: a chat whose
+    /// session runs on another account than its agent's active one gets a
+    /// new session on the active one at its next message, handed the
+    /// conversation so far (agent-accounts, Agreed 2026-11-27: "an open
+    /// chat continues on the new account from its next message; a running
+    /// turn finishes first").
+    pub fn spawn_with_accounts(
+        endpoint: koru_ipc::Endpoint,
+        accounts: Option<koru_agent_accounts::Accounts>,
+    ) -> Result<Self, String> {
         let (commands, receiver) = sync_channel(COMMAND_CAPACITY);
         let thread_endpoint = endpoint.clone();
         let command_updates = Arc::new(Mutex::new(VecDeque::new()));
         let thread_updates = Arc::clone(&command_updates);
         std::thread::Builder::new()
             .name("koru-ai-agent-control".into())
-            .spawn(move || Control::new(thread_endpoint, thread_updates).run(receiver))
+            .spawn(move || {
+                let mut control = Control::new(thread_endpoint, thread_updates);
+                control.accounts = accounts;
+                control.run(receiver)
+            })
             .map_err(|error| error.to_string())?;
         Ok(Self {
             commands,
@@ -529,6 +546,12 @@ struct Control {
     command_watchers: HashMap<ChatId, CommandWatcher>,
     command_updates: Arc<Mutex<VecDeque<CommandListingUpdate>>>,
     next_command_generation: u64,
+    /// The device's agent accounts, when the worker was given them.
+    accounts: Option<koru_agent_accounts::Accounts>,
+    /// The account each session this thread started runs on (`None`:
+    /// System default). A session it did not start, from before a restart,
+    /// is taken to be on System default: at worst it is replaced once.
+    session_accounts: HashMap<SessionId, Option<String>>,
 }
 
 struct CommandWatcher {
@@ -669,7 +692,18 @@ impl Control {
             command_watchers: HashMap::new(),
             command_updates,
             next_command_generation: 0,
+            accounts: None,
+            session_accounts: HashMap::new(),
         }
+    }
+
+    /// The account a launch of `kind` runs on now, as the session host will
+    /// resolve it: the active account's id, `None` for System default. An
+    /// active account that cannot run reads as itself, so the host's
+    /// refusal is what the person sees.
+    fn current_account(&self, kind: &ProviderKind) -> Option<String> {
+        let accounts = self.accounts.as_ref()?;
+        accounts.read().active.get(kind.as_str()).cloned()
     }
 
     fn run(mut self, receiver: Receiver<Command>) {
@@ -765,7 +799,26 @@ impl Control {
     ) -> Result<EnsuredSession, AiError> {
         let deadline = Instant::now() + ENSURE_DEADLINE - Duration::from_secs(5);
         let mut reconnected = false;
+        // Sessions this call ended for running on an old account: while the
+        // host still lists one as it exits, the call waits rather than end
+        // it again.
+        let mut retired: Vec<SessionId> = Vec::new();
         loop {
+            // Read before the connection is borrowed: the account a launch
+            // runs on now, and whether a session is on another.
+            let current = self.current_account(&kind.kind);
+            let on_other_account = |session: SessionId| {
+                self.accounts.is_some()
+                    && self.session_accounts.get(&session).cloned().flatten() != current
+            };
+            let other: Vec<SessionId> = self
+                .session_accounts
+                .keys()
+                .copied()
+                .filter(|session| on_other_account(*session))
+                .collect();
+            let unknown_on_default = self.accounts.is_some() && current.is_some();
+            let known: Vec<SessionId> = self.session_accounts.keys().copied().collect();
             let client = self.client()?;
             let (_, lookup) = match client.lookup_origin(origin) {
                 Ok(answer) => answer,
@@ -777,6 +830,39 @@ impl Control {
                 Err(error) => return Err(session_error("lookup_origin", error)),
             };
             match lookup.live.as_slice() {
+                [session] if retired.contains(&session.id) => {
+                    if Instant::now() >= deadline {
+                        return Err(AiError::new(
+                            AiErrorClass::Provider,
+                            "The agent is still switching accounts. Try again.",
+                            true,
+                        ));
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                // **The agent's account changed since this session started**:
+                // an idle session is ended, and the chat goes on in a new
+                // one on the active account, handed the conversation so far.
+                // A running turn finishes on the account it started on.
+                [session]
+                    if session.active_turn_id.is_none()
+                        && (other.contains(&session.id)
+                            || (unknown_on_default && !known.contains(&session.id))) =>
+                {
+                    tracing::info!(
+                        target: "koru_ai::agent",
+                        session = %session.id,
+                        provider = %kind.kind,
+                        "the agent's account changed; the chat moves to a new session"
+                    );
+                    if let Err(error) = terminate(client, session.id) {
+                        return Err(session_error("terminate", error));
+                    }
+                    self.session_accounts.remove(&session.id);
+                    retired.push(session.id);
+                    continue;
+                }
                 [session] => {
                     return Ok(EnsuredSession {
                         session: session.id,
@@ -812,6 +898,7 @@ impl Control {
             }
             let cwd = cwd.clone().unwrap_or_else(default_working_directory);
             let size = GridSize::new(COLUMNS, ROWS).expect("a positive grid");
+            let account = current.clone();
             match client.create_profile_origin(
                 IdempotencyKey::mint(),
                 kind.profile.clone(),
@@ -830,6 +917,7 @@ impl Control {
                         provider = %kind.kind,
                         "agent session started for a chat"
                     );
+                    self.session_accounts.insert(session.id, account);
                     return Ok(EnsuredSession {
                         session: session.id,
                         fresh: true,

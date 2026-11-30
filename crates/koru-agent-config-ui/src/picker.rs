@@ -37,8 +37,8 @@ pub mod tokens;
 pub mod view;
 
 pub use inputs::{
-    Agent, AgentId, Applies, Builtin, BuiltinModel, Context, Current, DEFAULT_MODEL, FooterOffer,
-    Inputs, Listing, ModelRecord, Outcome, Place, Readiness,
+    AccountChoice, Agent, AgentAccounts, AgentId, Applies, Builtin, BuiltinModel, Context, Current,
+    DEFAULT_MODEL, FooterOffer, Inputs, Listing, ModelRecord, Outcome, Place, Readiness,
 };
 pub use paint::{SearchLeaf, SearchPaint};
 pub use view::{ModelPicker, Picker};
@@ -359,6 +359,11 @@ pub enum Row<P> {
     /// entry lists it, which it is named, chosen and starred by — the
     /// entry need not be the one selected on the rail.
     Found(RailEntry<P>, Box<Row<P>>),
+    /// **An account of the agent** (agent-accounts): `None` is the person's
+    /// own login. Choosing it makes it the agent's active account.
+    Account(Option<String>),
+    /// *Add account…*: the host opens the agent's sign-in.
+    AddAccount,
 }
 
 impl<P> Row<P> {
@@ -576,6 +581,12 @@ pub fn row_id<P: Display>(entry: &RailEntry<P>, row: &Row<P>) -> Option<String> 
         }
         Row::LegacyToggle => format!("{}\u{1f}legacy", entry_id(entry)),
         Row::ManageAgents => format!("{}\u{1f}manage", entry_id(entry)),
+        Row::Account(id) => format!(
+            "{}\u{1f}account\u{1f}{}",
+            entry_id(entry),
+            id.as_deref().unwrap_or("")
+        ),
+        Row::AddAccount => format!("{}\u{1f}add-account", entry_id(entry)),
     })
 }
 

@@ -28,6 +28,7 @@
 //! pill opens a tab, and only Ctrl+N opens a second window.
 
 mod agent;
+mod agent_accounts;
 mod ai_chat_view;
 mod app_menu;
 mod bots;

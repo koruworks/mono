@@ -9,6 +9,9 @@ description = "A local coding agent as a Koru AI chat provider: one managed sess
 
 [dependencies]
 koru-ai-core = { path = "../koru-ai-core" }
+# Which account a chat's session runs on, so a switch reaches it at its
+# next message (docs/features/agent-accounts).
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-delegate-preamble = { path = "../koru-delegate-preamble" }
 koru-i18n = { path = "../koru-i18n" }
 koru-ipc = { path = "../koru-ipc" }

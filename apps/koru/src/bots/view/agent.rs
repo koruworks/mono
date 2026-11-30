@@ -85,6 +85,9 @@ fn inputs<'a>(
         });
     Inputs {
         report: None,
+        // A Bot runs on its agent's active account, chosen in a chat's
+        // picker or in Settings; its own card does not switch it.
+        accounts: Vec::new(),
         lang,
         agents: catalog.control_agents(settings),
         builtin: None,
@@ -387,7 +390,11 @@ impl BotView {
             }
             // Not offered to a Bot: no built-in provider, nothing locked,
             // no agent settings from here.
-            Outcome::BuiltinModel(_) | Outcome::EffortLocked | Outcome::Setup => return,
+            Outcome::BuiltinModel(_)
+            | Outcome::EffortLocked
+            | Outcome::Setup
+            | Outcome::Account { .. }
+            | Outcome::AddAccount(_) => return,
         }
         self.edit_agent_draft(draft);
     }

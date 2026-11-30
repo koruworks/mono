@@ -249,26 +249,51 @@ pub(super) fn run(
                     if entries.contains_key(&reservation.key.thread) {
                         continue;
                     }
-                    let configuration =
-                        match exchange(&mut stream, &Command::Configuration { reservation })? {
-                            ControlReply::Configuration(configuration) => configuration,
-                            ControlReply::Refused(Error::InvalidRequest) => {
-                                tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
-                                entries.insert(
-                                    reservation.key.thread,
-                                    Entry {
-                                        reservation,
-                                        port: None,
-                                        finished: Some((Some(SetupFailure::Configuration), true)),
-                                        failure_recorded: false,
-                                        retry: now,
-                                    },
-                                );
-                                continue;
-                            }
-                            ControlReply::Refused(_) => continue,
-                            _ => return Err(Error::InvalidRequest),
-                        };
+                    let configuration = match exchange(
+                        &mut stream,
+                        &Command::Configuration { reservation },
+                    )? {
+                        ControlReply::Configuration(configuration) => configuration,
+                        ControlReply::Refused(Error::InvalidRequest) => {
+                            tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
+                            entries.insert(
+                                reservation.key.thread,
+                                Entry {
+                                    reservation,
+                                    port: None,
+                                    finished: Some((Some(SetupFailure::Configuration), true)),
+                                    failure_recorded: false,
+                                    retry: now,
+                                },
+                            );
+                            continue;
+                        }
+                        ControlReply::Refused(_) => continue,
+                        _ => return Err(Error::InvalidRequest),
+                    };
+                    // **The agent's active account** (agent-accounts D5):
+                    // read for every turn, so a switch reaches a Bot at its
+                    // next run. An active account that cannot run stops the
+                    // turn; it never falls back to another login (D12).
+                    let account = match koru_agent_accounts::Accounts::in_root(&bootstrap.root)
+                        .launch_env(configuration.provider.as_str())
+                    {
+                        Ok(account) => account,
+                        Err(refusal) => {
+                            tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);
+                            entries.insert(
+                                reservation.key.thread,
+                                Entry {
+                                    reservation,
+                                    port: None,
+                                    finished: Some((Some(SetupFailure::Provider), true)),
+                                    failure_recorded: false,
+                                    retry: now,
+                                },
+                            );
+                            continue;
+                        }
+                    };
                     if !matches!(
                         exchange(&mut stream, &Command::Started { reservation })?,
                         ControlReply::Done
@@ -301,6 +326,7 @@ pub(super) fn run(
                         selection: Some(configuration.selection),
                         mcp_servers: vec![],
                         questions: true,
+                        account,
                     };
                     let fresh = configuration.fresh_session;
                     tracing::info!(

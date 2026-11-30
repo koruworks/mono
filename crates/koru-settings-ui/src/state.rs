@@ -234,6 +234,34 @@ pub struct AgentProviderRow {
     pub update: Option<AgentUpdate>,
 }
 
+/// **One agent's accounts** on *Agent runtimes* (docs/features/agent-accounts):
+/// the person's own login first, then each account added in Koru, the
+/// active one marked. The host reads them; the page only draws them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentAccounts {
+    /// The agent's key — `claude`, `codex`.
+    pub key: String,
+    /// Its brand name.
+    pub name: String,
+    pub rows: Vec<AgentAccountRow>,
+}
+
+/// One account in [`AgentAccounts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentAccountRow {
+    /// The account's id; `None` is the person's own login (System default).
+    pub id: Option<String>,
+    /// Its email, or what it is when it has none yet.
+    pub label: String,
+    /// Its plan, its state and how much of its plan is left, in a line.
+    pub detail: String,
+    pub active: bool,
+    /// Signed in, so it can be made active.
+    pub usable: bool,
+    /// Its login is gone or never finished: *Sign in again*.
+    pub needs_sign_in: bool,
+}
+
 /// **A newer release of one agent's CLI**, as the host's last check read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentUpdate {

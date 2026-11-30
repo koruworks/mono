@@ -137,6 +137,9 @@ koru-workspaces-ui = { path = "../../crates/koru-workspaces-ui" }
 koru-runs-ui = { path = "../../crates/koru-runs-ui" }
 koru-ai-provider = { path = "../../crates/koru-ai-provider" }
 koru-ai-ui = { path = "../../crates/koru-ai-ui" }
+# Several logins per coding agent, and how much of each plan is left
+# (docs/features/agent-accounts). `usage` is the HTTP reading.
+koru-agent-accounts = { path = "../../crates/koru-agent-accounts", features = ["usage"] }
 koru-socials-ui = { path = "../../crates/koru-socials-ui" }
 koru-session-profiles = { path = "../../crates/koru-session-profiles" }
 koru-session-protocol = { path = "../../crates/koru-session-protocol" }

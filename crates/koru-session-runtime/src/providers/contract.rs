@@ -114,6 +114,11 @@ pub struct ManagedProviderRequest {
     /// koru-ai D108). Off, the adapter declines an agent's question as it
     /// always has, and offers it no way to ask.
     pub questions: bool,
+    /// **The account the agent runs on** (docs/features/agent-accounts):
+    /// its home variable set and the credentials that would outrank it
+    /// removed. `None` is System default, the person's own login, launched
+    /// exactly as before accounts existed.
+    pub account: Option<koru_agent_accounts::AccountEnv>,
 }
 
 /// One stdio MCP server the agent starts as its own child: the program,
@@ -144,6 +149,13 @@ impl fmt::Debug for ManagedProviderRequest {
             .debug_struct("ManagedProviderRequest")
             .field("provider", &self.provider)
             .field("delegated", &self.delegation.is_some())
+            .field(
+                "account",
+                &self
+                    .account
+                    .as_ref()
+                    .map(|account| account.account.as_str()),
+            )
             .finish_non_exhaustive()
     }
 }

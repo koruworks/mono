@@ -96,6 +96,11 @@ pub struct SessionRuntimeConfig {
     pub resources: Arc<dyn SessionResourceLifecycle>,
     pub attachment_paths: Arc<dyn AttachmentPathResolver>,
     pub managed_providers: Arc<ManagedProviderRegistry>,
+    /// **The device's agent accounts** (docs/features/agent-accounts): a
+    /// managed session, and a terminal tab running Claude's or Codex's CLI,
+    /// start on the agent's active account. `None` launches everything on
+    /// System default, as before accounts existed.
+    pub accounts: Option<koru_agent_accounts::Accounts>,
 }
 
 impl Default for SessionRuntimeConfig {
@@ -107,6 +112,7 @@ impl Default for SessionRuntimeConfig {
             resources: Arc::new(NoopResourceLifecycle),
             attachment_paths: Arc::new(NoopAttachmentPathResolver),
             managed_providers: Arc::new(ManagedProviderRegistry::default()),
+            accounts: None,
         }
     }
 }
@@ -120,6 +126,7 @@ impl SessionRuntimeConfig {
             resources: Arc::new(NoopResourceLifecycle),
             attachment_paths: Arc::new(NoopAttachmentPathResolver),
             managed_providers: Arc::new(ManagedProviderRegistry::default()),
+            accounts: None,
         }
     }
 
@@ -136,6 +143,27 @@ impl SessionRuntimeConfig {
     pub fn with_managed_providers(mut self, providers: Arc<ManagedProviderRegistry>) -> Self {
         self.managed_providers = providers;
         self
+    }
+
+    pub fn with_accounts(mut self, accounts: koru_agent_accounts::Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
+    }
+
+    /// The account a launch of `kind` runs on now. A refusal is the
+    /// session's failure to start: the account shown is the account used,
+    /// or the work stops (agent-accounts D10, D12).
+    fn account_for(
+        &self,
+        kind: &str,
+    ) -> Result<Option<koru_agent_accounts::AccountEnv>, SessionFailure> {
+        let Some(accounts) = &self.accounts else {
+            return Ok(None);
+        };
+        accounts.launch_env(kind).map_err(|refusal| {
+            tracing::warn!(target: "koru::accounts", kind, %refusal, "launch refused by its account");
+            failure(ErrorCode::ProviderUnavailable)
+        })
     }
 }
 
@@ -405,6 +433,42 @@ impl Clone for SessionHandle {
     }
 }
 
+/// The agent a terminal profile runs, when accounts are offered for it:
+/// Claude's CLI, and Codex's in either of its two profiles.
+fn raw_agent_kind(profile: &SessionProfileKey) -> Option<&'static str> {
+    let SessionProfileKey::BuiltIn(key) = profile else {
+        return None;
+    };
+    match key.as_str() {
+        koru_session_protocol::built_in_profile::CLAUDE => Some(koru_agent_accounts::CLAUDE),
+        koru_session_protocol::built_in_profile::CODEX
+        | koru_session_protocol::built_in_profile::CODEX_CLI => Some(koru_agent_accounts::CODEX),
+        _ => None,
+    }
+}
+
+/// `policy` with an account's variables set and its outranking ones removed.
+fn with_account(
+    policy: crate::command::EnvironmentPolicy,
+    account: &koru_agent_accounts::AccountEnv,
+) -> crate::command::EnvironmentPolicy {
+    use crate::command::EnvironmentPolicy;
+    let (mut set, mut remove) = match policy {
+        EnvironmentPolicy::Clean => return EnvironmentPolicy::Clean,
+        EnvironmentPolicy::Inherit => (Default::default(), Default::default()),
+        EnvironmentPolicy::InheritWith { set, remove } => (set, remove),
+    };
+    for name in &account.unset {
+        set.remove(name);
+        remove.insert(name.clone());
+    }
+    for (name, value) in &account.set {
+        remove.remove(name);
+        set.insert(name.clone(), value.clone());
+    }
+    EnvironmentPolicy::InheritWith { set, remove }
+}
+
 pub(crate) struct SessionOwner {
     handle: SessionHandle,
     reader: Option<JoinHandle<()>>,
@@ -421,7 +485,15 @@ impl SessionOwner {
         let started = Instant::now();
         match &create.launch {
             SessionLaunch::Raw(spawn) => {
-                let (transport, reader) = PtyTransport::spawn(spawn.clone()).map_err(|error| {
+                // A terminal tab running Claude's or Codex's CLI follows the
+                // agent's active account, as a chat does (agent-accounts R7).
+                let mut spawn = spawn.clone();
+                if let Some(kind) = raw_agent_kind(&create.profile)
+                    && let Some(account) = config.account_for(kind)?
+                {
+                    spawn.environment = with_account(spawn.environment, &account);
+                }
+                let (transport, reader) = PtyTransport::spawn(spawn).map_err(|error| {
                     log_raw_launch_failure(&create, &error);
                     spawn_failure(error)
                 })?;
@@ -596,6 +668,7 @@ impl SessionOwner {
         let id = SessionId::mint();
         let delegated = delegation.is_some();
         let resume = delegation.as_ref().and_then(|launch| launch.resume.clone());
+        let account = config.account_for(provider.as_str())?;
         let mut managed = config
             .managed_providers
             .create(ManagedProviderRequest {
@@ -606,6 +679,7 @@ impl SessionOwner {
                 selection,
                 mcp_servers,
                 questions,
+                account,
             })
             .map_err(|failure| {
                 log_provider_launch_failure(&provider, &failure);

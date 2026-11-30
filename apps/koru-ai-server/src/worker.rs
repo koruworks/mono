@@ -1657,7 +1657,15 @@ fn run_worker(
         "managed mini-app startup eligibility checked"
     );
     let agents = match config.session_host {
-        Some(endpoint) => match AgentSessions::spawn(endpoint) {
+        Some(endpoint) => match AgentSessions::spawn_with_accounts(
+            endpoint,
+            // The AI worker's root is `<channel root>/ai`; the agent
+            // accounts are the session host's, under the channel root.
+            config
+                .root
+                .parent()
+                .map(koru_agent_accounts::Accounts::in_root),
+        ) {
             Ok(agents) => {
                 let agents = agents.with_session_instructions(config.instructions.clone());
                 for (id, provider) in agents.providers() {

@@ -608,6 +608,7 @@ impl Fixture {
                 selection: None,
                 mcp_servers: vec![],
                 questions: false,
+                account: None,
             },
             factory: Arc::new(Factory(self.records.clone())),
             port: self.port.clone(),

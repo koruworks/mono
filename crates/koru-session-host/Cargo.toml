@@ -38,6 +38,8 @@ koru-session-paths = { path = "../koru-session-paths" }
 koru-session-profiles = { path = "../koru-session-profiles" }
 koru-session-protocol = { path = "../koru-session-protocol" }
 koru-session-runtime = { path = "../koru-session-runtime" }
+# Chats and terminal tabs start on the agent's active account.
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-session-wire = { path = "../koru-session-wire" }
 serde = { workspace = true }
 serde_json = { workspace = true }

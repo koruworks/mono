@@ -319,7 +319,24 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let Some(entry) = self.entry() else {
             return Vec::new();
         };
-        self.entry_rows(&entry, &query)
+        let mut rows = self.entry_rows(&entry, &query);
+        // **The agent's accounts, under its models** (agent-accounts): the
+        // active one marked, then *Add account…*. Not while searching.
+        if let RailEntry::Agent(agent) = &entry
+            && let Some(accounts) = self.inputs.accounts(agent)
+        {
+            rows.push(Row::Heading(
+                t(self.lang(), Key::AgentAccountPickerHeading).to_owned(),
+            ));
+            rows.extend(
+                accounts
+                    .choices
+                    .iter()
+                    .map(|choice| Row::Account(choice.id.clone())),
+            );
+            rows.push(Row::AddAccount);
+        }
+        rows
     }
 
     /// **A search across every entry** (D67), in the rail's order, each
@@ -580,6 +597,19 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                 Row::LegacyToggle => true,
                 // Opening the agent settings chooses nothing either.
                 Row::ManageAgents => true,
+                // An account is chosen in a begun conversation too: its
+                // next message moves to it.
+                Row::Account(id) => self.entry().is_some_and(|entry| match entry {
+                    RailEntry::Agent(agent) => self
+                        .inputs
+                        .accounts(&agent)
+                        .and_then(|accounts| {
+                            accounts.choices.iter().find(|choice| &choice.id == id)
+                        })
+                        .is_some_and(|choice| choice.usable && !choice.active),
+                    _ => false,
+                }),
+                Row::AddAccount => true,
                 Row::Favorite(agent, _) => self.entry_choosable(&RailEntry::Agent(agent.clone())),
                 Row::Found(entry, found) => self.entry_choosable(entry) && found.choosable(),
                 // A begun agent conversation moves only to a model its
@@ -604,6 +634,20 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                 String::new()
             }
             (_, Row::ManageAgents) => t(lang, Key::AiPickerManageAgents).to_owned(),
+            (_, Row::AddAccount) => t(lang, Key::AgentAccountPickerAdd).to_owned(),
+            (RailEntry::Agent(agent), Row::Account(id)) => self
+                .inputs
+                .accounts(agent)
+                .and_then(|accounts| accounts.choices.iter().find(|choice| &choice.id == id))
+                .map_or_else(String::new, |choice| {
+                    let mark = if choice.active { "\u{2713} " } else { "" };
+                    if choice.detail.is_empty() {
+                        format!("{mark}{}", choice.label)
+                    } else {
+                        format!("{mark}{} \u{b7} {}", choice.label, choice.detail)
+                    }
+                }),
+            (_, Row::Account(_)) => String::new(),
             (_, Row::LegacyToggle) => koru_i18n::fill(
                 t(lang, Key::AiModelsLegacy),
                 &[&koru_i18n::number::decimal(
@@ -647,6 +691,17 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
     /// The furthest the list scrolls: its last row at the list's foot.
     pub(crate) fn max_offset(&self) -> usize {
         self.rows().len().saturating_sub(self.visible_rows())
+    }
+
+    /// The selected agent's active account's usage (agent-accounts).
+    fn account_report(&self) -> Option<super::report::Report> {
+        if !self.query().is_empty() {
+            return None;
+        }
+        match self.entry()? {
+            RailEntry::Agent(agent) => self.inputs.accounts(&agent)?.report.clone(),
+            _ => None,
+        }
     }
 
     /// Whether a row is the current model.
@@ -693,11 +748,15 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let rail_h = rail_height(marks, rail_dividers(&rail).len());
         let place = self.inputs.place;
         let (w, h) = size(place.width, rail_h);
+        let account_report = self.account_report();
         let report_h = self
             .inputs
             .report
             .as_ref()
-            .map_or(0.0, |report| report.height(w));
+            .map_or(0.0, |report| report.height(w))
+            + account_report
+                .as_ref()
+                .map_or(0.0, |report| report.height(w));
         let panel = PopoverShell::anchored(
             place.anchor,
             place.viewport,
@@ -712,6 +771,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             footer: self.footer(),
             hide_rail,
             report: self.inputs.report.clone(),
+            account_report,
             ..Spec::default()
         };
         let tree = elements::tree(&spec, Painted::default());
@@ -840,6 +900,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let lang = self.lang();
         Spec {
             report: self.inputs.report.clone(),
+            account_report: self.account_report(),
             hide_rail,
             marks: rail
                 .iter()
@@ -1367,6 +1428,17 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         }
         if *row == Row::ManageAgents {
             self.ask_for_setup();
+            return true;
+        }
+        if let (RailEntry::Agent(agent), Row::Account(account)) = (&entry, row) {
+            self.emit(Outcome::Account {
+                provider: agent.clone(),
+                account: account.clone(),
+            });
+            return true;
+        }
+        if let (RailEntry::Agent(agent), Row::AddAccount) = (&entry, row) {
+            self.emit(Outcome::AddAccount(agent.clone()));
             return true;
         }
         // A search's row is its own entry's (D67).

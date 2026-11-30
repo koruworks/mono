@@ -319,6 +319,11 @@ impl SettingsView {
         self.surface.set_agent_providers(rows)
     }
 
+    /// Each agent's accounts. Answers whether they moved.
+    pub fn set_agent_accounts(&mut self, accounts: Vec<koru_settings_ui::AgentAccounts>) -> bool {
+        self.surface.set_agent_accounts(accounts)
+    }
+
     pub fn set_bots_capacity(&mut self, value: Option<u32>) -> bool {
         self.surface.set_bots_capacity(value)
     }

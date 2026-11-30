@@ -317,6 +317,7 @@ fn managed_harness_oriented(
         resources: Arc::new(NoopResourceLifecycle),
         attachment_paths: Arc::new(NoopAttachmentPathResolver),
         managed_providers: Arc::new(providers),
+        accounts: None,
     });
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let provider = ProviderKind::from_str("codex").unwrap();

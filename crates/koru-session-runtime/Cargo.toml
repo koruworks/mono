@@ -14,6 +14,8 @@ blake3.workspace = true
 # The name of the variable a delegated launch hands its bearer down in,
 # declared once so `koru.bat envs` and reference/ENV.md account for it.
 koru-env = { path = "../koru-env" }
+# Which login a launch runs on (docs/features/agent-accounts).
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-events = { path = "../koru-events" }
 koru-delegate-preamble = { path = "../koru-delegate-preamble" }
 koru-i18n = { path = "../koru-i18n" }
