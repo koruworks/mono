@@ -21,6 +21,7 @@ pub mod messages;
 pub mod observations;
 pub mod operations;
 pub mod own_tools;
+pub mod open_terminal;
 mod ownership;
 pub mod person;
 pub mod questions;

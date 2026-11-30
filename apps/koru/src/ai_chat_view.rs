@@ -551,6 +551,11 @@ impl AiChatView {
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.surface.take_open_document_request()
     }
+
+    /// A terminal the Bot opened, or a terminal link clicked, taken once.
+    pub fn take_open_terminal_request(&mut self) -> Option<koru_ai_ui::OpenTerminal> {
+        self.surface.take_open_terminal_request()
+    }
     /// The Routine whose *Edit* was pressed on a result card: its Bot, its
     /// id and its name.
     pub fn take_routine_edit_request(&mut self) -> Option<(uuid::Uuid, uuid::Uuid, String)> {

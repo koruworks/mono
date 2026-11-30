@@ -16,6 +16,7 @@ pub(crate) use activity::Names as ActivityNames;
 pub(crate) use activity::Progress;
 pub(crate) use activity::changes_routines;
 pub(crate) use activity::is_current as current_activity;
+pub(crate) use activity::opened_terminal;
 
 pub(crate) const STATUS_H: f32 = Space::S8.px(Profile::Desktop);
 pub(crate) const PROSE_PAD: f32 = Space::S2.px(Profile::Desktop);

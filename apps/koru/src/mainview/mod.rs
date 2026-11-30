@@ -17939,6 +17939,7 @@ impl View for MainView {
             self.maintain_new_bot() | self.sync_bot_faces(now) | self.maintain_bot_setup();
         let socials_changed = self.maintain_socials_navigation(now);
         let ai_document_opened = self.open_pending_ai_document()
+            | self.open_pending_terminal()
             | self.open_pending_routine_edit()
             | self.open_pending_bot_role()
             | self.drain_bot_lifecycle_asks()
@@ -19563,6 +19564,63 @@ impl MainView {
 
     fn ai_visible(&self) -> bool {
         self.ai_panel.is_open()
+    }
+
+    /// **A terminal a Bot opened in a folder** (2026-11-30), or a terminal
+    /// link a Bot wrote that the person clicked: from the pane's chat or
+    /// any chat tab, a Bot's conversation included.
+    fn open_pending_terminal(&mut self) -> bool {
+        let mut request = self.ai_chat.take_open_terminal_request();
+        if request.is_none() {
+            self.each_tab_mut(|tab| {
+                if request.is_none()
+                    && let Some(view) = tab.view.chat_view_mut()
+                {
+                    request = view.take_open_terminal_request();
+                }
+                false
+            });
+        }
+        let Some(request) = request else {
+            return false;
+        };
+        self.open_terminal_in(&request.directory, &request.program)
+    }
+
+    /// **Open `program` in `directory`**, beside what is on screen: a shell
+    /// or an agent's CLI from the window's own profiles — never anything
+    /// else — in a folder that exists. The program's key as the Bots
+    /// engine's `open_terminal` names it; empty is the person's usual shell.
+    /// A pane of one group splits to the right, so the conversation stays
+    /// in view; otherwise the tab joins the group in focus.
+    pub(super) fn open_terminal_in(&mut self, directory: &std::path::Path, program: &str) -> bool {
+        use koru_session_protocol::SessionProfileKey;
+        if !directory.is_absolute() || !directory.is_dir() {
+            tracing::warn!(target: "koru::terminal", "a Bot asked for a terminal in a folder that does not exist");
+            return false;
+        }
+        let key = match koru_bots_engine_program(program) {
+            Some(key) => key,
+            None => {
+                tracing::warn!(target: "koru::terminal", "a Bot asked for a program Koru does not open");
+                return false;
+            }
+        };
+        let Some(profile) =
+            koru_session_profiles::built_in_profiles()
+                .into_iter()
+                .find(|profile| {
+                    matches!(&profile.id, SessionProfileKey::BuiltIn(id) if id.as_str() == key)
+                        && profile.label != koru_session_profiles::ProfileLabel::CodexEmbedded
+                })
+        else {
+            return false;
+        };
+        let split =
+            (self.panes.iter_groups().count() == 1).then_some(koru_editor::SplitSide::Right);
+        tracing::info!(target: "koru::terminal", program = key, "a Bot opened a terminal in a folder");
+        self.open_launch_tab_in(profile, None, split, Some(directory.to_path_buf()));
+        true
     }
 
     /// A document chip in the AI chat opens a fresh tab, preserving the chat.
@@ -21343,4 +21401,28 @@ fn poll_terminal_prefs() {
     reader
         .get_or_insert_with(crate::terminal_prefs::Reader::new)
         .poll();
+}
+
+/// **The window's profile key for a program a Bot named**: the Bots
+/// engine's `open_terminal` keys and the aliases an agent may write, and
+/// nothing else.
+fn koru_bots_engine_program(program: &str) -> Option<&'static str> {
+    let wanted = program.trim().to_ascii_lowercase();
+    let key = match wanted.as_str() {
+        "" | "shell" | "terminal" | "cmd" | "command-prompt" | "platform-shell" => "platform-shell",
+        "pwsh" | "powershell" => "powershell",
+        "bash" | "git-bash" | "gitbash" | "sh" => "bash",
+        "codex" | "codex-cli" => "codex-cli",
+        "claude" | "claude-code" => "claude",
+        "opencode" => "opencode",
+        "grok" => "grok",
+        "kimi" => "kimi",
+        "copilot" | "github-copilot" => "copilot",
+        "qwen" => "qwen",
+        "antigravity" => "antigravity",
+        "muse" => "muse",
+        "devin" => "devin",
+        _ => return None,
+    };
+    Some(key)
 }

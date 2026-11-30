@@ -627,6 +627,9 @@ pub struct ChatSurface {
     waiting: bool,
     /// A routine tool completed since the host last asked (2026-11-24).
     routines_changed: bool,
+    /// A terminal the Bot opened, or a terminal link clicked, for the host
+    /// to open (2026-11-30).
+    open_terminal_request: Option<OpenTerminal>,
     settings: Option<ProviderSettingsResponse>,
     chats: Vec<Chat>,
     /// A chat was created, renamed, deleted, re-pointed or answered since the
@@ -1142,6 +1145,14 @@ impl ChatSurface {
         std::mem::take(&mut self.routines_changed)
     }
 
+    /// **A terminal to open in a folder**: the Bot's `open_terminal` call
+    /// finished in this conversation while it was on screen, or the person
+    /// clicked a terminal link a Bot wrote. Taken once. The host checks the
+    /// folder and the program before it opens anything.
+    pub fn take_open_terminal_request(&mut self) -> Option<OpenTerminal> {
+        self.open_terminal_request.take()
+    }
+
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.composer
             .take_open_request()
@@ -1285,6 +1296,7 @@ impl ChatSurface {
             reader: None,
             waiting: false,
             routines_changed: false,
+            open_terminal_request: None,
             settings: None,
             chats: Vec::new(),
             chat_list_changed: false,
@@ -3348,6 +3360,12 @@ impl ChatSurface {
     /// Follow a link the person clicked in the conversation: a Koru document
     /// goes to the host to open, a web address to the browser.
     fn follow_link(&mut self, url: &str) -> bool {
+        // A terminal link a Bot wrote where nothing opens by itself: the
+        // person's click is the ask.
+        if let Some(open) = OpenTerminal::from_link(url) {
+            self.open_terminal_request = Some(open);
+            return true;
+        }
         if let Some(path) = file_citations::path_from_link(url) {
             if let Some(chat) = self.shown_chat_id() {
                 // A picture opens in the chat's viewer (Steven, 2026-11-25);
@@ -5578,6 +5596,15 @@ impl ChatSurface {
             && bot_presentation::changes_routines(&activity)
         {
             self.routines_changed = true;
+        }
+        // **A terminal the Bot opened** (2026-11-30): once per call, when it
+        // completes live — a reopened conversation's old calls never reach
+        // here, so nothing opens again.
+        if activity.status == ToolActivityStatus::Complete
+            && !was_complete
+            && let Some(open) = bot_presentation::opened_terminal(&activity)
+        {
+            self.open_terminal_request = Some(open);
         }
         let (reply, unplaced) = (
             activity.assistant_message_id,
@@ -12389,6 +12416,55 @@ fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rec
     canvas.draw_image(&loaded.brush, transform);
 }
 
+/// **A terminal to open in a folder**, as a Bot asked for it: the folder
+/// and the window's profile key (empty: the person's usual shell). Nothing
+/// here is checked; the host does that before it opens anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenTerminal {
+    pub directory: std::path::PathBuf,
+    pub program: String,
+}
+
+impl OpenTerminal {
+    /// The scheme of the link a Bot writes for the person to click
+    /// (`koru-terminal:{program}/{percent-encoded folder}`). Only a chat
+    /// follows it; the desktop has no handler for it.
+    pub const SCHEME: &'static str = "koru-terminal:";
+
+    /// Read a terminal link, `None` for anything else.
+    pub fn from_link(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix(Self::SCHEME)?;
+        let (program, encoded) = rest.split_once('/')?;
+        if program.len() > 32
+            || !program
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(encoded.len());
+        let mut source = encoded.bytes();
+        while let Some(byte) = source.next() {
+            match byte {
+                b'%' => {
+                    let hi = source.next().and_then(|b| (b as char).to_digit(16))?;
+                    let lo = source.next().and_then(|b| (b as char).to_digit(16))?;
+                    bytes.push(((hi << 4) | lo) as u8);
+                }
+                b if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') => {
+                    bytes.push(b);
+                }
+                _ => return None,
+            }
+        }
+        let directory = String::from_utf8(bytes).ok()?;
+        (!directory.is_empty()).then(|| Self {
+            directory: std::path::PathBuf::from(directory),
+            program: program.to_owned(),
+        })
+    }
+}
+
 /// Hand a web link the person clicked to the desktop. `false` when the
 /// allow-list refused it.
 ///
@@ -16219,6 +16295,80 @@ mod tests {
         surface.upsert_tool_activity(call("list_routines", ToolActivityStatus::Complete));
         surface.upsert_tool_activity(call("edit_document", ToolActivityStatus::Complete));
         assert!(!surface.take_routines_changed(), "reading or another tool");
+    }
+
+    /// **A terminal the Bot opened** (2026-11-30): its call, once it
+    /// completes and the engine said it opens, asks the host once; a call
+    /// the engine turned into a link asks nothing; a terminal link a Bot
+    /// wrote asks when it is followed, and nothing else that looks like one.
+    #[test]
+    fn a_bot_opens_a_terminal_once_and_a_link_opens_one_when_clicked() {
+        let mut surface = ChatSurface::new();
+        let transcript = transcript();
+        let call = |output: &str| ToolActivity {
+            id: ToolInvocationId::new(),
+            attempt_id: InferenceAttemptId::new(),
+            chat_id: transcript.chat.id,
+            assistant_message_id: MessageId::new(),
+            tool_name: "mcp__koru_run__open_terminal".into(),
+            read_only: false,
+            status: ToolActivityStatus::Running,
+            approval: ToolApproval::NotRequired,
+            proposed_at: koru_ai_core::Timestamp::from_millis(1),
+            started_at: None,
+            completed_at: None,
+            result_bytes: None,
+            error_code: None,
+            target_workspace_id: None,
+            target_document_id: None,
+            error_message: None,
+            agent_label: None,
+            agent_summary: None,
+            agent_input: Some(r#"{"directory":"D:\\build\\169","program":"powershell"}"#.into()),
+            agent_output: Some(output.into()),
+            text_offset: None,
+            display_target: None,
+            live: None,
+        };
+        surface.transcript = Some(transcript.clone());
+        let mut opened = call(r#"{"opened": true, "directory": "D:\\build\\169"}"#);
+        surface.upsert_tool_activity(opened.clone());
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            None,
+            "not while it runs"
+        );
+        opened.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(opened.clone());
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            Some(OpenTerminal {
+                directory: std::path::PathBuf::from(r"D:\build\169"),
+                program: "powershell".into(),
+            })
+        );
+        surface.upsert_tool_activity(opened);
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            None,
+            "the same call again"
+        );
+        let mut refused = call(r#"{"opened":false,"link":"koru-terminal:powershell/D%3A"}"#);
+        refused.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(refused);
+        assert_eq!(surface.take_open_terminal_request(), None, "a link instead");
+
+        assert!(surface.follow_link("koru-terminal:bash/D%3A%5Cbuild%5C169"));
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            Some(OpenTerminal {
+                directory: std::path::PathBuf::from(r"D:\build\169"),
+                program: "bash".into(),
+            })
+        );
+        assert_eq!(OpenTerminal::from_link("koru-terminal:rm -rf/D%3A"), None);
+        assert_eq!(OpenTerminal::from_link("koru-terminal:bash/D:x"), None);
+        assert_eq!(OpenTerminal::from_link("koru://terminal"), None);
     }
 
     #[test]

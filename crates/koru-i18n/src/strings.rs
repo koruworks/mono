@@ -488,6 +488,7 @@ pub enum Key {
     AiReplyDetails,
     AiModelDuringReply,
     AiActivityListBots,
+    AiActivityOpenTerminal,
     /// A Bot looking through its other conversations (2026-11-26).
     AiActivityListConversations,
     /// A Bot reading one of its other conversations (2026-11-26).
@@ -5865,7 +5866,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4222] = [
+    pub const ALL: [Key; 4223] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6229,6 +6230,7 @@ impl Key {
         Key::AiReplyDetails,
         Key::AiModelDuringReply,
         Key::AiActivityListBots,
+        Key::AiActivityOpenTerminal,
         Key::AiActivityListConversations,
         Key::AiActivityReadConversation,
         Key::AiActivityAskBot,
@@ -13753,6 +13755,17 @@ pub const ROWS: &[Row] = &[
         ar: "يبحث عن البوتات المتاحة…",
         zh_hans: "正在查找可用的 Bot…",
         ja: "利用可能な Bot を検索中…",
+    },
+    Row {
+        key: Key::AiActivityOpenTerminal,
+        en: "Opening a terminal…",
+        es: "Abriendo una terminal…",
+        pt_br: "Abrindo um terminal…",
+        de: "Öffnet ein Terminal…",
+        fr: "Ouverture d'un terminal…",
+        ar: "يفتح طرفية…",
+        zh_hans: "正在打开终端…",
+        ja: "ターミナルを開いています…",
     },
     Row {
         key: Key::AiActivityListConversations,

@@ -38,6 +38,11 @@ pub fn catalog() -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"conversation":{"type":"string","format":"uuid"},"after":{"type":"integer","minimum":0}},"required":["conversation"],"additionalProperties":false}
         }),
         json!({
+            "name": crate::open_terminal::TOOL,
+            "description": crate::open_terminal::DESCRIPTION,
+            "inputSchema": crate::open_terminal::input_schema(),
+        }),
+        json!({
             "name":"list_bots",
             "description":"List active Bots in your workspace, with addresses usable by message_bot. Pass next as after for another page.",
             "inputSchema":{"type":"object","properties":{"after":{"type":["string","null"],"format":"uuid"}},"additionalProperties":false}
@@ -94,6 +99,14 @@ pub(crate) fn execute(
             let request = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
             crate::messages::collaboration::ask(db, &identity, &request, now)
+        }
+        "open_terminal" => {
+            let kind: String = db.connection.query_row(
+                "SELECT kind FROM threads WHERE id=?1",
+                [identity.thread.to_string()],
+                |row| row.get(0),
+            )?;
+            crate::open_terminal::execute(call.arguments(), &kind)
         }
         "list_bots" => {
             #[derive(Deserialize)]

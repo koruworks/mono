@@ -60,6 +60,35 @@ pub(crate) fn changes_routines(call: &ToolActivity) -> bool {
     })
 }
 
+/// **A terminal the Bot opened** (2026-11-30, the engine's
+/// `open_terminal`): the folder and the program, once the call finished and
+/// the engine said it opens — never for a call the engine turned into a
+/// link, or one whose answer is not known.
+pub(crate) fn opened_terminal(call: &ToolActivity) -> Option<crate::OpenTerminal> {
+    let (tool, input) = koru_call(call)?;
+    if tool != "open_terminal" {
+        return None;
+    }
+    let output = call.agent_output.as_deref()?;
+    let compact: String = output.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.contains("\"opened\":true") && !compact.contains("\\\"opened\\\":true") {
+        return None;
+    }
+    let args: Value = serde_json::from_str(input?).ok()?;
+    let directory = args.get("directory")?.as_str()?.trim();
+    if directory.is_empty() {
+        return None;
+    }
+    Some(crate::OpenTerminal {
+        directory: std::path::PathBuf::from(directory),
+        program: args
+            .get("program")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    })
+}
+
 pub(crate) fn is_current(call: &ToolActivity) -> bool {
     !call.status.is_terminal()
         && !crate::tool_groups::is_card(call)
@@ -151,6 +180,7 @@ fn operation(tool: &str) -> Option<Key> {
         "list_conversations" => Key::AiActivityListConversations,
         "read_conversation" => Key::AiActivityReadConversation,
         "message_bot" => Key::AiActivityAskBot,
+        "open_terminal" => Key::AiActivityOpenTerminal,
         "read_older_messages" => Key::AiStepReading,
         _ => return None,
     })
