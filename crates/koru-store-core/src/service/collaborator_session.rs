@@ -130,7 +130,7 @@ impl CollaboratorIdentity {
     /// and it reaches the network only through the read fence.
     pub fn have(&self) -> Result<(crate::collaborator_live::GovernanceCut, Vec<FactId>)> {
         Ok((
-            crate::collaborator_live::GovernanceCut::of_governance(&self.governance)?,
+            crate::collaborator_live::governance::cut_of(&self.governance)?,
             self.governance.facts()?.into_keys().collect(),
         ))
     }

@@ -162,10 +162,10 @@ impl<'a> Reader<'a> {
         }
     }
     fn transfer(&mut self) -> Result<TransferId> {
-        TransferId::from_bytes(self.array()?)
+        Ok(TransferId::from_bytes(self.array()?)?)
     }
     fn cut(&mut self) -> Result<GovernanceCut> {
-        GovernanceCut::from_bytes(self.array()?)
+        Ok(GovernanceCut::from_bytes(self.array()?)?)
     }
 }
 
@@ -198,7 +198,7 @@ fn context(value: &Context) -> Result<Vec<u8>> {
     if value.scope != Scope::Live {
         return Err(invalid());
     }
-    value.message()
+    Ok(value.message()?)
 }
 
 fn target(document: DocumentId) -> Result<()> {

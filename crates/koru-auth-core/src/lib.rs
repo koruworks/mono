@@ -26,6 +26,7 @@ pub mod admission;
 pub mod binding;
 pub mod governance;
 pub mod ids;
+pub mod member_proof;
 pub mod name;
 pub mod origin;
 pub mod repository;

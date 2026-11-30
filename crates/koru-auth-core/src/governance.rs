@@ -30,7 +30,9 @@ use std::fmt;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+pub mod foreign;
 pub mod history;
+pub mod material;
 pub mod members;
 pub mod pins;
 pub mod projection;

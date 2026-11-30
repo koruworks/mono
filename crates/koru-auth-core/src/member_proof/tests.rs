@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
+//! The member read proof's frozen bytes, its closed parser and its scopes.
+
 use super::*;
-use crate::DeviceSigningKey;
+
+fn key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+}
+
+fn sign(message: &[u8]) -> [u8; 64] {
+    use ed25519_dalek::Signer as _;
+    key().sign(message).to_bytes()
+}
+
+fn public() -> [u8; 32] {
+    key().verifying_key().to_bytes()
+}
 
 fn context() -> Context {
     Context {
@@ -48,16 +62,13 @@ fn member_read_message_and_signature_are_frozen() {
         )
     );
     assert!(Context::decode(&bytes).unwrap() == context);
-    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
-    let signature = key.sign_message(&bytes);
+    let signature = sign(&bytes);
     // Independently computed with Python cryptography Ed25519 for this seed.
     assert_eq!(
-        hex(signature.as_bytes()),
+        hex(&signature),
         "272be93c7d2720cb92f44ef3bce3153e1ee47cca96a88e35a1f7031447914dd0e701e62040d1913332ed86ce776620d0ab73e79c02c67005342c4b2724362603"
     );
-    context
-        .verify(&key.public_key(), signature.as_bytes())
-        .unwrap();
+    context.verify(&public(), &signature).unwrap();
     for field in 0..10 {
         let mut changed = context.clone();
         match field {
@@ -72,11 +83,7 @@ fn member_read_message_and_signature_are_frozen() {
             8 => changed.nonce[0] ^= 1,
             _ => changed.nonce = [0; 32],
         }
-        assert!(
-            changed
-                .verify(&key.public_key(), signature.as_bytes())
-                .is_err()
-        );
+        assert!(changed.verify(&public(), &signature).is_err());
     }
 }
 
@@ -103,7 +110,7 @@ fn member_read_parser_is_closed_and_initial_payload_is_zero() {
     changed[148] = 1;
     assert!(Context::decode(&changed).is_err());
     changed = bytes.clone();
-    changed[245] = 3;
+    changed[245] = 4;
     assert!(Context::decode(&changed).is_err());
     changed = bytes.clone();
     changed[246..278].fill(0);
@@ -111,7 +118,6 @@ fn member_read_parser_is_closed_and_initial_payload_is_zero() {
     changed = bytes.clone();
     changed[0] ^= 1;
     assert!(Context::decode(&changed).is_err());
-    assert!(crate::collaboration::claim_proof::decode(&bytes).is_err());
 }
 
 #[test]
@@ -123,19 +129,32 @@ fn live_scope_changes_only_its_frozen_byte_and_cannot_replay_bootstrap_proof() {
     expected[245] = 2;
     assert_eq!(live.message().unwrap(), expected);
     assert!(Context::decode(&expected).unwrap() == live);
-    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
-    let bootstrap_signature = key.sign_message(&bootstrap.message().unwrap());
-    let live_signature = key.sign_message(&live.message().unwrap());
-    live.verify(&key.public_key(), live_signature.as_bytes())
-        .unwrap();
-    assert!(
-        live.verify(&key.public_key(), bootstrap_signature.as_bytes())
-            .is_err()
-    );
-    assert!(
-        bootstrap
-            .verify(&key.public_key(), live_signature.as_bytes())
-            .is_err()
-    );
-    assert_ne!(bootstrap_signature.as_bytes(), live_signature.as_bytes());
+    let bootstrap_signature = sign(&bootstrap.message().unwrap());
+    let live_signature = sign(&live.message().unwrap());
+    live.verify(&public(), &live_signature).unwrap();
+    assert!(live.verify(&public(), &bootstrap_signature).is_err());
+    assert!(bootstrap.verify(&public(), &live_signature).is_err());
+    assert_ne!(bootstrap_signature, live_signature);
+}
+
+#[test]
+fn the_membership_scope_is_its_own_byte_and_no_other_scopes_proof_passes_for_it() {
+    let live = {
+        let mut context = context();
+        context.scope = Scope::Live;
+        context
+    };
+    let mut membership = live.clone();
+    membership.scope = Scope::Membership;
+    let mut expected = live.message().unwrap();
+    expected[245] = 3;
+    assert_eq!(membership.message().unwrap(), expected);
+    assert!(Context::decode(&expected).unwrap() == membership);
+    let live_signature = sign(&live.message().unwrap());
+    let bootstrap_signature = sign(&context().message().unwrap());
+    let membership_signature = sign(&membership.message().unwrap());
+    membership.verify(&public(), &membership_signature).unwrap();
+    assert!(membership.verify(&public(), &live_signature).is_err());
+    assert!(membership.verify(&public(), &bootstrap_signature).is_err());
+    assert!(live.verify(&public(), &membership_signature).is_err());
 }

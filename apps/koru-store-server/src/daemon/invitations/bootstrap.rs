@@ -124,10 +124,7 @@ pub(super) async fn handle(
         let Frame::Proof(signature) = receive(&mut transport).await? else {
             return Err(refused());
         };
-        context.verify(
-            &koru_device::DevicePublicKey::from_bytes(reference.actor().public_key),
-            &signature,
-        )?;
+        context.verify(&reference.actor().public_key, &signature)?;
         let check_state = state.clone();
         let check_actor = actor.clone();
         let held = lifetime.clone();

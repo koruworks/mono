@@ -131,6 +131,10 @@ fn claim(actor: &Actor) -> Vec<u8> {
     )
 }
 fn member_read(actor: &Actor) -> Vec<u8> {
+    member_read_in(actor, member_read_proof::Scope::Bootstrap)
+}
+
+fn member_read_in(actor: &Actor, scope: member_read_proof::Scope) -> Vec<u8> {
     member_read_proof::Context {
         workspace: WorkspaceId::new(),
         genesis: FactId([51; 32]),
@@ -138,7 +142,7 @@ fn member_read(actor: &Actor) -> Vec<u8> {
         generation: Generation::Granted(FactId([52; 32])),
         claimant_endpoint: identity().endpoint,
         provider_endpoint: INVITER,
-        scope: member_read_proof::Scope::Bootstrap,
+        scope,
         nonce: SESSION,
     }
     .message()
@@ -483,12 +487,7 @@ async fn member_read_binds_current_agent_endpoint_actor_and_publication() {
             .sign_record(Purpose::MemberReadProof, &actor, &input)
             .await
             .unwrap();
-        context
-            .verify(
-                &DevicePublicKey::from_bytes(identity().public_key),
-                &signature,
-            )
-            .unwrap();
+        context.verify(&identity().public_key, &signature).unwrap();
         fixture.facts.withdraw(profile);
         assert_eq!(
             gateway
@@ -497,6 +496,43 @@ async fn member_read_binds_current_agent_endpoint_actor_and_publication() {
             Err(SignError::Refused(Refusal::NotAnchored))
         );
         assert_eq!(fixture.uses(), 1);
+    })
+    .await;
+}
+
+/// Every scope of the member read proof is signed by this same build's
+/// Agent, auth's membership scope included, and each signature verifies
+/// only for its own scope.
+#[tokio::test(flavor = "multi_thread")]
+async fn member_read_signs_every_scope_including_auths_membership_session() {
+    within(async {
+        let fixture = Fixture::new();
+        let profile = ProfileId::new();
+        fixture.facts.publish(profile, origin(profile));
+        let actor = actor(profile);
+        let (_agent, gateway) = fixture.pair();
+        for scope in [
+            member_read_proof::Scope::Bootstrap,
+            member_read_proof::Scope::Live,
+            member_read_proof::Scope::Membership,
+        ] {
+            let input = member_read_in(&actor, scope);
+            let context = member_read_proof::Context::decode(&input).unwrap();
+            assert_eq!(context.scope, scope);
+            let signature = gateway
+                .sign_record(Purpose::MemberReadProof, &actor, &input)
+                .await
+                .unwrap();
+            context.verify(&identity().public_key, &signature).unwrap();
+            let mut other = context.clone();
+            other.scope = if scope == member_read_proof::Scope::Membership {
+                member_read_proof::Scope::Live
+            } else {
+                member_read_proof::Scope::Membership
+            };
+            assert!(other.verify(&identity().public_key, &signature).is_err());
+        }
+        assert_eq!(fixture.uses(), 3);
     })
     .await;
 }

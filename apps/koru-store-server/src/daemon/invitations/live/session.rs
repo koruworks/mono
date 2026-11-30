@@ -642,10 +642,7 @@ pub(super) fn check_challenge(
     if *provider != theirs {
         return Err(refused());
     }
-    theirs.verify(
-        &koru_device::DevicePublicKey::from_bytes(reference.actor().public_key),
-        signature,
-    )?;
+    theirs.verify(&reference.actor().public_key, signature)?;
     let ours = Context {
         workspace: expected.workspace,
         genesis: expected.genesis,
@@ -672,10 +669,7 @@ pub(super) fn check_proof(
     if sent.actor != actor_of(reference)? || sent.claimant_endpoint != reference.actor().endpoint {
         return Err(refused());
     }
-    sent.verify(
-        &koru_device::DevicePublicKey::from_bytes(reference.actor().public_key),
-        signature,
-    )
+    Ok(sent.verify(&reference.actor().public_key, signature)?)
 }
 
 /// The answering side, on an incoming session whose first frame was `begin`.
