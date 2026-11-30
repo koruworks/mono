@@ -13,6 +13,11 @@
 //! A read decodes each row, checks it against the key it is stored under,
 //! and checks that it encodes back to the stored bytes; anything else is
 //! [`RepositoryError::Corrupt`] for that one workspace.
+//!
+//! A decided operation's batch is one blob of those same bytes: references
+//! then facts, each a count and then length-prefixed values in id order
+//! ([`operation_bytes`]). One encoding for one batch, so a repeat compares
+//! bytes, and read back exactly as the `reference` and `fact` rows are.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,8 +26,8 @@ use koru_auth_core::binding::BindingReference;
 use koru_auth_core::governance::{FactId, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{
     Accepted, Batch, CommandOutcome, CommandRecord, FactRepository, MAX_STORED_FACTS,
-    MAX_STORED_REFERENCES, NewCommand, RepositoryError, STORED_FORMAT, ScopeEntry, ScopeKey,
-    ScopeState, StoredHistory,
+    MAX_STORED_REFERENCES, NewCommand, Operation, RepositoryError, STORED_FORMAT, ScopeEntry,
+    ScopeKey, ScopeState, StoredHistory,
 };
 use koru_auth_core::{BindingEvidenceId, DocumentId, WorkspaceId};
 use koru_sqlite::MemoryName;
@@ -340,6 +345,156 @@ fn write_batch(
     })
 }
 
+/// The most decided operations one workspace's governance may hold at once:
+/// the coarse guard against a writer that decides and never commits.
+const MAX_OPERATIONS: usize = MAX_STORED_FACTS;
+
+fn put_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
+    let len = u32::try_from(len).map_err(|_| RepositoryError::Invalid)?;
+    out.extend_from_slice(&len.to_be_bytes());
+    Ok(())
+}
+
+/// `batch` as one blob: its references and then its facts, each a 4-byte
+/// big-endian count followed by every value, in id order, as a 4-byte
+/// big-endian length and the bytes its own table stores. One id carrying
+/// two different values is not one batch.
+fn operation_bytes(key: &ScopeKey, batch: &Batch) -> Result<Vec<u8>> {
+    let mut references = BTreeMap::new();
+    for reference in &batch.references {
+        let id = reference.id().map_err(|_| RepositoryError::Invalid)?;
+        let bytes = reference.encode().map_err(|_| RepositoryError::Invalid)?;
+        match references.get(&id.0) {
+            Some(held) if *held != bytes => return Err(RepositoryError::Invalid),
+            Some(_) => {}
+            None => {
+                references.insert(id.0, bytes);
+            }
+        }
+    }
+    let mut facts = BTreeMap::new();
+    for fact in &batch.facts {
+        if !key.holds(fact) {
+            return Err(RepositoryError::Invalid);
+        }
+        let id = fact.id().map_err(|_| RepositoryError::Invalid)?;
+        let bytes = fact_bytes(fact)?;
+        match facts.get(&id.0) {
+            Some(held) if *held != bytes => return Err(RepositoryError::Invalid),
+            Some(_) => {}
+            None => {
+                facts.insert(id.0, bytes);
+            }
+        }
+    }
+    if references.len() > MAX_STORED_REFERENCES || facts.len() > MAX_STORED_FACTS {
+        return Err(RepositoryError::Full);
+    }
+    let mut out = Vec::new();
+    for values in [&references, &facts] {
+        put_len(&mut out, values.len())?;
+        for bytes in values.values() {
+            put_len(&mut out, bytes.len())?;
+            out.extend_from_slice(bytes);
+        }
+    }
+    Ok(out)
+}
+
+/// Reads [`operation_bytes`] back. Anything short, long or out of bounds is
+/// damage.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        if self.0.len() < len {
+            return Err(RepositoryError::Corrupt);
+        }
+        let (head, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn len(&mut self) -> Result<usize> {
+        let bytes: [u8; 4] = self
+            .take(4)?
+            .try_into()
+            .map_err(|_| RepositoryError::Corrupt)?;
+        usize::try_from(u32::from_be_bytes(bytes)).map_err(|_| RepositoryError::Corrupt)
+    }
+
+    fn values(&mut self, bound: usize) -> Result<Vec<&'a [u8]>> {
+        let count = self.len()?;
+        if count > bound {
+            return Err(RepositoryError::Corrupt);
+        }
+        (0..count)
+            .map(|_| {
+                let len = self.len()?;
+                self.take(len)
+            })
+            .collect()
+    }
+}
+
+/// A decided operation's batch, checked as [`FactRepository::history`]
+/// checks the `reference` and `fact` rows: each value decodes, encodes back
+/// to exactly its bytes and comes in id order, and each fact names this
+/// governance. Nothing is verified.
+fn operation_batch(key: &ScopeKey, bytes: &[u8]) -> Result<Batch> {
+    let mut reader = Reader(bytes);
+    let references = reader.values(MAX_STORED_REFERENCES)?;
+    let facts = reader.values(MAX_STORED_FACTS)?;
+    if !reader.0.is_empty() {
+        return Err(RepositoryError::Corrupt);
+    }
+    let mut batch = Batch::default();
+    let mut last: Option<[u8; 32]> = None;
+    for bytes in references {
+        let reference = BindingReference::decode(bytes).map_err(|_| RepositoryError::Corrupt)?;
+        let id = reference.id().map_err(|_| RepositoryError::Corrupt)?.0;
+        if reference.encode().ok().as_deref() != Some(bytes) || last.is_some_and(|last| last >= id)
+        {
+            return Err(RepositoryError::Corrupt);
+        }
+        last = Some(id);
+        batch.references.push(reference);
+    }
+    let mut last: Option<[u8; 32]> = None;
+    for bytes in facts {
+        let fact: SignedFact =
+            serde_json::from_slice(bytes).map_err(|_| RepositoryError::Corrupt)?;
+        let id = fact.id().map_err(|_| RepositoryError::Corrupt)?.0;
+        if !key.holds(&fact)
+            || fact_bytes(&fact).ok().as_deref() != Some(bytes)
+            || last.is_some_and(|last| last >= id)
+        {
+            return Err(RepositoryError::Corrupt);
+        }
+        last = Some(id);
+        batch.facts.push(fact);
+    }
+    Ok(batch)
+}
+
+/// Whether `batch` holds the fact `grant`.
+fn holds_grant(batch: &Batch, grant: FactId) -> bool {
+    batch.facts.iter().any(|fact| fact.id().ok() == Some(grant))
+}
+
+/// Delete the decided operations `settled` of one workspace. The caller
+/// commits.
+fn delete_operations(tx: &Transaction<'_>, scope: i64, settled: &[FactId]) -> Result<()> {
+    for grant in settled {
+        tx.execute(
+            "DELETE FROM operation WHERE scope = ?1 AND fact_id = ?2",
+            params![scope, grant.0.as_slice()],
+        )
+        .map_err(sql("settle an operation in"))?;
+    }
+    Ok(())
+}
+
 fn id16(bytes: Vec<u8>) -> Result<uuid::Uuid> {
     uuid::Uuid::from_slice(&bytes).map_err(|_| RepositoryError::Corrupt)
 }
@@ -442,6 +597,10 @@ impl FactRepository for Repository {
             .map_err(sql("replace the facts in"))?;
         tx.execute("DELETE FROM reference WHERE scope = ?1", params![row.scope])
             .map_err(sql("replace the references in"))?;
+        // A decided Grant the rebuilt record holds is finalized by storing
+        // it; one it lacks is not part of the record.
+        tx.execute("DELETE FROM operation WHERE scope = ?1", params![row.scope])
+            .map_err(sql("replace the operations in"))?;
         write_rows(&tx, key, row.scope, batch, next)?;
         tx.execute(
             "UPDATE workspace SET revision = ?2 WHERE scope = ?1",
@@ -460,7 +619,7 @@ impl FactRepository for Repository {
         let Some(row) = scope_row(&tx, key)? else {
             return Ok(());
         };
-        for table in ["command", "fact", "reference", "workspace"] {
+        for table in ["operation", "command", "fact", "reference", "workspace"] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE scope = ?1"),
                 params![row.scope],
@@ -496,11 +655,139 @@ impl FactRepository for Repository {
             params![row.scope, state_text(state), next],
         )
         .map_err(sql("change a state in"))?;
+        if state == ScopeState::Retired {
+            tx.execute("DELETE FROM operation WHERE scope = ?1", [row.scope])
+                .map_err(sql("change a state in"))?;
+        }
         tx.commit().map_err(sql("commit a write to"))?;
         Ok(Accepted {
             revision: revision_of(next)?,
             advanced: true,
         })
+    }
+
+    fn decide(&mut self, key: &ScopeKey, operation: &Operation) -> Result<bool> {
+        let batch = operation_bytes(key, &operation.batch)?;
+        if !holds_grant(&operation.batch, operation.grant) {
+            return Err(RepositoryError::Invalid);
+        }
+        let tx = self.transaction()?;
+        let row = scope_row(&tx, key)?.ok_or(RepositoryError::UnknownScope)?;
+        if row.state == ScopeState::Retired {
+            return Err(RepositoryError::Retired);
+        }
+        let stored = tx
+            .query_row(
+                "SELECT scope, batch, incarnation FROM operation WHERE fact_id = ?1",
+                [operation.grant.0.as_slice()],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql("read an operation from"))?;
+        let written = match stored {
+            Some((scope, stored, incarnation)) if scope == row.scope && stored == batch => {
+                if incarnation == operation.incarnation {
+                    false
+                } else {
+                    // The same decision again from a later run: that run's
+                    // now, so its own reconcile does not fail it.
+                    tx.execute(
+                        "UPDATE operation SET incarnation = ?2 WHERE fact_id = ?1",
+                        params![
+                            operation.grant.0.as_slice(),
+                            operation.incarnation.as_slice()
+                        ],
+                    )
+                    .map_err(sql("store an operation in"))?;
+                    true
+                }
+            }
+            Some(_) => return Err(RepositoryError::Conflict),
+            None => {
+                let held: i64 = tx
+                    .query_row(
+                        "SELECT count(*) FROM operation WHERE scope = ?1",
+                        [row.scope],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql("count the rows of"))?;
+                if usize::try_from(held).map_or(true, |held| held >= MAX_OPERATIONS) {
+                    return Err(RepositoryError::Full);
+                }
+                tx.execute(
+                    "INSERT INTO operation (fact_id, scope, kind, batch, incarnation)
+                     VALUES (?1, ?2, 'admission', ?3, ?4)",
+                    params![
+                        operation.grant.0.as_slice(),
+                        row.scope,
+                        batch,
+                        operation.incarnation.as_slice()
+                    ],
+                )
+                .map_err(sql("store an operation in"))?;
+                true
+            }
+        };
+        tx.commit().map_err(sql("commit a write to"))?;
+        Ok(written)
+    }
+
+    fn settle(&mut self, key: &ScopeKey, batch: &Batch, settled: &[FactId]) -> Result<Accepted> {
+        let tx = self.transaction()?;
+        let row = scope_row(&tx, key)?.ok_or(RepositoryError::UnknownScope)?;
+        let accepted = write_batch(&tx, key, &row, batch, None)?;
+        delete_operations(&tx, row.scope, settled)?;
+        tx.commit().map_err(sql("commit a write to"))?;
+        Ok(accepted)
+    }
+
+    fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>> {
+        let Some(row) = scope_row(&self.connection, key)? else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT fact_id, kind, batch, incarnation FROM operation
+                 WHERE scope = ?1 ORDER BY fact_id",
+            )
+            .map_err(sql("read the operations of"))?;
+        let rows = statement
+            .query_map([row.scope], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .map_err(sql("read the operations of"))?;
+        let mut operations = Vec::new();
+        for row in rows {
+            let (grant, kind, batch, incarnation) = row.map_err(sql("read the operations of"))?;
+            let grant = FactId(id32(grant)?);
+            let batch = operation_batch(key, &batch)?;
+            if kind != "admission" || !holds_grant(&batch, grant) {
+                return Err(RepositoryError::Corrupt);
+            }
+            operations.push(Operation {
+                grant,
+                batch,
+                incarnation: incarnation
+                    .try_into()
+                    .map_err(|_| RepositoryError::Corrupt)?,
+            });
+        }
+        if operations.len() > MAX_OPERATIONS {
+            return Err(RepositoryError::Corrupt);
+        }
+        Ok(operations)
     }
 
     fn scopes(&self) -> Result<Vec<ScopeEntry>> {

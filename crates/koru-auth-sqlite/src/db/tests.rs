@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The open sequence: the schema from empty, an idempotent reopen, and a
-//! newer database refused before anything about it is changed.
+//! The open sequence: the schema from empty, a schema 1 database walked
+//! forward, an idempotent reopen, and a newer database refused before
+//! anything about it is changed.
 
 use rusqlite::Connection;
 
@@ -15,6 +16,8 @@ const SCHEMA_ONE_OBJECTS: &[&str] = &[
     "command",
 ];
 
+const SCHEMA_TWO_OBJECTS: &[&str] = &["operation", "operation_scope"];
+
 fn has_object(connection: &Connection, object: &str) -> bool {
     connection
         .query_row(
@@ -26,10 +29,10 @@ fn has_object(connection: &Connection, object: &str) -> bool {
 }
 
 #[test]
-fn a_fresh_database_is_at_schema_one_with_every_object() {
+fn a_fresh_database_is_at_the_current_schema_with_every_object() {
     let connection = open_in_memory().unwrap();
     assert_eq!(user_version(&connection).unwrap(), AUTH_SCHEMA_VERSION);
-    for object in SCHEMA_ONE_OBJECTS {
+    for object in SCHEMA_ONE_OBJECTS.iter().chain(SCHEMA_TWO_OBJECTS) {
         assert!(
             has_object(&connection, object),
             "missing schema object {object}"
@@ -56,7 +59,57 @@ fn nothing_derived_has_a_table() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(tables, ["command", "fact", "reference", "workspace"]);
+    // `operation` holds decided admissions as signed bytes, not anything
+    // derived from them.
+    assert_eq!(
+        tables,
+        ["command", "fact", "operation", "reference", "workspace"]
+    );
+}
+
+/// A database stamped 1 by the build before schema 2, made by that build's
+/// own migration, opens through the production sequence: 037 alone runs (a
+/// second 036 would fail on its existing tables), the stamp becomes 2, and
+/// every row it held is still there.
+#[test]
+fn a_schema_one_database_walks_forward_to_two_by_037_alone_keeping_its_rows() {
+    assert_eq!(AUTH_SCHEMA_VERSION, 2);
+    assert_eq!(
+        (MIGRATIONS[1].to, MIGRATIONS[1].name),
+        (2, "037_auth_operation.sql")
+    );
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(MIGRATIONS[0].sql).unwrap();
+    connection.pragma_update(None, "user_version", 1).unwrap();
+    connection
+        .execute(
+            "INSERT INTO workspace
+               (workspace_id, governance_id, genesis_id, genesis, format, state)
+             VALUES (zeroblob(16), zeroblob(16), zeroblob(32), x'00', 3, 'active')",
+            [],
+        )
+        .unwrap();
+    for object in SCHEMA_TWO_OBJECTS {
+        assert!(
+            !has_object(&connection, object),
+            "{object} exists at schema 1"
+        );
+    }
+    prepare(&mut connection).unwrap();
+    assert_eq!(user_version(&connection).unwrap(), 2);
+    for object in SCHEMA_ONE_OBJECTS.iter().chain(SCHEMA_TWO_OBJECTS) {
+        assert!(
+            has_object(&connection, object),
+            "missing {object} after the walk forward"
+        );
+    }
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM workspace", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "the walk forward kept the rows");
+    // Opening again runs nothing more.
+    prepare(&mut connection).unwrap();
+    assert_eq!(user_version(&connection).unwrap(), 2);
 }
 
 #[test]
@@ -126,4 +179,21 @@ fn the_schema_refuses_what_the_approved_design_refuses() {
             .is_err(),
         "a fact belongs to a stored workspace"
     );
+    let operation = |scope: i64, kind: &str, incarnation: usize| {
+        connection.execute(
+            "INSERT INTO operation (fact_id, scope, kind, batch, incarnation)
+             VALUES (randomblob(32), ?1, ?2, x'00', zeroblob(?3))",
+            rusqlite::params![scope, kind, incarnation],
+        )
+    };
+    assert!(
+        operation(999, "admission", 16).is_err(),
+        "an operation belongs to a stored workspace"
+    );
+    assert!(
+        operation(1, "first_share", 16).is_err(),
+        "admissions only: a first share is the pending state"
+    );
+    assert!(operation(1, "admission", 8).is_err(), "a whole incarnation");
+    operation(1, "admission", 16).unwrap();
 }

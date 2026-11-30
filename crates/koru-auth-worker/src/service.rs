@@ -17,6 +17,16 @@
 //! set, and tell me what auth holds that I do not. A first share is the same
 //! request for a governance that stays [`ScopeState::Pending`] until its
 //! holder reports the resource side committed.
+//!
+//! **An admission is decided, then shown.** The one write that is not a
+//! union is [`Auth::admit`]: the Store asks it last inside the transaction
+//! that records an admission's result, and the process may stop before that
+//! transaction commits. So auth verifies the admission and stores it apart
+//! from the governance, answering nothing from it, and shows the Grant only
+//! when a later union offers it: every Store writer loads (and so offers)
+//! its committed copy first. A decision an earlier run left is failed by
+//! the first reconcile of a committed copy that lacks it
+//! ([`crate::worker`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -207,24 +217,17 @@ impl<R: FactRepository> Auth<R> {
             self.open(&committed.view, generation);
             return Ok(Missing::default());
         };
-        let batch = Batch {
-            references: references
-                .iter()
-                .filter(|(id, reference)| held.references.get(*id) != Some(*reference))
-                .map(|(_, reference)| reference.clone())
-                .collect(),
-            facts: facts
-                .iter()
-                .filter(|(id, fact)| held.facts.get(*id) != Some(*fact))
-                .map(|(_, fact)| fact.clone())
-                .collect(),
-        };
+        let batch = beyond(&held, references, facts);
+        // Decided admissions this offer settles: finalized when it holds the
+        // Grant, failed when it is the committed copy and an earlier run
+        // decided it. Deleted in the same write that stores the batch.
+        let settled = worker.settled_by(&key, facts, offer == Offer::Committed);
         let finalizes = offer == Offer::Committed && held.state == ScopeState::Pending;
-        if !batch.references.is_empty() || !batch.facts.is_empty() || finalizes {
+        if !batch.is_empty() || finalizes {
             let generation = self.close(key.workspace)?;
             let changed = (|| {
-                if !batch.references.is_empty() || !batch.facts.is_empty() {
-                    worker.accept(&key, &batch, None)?;
+                if !batch.is_empty() || !settled.is_empty() {
+                    worker.settle(&key, &batch, &settled)?;
                 }
                 if finalizes {
                     worker.set_state(&key, ScopeState::Active)?;
@@ -238,6 +241,10 @@ impl<R: FactRepository> Auth<R> {
                 self.open(view, generation);
             }
             changed?;
+        } else if !settled.is_empty() {
+            // Nothing the governance says changes (a failed decision, or a
+            // Grant the view already holds), so the gate stays as it is.
+            worker.settle(&key, &Batch::default(), &settled)?;
         }
         Ok(Missing {
             references: held
@@ -253,6 +260,39 @@ impl<R: FactRepository> Auth<R> {
                 .map(|(_, fact)| fact.clone())
                 .collect(),
         })
+    }
+
+    /// Decide an admission into `genesis`'s governance: `references` and
+    /// `facts` are the set its holder is about to commit, holding the Grant
+    /// `grant`. Verified whole with what auth holds, exactly as a union is,
+    /// and then stored apart from the governance: no standing, member,
+    /// snapshot, missing value or gate generation changes. The Grant is
+    /// shown when a later union offers it (the holder committed), and is
+    /// deleted if the holder's committed copy, reconciled by a later run,
+    /// lacks it (see the module header).
+    ///
+    /// A governance auth does not hold, or holds closed or retired, is
+    /// refused as a union would refuse it. The same decision again is a
+    /// repeat; the same Grant with other values refuses.
+    pub fn admit(
+        &self,
+        genesis: &SignedGenesis,
+        references: &BTreeMap<BindingEvidenceId, BindingReference>,
+        facts: &BTreeMap<FactId, SignedFact>,
+        grant: FactId,
+    ) -> Result<(), Refusal> {
+        let key = ScopeKey::of(genesis).map_err(|_| Refusal::Unknown)?;
+        let mut worker = self.lock()?;
+        if matches!(worker.slot(&key), Some(Slot::Closed(Closed::Uncertain))) {
+            worker.reload(&key);
+        }
+        let held = match worker.slot(&key) {
+            Some(Slot::Open(view)) => view.clone(),
+            Some(Slot::Closed(closed)) => return Err(Refusal::Closed(*closed)),
+            Some(Slot::Retired) => return Err(Refusal::Retired),
+            None => return Err(Refusal::Unknown),
+        };
+        worker.admit(&key, &beyond(&held, references, facts), grant)
     }
 
     /// Replace what auth holds for `genesis`'s governance with exactly
@@ -393,6 +433,26 @@ impl<R: FactRepository> Auth<R> {
         self.worker
             .lock()
             .map_err(|_| Refusal::Closed(Closed::Uncertain))
+    }
+}
+
+/// What an offered set holds beyond `held`, by id and value.
+fn beyond(
+    held: &View,
+    references: &BTreeMap<BindingEvidenceId, BindingReference>,
+    facts: &BTreeMap<FactId, SignedFact>,
+) -> Batch {
+    Batch {
+        references: references
+            .iter()
+            .filter(|(id, reference)| held.references.get(*id) != Some(*reference))
+            .map(|(_, reference)| reference.clone())
+            .collect(),
+        facts: facts
+            .iter()
+            .filter(|(id, fact)| held.facts.get(*id) != Some(*fact))
+            .map(|(_, fact)| fact.clone())
+            .collect(),
     }
 }
 

@@ -2,7 +2,8 @@
 
 //! The repository against in-memory SQLite: what a write stores and when the
 //! revision moves, the idempotent repeat, the conflict and the bound that
-//! store nothing, a restart, and rows damaged behind its back.
+//! store nothing, a restart, rows damaged behind its back, and decided
+//! admissions held apart until a write settles them.
 //!
 //! Nothing here is signed for real: the repository stores bytes and checks
 //! them against their keys. Verification is `koru-auth-core`'s, tested there.
@@ -11,7 +12,7 @@ use koru_auth_core::ProfileId;
 use koru_auth_core::binding::DeviceIdentity;
 use koru_auth_core::governance::{
     Action, ActivationBasis, Actor, Appearance, Commitment, CutMode, FactBody, Generation,
-    GenesisBody, InvitationRules, MemberProfile,
+    GenesisBody, InvitationRules, MemberProfile, Role,
 };
 
 use super::*;
@@ -611,4 +612,241 @@ fn nothing_is_stored_for_an_unknown_governance() {
         Err(RepositoryError::UnknownScope)
     );
     assert!(repository.scopes().unwrap().is_empty());
+}
+
+/// Member `n`'s admission into `key`'s governance: the Grant and the
+/// reference it pins.
+fn admission(key: &ScopeKey, n: u8) -> (FactId, Batch) {
+    let grant = fact_in(
+        key,
+        Action::Grant {
+            target: profile(n.into()),
+            expected: None,
+            role: Role::Editor,
+            pin: Some(reference(n).id().unwrap()),
+        },
+        0,
+    );
+    (
+        grant.id().unwrap(),
+        Batch {
+            references: vec![reference(n)],
+            facts: vec![grant],
+        },
+    )
+}
+
+fn decided(grant: FactId, batch: &Batch, run: u8) -> Operation {
+    Operation {
+        grant,
+        batch: batch.clone(),
+        incarnation: [run; 16],
+    }
+}
+
+fn operation_rows(repository: &Repository) -> i64 {
+    repository
+        .connection()
+        .query_row("SELECT count(*) FROM operation", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_decided_admission_is_stored_apart_from_the_facts_and_survives_a_restart() {
+    let name = MemoryName::fresh("auth-operation");
+    let _keeper = Repository::open_memory(&name).unwrap();
+    let genesis = genesis(10, 1);
+    let key = ScopeKey::of(&genesis).unwrap();
+    let (grant, batch) = admission(&key, 2);
+    let before = {
+        let mut repository = Repository::open_memory(&name).unwrap();
+        repository
+            .install(&genesis, &owner_batch(), ScopeState::Active)
+            .unwrap();
+        assert_eq!(
+            repository.decide(&key, &decided(grant, &batch, 1)),
+            Ok(true)
+        );
+        held(&repository, &key)
+    };
+    // What the governance holds did not move: no fact, no reference, no
+    // revision.
+    assert!(before.facts.is_empty());
+    assert_eq!(before.references.len(), 1);
+    assert_eq!(before.revision, 0);
+    let repository = Repository::open_memory(&name).unwrap();
+    assert_eq!(
+        repository.operations(&key).unwrap(),
+        vec![decided(grant, &batch, 1)]
+    );
+    assert_eq!(held(&repository, &key), before);
+}
+
+#[test]
+fn deciding_again_is_a_repeat_and_other_bytes_store_nothing() {
+    let (mut repository, _, key) = shared();
+    let (grant, batch) = admission(&key, 2);
+    assert_eq!(
+        repository.decide(&key, &decided(grant, &batch, 1)),
+        Ok(true)
+    );
+    assert_eq!(
+        repository.decide(&key, &decided(grant, &batch, 1)),
+        Ok(false)
+    );
+    // A later run deciding the same admission again takes it over.
+    assert_eq!(
+        repository.decide(&key, &decided(grant, &batch, 2)),
+        Ok(true)
+    );
+    assert_eq!(
+        repository.operations(&key).unwrap(),
+        vec![decided(grant, &batch, 2)]
+    );
+    // The same Grant carrying another batch is refused, and stores nothing.
+    let mut other = batch.clone();
+    other.facts.push(look(&key, "More"));
+    assert_eq!(
+        repository.decide(&key, &decided(grant, &other, 2)),
+        Err(RepositoryError::Conflict)
+    );
+    assert_eq!(
+        repository.operations(&key).unwrap(),
+        vec![decided(grant, &batch, 2)]
+    );
+    // A batch without its Grant, or with another governance's fact, is
+    // not an admission into this one.
+    assert_eq!(
+        repository.decide(&key, &decided(FactId([9; 32]), &batch, 1)),
+        Err(RepositoryError::Invalid)
+    );
+    let foreign = ScopeKey::of(&genesis(20, 1)).unwrap();
+    let (foreign_grant, foreign_batch) = admission(&foreign, 2);
+    assert_eq!(
+        repository.decide(&key, &decided(foreign_grant, &foreign_batch, 1)),
+        Err(RepositoryError::Invalid)
+    );
+    // Nothing is decided for a governance that is not stored.
+    assert_eq!(
+        repository.decide(&foreign, &decided(foreign_grant, &foreign_batch, 1)),
+        Err(RepositoryError::UnknownScope)
+    );
+    assert_eq!(operation_rows(&repository), 1);
+    assert!(held(&repository, &key).facts.is_empty());
+}
+
+#[test]
+fn the_accept_that_finalizes_an_operation_deletes_it_in_the_same_transaction() {
+    let (mut repository, _, key) = shared();
+    let (two, two_batch) = admission(&key, 2);
+    let (three, three_batch) = admission(&key, 3);
+    repository
+        .decide(&key, &decided(two, &two_batch, 1))
+        .unwrap();
+    repository
+        .decide(&key, &decided(three, &three_batch, 1))
+        .unwrap();
+    repository
+        .accept(&key, &facts(&[look(&key, "One")]), None)
+        .unwrap();
+    // A batch that does not store does not settle either: the conflict
+    // rolls back the operation's deletion with it.
+    let mut resigned = look(&key, "One");
+    resigned.signature = vec![9; 64];
+    let mut conflicting = two_batch.clone();
+    conflicting.facts.push(resigned);
+    assert_eq!(
+        repository.settle(&key, &conflicting, &[two]),
+        Err(RepositoryError::Conflict)
+    );
+    assert_eq!(operation_rows(&repository), 2);
+    assert_eq!(held(&repository, &key).facts.len(), 1);
+    // Finalized: the Grant is a fact and its operation is gone, together.
+    assert_eq!(
+        repository.settle(&key, &two_batch, &[two]),
+        Ok(Accepted {
+            revision: 2,
+            advanced: true
+        })
+    );
+    let history = held(&repository, &key);
+    assert!(history.facts.contains_key(&two));
+    assert!(history.references.contains_key(&reference(2).id().unwrap()));
+    assert_eq!(
+        repository.operations(&key).unwrap(),
+        vec![decided(three, &three_batch, 1)]
+    );
+    // Failed: an empty batch deletes the operation and moves nothing.
+    assert_eq!(
+        repository.settle(&key, &Batch::default(), &[three]),
+        Ok(Accepted {
+            revision: 2,
+            advanced: false
+        })
+    );
+    assert!(repository.operations(&key).unwrap().is_empty());
+    assert!(!held(&repository, &key).facts.contains_key(&three));
+    // Settling what is not there is a repeat.
+    repository
+        .settle(&key, &Batch::default(), &[three, two])
+        .unwrap();
+}
+
+#[test]
+fn a_replace_a_removal_and_a_retirement_take_the_operations_with_them() {
+    let (mut repository, genesis, key) = shared();
+    let (two, two_batch) = admission(&key, 2);
+    let (three, three_batch) = admission(&key, 3);
+    repository
+        .decide(&key, &decided(two, &two_batch, 1))
+        .unwrap();
+    repository
+        .decide(&key, &decided(three, &three_batch, 1))
+        .unwrap();
+    // A rebuilt record holding member 2's Grant: finalized by being stored;
+    // member 3's is not part of the record.
+    let rebuilt = Batch {
+        references: vec![reference(1), reference(2)],
+        facts: two_batch.facts.clone(),
+    };
+    repository.replace(&key, &rebuilt).unwrap();
+    assert!(repository.operations(&key).unwrap().is_empty());
+    assert!(held(&repository, &key).facts.contains_key(&two));
+    // Removed: nothing of the governance stays.
+    repository
+        .decide(&key, &decided(three, &three_batch, 1))
+        .unwrap();
+    repository.remove(&key).unwrap();
+    assert_eq!(operation_rows(&repository), 0);
+    assert!(repository.history(&key).unwrap().is_none());
+    // Retired: it takes nothing more, so nothing it decided can finalize.
+    repository
+        .install(&genesis, &owner_batch(), ScopeState::Active)
+        .unwrap();
+    repository
+        .decide(&key, &decided(three, &three_batch, 1))
+        .unwrap();
+    repository.set_state(&key, ScopeState::Retired).unwrap();
+    assert_eq!(operation_rows(&repository), 0);
+    assert_eq!(
+        repository.decide(&key, &decided(three, &three_batch, 1)),
+        Err(RepositoryError::Retired)
+    );
+}
+
+#[test]
+fn a_damaged_operation_is_damage() {
+    let (mut repository, _, key) = shared();
+    let (two, two_batch) = admission(&key, 2);
+    repository
+        .decide(&key, &decided(two, &two_batch, 1))
+        .unwrap();
+    repository
+        .connection()
+        // Two empty counts and a byte past them.
+        .execute("UPDATE operation SET batch = zeroblob(9)", [])
+        .unwrap();
+    assert_eq!(repository.operations(&key), Err(RepositoryError::Corrupt));
+    // The governance itself still reads.
+    assert!(repository.history(&key).unwrap().is_some());
 }

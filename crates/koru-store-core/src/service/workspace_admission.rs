@@ -772,10 +772,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 {
                     return Err(admission::refused());
                 }
+                // Decided, not yet shown: the ledger takes the Grant only
+                // once a load of the committed copy offers it, so a process
+                // that stops before this transaction commits leaves no
+                // member without an admission result.
                 grant_decision = Some(crate::collaboration::Decision::of(
                     self.ledger.as_ref(),
                     &candidate,
-                    crate::collaboration::DecisionKind::Addition,
+                    crate::collaboration::DecisionKind::Admission(id),
                 )?);
                 Plan::Admit {
                     fact: fact.clone(),
@@ -847,6 +851,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 // cached open state must not outlive the membership change.
                 // Subscriber invalidation is not wired here (see the report).
                 self.open.remove(&workspace);
+                // The ledger decided the Grant without showing it; loading
+                // the committed copy now offers it, so the new member is
+                // current there at once rather than at the next unrelated
+                // load. The admission has committed either way: a load that
+                // fails here is the next load's to repeat.
+                if grant_decision.is_some() && self.ledger.is_some() {
+                    if let Err(error) = self.load_governance(workspace, authority) {
+                        tracing::warn!(
+                            workspace = %workspace,
+                            code = ?error.code(),
+                            "admission: the committed copy was not reconciled with the ledger"
+                        );
+                    }
+                }
                 Ok(CommitReply::Outcome(result.outcome()?))
             }
             Committed::Existing(result) => Ok(CommitReply::Outcome(result.outcome()?)),

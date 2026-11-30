@@ -6,16 +6,26 @@
 //! governance changes are serialized by whoever holds the worker. The
 //! repository is the only durable state; the views are rebuilt from it at
 //! every start and are never written back.
+//!
+//! **A decided admission is held apart from the view** ([`AuthWorker::admit`]).
+//! It is verified with the view and stored as an operation, and nothing that
+//! answers (standing, members, snapshots, what a holder lacks) sees it. It
+//! settles in one of two ways ([`AuthWorker::settled_by`]): a later write
+//! offers its Grant, so the Store committed it, and the write that stores
+//! the Grant deletes it; or it was left by an earlier run and the Store's
+//! committed copy lacks the Grant, so its Store transaction died with that
+//! run. One decided by this run is never failed by a reconcile: its Store
+//! transaction may still be about to commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
 use koru_auth_core::governance::set::SetError;
-use koru_auth_core::governance::{GovernanceError, SignedGenesis};
+use koru_auth_core::governance::{FactId, GovernanceError, SignedFact, SignedGenesis};
 use koru_auth_core::repository::{
-    Batch, CommandRecord, FactRepository, NewCommand, RepositoryError, ScopeKey, ScopeState,
-    StoredHistory,
+    Batch, CommandRecord, FactRepository, NewCommand, Operation, RepositoryError, ScopeKey,
+    ScopeState, StoredHistory,
 };
 use koru_auth_core::{ProfileId, WorkspaceId};
 
@@ -67,6 +77,10 @@ pub struct AuthWorker<R> {
     repository: R,
     incarnation: Incarnation,
     slots: BTreeMap<ScopeKey, Slot>,
+    /// The admissions decided under each open governance and not yet
+    /// settled, by Grant, with the run that decided each. A copy of the
+    /// repository's operations, read at start and on every reload.
+    decided: BTreeMap<ScopeKey, BTreeMap<FactId, Incarnation>>,
 }
 
 impl<R: FactRepository> AuthWorker<R> {
@@ -74,12 +88,17 @@ impl<R: FactRepository> AuthWorker<R> {
     /// governance, and verify and project each live one before opening it.
     /// One that fails is closed and the rest still open. Only a repository
     /// that cannot list its workspaces fails the start.
+    ///
+    /// The decided admissions of each open governance are read with it.
+    /// Every one is an earlier run's now: the first reconcile of the Store's
+    /// committed copy that lacks its Grant fails it.
     pub fn start(repository: R, incarnation: Incarnation) -> Result<Self, RepositoryError> {
         let entries = repository.scopes()?;
         let mut worker = Self {
             repository,
             incarnation,
             slots: BTreeMap::new(),
+            decided: BTreeMap::new(),
         };
         for entry in entries {
             let slot = if entry.state.is_live() {
@@ -91,6 +110,7 @@ impl<R: FactRepository> AuthWorker<R> {
                 Slot::Retired
             };
             worker.slots.insert(entry.key, slot);
+            worker.read_decided(&entry.key);
         }
         Ok(worker)
     }
@@ -181,6 +201,126 @@ impl<R: FactRepository> AuthWorker<R> {
         batch: &Batch,
         command: Option<&NewCommand>,
     ) -> Result<Committed, Refusal> {
+        self.write(key, batch, command, &[])
+    }
+
+    /// [`Self::accept`] of `batch` with no command, deleting the decided
+    /// admissions `settled` in the same write: a finalized Grant is stored
+    /// and its operation deleted in one transaction. With nothing to add,
+    /// only the operations are deleted and the view stays as it is.
+    pub fn settle(
+        &mut self,
+        key: &ScopeKey,
+        batch: &Batch,
+        settled: &[FactId],
+    ) -> Result<Committed, Refusal> {
+        self.write(key, batch, None, settled)
+    }
+
+    /// Decide an admission into the governance under `key`: `batch` holds its
+    /// Grant `grant` and whatever else the decided set holds beyond the view.
+    /// What is held plus `batch` is verified and projected as one candidate,
+    /// exactly as [`Self::accept`] does; only then is the decision stored, as
+    /// an operation. The view and every answer built from it stay as they
+    /// were: the Grant is shown only once a later write offers it
+    /// ([`Self::settled_by`]).
+    ///
+    /// A Grant the view already holds needs no decision; one `batch` does not
+    /// hold is not an admission. The same decision again is a repeat.
+    pub fn admit(&mut self, key: &ScopeKey, batch: &Batch, grant: FactId) -> Result<(), Refusal> {
+        let held = self.open(key)?;
+        if held.facts.contains_key(&grant) {
+            return Ok(());
+        }
+        let mut history = StoredHistory {
+            key: *key,
+            state: held.state,
+            revision: held.revision,
+            genesis: held.genesis.clone(),
+            references: held.references.clone(),
+            facts: held.facts.clone(),
+        };
+        merge(&mut history, batch)?;
+        if !history.facts.contains_key(&grant) {
+            return Err(invalid(GovernanceError::Invalid));
+        }
+        View::verified(self.incarnation, history).map_err(Refusal::Invalid)?;
+        let operation = Operation {
+            grant,
+            batch: Batch {
+                references: batch
+                    .references
+                    .iter()
+                    .filter(|reference| {
+                        reference
+                            .id()
+                            .map_or(true, |id| !held.references.contains_key(&id))
+                    })
+                    .cloned()
+                    .collect(),
+                facts: batch
+                    .facts
+                    .iter()
+                    .filter(|fact| fact.id().map_or(true, |id| !held.facts.contains_key(&id)))
+                    .cloned()
+                    .collect(),
+            },
+            incarnation: *self.incarnation.as_bytes(),
+        };
+        if let Err(error) = self.repository.decide(key, &operation) {
+            return Err(self.failed(key, error));
+        }
+        self.decided
+            .entry(*key)
+            .or_default()
+            .insert(grant, self.incarnation);
+        Ok(())
+    }
+
+    /// The Grants of the admissions decided under `key` and not yet settled.
+    pub fn decided(&self, key: &ScopeKey) -> BTreeSet<FactId> {
+        self.decided
+            .get(key)
+            .map(|decided| decided.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The decided admissions under `key` that a write offering `offered`
+    /// settles: each whose Grant `offered` holds, which the Store committed
+    /// (every Store writer loads its committed copy first); and, when the
+    /// offer is the Store's committed copy itself (`committed`), each an
+    /// earlier run left whose Grant `offered` lacks, whose Store transaction
+    /// died with that run. One this run decided is never failed here.
+    pub fn settled_by(
+        &self,
+        key: &ScopeKey,
+        offered: &BTreeMap<FactId, SignedFact>,
+        committed: bool,
+    ) -> Vec<FactId> {
+        self.decided
+            .get(key)
+            .map(|decided| {
+                decided
+                    .iter()
+                    .filter(|(grant, run)| {
+                        offered.contains_key(grant) || (committed && **run != self.incarnation)
+                    })
+                    .map(|(grant, _)| *grant)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One write of `batch`, `command` and the settled operations; see
+    /// [`Self::accept`] and [`Self::settle`].
+    fn write(
+        &mut self,
+        key: &ScopeKey,
+        batch: &Batch,
+        command: Option<&NewCommand>,
+        settled: &[FactId],
+    ) -> Result<Committed, Refusal> {
+        debug_assert!(command.is_none() || settled.is_empty());
         let held = self.open(key)?;
         let mut history = StoredHistory {
             key: *key,
@@ -196,16 +336,22 @@ impl<R: FactRepository> AuthWorker<R> {
         } else {
             None
         };
-        if candidate.is_none() && command.is_none() {
+        if candidate.is_none() && command.is_none() && settled.is_empty() {
             return Ok(Committed {
                 view: held,
                 advanced: false,
             });
         }
-        let accepted = match self.repository.accept(key, batch, command) {
+        let written = if settled.is_empty() {
+            self.repository.accept(key, batch, command)
+        } else {
+            self.repository.settle(key, batch, settled)
+        };
+        let accepted = match written {
             Ok(accepted) => accepted,
             Err(error) => return Err(self.failed(key, error)),
         };
+        self.forget_decided(key, settled);
         let Some(mut view) = candidate else {
             return Ok(Committed {
                 view: held,
@@ -237,6 +383,15 @@ impl<R: FactRepository> AuthWorker<R> {
         };
         merge(&mut history, batch)?;
         if history.references == held.references && history.facts == held.facts {
+            // Nothing to replace. A decided Grant the record holds is held
+            // already; one it lacks is not part of it: either way it settles.
+            let settled: Vec<FactId> = self.decided(key).into_iter().collect();
+            if !settled.is_empty() {
+                if let Err(error) = self.repository.settle(key, &Batch::default(), &settled) {
+                    return Err(self.failed(key, error));
+                }
+                self.decided.remove(key);
+            }
             return Ok(Committed {
                 view: held,
                 advanced: false,
@@ -247,6 +402,8 @@ impl<R: FactRepository> AuthWorker<R> {
             Ok(accepted) => accepted,
             Err(error) => return Err(self.failed(key, error)),
         };
+        // The replace deleted every decided operation with the old record.
+        self.decided.remove(key);
         view.revision = accepted.revision;
         let view = Arc::new(view);
         self.slots.insert(*key, Slot::Open(view.clone()));
@@ -271,6 +428,7 @@ impl<R: FactRepository> AuthWorker<R> {
             match self.repository.remove(&key) {
                 Ok(()) => {
                     self.slots.remove(&key);
+                    self.decided.remove(&key);
                 }
                 Err(error) => return Err(self.failed(&key, error)),
             }
@@ -313,6 +471,8 @@ impl<R: FactRepository> AuthWorker<R> {
             Err(error) => return Err(self.failed(key, error)),
         };
         let slot = if state == ScopeState::Retired {
+            // Retiring deleted its decided operations.
+            self.decided.remove(key);
             Slot::Retired
         } else if accepted.advanced {
             // The facts did not change, so neither does what they verify
@@ -337,7 +497,52 @@ impl<R: FactRepository> AuthWorker<R> {
             Some(slot) => self.slots.insert(*key, slot),
             None => self.slots.remove(key),
         };
+        self.read_decided(key);
         self.slots.get(key)
+    }
+
+    /// Read the decided admissions under `key` back from the repository, for
+    /// a governance that is open; nothing is kept for one that is not. Rows
+    /// that do not read close the governance, as damaged rows of its own do.
+    fn read_decided(&mut self, key: &ScopeKey) {
+        self.decided.remove(key);
+        if !matches!(self.slots.get(key), Some(Slot::Open(_))) {
+            return;
+        }
+        match self.repository.operations(key) {
+            Ok(operations) if operations.is_empty() => {}
+            Ok(operations) => {
+                let decided = operations
+                    .into_iter()
+                    .map(|operation| {
+                        (
+                            operation.grant,
+                            Incarnation::from_bytes(operation.incarnation),
+                        )
+                    })
+                    .collect();
+                self.decided.insert(*key, decided);
+            }
+            Err(RepositoryError::Corrupt) => {
+                self.slots.insert(*key, Slot::Closed(Closed::Corrupt));
+            }
+            Err(_) => {
+                self.slots.insert(*key, Slot::Closed(Closed::Uncertain));
+            }
+        }
+    }
+
+    /// Forget the decided admissions `settled` under `key`: their operations
+    /// were deleted.
+    fn forget_decided(&mut self, key: &ScopeKey, settled: &[FactId]) {
+        if let Some(decided) = self.decided.get_mut(key) {
+            for grant in settled {
+                decided.remove(grant);
+            }
+            if decided.is_empty() {
+                self.decided.remove(key);
+            }
+        }
     }
 
     /// The open view under `key`, or why there is none.

@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use koru_auth_server::{Offer, Refusal, RootAuth};
-use koru_store_core::collaboration::{GovernanceLedger, Held, Missing, SignedGenesis};
+use koru_store_core::collaboration::{FactId, GovernanceLedger, Held, Missing, SignedGenesis};
 use koru_store_core::{Code, Error, Result};
 
 /// Where a Store worker gets its root's auth from.
@@ -97,6 +97,14 @@ impl GovernanceLedger for Ledger {
         // auth holds this governance already. An addition finalizes nothing:
         // only a load of the committed copy does.
         self.union(genesis, held, Offer::Addition).map(|_| ())
+    }
+
+    fn admit(&self, genesis: &SignedGenesis, held: &Held, grant: FactId) -> Result<()> {
+        // Decided and stored apart: auth answers nothing from it until the
+        // committed copy, offered by a later load, holds the Grant.
+        self.auth()?
+            .admit(genesis, &held.references, &held.facts, grant)
+            .map_err(refused)
     }
 
     fn rebuild(&self, genesis: &SignedGenesis, held: &Held) -> Result<()> {

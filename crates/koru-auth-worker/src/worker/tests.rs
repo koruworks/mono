@@ -479,6 +479,28 @@ impl FactRepository for Faulty {
     ) -> Result<Option<CommandRecord>, RepositoryError> {
         self.inner.command(key, retry)
     }
+    fn decide(&mut self, key: &ScopeKey, operation: &Operation) -> Result<bool, RepositoryError> {
+        match self.fail_write.take() {
+            Some(false) => Err(storage()),
+            Some(true) => self.inner.decide(key, operation).and(Err(storage())),
+            None => self.inner.decide(key, operation),
+        }
+    }
+    fn settle(
+        &mut self,
+        key: &ScopeKey,
+        batch: &Batch,
+        settled: &[FactId],
+    ) -> Result<Accepted, RepositoryError> {
+        match self.fail_write.take() {
+            Some(false) => Err(storage()),
+            Some(true) => self.inner.settle(key, batch, settled).and(Err(storage())),
+            None => self.inner.settle(key, batch, settled),
+        }
+    }
+    fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>, RepositoryError> {
+        self.inner.operations(key)
+    }
 }
 
 fn faulty() -> (AuthWorker<Faulty>, SignedGenesis, ScopeKey) {

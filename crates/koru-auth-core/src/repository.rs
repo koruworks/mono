@@ -21,6 +21,15 @@
 //! **The revision is local.** It orders this device's durable changes to one
 //! workspace's governance. It is not a clock peers share, and it is not the
 //! signed-fact cut.
+//!
+//! **A decided admission is not a fact yet.** An admission is decided by auth
+//! inside the Store's transaction and committed by the Store after it. If the
+//! process stops in between, auth must not hold a member the Store has no
+//! admission result for. So the decision is stored apart, as an
+//! [`Operation`] ([`FactRepository::decide`]): its Grant joins the facts only
+//! when a later write offers it, which means the Store committed it
+//! ([`FactRepository::settle`]), and an operation an earlier run left behind
+//! is deleted once the Store's committed copy shows it never landed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -154,6 +163,22 @@ pub struct CommandRecord {
     pub detail: Option<String>,
 }
 
+/// An admission auth decided and the Store has not yet shown committed. It
+/// answers nothing: no standing, no member, no snapshot, nothing a holder is
+/// told it lacks. Identified by its Grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    /// The Grant the admission adds.
+    pub grant: FactId,
+    /// What the admission adds beyond what auth held when it decided: the
+    /// Grant, the reference it pins, and anything else the decided set held
+    /// that auth did not. Verified with what auth held before it was stored.
+    pub batch: Batch,
+    /// The auth run that decided it. One from an earlier run may be a
+    /// decision whose Store transaction died with that run.
+    pub incarnation: [u8; 16],
+}
+
 /// What a write did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Accepted {
@@ -250,19 +275,56 @@ pub trait FactRepository {
     /// device's record from the sharer's: what this device held that no
     /// other member ever accepted must not stay among the facts later ones
     /// depend on. The caller has verified `batch` as a whole history.
+    ///
+    /// Every decided operation under `key` is deleted with it: one whose
+    /// Grant `batch` holds is finalized by being stored, and the rest are
+    /// not part of the rebuilt record.
     fn replace(&mut self, key: &ScopeKey, batch: &Batch) -> Result<Accepted, RepositoryError>;
 
     /// Delete everything stored under `key`: the governance row, its
-    /// references, facts and commands, in one transaction. Nothing stored
-    /// under `key` is a repeat. For a device that no longer holds any copy of
-    /// the workspace: a later join then starts from the sharer's record
-    /// alone.
+    /// references, facts, commands and decided operations, in one
+    /// transaction. Nothing stored under `key` is a repeat. For a device that
+    /// no longer holds any copy of the workspace: a later join then starts
+    /// from the sharer's record alone.
     fn remove(&mut self, key: &ScopeKey) -> Result<(), RepositoryError>;
 
     /// `Pending` to `Active` or `Retired`, `Active` to `Retired`; the state
     /// it already has is a repeat. A change advances the revision by one.
+    /// Retiring deletes the decided operations: a retired governance takes
+    /// nothing more, so none of them can be finalized.
     fn set_state(&mut self, key: &ScopeKey, state: ScopeState)
     -> Result<Accepted, RepositoryError>;
+
+    /// Store `operation` for the governance under `key`, in one transaction.
+    /// No reference, fact or revision changes. The caller has verified what
+    /// is held plus `operation.batch` as one whole history.
+    ///
+    /// The same Grant with the same batch is a repeat; a repeat from another
+    /// run takes that run's incarnation, since it is now that run's
+    /// decision. The same Grant with another batch, or under another
+    /// governance, is [`RepositoryError::Conflict`]. A batch that does not
+    /// hold its Grant, or holds a fact of another governance, is
+    /// [`RepositoryError::Invalid`]. Answers whether a row was written.
+    fn decide(&mut self, key: &ScopeKey, operation: &Operation) -> Result<bool, RepositoryError>;
+
+    /// Store `batch` as [`Self::accept`] does, with no command, and delete
+    /// the decided operations whose Grants are `settled` under `key`, in the
+    /// same transaction. A Grant with no stored operation is a repeat.
+    ///
+    /// An operation is finalized by a batch that holds its Grant (or by a
+    /// governance that already holds it), and failed by an empty batch: its
+    /// Store transaction never committed.
+    fn settle(
+        &mut self,
+        key: &ScopeKey,
+        batch: &Batch,
+        settled: &[FactId],
+    ) -> Result<Accepted, RepositoryError>;
+
+    /// The decided operations stored under `key`, in Grant order. Decoded
+    /// and checked against their keys as [`Self::history`] checks its rows;
+    /// not verified.
+    fn operations(&self, key: &ScopeKey) -> Result<Vec<Operation>, RepositoryError>;
 
     /// Every stored governance, live or retired, without its rows.
     fn scopes(&self) -> Result<Vec<ScopeEntry>, RepositoryError>;

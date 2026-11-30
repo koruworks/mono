@@ -7,10 +7,14 @@
 //! it. The adapter's own answers are tested over a second, empty auth fed
 //! with the governance a real first share produced.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::auth::Ledger;
 use koru_auth_server::{LocalStanding, Standing, in_memory};
-use koru_store_core::collaboration::{GovernanceLedger, Held, Role, SignedGenesis};
+use koru_store_core::collaboration::{
+    FactId, GovernanceLedger, Held, Missing, Role, SignedGenesis,
+};
 
 /// The Store's committed copy of the fixture workspace's governance.
 fn copy(f: &Fixture) -> (SignedGenesis, Held) {
@@ -139,6 +143,273 @@ async fn a_copy_auth_has_never_seen_is_adopted_and_a_bad_one_is_refused() {
         Code::Forbidden
     );
     assert_eq!(other.standing(workspace, f.profile), Standing::Unknown);
+    f.stop().await;
+}
+
+/// The Store's ledger, which stops right after auth decided an admission:
+/// the Store's transaction then rolls back, as it would if the process had
+/// died between auth's write and the Store's commit.
+struct StopsAfterDeciding(Ledger);
+
+impl GovernanceLedger for StopsAfterDeciding {
+    fn begin(&self, genesis: &SignedGenesis, held: &Held) -> Result<()> {
+        self.0.begin(genesis, held)
+    }
+    fn accept(&self, genesis: &SignedGenesis, held: &Held) -> Result<()> {
+        self.0.accept(genesis, held)
+    }
+    fn admit(&self, genesis: &SignedGenesis, held: &Held, grant: FactId) -> Result<()> {
+        self.0.admit(genesis, held, grant)?;
+        Err(Error::new(Code::StorageFailed, "the process stopped"))
+    }
+    fn rebuild(&self, genesis: &SignedGenesis, held: &Held) -> Result<()> {
+        self.0.rebuild(genesis, held)
+    }
+    fn forget(&self, workspace: WorkspaceId) -> Result<()> {
+        self.0.forget(workspace)
+    }
+    fn reconcile(&self, genesis: &SignedGenesis, held: &Held) -> Result<Missing> {
+        self.0.reconcile(genesis, held)
+    }
+}
+
+/// A test-owned claim: the request is taken as verified and every actor as
+/// current, so the commit itself is what is exercised. Never production
+/// ingress.
+struct TakenAsVerified;
+
+impl admission::Authority for TakenAsVerified {
+    fn verify_request(&self, _: &Request) -> Result<()> {
+        Ok(())
+    }
+    fn verify_outcome(&self, _: &Outcome) -> Result<()> {
+        Err(forbidden())
+    }
+    fn verify_change(&self, _: &Change) -> Result<()> {
+        Err(forbidden())
+    }
+    fn with_current(&self, _: Target, _: &Actor, _: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        Err(forbidden())
+    }
+}
+
+impl admission::workspace::CurrentEvidence for TakenAsVerified {
+    fn with_batch(
+        &self,
+        _: Target,
+        _: &[(admission::workspace::Standing, &Actor)],
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        effect()
+    }
+    fn now_ms(&self) -> Result<i64> {
+        Ok(Timestamp::now().millis())
+    }
+}
+
+/// The Owner's device stops after auth decided an admission and before the
+/// Store committed it. A new auth incarnation over the same `auth.db`, and
+/// the Store's next load of its committed copy, leave the claimant **not** a
+/// member: no member without an admission result. The same admission then
+/// commits, and auth shows the member at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admission_whose_store_commit_died_leaves_no_member_in_auth() {
+    use koru_auth_server::core::repository::ScopeKey;
+    use koru_store_core::admission::{Digest, Invitation, Mode};
+    use koru_store_core::service::AdmissionPreparation;
+    let f = Fixture::new().await;
+    let attempt = ShareWorkspace::fresh(f.profile);
+    f.share(attempt.clone()).await.unwrap();
+    let receipt = f.receipt();
+    let scope = ScopeKey::of(&receipt.genesis).unwrap();
+    let decided = |auth: &koru_auth_server::RootAuth| auth.with(|worker| worker.decided(&scope));
+    // This root's auth.db, in memory under a name so a second run can open
+    // the same rows.
+    let name = koru_auth_server::MemoryName::fresh("store-admission-crash");
+    let first = koru_auth_server::in_named_memory(&name).unwrap();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .set_governance_ledger(Arc::new(StopsAfterDeciding(Ledger::new(first.clone()))));
+    // An invitation the claimant redeems.
+    let owner = f.local.acting(f.workspace, f.profile).unwrap();
+    let policy = InvitationPolicy {
+        instance: koru_store_core::ids::AdmissionInvitationId::new(),
+        mode: Mode::Open,
+        role: Role::Viewer,
+        disclosure: Disclosure {
+            history: true,
+            trash: true,
+        },
+        expires_at_ms: Timestamp::now().millis() + 60_000,
+        secret_digest: [78; 32],
+        redeemer: Designation {
+            generation: 1,
+            transfer: koru_store_core::ids::AdmissionTransferId::from_uuid(attempt.request_id),
+        },
+    };
+    let authority = f.state.collaboration_authority().unwrap();
+    let (_, projection) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .read_shared_governance(f.workspace, authority.as_ref())
+        .unwrap();
+    let issue = f
+        .state
+        .sign_and_commit_fact(FactBody {
+            workspace: f.workspace,
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            actor: owner.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: projection.order.into_iter().collect(),
+            action: Action::Issue(policy.clone()),
+        })
+        .await
+        .unwrap();
+    let claimant = ProfileId::new();
+    let remote = DeviceSigningKey::from_secret_bytes([82; 32]);
+    let remote_identity = DeviceIdentity {
+        device: [83; 16],
+        public_key: *remote.public_key().as_bytes(),
+        endpoint: [84; 32],
+    };
+    let reference =
+        BindingReference::device_chain(claimant, remote_identity, remote_identity, vec![]).unwrap();
+    let actor = Actor {
+        profile: claimant,
+        device: remote_identity.device,
+        binding: reference.id().unwrap(),
+    };
+    let request = Request {
+        invitation: Invitation {
+            target: Target::Workspace(f.workspace),
+            instance: policy.instance,
+            mode: policy.mode,
+            policy: Digest(issue.id().unwrap().0),
+            digest: policy.digest().unwrap(),
+            expires_at_ms: policy.expires_at_ms,
+        },
+        claimant,
+        effect: policy.effect().unwrap(),
+    };
+    let host = admission::workspace::Host {
+        evidence: Arc::new(TakenAsVerified),
+        custodian: f.local.clone(),
+    };
+    // Prepare, sign as the Owner's device, and commit.
+    let admit = || {
+        let mut store = f.state.store.lock().unwrap();
+        let body = match store
+            .workspace_admission_prepare(
+                &request,
+                &actor,
+                &reference,
+                &owner,
+                authority.as_ref(),
+                &TakenAsVerified,
+                &TakenAsVerified,
+            )
+            .unwrap()
+        {
+            AdmissionPreparation::Sign(body) => body,
+            other => panic!("expected a body to sign, got {other:?}"),
+        };
+        let signature = key()
+            .sign_message(&SignedFact::signing_bytes(&body).unwrap())
+            .as_bytes()
+            .to_vec();
+        let grant = SignedFact { body, signature };
+        let coordinator = store
+            .admission_coordinator(Target::Workspace(f.workspace))
+            .unwrap()
+            .unwrap();
+        let committed = store.workspace_admission_commit(
+            &request,
+            &actor,
+            &reference,
+            &coordinator,
+            Some(&grant),
+            Timestamp::now(),
+            authority.as_ref(),
+            &TakenAsVerified,
+            &host,
+        );
+        (grant.id().unwrap(), committed)
+    };
+    let (grant, committed) = admit();
+    assert_eq!(committed.unwrap_err().code(), Code::StorageFailed);
+    // Auth decided it and answers nothing from it; the Store recorded no
+    // result for it.
+    assert_eq!(decided(&first).unwrap(), BTreeSet::from([grant]));
+    assert!(matches!(
+        first.standing(f.workspace, claimant),
+        Standing::NotMember { .. }
+    ));
+    assert_eq!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .workspace_admission_read(&request, &actor, &TakenAsVerified, &TakenAsVerified)
+            .unwrap(),
+        None
+    );
+    // The process starts again: a new auth over the same rows, installed as
+    // the Store's ledger.
+    let second = koru_auth_server::in_named_memory(&name).unwrap();
+    assert_ne!(second.incarnation(), first.incarnation());
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .set_governance_ledger(Arc::new(Ledger::new(second.clone())));
+    drop(first);
+    assert_eq!(decided(&second).unwrap(), BTreeSet::from([grant]));
+    // The Store's first load reconciles its committed copy, which lacks the
+    // Grant: the decision is dropped, and the claimant is not a member in
+    // auth or in the Store's copy.
+    let (_, copy) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .read_shared_governance_unit(f.workspace, authority.as_ref())
+        .unwrap();
+    assert!(!copy.held().unwrap().facts.contains_key(&grant));
+    assert!(decided(&second).unwrap().is_empty());
+    assert!(matches!(
+        second.standing(f.workspace, claimant),
+        Standing::NotMember { .. }
+    ));
+    // The same admission, retried, commits; the load right after the commit
+    // offers the Grant, so auth shows the member without waiting for an
+    // unrelated load.
+    let (retried, committed) = admit();
+    assert!(matches!(
+        committed.unwrap(),
+        admission::workspace::CommitReply::Outcome(_)
+    ));
+    assert!(matches!(
+        second.standing(f.workspace, claimant),
+        Standing::Member {
+            role: Role::Viewer,
+            ..
+        }
+    ));
+    assert!(
+        second
+            .view(f.workspace)
+            .unwrap()
+            .facts
+            .contains_key(&retried)
+    );
+    assert!(decided(&second).unwrap().is_empty());
+    drop(host);
+    drop(authority);
     f.stop().await;
 }
 

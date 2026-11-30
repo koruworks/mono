@@ -4,7 +4,9 @@
 //!
 //! The database holds one thing: each shared workspace's signed governance —
 //! its genesis, the binding references its facts are signed under, every
-//! accepted signed fact, and the first result of each governance command.
+//! accepted signed fact, and the first result of each governance command —
+//! plus each admission auth has decided whose Store commit it has not yet
+//! seen, held apart from the facts until it has (schema 2).
 //! Members, roles, names and invitation state are derived from those on load
 //! by `koru_auth_core::governance` and are never stored here. Sessions,
 //! device keys and document content never come near it.

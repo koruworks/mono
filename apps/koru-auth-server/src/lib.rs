@@ -64,3 +64,17 @@ pub fn in_memory() -> Arc<RootAuth> {
         koru_auth_sqlite::Repository::open_in_memory().expect("an in-memory auth database opens");
     Arc::new(Auth::start(repository).expect("an empty auth database starts"))
 }
+
+/// The name of an in-memory database that outlives one connection.
+pub use koru_auth_sqlite::MemoryName;
+
+/// Auth over the named in-memory database `name`, as a new incarnation. The
+/// rows outlive this value while another connection holds the name, so a
+/// host's test can stop auth and start it again over the same rows: a
+/// restart with no disk.
+pub fn in_named_memory(name: &MemoryName) -> Result<Arc<RootAuth>, String> {
+    let repository =
+        koru_auth_sqlite::Repository::open_memory(name).map_err(|error| error.to_string())?;
+    let auth = Auth::start(repository).map_err(|error| error.to_string())?;
+    Ok(Arc::new(auth))
+}

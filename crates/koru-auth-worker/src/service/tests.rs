@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! One root's auth over the real repository in memory: the union a holder of
-//! a governance asks for, first shares, and the answers sibling workers read.
+//! a governance asks for, first shares, decided admissions, and the answers
+//! sibling workers read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use koru_auth_core::governance::fixtures::{
     fact, genesis, grant, identity, member, profile, reference,
@@ -525,4 +526,205 @@ fn local_standing_needs_the_membership_and_this_device_speaking_for_it() {
         auth.local_standing(workspace, profile(1)),
         LocalStanding::NotThisDevice
     );
+}
+
+/// The Grants decided under `g`'s governance and not yet settled.
+fn decided(auth: &Auth<Repository>, g: &SignedGenesis) -> BTreeSet<FactId> {
+    let key = ScopeKey::of(g).unwrap();
+    auth.with(|worker| worker.decided(&key)).unwrap()
+}
+
+fn admitted(auth: &Auth<Repository>, g: &SignedGenesis, set: &Set, grant: &SignedFact) {
+    auth.admit(g, &set.0, &set.1, grant.id().unwrap()).unwrap();
+}
+
+#[test]
+fn a_decided_admission_answers_nothing_until_a_union_offers_its_grant() {
+    let name = MemoryName::fresh("auth-admission");
+    let auth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let base = owner_only();
+    offered(&auth, &g, &base, Offer::Committed);
+    let before = auth.gate().cut(workspace).unwrap().unwrap();
+    let two = admit(&g, 2, Role::Editor);
+    let set = with(&base, &two);
+    admitted(&auth, &g, &set, &two);
+    // Nothing answers it: no member, no standing, no gate generation, and
+    // no holder is handed it as something its copy lacks.
+    assert_eq!(auth.members(workspace).unwrap().len(), 1);
+    assert!(matches!(
+        auth.standing(workspace, profile(2)),
+        Standing::NotMember { .. }
+    ));
+    assert!(
+        !auth
+            .view(workspace)
+            .unwrap()
+            .facts
+            .contains_key(&two.id().unwrap())
+    );
+    assert_eq!(auth.gate().cut(workspace).unwrap().unwrap(), before);
+    assert!(offered(&auth, &g, &base, Offer::Committed).is_empty());
+    assert_eq!(auth.gate().cut(workspace).unwrap().unwrap(), before);
+    // A reconcile in the same run without the Grant fails nothing: the
+    // holder's transaction may still be about to commit.
+    assert_eq!(decided(&auth, &g), BTreeSet::from([two.id().unwrap()]));
+    // The same decision again is a repeat; the same Grant carrying other
+    // values is refused.
+    admitted(&auth, &g, &set, &two);
+    let named = fact(&g, 1, Generation::Initial, &[], member("Owner"));
+    let other = with(&set, &named);
+    assert_eq!(
+        auth.admit(&g, &other.0, &other.1, two.id().unwrap()),
+        Err(Refusal::Conflict)
+    );
+    // The holder committed: its next load offers the Grant, which is then
+    // shown, at a new gate generation, and the decision is gone with it.
+    assert!(offered(&auth, &g, &set, Offer::Committed).is_empty());
+    assert!(matches!(
+        auth.standing(workspace, profile(2)),
+        Standing::Member {
+            role: Role::Editor,
+            ..
+        }
+    ));
+    let after = auth.gate().cut(workspace).unwrap().unwrap();
+    assert!(after.generation > before.generation);
+    assert_eq!(after.revision, Some(auth.view(workspace).unwrap().revision));
+    assert!(decided(&auth, &g).is_empty());
+    let restarted = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert!(decided(&restarted, &g).is_empty());
+    assert_eq!(restarted.members(workspace).unwrap().len(), 2);
+}
+
+#[test]
+fn a_later_run_fails_a_decision_the_committed_copy_lacks_and_finalizes_one_it_holds() {
+    let name = MemoryName::fresh("auth-admission-restart");
+    // Holds the name, as the file would hold the rows.
+    let _keeper = Repository::open_memory(&name).unwrap();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let base = owner_only();
+    let two = admit(&g, 2, Role::Editor);
+    let first = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    offered(&first, &g, &base, Offer::Committed);
+    admitted(&first, &g, &with(&base, &two), &two);
+    // The process stops before the holder's transaction commits.
+    drop(first);
+    let second = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert_eq!(decided(&second, &g), BTreeSet::from([two.id().unwrap()]));
+    assert!(matches!(
+        second.standing(workspace, profile(2)),
+        Standing::NotMember { .. }
+    ));
+    // A write that is not the committed copy fails nothing.
+    let three = admit(&g, 3, Role::Viewer);
+    let held = with(&base, &three);
+    offered(&second, &g, &held, Offer::Addition);
+    assert_eq!(decided(&second, &g), BTreeSet::from([two.id().unwrap()]));
+    // The holder's reconcile of its committed copy, which lacks the Grant:
+    // the decision died with the run that made it.
+    assert!(offered(&second, &g, &held, Offer::Committed).is_empty());
+    assert!(decided(&second, &g).is_empty());
+    assert!(matches!(
+        second.standing(workspace, profile(2)),
+        Standing::NotMember { .. }
+    ));
+    assert_eq!(second.members(workspace).unwrap().len(), 2);
+    // A decision whose transaction did commit, and whose run stopped before
+    // anything offered it: the committed copy finalizes it.
+    let four = admit(&g, 4, Role::Viewer);
+    admitted(&second, &g, &with(&held, &four), &four);
+    drop(second);
+    let third = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert_eq!(decided(&third, &g), BTreeSet::from([four.id().unwrap()]));
+    assert!(offered(&third, &g, &with(&held, &four), Offer::Committed).is_empty());
+    assert!(decided(&third, &g).is_empty());
+    assert_eq!(third.members(workspace).unwrap().len(), 3);
+    let fourth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert!(decided(&fourth, &g).is_empty());
+    assert_eq!(fourth.members(workspace).unwrap().len(), 3);
+}
+
+#[test]
+fn a_rebuild_and_a_forget_settle_every_decision() {
+    let name = MemoryName::fresh("auth-admission-rebuild");
+    // Holds the name, as the file would hold the rows.
+    let _keeper = Repository::open_memory(&name).unwrap();
+    let auth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let base = owner_only();
+    offered(&auth, &g, &base, Offer::Committed);
+    let two = admit(&g, 2, Role::Editor);
+    let three = admit(&g, 3, Role::Viewer);
+    admitted(&auth, &g, &with(&base, &two), &two);
+    admitted(&auth, &g, &with(&base, &three), &three);
+    // A rebuilt record holding member 2's Grant finalizes it; member 3's is
+    // not part of the record.
+    let rebuilt = with(&base, &two);
+    auth.rebuild(&g, &rebuilt.0, &rebuilt.1).unwrap();
+    assert!(decided(&auth, &g).is_empty());
+    assert_eq!(auth.members(workspace).unwrap().len(), 2);
+    // A rebuild that changes nothing still settles what was decided.
+    admitted(&auth, &g, &with(&rebuilt, &three), &three);
+    auth.rebuild(&g, &rebuilt.0, &rebuilt.1).unwrap();
+    assert!(decided(&auth, &g).is_empty());
+    assert_eq!(auth.members(workspace).unwrap().len(), 2);
+    // Forgotten with the workspace, and gone after a restart.
+    admitted(&auth, &g, &with(&rebuilt, &three), &three);
+    auth.forget(workspace).unwrap();
+    assert!(decided(&auth, &g).is_empty());
+    drop(auth);
+    let restarted = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert_eq!(restarted.standing(workspace, profile(1)), Standing::Unknown);
+    offered(&restarted, &g, &base, Offer::Committed);
+    assert!(decided(&restarted, &g).is_empty());
+    assert_eq!(restarted.members(workspace).unwrap().len(), 1);
+}
+
+#[test]
+fn a_decision_that_does_not_verify_writes_nothing() {
+    let name = MemoryName::fresh("auth-admission-forged");
+    // Holds the name, as the file would hold the rows.
+    let _keeper = Repository::open_memory(&name).unwrap();
+    let auth = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    let g = genesis(10);
+    let workspace = g.body.basis.workspace;
+    let base = owner_only();
+    offered(&auth, &g, &base, Offer::Committed);
+    let before = auth.gate().cut(workspace).unwrap().unwrap();
+    let mut forged = admit(&g, 2, Role::Editor);
+    forged.signature[0] ^= 1;
+    let set = with(&base, &forged);
+    assert!(matches!(
+        auth.admit(&g, &set.0, &set.1, forged.id().unwrap()),
+        Err(Refusal::Invalid(_))
+    ));
+    // A set that does not hold the Grant it names is not an admission.
+    let two = admit(&g, 2, Role::Editor);
+    assert!(matches!(
+        auth.admit(&g, &base.0, &base.1, two.id().unwrap()),
+        Err(Refusal::Invalid(_))
+    ));
+    // Nor is one into a governance auth does not hold.
+    let other = genesis(20);
+    let foreign = admit(&other, 2, Role::Editor);
+    let foreign_set = with(&owner_only(), &foreign);
+    assert_eq!(
+        auth.admit(
+            &other,
+            &foreign_set.0,
+            &foreign_set.1,
+            foreign.id().unwrap()
+        ),
+        Err(Refusal::Unknown)
+    );
+    assert!(decided(&auth, &g).is_empty());
+    assert_eq!(auth.gate().cut(workspace).unwrap().unwrap(), before);
+    assert_eq!(auth.members(workspace).unwrap().len(), 1);
+    drop(auth);
+    let restarted = Auth::start(Repository::open_memory(&name).unwrap()).unwrap();
+    assert!(decided(&restarted, &g).is_empty());
 }

@@ -16,10 +16,18 @@
 //!   fact, an admission's Grant, a rejoin's merged record, a first share's
 //!   genesis) asks the ledger last, after every one of its own preconditions
 //!   has passed and immediately before it commits
-//!   ([`GovernanceLedger::accept`], [`GovernanceLedger::begin`],
-//!   [`GovernanceLedger::rebuild`]). A refusal
+//!   ([`GovernanceLedger::accept`], [`GovernanceLedger::admit`],
+//!   [`GovernanceLedger::begin`], [`GovernanceLedger::rebuild`]). A refusal
 //!   there writes nothing. The ledger's acceptance is durable when it
 //!   returns, so the order is always ledger first, copy second.
+//!
+//!   An admission is the one write the ledger holds apart until the copy
+//!   shows it committed: its transaction also records the admission's
+//!   result, and a member the ledger held without that result (the process
+//!   stopped between the two) would be copied into the Store by the next
+//!   reconciliation. So the ledger decides the Grant, answers nothing from
+//!   it, and takes it when a reconciliation offers it; one a crash left
+//!   behind is dropped when the committed copy shows it never landed.
 //! - **A reconciliation.** Every time the copy is loaded it is offered to
 //!   the ledger ([`GovernanceLedger::reconcile`]). A governance is a set of
 //!   signed values that only grows, so the two converge on their union: the
@@ -99,6 +107,14 @@ pub trait GovernanceLedger: Send + Sync {
     /// the ledger holds at least `held`.
     fn accept(&self, genesis: &SignedGenesis, held: &Held) -> Result<()>;
 
+    /// An admission is about to commit `held`, which holds its Grant
+    /// `grant`. After `Ok` the ledger has decided it, durably, and answers
+    /// nothing from it yet: it holds `held` once the committed copy, offered
+    /// by a later reconciliation, shows the Grant. If the Store's commit
+    /// never lands, the decision is dropped by the first reconciliation
+    /// after a restart.
+    fn admit(&self, genesis: &SignedGenesis, held: &Held, grant: FactId) -> Result<()>;
+
     /// A rejoin is about to replace the copy of `genesis`'s governance with
     /// exactly `held`, which may lack what only this device held (a rejoin
     /// rebuilds the record from the sharer's). After `Ok` the ledger holds
@@ -129,6 +145,9 @@ pub(crate) struct Decision {
 pub(crate) enum Kind {
     /// An addition to a governance the ledger holds.
     Addition,
+    /// An admission adding the Grant it names: decided, and shown only once
+    /// the committed copy holds it.
+    Admission(FactId),
     /// A first share's new governance.
     FirstShare,
     /// A rejoin's rebuilt record.
@@ -170,6 +189,7 @@ impl Decision {
         };
         match self.kind {
             Kind::Addition => ledger.accept(genesis, held)?,
+            Kind::Admission(grant) => ledger.admit(genesis, held, grant)?,
             Kind::FirstShare => ledger.begin(genesis, held)?,
             Kind::Rebuild => ledger.rebuild(genesis, held)?,
         }
