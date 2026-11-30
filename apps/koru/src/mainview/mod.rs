@@ -1583,8 +1583,10 @@ pub struct MainView {
     agent_installs: Vec<agent_install::AgentInstall>,
     /// Sign-in tabs of agent accounts that have not ended yet.
     account_signins: Vec<agent_account_ops::AccountSignIn>,
-    /// The agent accounts' generation this window last showed.
-    accounts_generation: u64,
+    /// The agent accounts' generation this window last showed, and the
+    /// registry file's stamp then: the first pass, a reading, a sign-in
+    /// checked or a change from another window moves one of them.
+    accounts_generation: Option<(u64, Option<std::time::SystemTime>)>,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
     /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
     /// and `MainView::begin_delegation` is the only thing that opens it.
@@ -2348,7 +2350,7 @@ impl MainView {
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
             account_signins: Vec::new(),
-            accounts_generation: 0,
+            accounts_generation: None,
             provider_readiness: None,
             delegation: None,
             recording_modal: None,

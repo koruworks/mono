@@ -99,6 +99,16 @@ pub(crate) fn generation() -> u64 {
     service().generation.load(Ordering::Acquire)
 }
 
+/// When the registry file last changed, or `None` while there is none: a
+/// change another window or process made moves it, and the window reads
+/// again. One metadata read.
+pub(crate) fn registry_stamp() -> Option<std::time::SystemTime> {
+    let accounts = service().accounts.as_ref()?;
+    std::fs::metadata(accounts.registry_path())
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
 /// Whether this window can offer accounts at all (it knows its data root).
 pub(crate) fn available() -> bool {
     service().accounts.is_some()

@@ -154,11 +154,14 @@ impl MainView {
                 }
             }
         }
-        let generation = agent_accounts::generation();
-        if generation == self.accounts_generation {
+        let seen = Some((
+            agent_accounts::generation(),
+            agent_accounts::registry_stamp(),
+        ));
+        if seen == self.accounts_generation {
             return false;
         }
-        self.accounts_generation = generation;
+        self.accounts_generation = seen;
         if let Some(failure) = agent_accounts::take_failure() {
             tracing::warn!(target: "koru::accounts", %failure, "account operation failed");
         }
