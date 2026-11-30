@@ -2061,13 +2061,13 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("test-only: #[cfg(test)] fixtures for the container's suite"),
             ),
             ("accessibility", Module::Records(&["H-MAIN-VIEW"])),
-            ("agent_cli_updates", Module::Records(&["C-AGENT-CLI-CARDS"])),
             (
                 "agent_account_ops",
                 Module::Excluded(
                     "orchestration: the Settings accounts cards, the chats' account rows and the sign-in tab; draws nothing",
                 ),
             ),
+            ("agent_cli_updates", Module::Records(&["C-AGENT-CLI-CARDS"])),
             (
                 "agent_install",
                 Module::Excluded(
