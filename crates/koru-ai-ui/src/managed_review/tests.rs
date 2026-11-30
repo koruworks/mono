@@ -454,7 +454,6 @@ fn header_counts_the_queue_and_skip_moves_on_to_the_next_result() {
         view.review_parts(),
         vec![
             Part::Next,
-            Part::Expand,
             Part::Close,
             Part::Ok,
             Part::RunAgain,
@@ -574,7 +573,7 @@ fn an_attached_card_names_the_bot_in_the_composer_hint() {
     );
     // The card's keys follow, from the registry, where hints are shown.
     if koru_keys::hint::shown(koru_keys::Section::Guide) {
-        assert!(hint.ends_with("to move · Alt+S to skip"), "{hint}");
+        assert!(hint.ends_with("to move · Alt+N to skip"), "{hint}");
     }
 }
 
@@ -646,7 +645,7 @@ fn a_result_reopened_from_a_reply_has_no_queue_position_and_next_starts_the_queu
     // Run again stays on a reopened result: the Routine can still run.
     assert_eq!(
         view.review_parts(),
-        vec![Part::Next, Part::Expand, Part::Close, Part::RunAgain]
+        vec![Part::Next, Part::Close, Part::RunAgain]
     );
 }
 
@@ -722,7 +721,7 @@ fn skip_keeps_the_card_showing_its_result_until_the_next_one_arrives() {
 }
 
 #[test]
-fn alt_s_skips_and_the_arrows_step_only_when_no_caret_needs_them() {
+fn alt_n_skips_and_the_arrows_step_only_when_no_caret_needs_them() {
     let (mut view, commands, _) = surface();
     let (bot, _, _) = view.review_subject().unwrap();
     view.review.pending = None;
@@ -755,9 +754,10 @@ fn alt_s_skips_and_the_arrows_step_only_when_no_caret_needs_them() {
 
     view.review.pending = None;
     view.review.selected = Some(detail(bot, &second));
-    let s = Key::Character("s".into());
+    // *Next*, at Alt+N (2026-11-30).
+    let n = Key::Character("n".into());
     assert_eq!(
-        view.review_key(&s, Some("s"), ModifiersState::ALT),
+        view.review_key(&n, Some("n"), ModifiersState::ALT),
         Some(true)
     );
     assert!(matches!(
@@ -866,7 +866,7 @@ fn moving_onto_a_card_control_repaints_at_once_and_skip_has_its_tooltip() {
     assert!(!view.review_pointer(inside, inside.0 + 1.0, inside.1));
     assert_eq!(
         view.review_tooltip_at(inside.0, inside.1).unwrap().label,
-        "Skip"
+        "Next"
     );
 }
 
@@ -1246,7 +1246,7 @@ fn a_waiting_question_is_answered_from_the_card() {
         vec![
             (Part::Action(0), "Pay it", true),
             (Part::Action(1), "Hold", false),
-            (Part::Skip, "Skip", false)
+            (Part::Skip, "Next", false)
         ]
     );
     assert!(view.review_action(Part::Action(1)));
@@ -1867,6 +1867,7 @@ fn dragging_the_cards_top_edge_grows_it_up_to_the_room_above_the_composer() {
 /// composer's reading column; the arrows move to its sides and step; Escape
 /// brings the card back before it closes it.
 #[test]
+#[ignore = "the card offers no full view for now (FULL_VIEW, 2026-11-30)"]
 fn the_full_view_takes_the_conversation_and_escape_brings_the_card_back() {
     let (mut view, commands, _) = surface();
     let (bot, _, _) = view.review_subject().unwrap();

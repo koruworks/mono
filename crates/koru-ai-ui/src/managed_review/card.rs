@@ -368,7 +368,7 @@ impl ChatSurface {
             Part::Copy => (Words::AiReplyCopy, None),
             Part::Save => (Words::AiReplySave, None),
             Part::Skip => (
-                Words::AiQuestionsSkip,
+                Words::BotsReviewSkipToNext,
                 Some(koru_keys::ShortcutId::ReviewSkip),
             ),
             Part::EditDraft => (Words::BotsReviewEditDraft, None),

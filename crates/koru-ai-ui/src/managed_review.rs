@@ -147,6 +147,10 @@ pub(crate) fn remember_height(height: Option<f32>) {
 /// the person drags it taller.
 const MAX_PANEL_H: f32 = 360.0;
 
+/// Whether the card offers its full view (2026-11-25). Off for now
+/// (Steven, 2026-11-30: "Remove the full view for now").
+const FULL_VIEW: bool = false;
+
 /// The shortest a drag makes the card: its header, a few lines, its footer.
 const MIN_PANEL_H: f32 = 140.0;
 
@@ -1114,7 +1118,7 @@ impl ChatSurface {
             }
             actions.push((
                 Part::Skip,
-                t(self.lang, Words::AiQuestionsSkip).into(),
+                t(self.lang, Words::BotsReviewSkipToNext).into(),
                 false,
             ));
             return actions;
@@ -1155,7 +1159,7 @@ impl ChatSurface {
             }
             actions.push((
                 Part::Skip,
-                t(self.lang, Words::AiQuestionsSkip).into(),
+                t(self.lang, Words::BotsReviewSkipToNext).into(),
                 false,
             ));
         }
@@ -1192,7 +1196,9 @@ impl ChatSurface {
         if self.review_can_step(true) {
             parts.push(Part::Next);
         }
-        parts.push(self.review_size_part());
+        if FULL_VIEW {
+            parts.push(self.review_size_part());
+        }
         parts.push(Part::Close);
         if self.review.filter.is_some() {
             parts.push(Part::ShowEvery);
@@ -1256,7 +1262,10 @@ impl ChatSurface {
             .working_bot
             .as_ref()
             .map(|bot| (bot.face, bot.name.clone()));
-        let needs_you = (shown && pending).then(|| t(self.lang, Words::DelegateRunNeedsYou));
+        // Every card waits on the person, so *Needs you* told nobody
+        // anything (Steven, 2026-11-30: "all cards are need me so we can
+        // remove for now"). The header's seat for it stays.
+        let needs_you = None;
         let total = self.review_total();
         let position = self
             .review_position()
@@ -1347,18 +1356,23 @@ impl ChatSurface {
                         name: t(self.lang, Words::BotsReviewNext),
                     });
                 }
-                arrows.push(controls::Arrow {
-                    part: self.review_size_part(),
-                    enabled: true,
-                    name: t(
-                        self.lang,
-                        if self.review.full {
-                            Words::BotsReviewLeaveFullView
-                        } else {
-                            Words::BotsReviewFullView
-                        },
-                    ),
-                });
+                // **No full view for now** (Steven, 2026-11-30: "Remove the
+                // full view for now"): its button is not offered. The view
+                // itself is kept for when it comes back.
+                if FULL_VIEW {
+                    arrows.push(controls::Arrow {
+                        part: self.review_size_part(),
+                        enabled: true,
+                        name: t(
+                            self.lang,
+                            if self.review.full {
+                                Words::BotsReviewLeaveFullView
+                            } else {
+                                Words::BotsReviewFullView
+                            },
+                        ),
+                    });
+                }
                 arrows.push(controls::Arrow {
                     part: Part::Close,
                     enabled: true,

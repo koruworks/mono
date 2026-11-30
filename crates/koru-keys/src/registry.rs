@@ -1226,8 +1226,8 @@ pub const REGISTRY: &[Shortcut] = &[
     s(
         ShortcutId::ReviewSkip,
         Layer::Chat,
-        "Skip result",
-        Chord::new(On::Letter('s'), ALT),
+        "Skip to the next result",
+        Chord::new(On::Letter('n'), ALT),
     ),
 ];
 

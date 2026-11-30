@@ -253,9 +253,11 @@ impl Chrome {
                 .h(Length::Runtime(FACE, "review face")),
             );
         }
+        // The Routine's name at 18 px, the type scale's `UI_TITLE` step
+        // (Steven, 2026-11-30: "Increase the title font size").
         let mut heading = col("Routine review title").child(
             text(spec.title)
-                .role(roles::ROW)
+                .role(roles::PANE_TITLE)
                 .ink(Ink::Primary)
                 .emphasis(true)
                 .truncate()

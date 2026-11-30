@@ -142,4 +142,4 @@ Chords are shown as this platform writes them.
 | `Ctrl+L` | Add to chat |
 | `←` | Previous result |
 | `→` | Next result |
-| `Alt+S` | Skip result |
+| `Alt+N` | Skip to the next result |

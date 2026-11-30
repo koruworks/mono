@@ -4442,6 +4442,7 @@ pub enum Key {
     BotsReviewRunAgain,
     /// Tooltip on a Routine result card's pencil: move the Bot's draft into the message box to edit it. Non-English columns machine-written, awaiting a native read.
     BotsReviewEditDraft,
+    BotsReviewSkipToNext,
     /// Link on a document row of a Routine result card: open that document. Non-English columns machine-written, awaiting a native read.
     BotsReviewOpenDocument,
     /// Heading over the person's reply on a Routine result card read again from its run. Non-English columns machine-written, awaiting a native read.
@@ -5826,7 +5827,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4183] = [
+    pub const ALL: [Key; 4184] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8820,6 +8821,7 @@ impl Key {
         Key::BotsReviewOk,
         Key::BotsReviewRunAgain,
         Key::BotsReviewEditDraft,
+        Key::BotsReviewSkipToNext,
         Key::BotsReviewOpenDocument,
         Key::BotsReviewYouReplied,
         Key::BotsReviewCountMenu,
@@ -24482,6 +24484,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsReviewOk, en: "Done", es: "Hecho", pt_br: "Concluído", de: "Erledigt", fr: "Terminé", ar: "تم", zh_hans: "完成", ja: "完了" },
     Row { key: Key::BotsReviewRunAgain, en: "Run again", es: "Ejecutar de nuevo", pt_br: "Executar de novo", de: "Erneut ausführen", fr: "Relancer", ar: "تشغيل مرة أخرى", zh_hans: "再次运行", ja: "もう一度実行" },
     Row { key: Key::BotsReviewEditDraft, en: "Edit draft", es: "Editar borrador", pt_br: "Editar rascunho", de: "Entwurf bearbeiten", fr: "Modifier le brouillon", ar: "تعديل المسودة", zh_hans: "编辑草稿", ja: "下書きを編集" },
+    Row { key: Key::BotsReviewSkipToNext, en: "Next", es: "Siguiente", pt_br: "Próximo", de: "Weiter", fr: "Suivant", ar: "التالي", zh_hans: "下一个", ja: "次へ" },
     Row { key: Key::BotsReviewOpenDocument, en: "Open", es: "Abrir", pt_br: "Abrir", de: "Öffnen", fr: "Ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },
     Row { key: Key::BotsReviewYouReplied, en: "You replied", es: "Respondiste", pt_br: "Você respondeu", de: "Deine Antwort", fr: "Vous avez répondu", ar: "رددت", zh_hans: "你的回复", ja: "あなたの返信" },
     Row { key: Key::BotsReviewCountMenu, en: "Cards waiting", es: "Tarjetas pendientes", pt_br: "Cartões pendentes", de: "Wartende Karten", fr: "Cartes en attente", ar: "بطاقات بانتظارك", zh_hans: "等待中的卡片", ja: "待機中のカード" },
