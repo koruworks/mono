@@ -363,7 +363,12 @@ fn edit_document_is_saved_with_the_new_revision() {
         "Buy oat milk",
         &[],
     ));
-    let revision = edit.revision.as_ref().expect("a revision").as_str().to_owned();
+    let revision = edit
+        .revision
+        .as_ref()
+        .expect("a revision")
+        .as_str()
+        .to_owned();
     assert_ne!(revision, before);
     assert!(
         edit.answer().expose().get("history").is_none(),

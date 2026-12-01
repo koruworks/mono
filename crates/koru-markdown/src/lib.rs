@@ -233,7 +233,13 @@ const QUOTE_BAR_X: f32 = 3.0;
 /// drawing several quote blocks in a row draws one bar over all of them,
 /// through the gaps between them, so a quote of many paragraphs reads as
 /// one passage (Steven, 2026-11-25: "show the quote … continuous").
-pub fn draw_quote_bar(scene: &mut vello::Scene, root: vello::kurbo::Affine, x: f32, y: f32, h: f32) {
+pub fn draw_quote_bar(
+    scene: &mut vello::Scene,
+    root: vello::kurbo::Affine,
+    x: f32,
+    y: f32,
+    h: f32,
+) {
     koru_draw::scene::fill(
         scene,
         root,
@@ -566,7 +572,8 @@ mod tests {
             .unwrap();
         assert_eq!(brush, theme::p().text_dim);
 
-        let Rendered::Text { quote, .. } = render_block(&mut engine, "plain", 120.0, &Styles::chat())
+        let Rendered::Text { quote, .. } =
+            render_block(&mut engine, "plain", 120.0, &Styles::chat())
         else {
             panic!("text")
         };

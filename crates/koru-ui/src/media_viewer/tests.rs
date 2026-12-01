@@ -769,7 +769,9 @@ fn a_hovered_button_names_itself_in_a_tooltip() {
     let copy = v.buttons().buttons()[3].rect();
     assert!(v.mouse_move(copy.x + copy.w * 0.5, copy.y + copy.h * 0.5));
     assert_eq!(v.tooltip_label(), Some("Copy"));
-    let shows = v.maintenance_deadline().expect("the tooltip waits its delay");
+    let shows = v
+        .maintenance_deadline()
+        .expect("the tooltip waits its delay");
     assert!(v.maintain(shows));
     assert!(v.animating(shows), "and fades in");
 
@@ -873,7 +875,11 @@ fn the_menu_closes_before_the_viewer_does() {
     v.context_menu(&mut engine, x, y);
     assert_eq!(v.mouse_down(5.0, 5.0), Outcome::Handled);
     assert!(!v.menu_open());
-    assert_eq!(v.mouse_up(), Outcome::Handled, "the scrim press was the menu's");
+    assert_eq!(
+        v.mouse_up(),
+        Outcome::Handled,
+        "the scrim press was the menu's"
+    );
 
     // A second right-click moves the menu rather than stacking another.
     v.context_menu(&mut engine, x, y);
@@ -959,7 +965,11 @@ fn several_pictures_step_back_and_forward() {
     assert_eq!(semantics.buttons[0].action, Action::Previous);
     assert_eq!(semantics.buttons[1].action, Action::Next);
     assert!(
-        semantics.description.as_deref().unwrap().starts_with("Picture 1 of 2"),
+        semantics
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("Picture 1 of 2"),
         "{:?}",
         semantics.description
     );

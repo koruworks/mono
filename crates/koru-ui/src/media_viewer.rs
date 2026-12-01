@@ -1694,8 +1694,8 @@ impl MediaViewer {
                 scene::draw_layout_first_line(canvas, root, &label, lx, ly, Some(p.text_dim));
             }
             if let Some((index, count)) = self.gallery {
-                let label = engine
-                    .simple_layout(&format!("{} / {count}", index + 1), theme::role::hint());
+                let label =
+                    engine.simple_layout(&format!("{} / {count}", index + 1), theme::role::hint());
                 let slot = self.counter_rect();
                 let lx = slot.x + (slot.w - label.width()) * 0.5;
                 let ly = slot.y + (slot.h - label.height()) * 0.5;

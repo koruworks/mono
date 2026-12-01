@@ -354,7 +354,11 @@ fn the_url_scheme_verbs_parse() {
 fn server_mode_needs_an_explicit_root() {
     let rejected = parse_args(&["--server"]).unwrap_err();
     assert_eq!(rejected.arg, "--server");
-    assert!(matches!(rejected.why, Why::Refused(_)), "{:?}", rejected.why);
+    assert!(
+        matches!(rejected.why, Why::Refused(_)),
+        "{:?}",
+        rejected.why
+    );
     assert!(
         rejected.message().contains("--root"),
         "{}",
@@ -385,8 +389,16 @@ fn server_mode_is_off_unless_its_flag_is_given() {
     assert!(!parse_args(&[]).unwrap().server);
     assert!(!parse_args(&["run"]).unwrap().server);
     assert!(!parse_args(&["--root", "/srv/koru"]).unwrap().server);
-    assert!(!parse_args(&["--root", "/srv/koru", "--console"]).unwrap().server);
-    assert!(!parse_args(&["--root", "/srv/koru", "--tray"]).unwrap().server);
+    assert!(
+        !parse_args(&["--root", "/srv/koru", "--console"])
+            .unwrap()
+            .server
+    );
+    assert!(
+        !parse_args(&["--root", "/srv/koru", "--tray"])
+            .unwrap()
+            .server
+    );
     // A near miss is an unknown argument with a suggestion, never a guess.
     let rejected = parse_args(&["--root", "/srv/koru", "--servr"]).unwrap_err();
     assert_eq!(

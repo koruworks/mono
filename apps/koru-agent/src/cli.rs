@@ -250,7 +250,9 @@ pub struct Rejected {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Why {
-    Unknown { did_you_mean: Option<&'static str> },
+    Unknown {
+        did_you_mean: Option<&'static str>,
+    },
     MissingValue,
     /// Understood, and not allowed in this combination. The text finishes the
     /// sentence that starts with the argument's name.
