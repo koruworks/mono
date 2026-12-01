@@ -2324,6 +2324,7 @@ pub enum Key {
     BotsArchivedOn,
     BotsArchivedOff,
     BotsEditIdentity,
+    BotsEditRole,
     /// The roster's Archived filter, open: hides the archived Bots again.
     BotsHideArchived,
     /// A link to a Bot conversation that the owner says is in Trash (`bot_conversation_trashed`): said once instead of being asked about again on every activation.
@@ -5874,7 +5875,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4231] = [
+    pub const ALL: [Key; 4232] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7474,6 +7475,7 @@ impl Key {
         Key::BotsArchivedOn,
         Key::BotsArchivedOff,
         Key::BotsEditIdentity,
+        Key::BotsEditRole,
         Key::BotsHideArchived,
         Key::BotsLinkInTrash,
         Key::TrashTitle,
@@ -21653,6 +21655,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsArchivedOn, en: "Show archived: On", es: "Mostrar archivados: Sí", pt_br: "Mostrar arquivados: Sim", de: "Archivierte anzeigen: Ein", fr: "Afficher les archivés : Oui", ar: "إظهار المؤرشف: مفعّل", zh_hans: "显示已归档：开", ja: "アーカイブを表示：オン" },
     Row { key: Key::BotsArchivedOff, en: "Show archived: Off", es: "Mostrar archivados: No", pt_br: "Mostrar arquivados: Não", de: "Archivierte anzeigen: Aus", fr: "Afficher les archivés : Non", ar: "إظهار المؤرشف: متوقف", zh_hans: "显示已归档：关", ja: "アーカイブを表示：オフ" },
     Row { key: Key::BotsEditIdentity, en: "Edit name and avatar", es: "Editar nombre y avatar", pt_br: "Editar nome e avatar", de: "Name und Avatar bearbeiten", fr: "Modifier le nom et l’avatar", ar: "تعديل الاسم والصورة الرمزية", zh_hans: "编辑名称和头像", ja: "名前とアバターを編集" },
+    Row { key: Key::BotsEditRole, en: "Edit role", es: "Editar rol", pt_br: "Editar função", de: "Rolle bearbeiten", fr: "Modifier le rôle", ar: "تعديل الدور", zh_hans: "编辑角色", ja: "役割を編集" },
     Row {
         key: Key::BotsHideArchived,
         en: "Hide archived bots",

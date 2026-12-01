@@ -461,6 +461,19 @@ impl BotView {
             .child(self.identity_faces())
     }
 
+    /// **Open the Bot's Role page** (the settings' *Open role page*, and
+    /// the roster's *Edit role*, 2026-12-01): it opens as an ordinary page
+    /// tab. Nothing more is needed for the Bot to follow it: every turn
+    /// starts its session by reading the Role again, and hands it to the
+    /// agent whenever it changed.
+    pub(crate) fn open_role(&mut self) -> bool {
+        let Some(bot) = self.settings.bot() else {
+            return false;
+        };
+        self.role_request = Some(bot.config.role.clone());
+        true
+    }
+
     pub(crate) fn edit_identity(&mut self) {
         self.set_settings_open(true);
         self.scroll = 0.0;
@@ -1144,13 +1157,7 @@ impl BotView {
                 return true;
             }
             Act::ToggleConversations => return self.toggle_conversation_list(),
-            Act::OpenRole => {
-                let Some(bot) = self.settings.bot() else {
-                    return false;
-                };
-                self.role_request = Some(bot.config.role.clone());
-                return true;
-            }
+            Act::OpenRole => return self.open_role(),
             Act::AddPage => {
                 if self.settings.is_pending(Change::Access) || self.settings.bot().is_none() {
                     return false;

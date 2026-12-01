@@ -384,6 +384,9 @@ pub enum MenuAction {
     /// as the person's Stop and archives it.
     ArchiveBot,
     EditBotIdentity,
+    /// **Edit a Bot's role** (2026-12-01): its Role page opens as a page
+    /// tab; the Bot reads it again at its next turn.
+    EditBotRole,
     BotSettings,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
@@ -1376,6 +1379,12 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsEditIdentity,
+                ));
+            }
+            MenuAction::EditBotRole => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsEditRole,
                 ));
             }
             MenuAction::BotSettings => {

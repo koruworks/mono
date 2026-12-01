@@ -353,3 +353,15 @@ fn library_page_controls_are_named_localized_and_scroll_reachable() {
         );
     }
 }
+
+/// **Edit role opens the Role page** (2026-12-01): the roster's item asks
+/// for the Bot's own Role page, as the settings' *Open role page* does.
+#[test]
+fn edit_role_asks_for_the_bots_role_page() {
+    let bot = unpaused();
+    let role = bot.config.role.clone();
+    let mut f = Fixture::opened(bot);
+    assert!(f.view.identity_loaded());
+    assert!(f.view.open_role());
+    assert_eq!(f.view.role_request.take(), Some(role));
+}

@@ -20,6 +20,7 @@ impl MainView {
         if !matches!(
             action,
             MenuAction::EditBotIdentity
+                | MenuAction::EditBotRole
                 | MenuAction::BotSettings
                 | MenuAction::BotNewConversation
                 | MenuAction::ArchiveBot
@@ -56,6 +57,13 @@ impl MainView {
                     changed = true;
                 }
                 Some(view) if view.identity_loaded() => {
+                    // The Role page opens as its own tab once the Bot has
+                    // said which page it is.
+                    if action == MenuAction::EditBotRole {
+                        changed |= view.open_role();
+                        self.bot_roster_action = None;
+                        return changed;
+                    }
                     if action == MenuAction::BotNewConversation {
                         view.set_settings_open(false);
                         changed |= view.new_conversation();
@@ -78,6 +86,7 @@ impl MainView {
                 vec![
                     MenuAction::BotNewConversation,
                     MenuAction::EditBotIdentity,
+                    MenuAction::EditBotRole,
                     MenuAction::BotSettings,
                     MenuAction::Divider,
                     if archived {
