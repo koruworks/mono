@@ -45,12 +45,11 @@ use koru_workspace_host::accessibility::{
 use super::Context;
 use crate::bots::BotsRoster;
 use crate::bots::roster::{
-    ABANDONED_LINES, ARCHIVED_HEADING, ARCHIVED_NOTICE, ARCHIVED_PART,
-    ARCHIVED_TOGGLE, CREATE, CREATION_ABANDON_PART, CREATION_PART, CREATION_RETRY_PART, EMPTY,
-    LIST, MORE_WORK, NOTICE, OPEN_LEFT_PAGE, TEAM_CONTROL, TEAM_LINE, UNARCHIVE_PART,
-    UNFINISHED_HEADING, UNFINISHED_MORE, UNFINISHED_NOTICE, archived_key,
-    creation_abandon_key, creation_key, creation_retry_key, creation_state_key, row_key,
-    unarchive_key,
+    ABANDONED_LINES, ARCHIVED_HEADING, ARCHIVED_NOTICE, ARCHIVED_PART, ARCHIVED_TOGGLE, CREATE,
+    CREATION_ABANDON_PART, CREATION_PART, CREATION_RETRY_PART, EMPTY, LIST, MORE_WORK, NOTICE,
+    OPEN_LEFT_PAGE, TEAM_CONTROL, TEAM_LINE, UNARCHIVE_PART, UNFINISHED_HEADING, UNFINISHED_MORE,
+    UNFINISHED_NOTICE, archived_key, creation_abandon_key, creation_key, creation_retry_key,
+    creation_state_key, row_key, unarchive_key,
 };
 use crate::panes::Outcome;
 

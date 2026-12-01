@@ -190,7 +190,11 @@ impl BotsRoster {
     /// service's order.
     pub(super) fn apply_order(&mut self) {
         self.bots.sort_by_key(|row| {
-            std::cmp::Reverse(row.summary.as_ref().map_or(0, |summary| summary.active_at_ms))
+            std::cmp::Reverse(
+                row.summary
+                    .as_ref()
+                    .map_or(0, |summary| summary.active_at_ms),
+            )
         });
     }
 
