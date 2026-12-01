@@ -75,7 +75,7 @@ impl ChatSurface {
             && message
                 .id
                 .is_some_and(|id| self.bot_work_replies.contains(&id));
-        // **The person's own message**: Reply and Forward, beside it
+        // **The person's own message**: Copy, Reply and Forward, beside it
         // (2026-11-30: "We need a forward message and reply message").
         let own = message.role == ChatRole::User
             && message.id.is_some()
@@ -84,7 +84,9 @@ impl ChatSurface {
         [Copy, Reply, Forward, Branch, Store, Link, Retry, Details]
             .into_iter()
             .filter(move |action| match action {
-                Copy => complete,
+                // The person's own words copy too (2026-12-01: "Allow me to
+                // copy my messages").
+                Copy => complete || own,
                 Reply | Forward => complete || own,
                 Branch => complete && branch,
                 Store => complete && savable,

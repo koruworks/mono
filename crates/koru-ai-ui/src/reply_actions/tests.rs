@@ -247,7 +247,11 @@ fn reply_and_forward_quote_the_message_in_the_bar_then_in_the_send() {
         .find(|m| m.role == ChatRole::User && m.id.is_some())
     {
         let actions: Vec<_> = surface.reply_actions(own).collect();
-        assert_eq!(actions, [ReplyAction::Reply, ReplyAction::Forward]);
+        // Copy, Reply and Forward: the person's own words copy too.
+        assert_eq!(
+            actions,
+            [ReplyAction::Copy, ReplyAction::Reply, ReplyAction::Forward]
+        );
         let card = message_card(
             area,
             area.y + own.top,
