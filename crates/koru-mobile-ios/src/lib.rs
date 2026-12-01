@@ -372,7 +372,7 @@ mod tests {
             .into_iter()
             .chain(names(header, "void koru_"))
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(declared.len(), 35, "34 catalog calls plus buffer_free");
+        assert_eq!(declared.len(), 37, "36 catalog calls plus buffer_free");
         for symbol in declared {
             assert!(source.contains(&symbol), "{symbol} has no Rust export");
         }
