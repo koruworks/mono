@@ -93,6 +93,39 @@ pub(crate) struct State {
     /// saving it again under the same name resends the same request and
     /// page, and finds the page instead of making a second one.
     pub save: Option<wire::Command>,
+    /// **A switch to another agent on its way** (2026-12-01): sent again
+    /// while the conversation works or its agent writes its note.
+    pub handoff: Option<Handoff>,
+}
+
+/// A switch to another agent on its way ([`State::handoff`]).
+#[derive(Clone)]
+pub struct Handoff {
+    /// The `Settings` command, with its handoff, sent again as it was.
+    pub command: wire::Command,
+    /// The old agent is writing its note.
+    pub writing: bool,
+    /// When to send it again; `None` while an answer is awaited.
+    pub resend_at: Option<Instant>,
+}
+
+impl Handoff {
+    /// The agents it moves between, as the chat names them.
+    pub fn names(&self) -> (&str, &str) {
+        match &self.command {
+            wire::Command::Settings {
+                handoff: Some(handoff),
+                ..
+            } => (&handoff.from, &handoff.to),
+            _ => ("", ""),
+        }
+    }
+    pub fn id(&self) -> Option<uuid::Uuid> {
+        match &self.command {
+            wire::Command::Settings { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 macro_rules! redacted {
@@ -114,6 +147,7 @@ impl State {
         Self {
             notice: None,
             save: None,
+            handoff: None,
             navigation: crate::managed_navigation::State::new(std::mem::take(
                 &mut opened.navigation,
             )),

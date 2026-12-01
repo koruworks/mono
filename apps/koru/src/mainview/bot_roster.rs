@@ -22,6 +22,7 @@ impl MainView {
             MenuAction::EditBotIdentity
                 | MenuAction::EditBotRole
                 | MenuAction::MoveBotFolder
+                | MenuAction::SwitchBotModel
                 | MenuAction::BotSettings
                 | MenuAction::BotNewConversation
                 | MenuAction::ArchiveBot
@@ -73,6 +74,16 @@ impl MainView {
                         self.bot_roster_action = None;
                         return changed;
                     }
+                    // The conversation's model picker, once its chat is
+                    // read; until then the action waits.
+                    if action == MenuAction::SwitchBotModel {
+                        view.set_settings_open(false);
+                        if view.switch_model() {
+                            self.bot_roster_action = None;
+                            changed = true;
+                        }
+                        return changed;
+                    }
                     if action == MenuAction::BotNewConversation {
                         view.set_settings_open(false);
                         changed |= view.new_conversation();
@@ -96,6 +107,7 @@ impl MainView {
                     MenuAction::BotNewConversation,
                     MenuAction::EditBotIdentity,
                     MenuAction::EditBotRole,
+                    MenuAction::SwitchBotModel,
                     MenuAction::MoveBotFolder,
                     MenuAction::BotSettings,
                     MenuAction::Divider,

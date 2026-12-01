@@ -99,6 +99,7 @@ pub(crate) fn set_conversation(
     let saved = Configuration {
         fresh_session: false,
         folder_since_ms: None,
+        switched_at_ms: prior.configuration.switched_at_ms,
         provider: provider.clone(),
         selection: selection.clone(),
         working_folder: None,
@@ -125,6 +126,12 @@ pub struct Configuration {
     /// turn starts a new session there, rebuilt from the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_since_ms: Option<i64>,
+    /// **When the conversation last moved to another agent** (2026-12-01),
+    /// kept with the conversation's own settings: a saved session from
+    /// before it, of any agent, is never resumed, so going back to an agent
+    /// never picks up a session that missed what the other one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_at_ms: Option<i64>,
     /// **Start new** (2026-11-23): set only in what a worker is handed for
     /// an attempt the person asked to start fresh, never stored. The worker
     /// then ignores the saved agent session and opens a new one.

@@ -130,6 +130,10 @@ pub struct OwnedOffers {
     pub tool_access: bool,
     /// Files and folders on this computer attached by their path.
     pub path_references: bool,
+    /// **Another agent's model hands the conversation over** (2026-12-01):
+    /// the picker offers every agent, and the host moves the conversation
+    /// with a handoff. Without it the conversation keeps its one agent.
+    pub handoff: bool,
 }
 
 impl OwnedOffers {
@@ -142,6 +146,7 @@ impl OwnedOffers {
         working_folder: true,
         tool_access: true,
         path_references: true,
+        handoff: false,
     };
 }
 
@@ -506,8 +511,11 @@ impl ChatSurface {
             Command::UpdatePrivacy(..) => offers.privacy,
             Command::UpdateFolder(..) => offers.working_folder,
             Command::UpdateToolPolicy(..) | Command::AddGrants(..) => offers.tool_access,
-            // Another model of the owner's agent, never another agent.
-            Command::UpdateModel(_, request) => request.model.provider == owned.provider,
+            // Another model of the owner's agent; another agent's where
+            // the owner takes handoffs.
+            Command::UpdateModel(_, request) => {
+                offers.handoff || request.model.provider == owned.provider
+            }
             // Never a Retry of a copied reply: it has no attempt to retry.
             Command::Retry(_, request) => !self.copied_from_elsewhere(request.message_id),
             _ => true,

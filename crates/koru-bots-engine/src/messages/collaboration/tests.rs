@@ -34,6 +34,7 @@ impl Fixture {
             configuration: crate::configuration::Configuration {
                 fresh_session: false,
                 folder_since_ms: None,
+                switched_at_ms: None,
                 provider: "codex".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,

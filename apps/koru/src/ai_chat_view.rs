@@ -285,6 +285,12 @@ impl AiChatView {
         self.surface.setup_open()
     }
 
+    /// **Open the model picker for the chat shown** (a Bot's *Switch
+    /// model…*, 2026-12-01). `false` until the chat is read.
+    pub fn open_model_choice(&mut self) -> bool {
+        self.surface.open_model_choice()
+    }
+
     /// Move this tab's chat to `block` — a chat link or a search hit naming a
     /// chat this tab already shows. The block is highlighted where it is.
     pub fn open_link(&mut self, chat: ChatId, block: Option<koru_ai_ui::MessageBlockId>) -> bool {

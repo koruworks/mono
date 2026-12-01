@@ -100,6 +100,7 @@ fn inputs<'a>(
         }),
         applies: Applies::NextTask,
         allowed,
+        handoff: false,
         preferred: None,
         favorites: &settings.favorites,
         // *Manage agent providers* is not routed from a Bot tab yet: the

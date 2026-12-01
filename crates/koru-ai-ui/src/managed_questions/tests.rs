@@ -298,3 +298,41 @@ fn a_folder_move_note_says_where_and_that_a_new_session_follows() {
         "{words}"
     );
 }
+
+/// **A handoff is said in the chat** (2026-12-01): the note asked, the
+/// switch with its file — or without a note — and a model change.
+#[test]
+fn a_handoff_is_said_in_the_conversation() {
+    let say = |reference: serde_json::Value| {
+        super::notice_words(koru_i18n::Lang::En, &reference).unwrap()
+    };
+    assert_eq!(
+        say(
+            serde_json::json!({"notice": "handoff_note", "from": "Claude · Opus 5.5", "to": "Codex · GPT-5.5"})
+        ),
+        "Asked Claude · Opus 5.5 for a handoff note for Codex · GPT-5.5"
+    );
+    let path = ".koru/handoffs/2026-12-01-140200-claude-to-codex.md";
+    assert_eq!(
+        say(
+            serde_json::json!({"notice": "agent_switched", "from": "A", "to": "B", "note": true, "path": path})
+        ),
+        format!("Handed over from A to B. The note and the conversation are in {path}")
+    );
+    assert!(
+        say(serde_json::json!({"notice": "agent_switched", "from": "A", "to": "B", "note": false, "path": path}))
+            .contains("without a note")
+    );
+    assert_eq!(
+        say(
+            serde_json::json!({"notice": "agent_switched", "from": "A", "to": "B", "note": false, "path": null})
+        ),
+        "Handed over from A to B"
+    );
+    assert_eq!(
+        say(
+            serde_json::json!({"notice": "model_switched", "from": "default", "to": "claude-sonnet-5-5"})
+        ),
+        "Model changed from default to claude-sonnet-5-5"
+    );
+}

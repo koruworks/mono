@@ -215,6 +215,10 @@ pub struct Inputs<'a, P> {
     /// Only this agent may be offered (an owned conversation's, a Bot's):
     /// the rail is hidden and holds it alone.
     pub allowed: Option<&'a P>,
+    /// **A begun conversation may move to another agent by a handoff**
+    /// (a Bot's chat, 2026-12-01): the rail stays, and another ready
+    /// agent's models can be chosen — the host hands the conversation over.
+    pub handoff: bool,
     /// The agent the rail opens on when nothing else decides.
     pub preferred: Option<P>,
     pub favorites: &'a [FavoriteModel],

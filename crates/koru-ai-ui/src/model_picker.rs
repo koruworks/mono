@@ -276,7 +276,12 @@ fn chat_inputs<'a>(
             }
         }),
         applies: pre.applies,
-        allowed: owned.as_ref().map(|owned| &owned.provider),
+        // A host that takes handoffs offers every agent (a Bot's chat).
+        allowed: owned
+            .as_ref()
+            .filter(|owned| !owned.offers.handoff)
+            .map(|owned| &owned.provider),
+        handoff: owned.as_ref().is_some_and(|owned| owned.offers.handoff),
         preferred: pre.preferred,
         favorites,
         manage,

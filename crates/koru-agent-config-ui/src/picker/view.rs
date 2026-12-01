@@ -190,7 +190,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
     /// **Whether the rail is hidden**: the conversation has begun, or only
     /// one agent may be offered.
     pub fn rail_hidden(&self) -> bool {
-        self.inputs.allowed.is_some() || self.inputs.applies.begun()
+        self.inputs.allowed.is_some() || (self.inputs.applies.begun() && !self.inputs.handoff)
     }
 
     /// The marks the rail draws, presses and steps through: its entries,
@@ -273,6 +273,8 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                     && self.inputs.current.as_ref().is_none_or(|current| {
                         !self.inputs.applies.begun()
                             || (current.provider == agent && !self.inputs.applies.model_locked())
+                            // Another agent: a handoff, to any of its models.
+                            || (self.inputs.handoff && current.provider != agent)
                     })
             }
         }
@@ -567,6 +569,17 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             .map_or_else(|| model.to_owned(), |m| m.label.clone())
     }
 
+    /// The shown agent is another than the conversation's, and choosing
+    /// its model hands the conversation over: its *Default* is a new
+    /// session's choice, so it can be chosen too.
+    fn handoff_entry(&self) -> bool {
+        self.inputs.handoff
+            && match (self.entry(), self.inputs.current.as_ref()) {
+                (Some(RailEntry::Agent(agent)), Some(current)) => current.provider != &agent,
+                _ => false,
+            }
+    }
+
     /// Which rows can be chosen now. A favorite can be when its own agent's
     /// rows could be, and a search's row when its entry's could (D67).
     pub fn choosable(&self, rows: &[Row<P>]) -> Vec<bool> {
@@ -585,7 +598,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                 // A begun agent conversation moves only to a model its
                 // agent names: *Default* is the agent's own choice when a
                 // session starts.
-                Row::Default if self.inputs.applies.agent_begun() => false,
+                Row::Default if self.inputs.applies.agent_begun() && !self.handoff_entry() => false,
                 _ => entry_choosable && row.choosable(),
             })
             .collect()

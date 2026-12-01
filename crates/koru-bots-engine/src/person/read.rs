@@ -123,6 +123,16 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             messages::authorize_thread(c, who, thread)?;
             value(crate::configuration::conversation(c, bot, thread)?)
         }
+        Query::Handoff { bot, thread } => {
+            owner(c, who, bot)?;
+            messages::authorize_thread(c, who, thread)?;
+            value(crate::handoff::state(c, bot, thread)?)
+        }
+        Query::HandoffTranscript { bot, thread } => {
+            owner(c, who, bot)?;
+            messages::authorize_thread(c, who, thread)?;
+            value(crate::handoff::transcript(c, thread)?)
+        }
         Query::ControlReceipt { bot, request } => {
             owner(c, who, bot)?;
             let token: Option<String> = c.query_row("SELECT control_kind FROM receipts WHERE sender=?1 AND id=?2 AND control_bot=?3",

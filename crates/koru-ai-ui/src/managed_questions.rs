@@ -761,6 +761,11 @@ fn request_id(command: &wire::Command) -> Option<Uuid> {
     }
 }
 
+/// A notice's text field, or nothing.
+fn text<'a>(reference: &'a serde_json::Value, field: &str) -> &'a str {
+    reference.get(field).and_then(|v| v.as_str()).unwrap_or("")
+}
+
 fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<String> {
     match reference.get("notice").and_then(|value| value.as_str())? {
         "secret_answer_not_delivered" => Some(t(lang, Words::BotsEngineSecretLost).to_owned()),
@@ -771,6 +776,30 @@ fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<
         "folder_moved" => Some(koru_i18n::fill(
             t(lang, Words::BotsEngineFolderMoved),
             &[reference.get("to").and_then(|v| v.as_str()).unwrap_or("")],
+        )),
+        // **A handoff to another agent** (2026-12-01): the note asked,
+        // then the switch with where its file is; a model change within
+        // the agent.
+        "handoff_note" => Some(koru_i18n::fill(
+            t(lang, Words::BotsEngineHandoffNote),
+            &[text(reference, "from"), text(reference, "to")],
+        )),
+        "agent_switched" => {
+            let (from, to) = (text(reference, "from"), text(reference, "to"));
+            Some(match reference.get("path").and_then(|v| v.as_str()) {
+                Some(path) if reference["note"] == true => {
+                    koru_i18n::fill(t(lang, Words::BotsEngineAgentSwitched), &[from, to, path])
+                }
+                Some(path) => koru_i18n::fill(
+                    t(lang, Words::BotsEngineAgentSwitchedNoNote),
+                    &[from, to, path],
+                ),
+                None => koru_i18n::fill(t(lang, Words::BotsEngineAgentSwitchedNoFile), &[from, to]),
+            })
+        }
+        "model_switched" => Some(koru_i18n::fill(
+            t(lang, Words::BotsEngineModelSwitched),
+            &[text(reference, "from"), text(reference, "to")],
         )),
         "input_too_large" => Some(t(lang, Words::BotsEngineInputTooLarge).to_owned()),
         "waiting_for_capacity" => {

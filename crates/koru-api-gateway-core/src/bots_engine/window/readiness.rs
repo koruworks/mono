@@ -124,9 +124,15 @@ impl Gateway {
                 provider,
                 selection,
                 ..
+            }
+            | Change::SwitchAgent {
+                provider,
+                selection,
+                ..
             } => Configuration {
                 fresh_session: false,
                 folder_since_ms: None,
+                switched_at_ms: None,
                 provider: provider.clone(),
                 selection: selection.clone(),
                 working_folder: None,
@@ -145,7 +151,9 @@ impl Gateway {
         }
         let workspace = match action {
             Change::Create { definition, .. } => definition.access.workspace,
-            Change::Configure { bot, .. } | Change::ConversationSettings { bot, .. } => {
+            Change::Configure { bot, .. }
+            | Change::ConversationSettings { bot, .. }
+            | Change::SwitchAgent { bot, .. } => {
                 let bot: person::Bot = self.person_read(owner, Query::Bot { bot: *bot })?;
                 bot.definition.access.workspace
             }

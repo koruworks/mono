@@ -243,8 +243,33 @@ impl Gateway {
                 model,
                 mode,
                 fast,
+                handoff,
             } => {
                 let current: person::Bot = convert(read(Query::Bot { bot: bot.as_uuid() })?)?;
+                // **Another agent's model: a handoff** (2026-12-01).
+                let held: koru_bots_engine::configuration::ConversationSettings =
+                    convert(read(Query::ConversationSettings {
+                        bot: bot.as_uuid(),
+                        thread: thread.as_uuid(),
+                    })?)?;
+                let target = koru_ai_provider_agent::agent_kind_of(&model.provider)
+                    .ok_or(Error::InvalidRequest)?
+                    .kind;
+                if target != held.configuration.provider {
+                    let handoff = handoff.ok_or(Error::InvalidRequest)?;
+                    return self.hand_off(
+                        owner,
+                        &execute,
+                        HandoffAsk {
+                            id,
+                            current: &current,
+                            thread: thread.as_uuid(),
+                            revision,
+                            model,
+                            handoff,
+                        },
+                    );
+                }
                 let configuration = configured(
                     &BotCreationConfig {
                         name: current.definition.name,
@@ -448,5 +473,140 @@ impl Gateway {
             return Err(Error::NotAllowed);
         }
         Ok((workspace, title))
+    }
+}
+
+/// One handoff request, as [`Gateway::hand_off`] takes it.
+struct HandoffAsk<'a> {
+    id: Uuid,
+    current: &'a person::Bot,
+    thread: Uuid,
+    revision: u64,
+    model: koru_ai_core::ModelSelection,
+    handoff: wire::Handoff,
+}
+
+impl Gateway {
+    /// **Move a conversation to another agent** (2026-12-01): while it
+    /// works, refuse with `turn_running`; first ask its agent for a note,
+    /// unless skipped or it cannot run; then write the handoff file in the
+    /// Bot's folder and switch. The same request, sent again, carries on
+    /// from where it stands.
+    fn hand_off(
+        &self,
+        owner: BotOwner,
+        execute: &impl Fn(Command) -> Result<Value, Refusal>,
+        ask: HandoffAsk<'_>,
+    ) -> Result<wire::Response, Refusal> {
+        use koru_bots_engine::handoff;
+        let HandoffAsk {
+            id,
+            current,
+            thread,
+            revision,
+            model,
+            handoff: choice,
+        } = ask;
+        let bot = current.id;
+        // Mode and Fast belong to an agent: the new one starts on the
+        // Bot's own when the Bot is on it, else on its defaults.
+        let on_bots_agent = koru_ai_provider_agent::agent_kind_of(&model.provider)
+            .is_some_and(|kind| kind.kind == current.definition.configuration.provider);
+        let own = &current.definition.configuration.selection;
+        let configuration = configured(
+            &BotCreationConfig {
+                name: current.definition.name.clone(),
+                avatar: current.definition.avatar,
+                model,
+                mode: on_bots_agent
+                    .then(|| own.mode.as_ref().map(|mode| mode.as_str().to_owned()))
+                    .flatten(),
+                fast: on_bots_agent.then_some(own.fast).flatten(),
+            },
+            None,
+        )?;
+        let state: handoff::State = self.person_read(owner, Query::Handoff { bot, thread })?;
+        if state.working {
+            return Err(Error::TurnRunning.into());
+        }
+        let lines: Vec<handoff::Line> =
+            self.person_read(owner, Query::HandoffTranscript { bot, thread })?;
+        // A conversation its agent never answered has nothing to hand over.
+        let answered = lines
+            .iter()
+            .any(|line| matches!(line.sender, handoff::Sender::Bot { .. }));
+        if answered && !choice.skip_note && !state.stuck && state.note.is_none() {
+            execute(Command::Change {
+                id: Uuid::new_v5(&id, b"handoff-note"),
+                action: Change::HandoffNote {
+                    bot,
+                    thread,
+                    revision,
+                    from: choice.from,
+                    to: choice.to,
+                },
+            })?;
+            return Ok(wire::Response::HandoffWriting { request: id });
+        }
+        let note = state.note.and_then(|note| note.reply);
+        // The file: the note and the conversation so far, with each
+        // reply's tools. A switch never waits on it: without it, the new
+        // agent still reads the conversation itself.
+        let turns: Vec<Uuid> = lines.iter().filter_map(|line| line.turn).collect();
+        let tools = koru_bots_engine::bot_database::tool_calls(&self.root, bot, &turns)
+            .unwrap_or_else(|error| {
+                tracing::warn!(target: "koru::bots", event = "handoff.tools_unread", %error);
+                Default::default()
+            });
+        let folder = current
+            .definition
+            .configuration
+            .working_folder
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| koru_bots_engine::folders::managed_path(&self.root, bot));
+        let file = handoff::File {
+            from: &choice.from,
+            to: &choice.to,
+            note: note.as_deref(),
+            lines: &lines,
+            tools: &tools,
+            now_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as i64),
+        };
+        let path = handoff::write(&folder, &file)
+            .inspect_err(|error| {
+                tracing::warn!(target: "koru::bots", event = "handoff.file_unwritten", %error);
+            })
+            .ok();
+        let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
+            convert(execute(Command::Change {
+                id: Uuid::new_v5(&id, b"handoff-switch"),
+                action: Change::SwitchAgent {
+                    bot,
+                    thread,
+                    revision,
+                    provider: configuration.provider,
+                    selection: configuration.selection,
+                    from: choice.from,
+                    to: choice.to,
+                    handoff: path,
+                    note: note.is_some(),
+                },
+            })?)?;
+        Ok(wire::Response::Settings {
+            request: id,
+            revision: result.answer.revision,
+            model: model_view(&result.answer.configuration)?,
+            mode: result
+                .answer
+                .configuration
+                .selection
+                .mode
+                .map(|m| m.as_str().to_owned()),
+            fast: result.answer.configuration.selection.fast,
+            replayed: result.replayed,
+        })
     }
 }

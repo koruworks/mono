@@ -337,6 +337,7 @@ fn a_bot_tab_offers_path_references_and_nothing_else_the_owner_refuses() {
         koru_ai_ui::OwnedOffers {
             path_references: true,
             rename: true,
+            handoff: true,
             ..koru_ai_ui::OwnedOffers::default()
         },
         "and nothing else beyond the conversation"

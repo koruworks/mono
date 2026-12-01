@@ -390,6 +390,9 @@ pub enum MenuAction {
     /// **Move a Bot to another folder** (2026-12-01): the folder dialog,
     /// then its files move and its conversations continue there.
     MoveBotFolder,
+    /// **Switch a Bot's model** (2026-12-01): its conversation's model
+    /// picker opens; another agent's model hands the conversation over.
+    SwitchBotModel,
     BotSettings,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
@@ -1394,6 +1397,12 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsMoveFolder,
+                ));
+            }
+            MenuAction::SwitchBotModel => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsSwitchModel,
                 ));
             }
             MenuAction::BotSettings => {

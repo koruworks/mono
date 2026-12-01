@@ -237,6 +237,7 @@ fn typed_settings_keep_exact_receipts_and_validate_before_mutation() {
         model,
         mode: None,
         fast: Some(true),
+        handoff: None,
     };
     assert!(matches!(
         f.gateway
@@ -410,4 +411,126 @@ fn a_bot_reply_saves_once_per_request_into_the_bots_workspace() {
         ));
     }
     assert_eq!(f.store.writes.load(Ordering::Relaxed), writes + 1);
+}
+
+/// **Another agent's model hands the conversation off** (2026-12-01):
+/// while work is owed it waits; a conversation its agent never answered
+/// has no note to ask for, and switches at once, with the handoff file in
+/// the Bot's folder and the switch in the chat. (The note itself, asked of
+/// an agent that answered, is the engine's: `person::tests::handoff`.)
+#[test]
+fn another_agents_model_hands_the_conversation_off_with_a_file() {
+    use koru_ai_core::bots::*;
+    use koru_ai_wire::bot_threads::Handoff;
+    let setup = |f: &Fixture, folder: &std::path::Path| {
+        f.fs.entries
+            .lock()
+            .unwrap()
+            .insert(folder.to_path_buf(), true);
+        let mut command = form(f);
+        if let BotCommand::CreateBotWithRole { folder: choice, .. } = &mut command {
+            *choice = BotFolderChoice::Selected {
+                path: folder.to_str().unwrap().to_owned(),
+            };
+        }
+        creation(f.gateway.window_command(command).unwrap())
+            .bot
+            .unwrap()
+    };
+    let settings = |bot: &Bot, model: &koru_ai_core::ModelSelection, handoff| C::Settings {
+        id: Uuid::new_v4(),
+        bot: bot.id,
+        thread: bot.main_chat,
+        revision: 1,
+        model: model.clone(),
+        mode: None,
+        fast: None,
+        handoff,
+    };
+    let names = |skip_note| {
+        Some(Handoff {
+            from: "Claude · Opus 5.5".into(),
+            to: "Codex · GPT-5.5".into(),
+            skip_note,
+        })
+    };
+    let other = |bot: &Bot| {
+        let kind = koru_ai_provider_agent::agent_provider_kinds()
+            .into_iter()
+            .find(|kind| kind.id != bot.config.model.provider)
+            .unwrap();
+        koru_ai_core::ModelSelection {
+            provider: kind.id,
+            requested_model: koru_ai_core::AGENT_DEFAULT_MODEL.into(),
+            default_reasoning: Default::default(),
+        }
+    };
+
+    // Work owed: the switch waits for it.
+    let f = Fixture::new();
+    let folder = tempfile::tempdir().unwrap();
+    let bot = setup(&f, folder.path());
+    let model = other(&bot);
+    assert!(matches!(
+        f.gateway
+            .thread_command(&principal(), settings(&bot, &model, None), |_| Ok(())),
+        Err(Refusal::Engine(Error::InvalidRequest))
+    ));
+    request(
+        &f,
+        C::Send {
+            id: Uuid::new_v4(),
+            bot: bot.id,
+            thread: bot.main_chat,
+            body: "Synthetic input".into(),
+            in_reply_to: None,
+            attachments: vec![],
+            references: vec![],
+        },
+    );
+    assert!(matches!(
+        f.gateway
+            .thread_command(&principal(), settings(&bot, &model, names(false)), |_| Ok(
+                ()
+            )),
+        Err(Refusal::Engine(Error::TurnRunning))
+    ));
+
+    // Never answered: no note to ask for; the switch, at once.
+    let f = Fixture::new();
+    let folder = tempfile::tempdir().unwrap();
+    let bot = setup(&f, folder.path());
+    let model = other(&bot);
+    let R::Settings {
+        revision,
+        model: now,
+        ..
+    } = request(&f, settings(&bot, &model, names(false)))
+    else {
+        panic!("the switch")
+    };
+    assert_eq!(revision, 2);
+    assert_eq!(now.provider, model.provider);
+    let dir = folder.path().join(".koru").join("handoffs");
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let text = std::fs::read_to_string(dir.join(&files[0])).unwrap();
+    assert!(text.contains("# Handoff: Claude · Opus 5.5 → Codex · GPT-5.5"));
+    assert!(text.contains("wrote no note"));
+    let R::History { messages, .. } = request(
+        &f,
+        C::History {
+            thread: bot.main_chat,
+            before: None,
+        },
+    ) else {
+        panic!()
+    };
+    let switched = serde_json::to_string(&messages).unwrap();
+    assert!(switched.contains("agent_switched"), "{switched}");
+    assert!(switched.contains(&files[0]), "{switched}");
 }

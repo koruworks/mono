@@ -195,6 +195,17 @@ pub enum Query {
         bot: Uuid,
         thread: Uuid,
     },
+    /// Where a conversation stands for a handoff to another agent
+    /// (2026-12-01).
+    Handoff {
+        bot: Uuid,
+        thread: Uuid,
+    },
+    /// The conversation so far, for a handoff's file (2026-12-01).
+    HandoffTranscript {
+        bot: Uuid,
+        thread: Uuid,
+    },
     ChangeReceipt {
         id: Uuid,
         action: Change,
@@ -300,6 +311,32 @@ pub enum Change {
         revision: u64,
         provider: koru_session_protocol::ProviderKind,
         selection: koru_session_protocol::LaunchSelection,
+    },
+    /// **Ask the conversation's agent for a handoff note** (2026-12-01):
+    /// one more turn before it moves to `to`. `from` and `to` are how the
+    /// chat names the agents and models.
+    HandoffNote {
+        bot: Uuid,
+        thread: Uuid,
+        revision: u64,
+        from: String,
+        to: String,
+    },
+    /// **Move the conversation to another agent** (2026-12-01), once it is
+    /// not working. `handoff` is the file the gateway wrote in the Bot's
+    /// folder, relative to it; `note` whether it holds the old agent's note.
+    SwitchAgent {
+        bot: Uuid,
+        thread: Uuid,
+        revision: u64,
+        provider: koru_session_protocol::ProviderKind,
+        selection: koru_session_protocol::LaunchSelection,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<String>,
+        #[serde(default)]
+        note: bool,
     },
     Create {
         bot: Uuid,

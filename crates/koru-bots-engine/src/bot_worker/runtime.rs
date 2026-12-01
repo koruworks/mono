@@ -337,7 +337,11 @@ pub(super) fn run(
                         account,
                     };
                     let fresh = configuration.fresh_session;
-                    let fresh_before_ms = configuration.folder_since_ms;
+                    // Neither a session from the old folder nor one from
+                    // before the conversation changed agent.
+                    let fresh_before_ms = configuration
+                        .folder_since_ms
+                        .max(configuration.switched_at_ms);
                     tracing::info!(
                         target: "koru::bots",
                         event = "turn.admitted",

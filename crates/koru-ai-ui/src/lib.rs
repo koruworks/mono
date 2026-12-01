@@ -973,6 +973,9 @@ pub struct ChatSurface {
     /// says so, and the document. *Open* follows that line while it is the
     /// one shown.
     stored_document: Option<(String, DocumentId)>,
+    /// **The footer's words for a Bot chat's switch to another agent on
+    /// its way** (2026-12-01), kept with it.
+    handoff_line: Option<String>,
     /// *Open* where it was last drawn, for the press.
     stored_open_link: Option<Rect>,
     /// The failed-start line's actions, where they were last drawn.
@@ -1513,6 +1516,7 @@ impl ChatSurface {
             retry_link: None,
             ollama_search_link: None,
             stored_document: None,
+            handoff_line: None,
             stored_open_link: None,
             failure_links: Vec::new(),
             footer: Default::default(),
@@ -5972,6 +5976,16 @@ impl ChatSurface {
         self.transcript.is_none() && self.pending_link_chat.is_none()
     }
 
+    /// **Open the composer's model picker for the chat shown**, as a press
+    /// on its chip does: a host's way to it (a Bot's *Switch model…*,
+    /// 2026-12-01). `false` until the chat is read.
+    pub fn open_model_choice(&mut self) -> bool {
+        if self.transcript.is_none() || self.unavailable.is_some() {
+            return false;
+        }
+        self.open_model_picker()
+    }
+
     /// Open the composer's model picker, as a press on its chip does.
     fn open_model_picker(&mut self) -> bool {
         self.tool_access_open = false;
@@ -5992,11 +6006,17 @@ impl ChatSurface {
     /// one. The pick is remembered as what new chats start on — the choice
     /// the setup used to save — so the next chat opens on it.
     pub(crate) fn start_chat_on(&mut self, model: ModelSelection) -> bool {
-        // An owned conversation keeps its owner's agent.
-        if self
+        // An owned conversation keeps its owner's agent, unless the owner
+        // takes handoffs (a Bot's chat, 2026-12-01).
+        let handoff = self
             .owned
             .as_ref()
-            .is_some_and(|owned| owned.provider != model.provider)
+            .is_some_and(|owned| owned.offers.handoff);
+        if !handoff
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.provider != model.provider)
         {
             return false;
         }
@@ -6020,6 +6040,21 @@ impl ChatSurface {
                 if transcript.chat.current_model.provider == model.provider
                     && agents::is_agent_provider(&model.provider)
                     && !self.model_locked() =>
+            {
+                let chat = transcript.chat.id;
+                self.send_command(Command::UpdateModel(
+                    chat,
+                    UpdateChatModelRequest {
+                        model: model.clone(),
+                    },
+                ))
+            }
+            // **Another agent, where the owner takes handoffs**: the owner
+            // hands the conversation over ([`Self::managed_command`]).
+            Some(transcript)
+                if handoff
+                    && transcript.chat.current_model.provider != model.provider
+                    && agents::is_agent_provider(&model.provider) =>
             {
                 let chat = transcript.chat.id;
                 self.send_command(Command::UpdateModel(

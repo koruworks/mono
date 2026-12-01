@@ -441,3 +441,158 @@ fn the_waiting_line_goes_after_three_seconds() {
     surface.managed.as_mut().unwrap().snapshot.waiting_messages = 1;
     assert_eq!(surface.managed_line(), Some(waiting));
 }
+
+/// **Another agent's model hands a Bot's conversation over** (2026-12-01):
+/// a `Settings` with the handoff, sent again while the conversation works
+/// and while the old agent writes its note, until the switch answers.
+#[test]
+fn another_agents_model_is_a_handoff_sent_again_until_the_conversation_moves() {
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_ref().unwrap();
+    let thread = state.thread();
+    let mut model = state.snapshot.conversation.chat.current_model.clone();
+    model.provider = koru_ai_core::AiProviderId::parse("agent-handoff-target").unwrap();
+    model.requested_model = "target-model".into();
+    assert_ne!(
+        model.provider,
+        state.snapshot.conversation.chat.current_model.provider
+    );
+    assert!(surface.queue_command(Command::UpdateModel(
+        thread,
+        UpdateChatModelRequest {
+            model: model.clone()
+        }
+    )));
+    let Command::Engine { command: sent, .. } = commands.try_recv().unwrap() else {
+        panic!("expected engine settings")
+    };
+    let C::Settings {
+        id,
+        mode,
+        fast,
+        handoff: Some(handoff),
+        ..
+    } = &sent
+    else {
+        panic!("a handoff")
+    };
+    let id = *id;
+    assert_eq!((mode, fast), (&None, &None), "the old agent's mode stays");
+    assert!(!handoff.skip_note);
+    assert_ne!(handoff.from, handoff.to);
+    let to = handoff.to.clone();
+    // The conversation works: said, and sent again shortly.
+    assert!(surface.managed_failed(
+        thread,
+        sent.clone(),
+        koru_ai_wire::Failure {
+            code: "bot_working".into(),
+            message: String::new(),
+            retryable: false,
+            details: Default::default(),
+        }
+    ));
+    let waiting = surface.managed_line().unwrap().to_owned();
+    assert!(waiting.contains(&to), "{waiting}");
+    surface.maintain_managed(Instant::now());
+    assert!(
+        !commands.try_iter().any(|c| matches!(
+            c,
+            Command::Engine {
+                command: C::Settings { .. },
+                ..
+            }
+        )),
+        "not at once"
+    );
+    surface.maintain_managed(Instant::now() + Duration::from_secs(4));
+    assert!(commands.try_iter().any(|c| matches!(
+        c,
+        Command::Engine { command: C::Settings { id: again, .. }, .. } if again == id
+    )));
+    // The old agent writes its note.
+    assert!(surface.managed_reply(thread, R::HandoffWriting { request: id }));
+    let writing = surface.managed_line().unwrap().to_owned();
+    assert!(writing.contains("handoff note"), "{writing}");
+    // Moved.
+    assert!(surface.managed_reply(
+        thread,
+        R::Settings {
+            request: id,
+            revision: 9,
+            model: model.clone(),
+            mode: None,
+            fast: None,
+            replayed: false,
+        }
+    ));
+    assert!(surface.managed.as_ref().unwrap().handoff.is_none());
+    assert_eq!(
+        surface.transcript.as_ref().unwrap().chat.current_model,
+        model
+    );
+    assert!(
+        surface
+            .managed_line()
+            .is_none_or(|line| !line.contains(&to))
+    );
+    // A refusal that is not the conversation working ends it.
+    assert!(surface.queue_command(Command::UpdateModel(
+        thread,
+        UpdateChatModelRequest {
+            model: {
+                let mut back = model.clone();
+                back.provider = koru_ai_core::AiProviderId::parse("agent-another").unwrap();
+                back
+            }
+        }
+    )));
+    let Command::Engine { command: back, .. } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(surface.managed_failed(
+        thread,
+        back,
+        koru_ai_wire::Failure {
+            code: "bot_conflict".into(),
+            message: String::new(),
+            retryable: false,
+            details: Default::default(),
+        }
+    ));
+    assert!(surface.managed.as_ref().unwrap().handoff.is_none());
+}
+
+/// Without the owner's handoff offer, the conversation keeps its agent.
+#[test]
+fn a_conversation_without_handoffs_keeps_its_agent() {
+    let (mut surface, commands, _updates) = surface();
+    let state = surface.managed.as_ref().unwrap();
+    let thread = state.thread();
+    let mut model = state.snapshot.conversation.chat.current_model.clone();
+    model.provider = koru_ai_core::AiProviderId::parse("agent-handoff-target").unwrap();
+    surface.queue_command(Command::UpdateModel(
+        thread,
+        UpdateChatModelRequest { model },
+    ));
+    assert!(!commands.try_iter().any(|c| matches!(
+        c,
+        Command::Engine {
+            command: C::Settings { .. },
+            ..
+        }
+    )));
+}
+
+/// **A host opens the model picker** (a Bot's *Switch model…*,
+/// 2026-12-01): only once the chat is read.
+#[test]
+fn a_host_opens_the_model_picker_once_the_chat_is_read() {
+    let mut unread = ChatSurface::new_owned_at(None);
+    assert!(!unread.open_model_choice());
+    assert!(!unread.chat_model_open);
+    let (mut surface, _commands, _updates) = surface();
+    assert!(surface.open_model_choice());
+    assert!(surface.chat_model_open);
+}

@@ -15,6 +15,7 @@ mod database;
 pub mod door;
 mod error;
 pub mod folders;
+pub mod handoff;
 pub mod launcher;
 mod limits;
 pub mod messages;

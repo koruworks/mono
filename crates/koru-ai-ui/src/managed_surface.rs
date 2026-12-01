@@ -6,9 +6,74 @@ use koru_ai_wire::bot_threads::{Command as C, Response as R};
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// How soon a handoff is asked again while it waits.
+const HANDOFF_RESEND: Duration = Duration::from_secs(3);
+
 impl ChatSurface {
-    pub(crate) fn managed_line(&self) -> Option<&'static str> {
+    /// **A refused switch to another agent**: while the conversation works
+    /// it is sent again shortly; any other refusal ends it, said as the
+    /// chat says refusals.
+    fn failed_handoff(
+        &mut self,
+        thread: ChatId,
+        command: &C,
+        failure: &koru_ai_wire::Failure,
+    ) -> bool {
+        let C::Settings {
+            id,
+            handoff: Some(_),
+            ..
+        } = command
+        else {
+            return false;
+        };
+        let words = self.failure_words(failure);
+        let Some(state) = self
+            .managed
+            .as_mut()
+            .filter(|state| state.thread() == thread)
+        else {
+            return false;
+        };
+        let Some(handoff) = state.handoff.as_mut().filter(|h| h.id() == Some(*id)) else {
+            return true;
+        };
+        if failure.code == "bot_working" || failure.retryable {
+            handoff.resend_at = Some(Instant::now() + HANDOFF_RESEND);
+        } else {
+            state.handoff = None;
+            self.status = Some(words);
+        }
+        self.refresh_handoff_line();
+        true
+    }
+
+    /// The footer's words for a switch on its way, kept as the switch
+    /// changes ([`Self::managed_line`]).
+    pub(crate) fn refresh_handoff_line(&mut self) {
+        self.handoff_line = self.managed.as_ref().and_then(|state| {
+            let handoff = state.handoff.as_ref()?;
+            let (from, to) = handoff.names();
+            Some(if handoff.writing {
+                koru_i18n::fill(
+                    koru_i18n::t(self.lang, koru_i18n::Key::BotsHandoffWriting),
+                    &[from, to],
+                )
+            } else {
+                koru_i18n::fill(
+                    koru_i18n::t(self.lang, koru_i18n::Key::BotsHandoffWaiting),
+                    &[to],
+                )
+            })
+        });
+    }
+
+    pub(crate) fn managed_line(&self) -> Option<&str> {
         let state = self.managed.as_ref()?;
+        // **A switch on its way** (2026-12-01): what it waits for.
+        if let Some(line) = &self.handoff_line {
+            return Some(line);
+        }
         // A turn that could not start comes first: its line carries the
         // only way on (Retry, Start new, Stop), and a turn that never
         // started has no live reply for the gap line to speak of.
@@ -112,6 +177,7 @@ impl ChatSurface {
             self.transcript = None;
             self.messages_dirty = true;
         }
+        self.handoff_line = None;
     }
 
     pub(crate) fn managed_command(&mut self, command: Command) -> Option<Command> {
@@ -170,6 +236,28 @@ impl ChatSurface {
                     references,
                 }
             }
+            // **Another agent's model: a handoff** (2026-12-01): the old
+            // agent writes its note, then the conversation moves.
+            Command::UpdateModel(id, request)
+                if id == thread && request.model.provider != chat.current_model.provider =>
+            {
+                C::Settings {
+                    id: uuid::Uuid::new_v4(),
+                    bot,
+                    thread,
+                    revision: state.snapshot.settings_revision,
+                    handoff: Some(koru_ai_wire::bot_threads::Handoff {
+                        from: self.model_name(&chat.current_model),
+                        to: self.model_name(&request.model),
+                        skip_note: false,
+                    }),
+                    model: request.model,
+                    // Mode and Fast are the old agent's: the gateway gives
+                    // the new one its own.
+                    mode: None,
+                    fast: None,
+                }
+            }
             Command::UpdateModel(id, request) if id == thread => C::Settings {
                 id: uuid::Uuid::new_v4(),
                 bot,
@@ -178,6 +266,7 @@ impl ChatSurface {
                 model: request.model,
                 mode: chat.agent_mode.clone(),
                 fast: chat.agent_fast,
+                handoff: None,
             },
             Command::UpdateAgentSettings(id, request) if id == thread => C::Settings {
                 id: uuid::Uuid::new_v4(),
@@ -187,6 +276,7 @@ impl ChatSurface {
                 model: chat.current_model.clone(),
                 mode: request.mode.or_else(|| chat.agent_mode.clone()),
                 fast: request.fast.or(chat.agent_fast),
+                handoff: None,
             },
             Command::Retry(id, request) if id == thread => {
                 let turn = state.snapshot.turns.iter().find(|turn| {
@@ -203,7 +293,36 @@ impl ChatSurface {
             }
             other => return Some(other),
         };
+        // A new choice replaces a switch on its way; a handoff is kept to
+        // be sent again until the conversation has moved.
+        if let (Some(state), C::Settings { handoff, .. }) = (&mut self.managed, &command) {
+            state.handoff = handoff.as_ref().map(|_| crate::managed::Handoff {
+                command: command.clone(),
+                writing: false,
+                resend_at: None,
+            });
+            self.refresh_handoff_line();
+        }
         Some(Command::Engine { thread, command })
+    }
+
+    /// **A model as the chip names it**: its agent and its listed name.
+    pub(crate) fn model_name(&self, model: &ModelSelection) -> String {
+        if agents::is_agent_provider(&model.provider) {
+            let agents = self
+                .settings
+                .as_ref()
+                .map(|settings| settings.agents.as_slice())
+                .unwrap_or_default();
+            agents::agent_chip_label(
+                agents,
+                &model.provider,
+                &model.requested_model,
+                self.listed_agent_models(&model.provider),
+            )
+        } else {
+            model.requested_model.clone()
+        }
     }
 
     pub(crate) fn managed_opened(&mut self, mut opened: managed::Opened) -> bool {
@@ -407,13 +526,30 @@ impl ChatSurface {
                 self.attempt = None;
                 self.pending_assistant_message_id = None;
             }
+            // The old agent writes its note: ask again shortly.
+            R::HandoffWriting { request } => {
+                let Some(handoff) = state.handoff.as_mut().filter(|h| h.id() == Some(request))
+                else {
+                    return false;
+                };
+                handoff.writing = true;
+                handoff.resend_at = Some(Instant::now() + HANDOFF_RESEND);
+            }
             R::Settings {
+                request,
                 revision,
                 model,
                 mode,
                 fast,
                 ..
             } => {
+                if state
+                    .handoff
+                    .as_ref()
+                    .is_some_and(|handoff| handoff.id() == Some(request))
+                {
+                    state.handoff = None;
+                }
                 if revision >= state.snapshot.settings_revision {
                     state.snapshot.settings_revision = revision;
                     let chat = &mut state.snapshot.conversation.chat;
@@ -433,6 +569,7 @@ impl ChatSurface {
         self.waiting = false;
         self.status = None;
         self.messages_dirty = true;
+        self.refresh_handoff_line();
         if accepted {
             if let Some(context) = accepted_context {
                 self.accepted_review_context(&context);
@@ -452,6 +589,9 @@ impl ChatSurface {
         failure: koru_ai_wire::Failure,
     ) -> bool {
         if self.failed_bot_save(thread, &command, &failure) {
+            return true;
+        }
+        if self.failed_handoff(thread, &command, &failure) {
             return true;
         }
         if self.failed_managed_attention(thread, &command, &failure) {
@@ -530,6 +670,17 @@ impl ChatSurface {
         let Some(state) = &mut self.managed else {
             return false;
         };
+        if let Some(handoff) = state.handoff.as_mut()
+            && handoff.resend_at.is_some_and(|at| now >= at)
+            && reader
+                .send(Command::Engine {
+                    thread: state.snapshot.conversation.chat.id,
+                    command: handoff.command.clone(),
+                })
+                .is_ok()
+        {
+            handoff.resend_at = None;
+        }
         if state.navigation.retry.is_some_and(|at| now >= at)
             && let Some(command) = state.navigation.pending.clone()
         {

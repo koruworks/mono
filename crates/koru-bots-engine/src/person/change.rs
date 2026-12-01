@@ -86,6 +86,10 @@ pub(super) fn authorize(c: &Connection, who: &Person, action: &Change) -> Result
                 Ok(())
             }
         }
+        Change::HandoffNote { bot, thread, .. } | Change::SwitchAgent { bot, thread, .. } => {
+            owner(c, who, *bot)?;
+            messages::authorize_thread(c, who, *thread)
+        }
         Change::Configure { bot, .. }
         | Change::MoveFolder { bot, .. }
         | Change::Knowledge { bot, .. }
@@ -453,9 +457,59 @@ pub(super) fn apply(
             revision,
             provider,
             selection,
-        } => value(crate::configuration::set_conversation(
-            &tx, who, *bot, *thread, *revision, provider, selection,
+        } => {
+            let before = crate::configuration::conversation(&tx, *bot, *thread)?;
+            let after = crate::configuration::set_conversation(
+                &tx, who, *bot, *thread, *revision, provider, selection,
+            )?;
+            // **A model change is recorded in the chat** (2026-12-01).
+            let model = |c: &crate::configuration::Configuration| {
+                c.selection
+                    .model
+                    .as_ref()
+                    .map_or_else(|| "default".to_owned(), |m| m.as_str().to_owned())
+            };
+            let (from, to) = (model(&before.configuration), model(&after.configuration));
+            if from != to {
+                crate::handoff::model_changed(&tx, *bot, *thread, &from, &to, now)?;
+            }
+            value(after)?
+        }
+        Change::HandoffNote {
+            bot,
+            thread,
+            revision,
+            from,
+            to,
+        } => value(crate::handoff::ask_note(
+            &tx, *bot, *thread, *revision, from, to, now,
         )?)?,
+        Change::SwitchAgent {
+            bot,
+            thread,
+            revision,
+            provider,
+            selection,
+            from,
+            to,
+            handoff,
+            note,
+        } => {
+            crate::handoff::switch(
+                &tx,
+                *bot,
+                *thread,
+                *revision,
+                provider,
+                selection,
+                from,
+                to,
+                handoff.as_deref(),
+                *note,
+                now,
+            )?;
+            value(crate::configuration::conversation(&tx, *bot, *thread)?)?
+        }
         Change::Conversation { bot, title } => {
             messages::authorize_bot(&tx, who, *bot)?;
             if title.chars().count() > 256 {

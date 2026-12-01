@@ -13,6 +13,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// **A handoff to another agent** (2026-12-01), as [`Command::Settings`]
+/// carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "BotThreadHandoff")]
+pub struct Handoff {
+    /// The agent and model the conversation is on, as the chat names them.
+    pub from: String,
+    /// The agent and model it moves to.
+    pub to: String,
+    /// Switch without asking the old agent for its note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_note: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotThreadCommand")]
@@ -84,6 +99,14 @@ pub enum Command {
         model: ModelSelection,
         mode: Option<String>,
         fast: Option<bool>,
+        /// **Moving the conversation to another agent** (2026-12-01): how
+        /// the chat names the two, and whether to skip the old agent's
+        /// note. Required for another agent's model; the answer is
+        /// [`Response::HandoffWriting`] while the old agent writes its
+        /// note, and a `turn_running` refusal while the conversation
+        /// works — the same command, sent again, carries on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<Handoff>,
     },
     Questions {
         thread: ChatId,
@@ -374,6 +397,11 @@ pub enum Response {
         mode: Option<String>,
         fast: Option<bool>,
         replayed: bool,
+    },
+    /// **The old agent is writing its handoff note** (2026-12-01): the
+    /// conversation moves once it is done; send the same command again.
+    HandoffWriting {
+        request: Uuid,
     },
     Questions {
         questions: Vec<Question>,

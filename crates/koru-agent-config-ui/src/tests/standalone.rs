@@ -75,6 +75,8 @@ struct Host {
     applies: Applies,
     asked: Vec<String>,
     accounts: Vec<crate::picker::AgentAccounts<String>>,
+    /// Another ready agent, and the conversation may move to it.
+    handoff: bool,
 }
 
 impl Host {
@@ -90,35 +92,48 @@ impl Host {
             applies: Applies::NextTask,
             asked: Vec::new(),
             accounts: Vec::new(),
+            handoff: false,
         }
     }
 
     fn inputs(&self) -> Inputs<'_, String> {
         let offers_footer = self.model == "opus";
+        let mut agents = vec![
+            Agent {
+                id: "claude".to_owned(),
+                key: Some("claude"),
+                label: "Claude",
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::Ready),
+                hidden: false,
+                listing: Listing::Listed(self.models.clone()),
+            },
+            Agent {
+                id: "missing".to_owned(),
+                key: Some("missing"),
+                label: "Missing",
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::NotInstalled),
+                hidden: false,
+                listing: Listing::Loading,
+            },
+        ];
+        if self.handoff {
+            agents.push(Agent {
+                id: "codex".to_owned(),
+                key: Some("codex"),
+                label: "Codex",
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::Ready),
+                hidden: false,
+                listing: Listing::Listed(self.models.clone()),
+            });
+        }
         Inputs {
             report: None,
             accounts: self.accounts.clone(),
             lang: Lang::En,
-            agents: vec![
-                Agent {
-                    id: "claude".to_owned(),
-                    key: Some("claude"),
-                    label: "Claude",
-                    mark: ProfileMark::Glyph(icons::ROBOT),
-                    readiness: Some(Readiness::Ready),
-                    hidden: false,
-                    listing: Listing::Listed(self.models.clone()),
-                },
-                Agent {
-                    id: "missing".to_owned(),
-                    key: Some("missing"),
-                    label: "Missing",
-                    mark: ProfileMark::Glyph(icons::ROBOT),
-                    readiness: Some(Readiness::NotInstalled),
-                    hidden: false,
-                    listing: Listing::Loading,
-                },
-            ],
+            agents,
             builtin: None,
             current: Some(Current {
                 provider: &self.provider,
@@ -127,6 +142,7 @@ impl Host {
             }),
             applies: self.applies,
             allowed: None,
+            handoff: self.handoff,
             preferred: None,
             favorites: &self.favorites,
             manage: true,
@@ -487,6 +503,60 @@ fn a_begun_conversation_locks_what_its_host_says_and_a_next_task_never_does() {
         (rows, choosable)
     });
     assert!(!rows.is_empty() && choosable.iter().any(|can| *can));
+}
+
+/// **A begun conversation that may be handed over** (a Bot's chat,
+/// 2026-12-01): the rail stays; its own agent stays as locked as its host
+/// says, and another ready agent's models — *Default* too — can be chosen.
+#[test]
+fn a_handoff_host_offers_another_agents_models_in_a_begun_conversation() {
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.handoff = true;
+    host.applies = Applies::Conversation {
+        begun: true,
+        agent_begun: true,
+        model_locked: true,
+        effort_locked: true,
+    };
+    open(&mut host, &mut lent);
+    let (hidden, marks) = read(&host, &lent, |picker| {
+        (picker.rail_hidden(), picker.marks())
+    });
+    assert!(!hidden);
+    assert!(marks.contains(&RailEntry::Agent("codex".to_owned())));
+    let choosable = |host: &Host, lent: &Lent| {
+        read(host, lent, |picker| {
+            let rows = picker.rows();
+            let choosable = picker.choosable(&rows);
+            rows.into_iter().zip(choosable).collect::<Vec<_>>()
+        })
+    };
+    press(
+        &mut host,
+        &mut lent,
+        elements::mark_key(&RailEntry::Agent("codex".to_owned())),
+    );
+    let rows = choosable(&host, &lent);
+    assert!(
+        rows.iter().any(|(row, can)| *row == Row::Default && *can),
+        "another agent's Default starts its new session"
+    );
+    assert!(
+        rows.iter()
+            .filter(|(row, _)| matches!(row, Row::Model(..)))
+            .all(|(_, can)| *can)
+    );
+    press(
+        &mut host,
+        &mut lent,
+        elements::mark_key(&RailEntry::Agent("claude".to_owned())),
+    );
+    assert!(
+        choosable(&host, &lent)
+            .iter()
+            .all(|(row, can)| !can || *row == Row::LegacyToggle),
+        "its own agent stays as its host locks it"
+    );
 }
 
 #[test]

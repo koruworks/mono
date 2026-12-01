@@ -365,3 +365,11 @@ fn edit_role_asks_for_the_bots_role_page() {
     assert!(f.view.open_role());
     assert_eq!(f.view.role_request.take(), Some(role));
 }
+
+/// **Switch model…** (2026-12-01) waits for the conversation to be read
+/// before it opens the picker: the roster keeps asking until then.
+#[test]
+fn switch_model_waits_for_the_conversation() {
+    let mut f = Fixture::opened(unpaused());
+    assert!(!f.view.switch_model());
+}

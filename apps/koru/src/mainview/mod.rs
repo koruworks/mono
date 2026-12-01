@@ -5051,6 +5051,7 @@ impl MainView {
                     | MenuAction::EditBotIdentity
                     | MenuAction::EditBotRole
                     | MenuAction::MoveBotFolder
+                    | MenuAction::SwitchBotModel
                     | MenuAction::BotNewConversation,
                 ) => self
                     .explore

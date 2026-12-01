@@ -9807,6 +9807,20 @@
                 "nullable": true,
                 "type": "boolean"
               },
+              "handoff": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotThreadHandoff"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "**Moving the conversation to another agent** (2026-12-01): how\nthe chat names the two, and whether to skip the old agent's\nnote. Required for another agent's model; the answer is\n[`Response::HandoffWriting`] while the old agent writes its\nnote, and a `turn_running` refusal while the conversation\nworks — the same command, sent again, carries on."
+              },
               "id": {
                 "format": "uuid",
                 "type": "string"
@@ -10109,6 +10123,29 @@
         "required": [
           "cursor",
           "observation"
+        ],
+        "type": "object"
+      },
+      "BotThreadHandoff": {
+        "additionalProperties": false,
+        "description": "**A handoff to another agent** (2026-12-01), as [`Command::Settings`]\ncarries it.",
+        "properties": {
+          "from": {
+            "description": "The agent and model the conversation is on, as the chat names them.",
+            "type": "string"
+          },
+          "skip_note": {
+            "description": "Switch without asking the old agent for its note.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "The agent and model it moves to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
         ],
         "type": "object"
       },
@@ -10688,6 +10725,26 @@
               "revision",
               "model",
               "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "**The old agent is writing its handoff note** (2026-12-01): the\nconversation moves once it is done; send the same command again.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "handoff_writing"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request"
             ],
             "type": "object"
           },
@@ -11847,6 +11904,102 @@
               "revision",
               "provider",
               "selection"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Ask the conversation's agent for a handoff note** (2026-12-01):\none more turn before it moves to `to`. `from` and `to` are how the\nchat names the agents and models.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "handoff_note"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "thread",
+              "revision",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "**Move the conversation to another agent** (2026-12-01), once it is\nnot working. `handoff` is the file the gateway wrote in the Bot's\nfolder, relative to it; `note` whether it holds the old agent's note.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "handoff": {
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "switch_agent"
+                ],
+                "type": "string"
+              },
+              "note": {
+                "default": false,
+                "type": "boolean"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/ProviderKind"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "selection": {
+                "$ref": "#/components/schemas/LaunchSelection"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "thread",
+              "revision",
+              "provider",
+              "selection",
+              "from",
+              "to"
             ],
             "type": "object"
           },
@@ -13703,6 +13856,12 @@
               }
             ],
             "default": {}
+          },
+          "switched_at_ms": {
+            "description": "**When the conversation last moved to another agent** (2026-12-01),\nkept with the conversation's own settings: a saved session from\nbefore it, of any agent, is never resumed, so going back to an agent\nnever picks up a session that missed what the other one did.",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "working_folder": {
             "default": null,
@@ -21779,6 +21938,58 @@
               "kind": {
                 "enum": [
                   "conversation_settings"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Where a conversation stands for a handoff to another agent\n(2026-12-01).",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "handoff"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The conversation so far, for a handoff's file (2026-12-01).",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "handoff_transcript"
                 ],
                 "type": "string"
               },

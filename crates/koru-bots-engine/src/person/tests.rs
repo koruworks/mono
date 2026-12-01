@@ -2,6 +2,7 @@
 use super::*;
 use crate::capacity::{Admission, Decision};
 use rusqlite::params;
+mod handoff;
 mod lifecycle;
 mod lists;
 mod permissions;
@@ -27,6 +28,7 @@ impl Fixture {
             configuration: Configuration {
                 fresh_session: false,
                 folder_since_ms: None,
+                switched_at_ms: None,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,

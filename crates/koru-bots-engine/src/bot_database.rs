@@ -102,6 +102,65 @@ impl BotDatabase {
     }
 }
 
+/// **The tool calls each of `turns` made** (2026-12-01), for a handoff's
+/// transcript: each started call's title and, on the same line, the start
+/// of what it was asked, in the order they started. Read only, beside the
+/// Bot's running worker; a Bot with no journal yet has none.
+pub fn tool_calls(
+    root: &Path,
+    bot: Uuid,
+    turns: &[Uuid],
+) -> Result<std::collections::BTreeMap<Uuid, Vec<String>>, Error> {
+    /// A call's line, not its whole input.
+    const LINE_CHARS: usize = 200;
+    let mut calls = std::collections::BTreeMap::new();
+    let path = root.join("bots").join(bot.to_string()).join("bot.db");
+    if bot.is_nil() || turns.is_empty() || !path.is_file() {
+        return Ok(calls);
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_secs(2))?;
+    let mut statement = connection.prepare(
+        "SELECT payload FROM turn_journal WHERE turn=?1 AND kind='event' ORDER BY sequence",
+    )?;
+    for turn in turns {
+        let mut lines = Vec::new();
+        let rows = statement.query_map([turn.to_string()], |r| r.get::<_, Vec<u8>>(0))?;
+        for payload in rows {
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&payload?) else {
+                continue;
+            };
+            if event["kind"] != "tool_started" {
+                continue;
+            }
+            let label = event["label"].as_str().unwrap_or("").trim();
+            let input = event["input"]
+                .as_str()
+                .and_then(|input| input.lines().map(str::trim).find(|line| !line.is_empty()))
+                .unwrap_or("");
+            let mut line = match (label.is_empty(), input.is_empty()) {
+                (false, false) if !label.contains(input) => format!("{label}: {input}"),
+                (false, _) => label.to_owned(),
+                (true, _) => input.to_owned(),
+            };
+            if line.is_empty() {
+                continue;
+            }
+            if line.chars().count() > LINE_CHARS {
+                line = line.chars().take(LINE_CHARS).collect::<String>() + "…";
+            }
+            lines.push(line);
+        }
+        if !lines.is_empty() {
+            calls.insert(*turn, lines);
+        }
+    }
+    Ok(calls)
+}
+
 pub enum JournalEntry<'a> {
     Input(&'a [u8]),
     Event(&'a [u8]),

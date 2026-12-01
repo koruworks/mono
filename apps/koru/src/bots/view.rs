@@ -153,6 +153,10 @@ pub(crate) const BOT_OFFERS: koru_ai_ui::OwnedOffers = koru_ai_ui::OwnedOffers {
     working_folder: false,
     tool_access: false,
     path_references: true,
+    // **Switching agent in the chat** (2026-12-01: "Support switching
+    // models"): another agent's model hands the conversation over, with the
+    // old agent's note and a transcript in the Bot's folder.
+    handoff: true,
 };
 
 /// **The Bot owner's refusals the chat says in the Bot's words**
@@ -933,6 +937,14 @@ impl BotView {
     /// through `TabView::chat_view`.
     /// `None` while the conversation is let go (its Bot in Trash): the
     /// window's passes never reach a chat kept only for its draft.
+    /// **Switch model…** (2026-12-01): the conversation's model picker,
+    /// where another agent's model hands it over. `false` until it is read.
+    pub(crate) fn switch_model(&mut self) -> bool {
+        self.conversation
+            .as_mut()
+            .is_some_and(|conversation| conversation.open_model_choice())
+    }
+
     pub(crate) fn conversation(&self) -> Option<&AiChatView> {
         self.conversation
             .as_ref()

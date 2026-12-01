@@ -65,6 +65,7 @@ fn main() {
                 configuration: koru_bots_engine::configuration::Configuration {
                     fresh_session: false,
                     folder_since_ms: None,
+                    switched_at_ms: None,
                     provider: if real.is_some() { "claude" } else { "codex" }
                         .parse()
                         .unwrap(),
