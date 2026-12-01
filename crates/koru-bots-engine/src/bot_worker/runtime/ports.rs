@@ -199,7 +199,11 @@ impl sessions::Port for Port {
                     .parse()
                     .map_err(|_| Error::InvalidRequest)?,
                 launch: DelegationLaunch {
-                    model: self.selection.model.clone(),
+                    // The model rides in the request's selection, as every
+                    // provider reads it. Codex refuses a launch that names
+                    // one (2026-12-01: a Bot on GPT-6.2-Astra "can't run as
+                    // a Bot"); ACP reads either.
+                    model: None,
                     mcp_endpoint: self.endpoint.clone(),
                     credential: Some(secret.expose().parse().map_err(|_| Error::InvalidRequest)?),
                     tools: tools.try_into().map_err(|_| Error::InvalidRequest)?,

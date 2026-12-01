@@ -161,9 +161,10 @@ pub enum SetupFailure {
     Provider,
     Input,
     Retirement,
-    /// **The agent cannot run as a Bot** (2026-11-24): Koru cannot switch
-    /// off the sub-agents it may start, so it refuses to hand it a Bot's
-    /// credentials and tools. No retry can change that; another agent can.
+    /// **The agent refused the session's settings** — its model, level or
+    /// mode (`CapabilityNotNegotiated`). First named for agents whose
+    /// sub-agents Koru cannot switch off (2026-11-24), which Bots now run
+    /// (2026-12-01). No retry changes it; another model or agent can.
     Unsupported,
 }
 impl Database {
