@@ -1,0 +1,33 @@
+title = "Copy document URLs, sharper light-theme text, and Cloud sync deletion fix"
+
+summary = [
+  "You can now copy canonical koru:// document URLs from the Documents sidebar, document tabs, and Tasks page links, and Koru's MCP server accepts those links directly as document IDs.",
+  "Light-theme text and terminal foregrounds now use pure black for stronger contrast, and desktop Text Rendering adds a 0 coverage gamma option.",
+  "Fixed a Cloud sync stall in workspaces with many permanent deletions.",
+]
+
+body = """
+## Copy document URLs and MCP links
+
+- On desktop, **Copy URL** is now available in the Documents sidebar context
+  menu (for one or multiple selected documents), the document tab menu, and
+  linked documents on Tasks pages.
+- Copying produces canonical `koru://doc/...` links (one per line when multiple
+  documents are selected) and confirms with a brief toast.
+- Koru's MCP server now accepts `koru://doc/...` links directly in document and
+  parent-document ID fields, so links pasted into an AI assistant work without
+  manual editing.
+
+## Text rendering and contrast
+
+- Light-theme primary text, carets, and terminal foregrounds now use pure black
+  (`#000000`) on desktop and Android for stronger contrast.
+- On desktop, **Settings → Text Rendering** now includes a `0` coverage gamma
+  option (`0` through `3`) for crisp, unsoftened glyph edges.
+
+## Cloud sync
+
+- Fixed an issue where workspaces with many permanent deletions could stall
+  Cloud sync (`1 held`) by growing the workspace system document's version
+  vector past Cloud's request limit.
+"""

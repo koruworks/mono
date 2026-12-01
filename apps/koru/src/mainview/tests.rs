@@ -16863,3 +16863,81 @@ fn purge_quiescence_closes_pinned_and_unfocused_split_editors_in_every_window() 
     }
     assert!(second.shown_documents().contains(&other));
 }
+
+#[test]
+fn copy_url_copies_canonical_koru_doc_links_from_sidebar_tabs_and_page_links() {
+    let (mut v, _w) = on_document();
+    let doc_a = koru_core::DocumentId::new();
+    let doc_b = koru_core::DocumentId::new();
+    let node_a = NodeId::from_uuid(doc_a.as_uuid());
+    let node_b = NodeId::from_uuid(doc_b.as_uuid());
+
+    // Single sidebar document -> canonical koru://doc/<uuid> + toast.
+    assert!(v.run_menu_action(MenuSubject::Nodes(vec![node_a]), MenuAction::CopyUrl));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_a.as_uuid(), None).as_str())
+    );
+    assert_eq!(
+        v.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some("URL copied")
+    );
+
+    // Multi-select sidebar documents -> one koru://doc/<uuid> per line.
+    assert!(v.run_menu_action(
+        MenuSubject::Nodes(vec![node_a, node_b]),
+        MenuAction::CopyUrl
+    ));
+    let expected_multi = format!(
+        "{}\n{}",
+        koru_link::document_link(doc_a.as_uuid(), None),
+        koru_link::document_link(doc_b.as_uuid(), None),
+    );
+    assert_eq!(v.last_copied_url.as_deref(), Some(expected_multi.as_str()));
+    assert_eq!(
+        v.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some("2 URLs copied")
+    );
+
+    // Document tab -> copies the tab's document URL; non-document tab refuses.
+    let active = v.tabs().active();
+    v.tabs_mut().active_mut().document = Some(doc_b);
+    let doc_menu = ContextMenu::at_width(
+        MenuSubject::Tab(active),
+        (0.0, 0.0),
+        context_menu::tab_items(true, true, false, false),
+        context_menu::Anchor::Cursor,
+        240.0,
+    );
+    assert!(v.item_is_enabled(&doc_menu, MenuAction::CopyUrl));
+    assert!(v.run_menu_action(MenuSubject::Tab(active), MenuAction::CopyUrl));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_b.as_uuid(), None).as_str())
+    );
+
+    v.tabs_mut().active_mut().document = None;
+    assert!(!v.item_is_enabled(&doc_menu, MenuAction::CopyUrl));
+    assert!(!v.run_menu_action(MenuSubject::Tab(active), MenuAction::CopyUrl));
+
+    // Tasks page linked document delegates through PageAttachment to Nodes.
+    v.entity_file_kinds.insert(doc_a, false);
+    let page = koru_core::ids::PageKey::List(koru_core::ids::ListId::new());
+    let page_menu = ContextMenu::at_width(
+        MenuSubject::PageAttachment { page, file: doc_a },
+        (0.0, 0.0),
+        context_menu::page_link_items(),
+        context_menu::Anchor::Cursor,
+        240.0,
+    );
+    assert!(context_menu::page_link_items().contains(&MenuAction::CopyUrl));
+    assert!(v.item_is_enabled(&page_menu, MenuAction::CopyUrl));
+    assert!(v.run_menu_action(
+        MenuSubject::PageAttachment { page, file: doc_a },
+        MenuAction::CopyUrl,
+    ));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_a.as_uuid(), None).as_str())
+    );
+}

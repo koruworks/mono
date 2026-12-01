@@ -70,6 +70,7 @@ use revision::{revision, validate_base};
 
 mod image_upload;
 mod local_ids;
+mod peers;
 mod published_schema;
 mod revision;
 mod shared_surface;
@@ -1385,6 +1386,9 @@ pub struct LocalBackend {
     client: Arc<Mutex<Option<Client>>>,
     dialer: Option<koru_workspace::store::ClientFactory>,
     embedded: Option<Arc<dyn EmbeddedStore>>,
+    /// The install's saved Loro peer this process writes on, so an edit does
+    /// not add a permanent version-vector entry to the document it touches.
+    peers: Arc<peers::Peers>,
     /// Completed and pending image uploads for this process. The loopback
     /// listener and the tool handlers share it. An embedded host that
     /// implements the trait methods does not read this map.
@@ -1485,6 +1489,8 @@ struct Editing {
     /// Labels each commit on the document with the call's attribution, for as
     /// long as the edit lives.
     _attributed: Option<loro::Subscription>,
+    /// This call's hold on the saved peer, released when the edit ends.
+    _peer: peers::WritePeer,
 }
 
 /// The workspace system document, opened by [`LocalBackend::system_document`].
@@ -1493,6 +1499,7 @@ struct SystemSession {
     session: SessionGuard,
     doc: SystemDoc,
     _attributed: Option<loro::Subscription>,
+    _peer: peers::WritePeer,
 }
 
 /// Record, in memory, the workspace and the document `doc` belongs to, where
@@ -1534,8 +1541,15 @@ impl LocalBackend {
     /// failure is still reported — through the first call, and through
     /// `doctor`, which is the command whose whole job is to say.
     pub fn connect(segment: impl Into<String>, root: Option<&Path>) -> Result<Self, ToolError> {
+        let segment = segment.into();
         let backend = Self {
-            segment: segment.into(),
+            // The same root a session's outbox resolves to, so the pool and
+            // the outboxes that guard it are one directory.
+            peers: peers::Peers::new(
+                root.map(Path::to_path_buf)
+                    .or_else(koru_channel::store_root),
+            ),
+            segment,
             root: root.map(Path::to_path_buf),
             client: Arc::new(Mutex::new(None)),
             dialer: None,
@@ -1561,6 +1575,7 @@ impl LocalBackend {
             client: Arc::new(Mutex::new(None)),
             dialer: Some(dialer),
             embedded: None,
+            peers: peers::Peers::new(None),
             uploads: ImageUploads::new(),
             upload_origin: None,
         }
@@ -1585,6 +1600,14 @@ impl LocalBackend {
         self.uploads.clone()
     }
 
+    /// Write on peers saved under the Store root `root`, for a host whose
+    /// root is not discovered (a test's embedded Store).
+    #[cfg(test)]
+    fn with_peer_pool(mut self, root: PathBuf) -> Self {
+        self.peers = peers::Peers::new(Some(root));
+        self
+    }
+
     /// Use the same semantic backend over an in-process bounded Store worker.
     pub fn with_embedded(store: Arc<dyn EmbeddedStore>) -> Self {
         Self {
@@ -1593,6 +1616,7 @@ impl LocalBackend {
             client: Arc::new(Mutex::new(None)),
             dialer: None,
             embedded: Some(store),
+            peers: peers::Peers::new(None),
             uploads: ImageUploads::new(),
             upload_origin: None,
         }
@@ -1958,6 +1982,9 @@ impl LocalBackend {
         document: StoreDocumentId,
     ) -> Result<(Editing, WorkspaceDoc), ToolError> {
         let (session, mut doc) = self.join(workspace, document)?;
+        // Before the first op, the stamps included.
+        let peer = self.peers.take();
+        peer.pin(doc.doc());
         let stored = doc.doc().oplog_frontiers();
         let attributed = call.label(doc.doc());
         stamp_ids(&mut doc, workspace, document)?;
@@ -1966,6 +1993,7 @@ impl LocalBackend {
                 session,
                 stored,
                 _attributed: attributed,
+                _peer: peer,
             },
             doc,
         ))
@@ -2052,6 +2080,13 @@ impl LocalBackend {
         ids.sort();
         ids.dedup();
         let loro = loro::LoroDoc::new();
+        // On the saved peer only when there is one system document: folding a
+        // duplicate imports another document's history, which may hold this
+        // same peer's operations under the same counters.
+        let peer = self.peers.take();
+        if ids.len() <= 1 {
+            peer.pin(&loro);
+        }
         let attributed = message.map(|message| attribution::attribute_commits(&loro, message));
 
         let Some(canonical) = SystemDoc::canonical_document(&ids) else {
@@ -2082,6 +2117,7 @@ impl LocalBackend {
                 session: SessionGuard(session),
                 doc,
                 _attributed: attributed,
+                _peer: peer,
             }));
         };
 
@@ -2114,10 +2150,21 @@ impl LocalBackend {
             session: SessionGuard(session),
             doc,
             _attributed: attributed,
+            _peer: peer,
         }))
     }
 
     fn persist<T: Synced + ?Sized>(
+        &self,
+        session: &mut DocumentSession,
+        doc: &mut T,
+    ) -> Result<(), ToolError> {
+        let peer = doc.peer_id();
+        self.peers
+            .persisting(peer, || self.persist_on_peer(session, doc))
+    }
+
+    fn persist_on_peer<T: Synced + ?Sized>(
         &self,
         session: &mut DocumentSession,
         doc: &mut T,
@@ -3179,7 +3226,7 @@ impl LocalBackend {
             .parent_document_id
             .as_deref()
             .map(|value| {
-                StoreDocumentId::parse(value)
+                parse_document_ref(value)
                     .ok_or_else(|| ToolError::invalid("parent_document_id is not a UUID"))
             })
             .transpose()?;
@@ -6671,8 +6718,20 @@ fn run_json(run: &koru_core::TextRun) -> Value {
 fn workspace(s: &str) -> Result<StoreWorkspaceId, ToolError> {
     StoreWorkspaceId::parse(s).ok_or_else(|| ToolError::invalid("workspace_id is not a UUID"))
 }
+fn parse_document_ref(s: &str) -> Option<StoreDocumentId> {
+    if let Some(id) = StoreDocumentId::parse(s) {
+        return Some(id);
+    }
+    match koru_link::parse(s) {
+        Ok(koru_link::KoruLink::Document { document, .. }) => {
+            Some(StoreDocumentId::from_uuid(document))
+        }
+        _ => None,
+    }
+}
+
 fn document(s: &str) -> Result<StoreDocumentId, ToolError> {
-    StoreDocumentId::parse(s).ok_or_else(|| ToolError::invalid("document_id is not a UUID"))
+    parse_document_ref(s).ok_or_else(|| ToolError::invalid("document_id is not a UUID"))
 }
 fn history(s: &str) -> Result<HistoryEntryId, ToolError> {
     HistoryEntryId::parse(s).ok_or_else(|| ToolError::invalid("entry_id is not a UUID"))
@@ -10405,6 +10464,87 @@ mod tests {
     /// code block and `set_language` it `mermaid` in one `edit_document`
     /// batch, then read. The status rides on the read; nothing is written
     /// back, and the nodes beside the block stay as they were.
+    #[test]
+    fn repeated_edits_add_one_peer_to_the_document_not_one_per_call() {
+        let store = MemoryStore::new();
+        let page = store.add_page("Peers");
+        let pool = std::env::temp_dir().join(format!("koru-mcp-peers-{}", NodeId::new()));
+        let backend = store.backend().with_peer_pool(pool.clone());
+        let workspace_id = store.workspace.to_storage();
+        let document_id = page.to_storage();
+        let peers = || {
+            WorkspaceDoc::from_snapshot(&store.snapshots.lock().unwrap()[&page])
+                .unwrap()
+                .version()
+                .len()
+        };
+        let before = peers();
+        for i in 0..10 {
+            let read = call(
+                &backend,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": document_id}),
+            )
+            .unwrap();
+            call(
+                &backend,
+                "edit_document",
+                json!({
+                    "workspace_id": workspace_id,
+                    "document_id": document_id,
+                    "base_revision": read["revision"],
+                    "operations": [{
+                        "op": "insert",
+                        "node_id": NodeId::new().to_storage(),
+                        "parent_id": read["root_node_id"],
+                        "after_node_id": null,
+                        "kind": "paragraph",
+                        "text": format!("edit {i}"),
+                    }]
+                }),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            peers(),
+            before + 1,
+            "ten edits from one bridge are one version-vector entry"
+        );
+        // A second bridge on the same install finds the slot clean and reuses it.
+        let again = store.backend().with_peer_pool(pool.clone());
+        drop(backend);
+        let read = call(
+            &again,
+            "read_document",
+            json!({"workspace_id": workspace_id, "document_id": document_id}),
+        )
+        .unwrap();
+        call(
+            &again,
+            "edit_document",
+            json!({
+                "workspace_id": workspace_id,
+                "document_id": document_id,
+                "base_revision": read["revision"],
+                "operations": [{
+                    "op": "insert",
+                    "node_id": NodeId::new().to_storage(),
+                    "parent_id": read["root_node_id"],
+                    "after_node_id": null,
+                    "kind": "paragraph",
+                    "text": "after a restart",
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            peers(),
+            before + 1,
+            "a restarted bridge reuses the clean peer"
+        );
+        let _ = std::fs::remove_dir_all(&pool);
+    }
+
     #[test]
     fn a_diagram_written_through_edit_document_reads_back_drawing() {
         let store = MemoryStore::new();
@@ -14769,5 +14909,49 @@ mod tests {
         let unknown = update(line, json!({"done": true, "title": "Renamed"})).unwrap_err();
         assert!(unknown.message.contains("unknown field"), "{unknown}");
         assert!(store.state() == before, "a refused update wrote");
+    }
+
+    #[test]
+    fn read_document_accepts_koru_doc_urls_as_document_id() {
+        let store = MemoryStore::new();
+        let backend = store.backend();
+        let page = store.add_document(koru_core::explore::KIND_DOCUMENT, "Roadmap", "Ship it");
+        let (_, body) = store.stored(page);
+
+        let url = koru_link::document_link(page.as_uuid(), None);
+        let read = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": url,
+            }),
+        )
+        .expect("koru://doc/<uuid> resolves to the document");
+        assert_eq!(read["document_id"], page.to_storage());
+
+        let with_fragment = koru_link::document_link(page.as_uuid(), Some(body.as_uuid()));
+        let read_fragment = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": with_fragment,
+            }),
+        )
+        .expect("koru://doc/<uuid>#<node> resolves to the document");
+        assert_eq!(read_fragment["document_id"], page.to_storage());
+
+        let chat_url = koru_link::chat_link(uuid::Uuid::new_v4(), None);
+        let refused = call(
+            &backend,
+            "read_document",
+            json!({
+                "workspace_id": store.workspace.to_storage(),
+                "document_id": chat_url,
+            }),
+        )
+        .expect_err("a chat URL is not a document_id");
+        assert_eq!(refused.code, "invalid_request");
     }
 }

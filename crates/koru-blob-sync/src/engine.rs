@@ -997,13 +997,19 @@ impl BlobEngine {
         if trigger.clears_parks() {
             let mut state = self.state();
             let entry = state.entry(workspace).or_default();
-            if let Trigger::Requested(hash) = &trigger {
-                // A request is a person looking, and it reopens every park
-                // but one: a blob the Cloud has never held is waiting on
-                // another device, and looking at it again does not bring
-                // that device online. Its wait stands until it runs out;
-                // the rare triggers (enablement, a mapping change, policy)
-                // still clear everything, because those change the answer.
+            if matches!(trigger, Trigger::Requested(_) | Trigger::MappingChanged) {
+                // A request is a person looking, and a mapping change is a
+                // document pass that has just finished; each reopens every
+                // park but one. A blob the Cloud has never held is waiting on
+                // another device, and neither looking at it again nor another
+                // document pass brings that device online. Its wait stands
+                // until it runs out. The desktop and the phone raise a
+                // mapping change after *every* pass, an idle session's
+                // included, so clearing this wait there reset the backoff to
+                // its first step once a minute: one device asked Cloud for a
+                // missing blob 812 times in fourteen hours. Enablement and
+                // policy still clear everything, because those change the
+                // answer.
                 let now = Instant::now();
                 entry.parks.retain(|_, park| {
                     park.code == koru_cloud_blob::BlobCode::ObjectMissing.as_str()
@@ -1011,7 +1017,9 @@ impl BlobEngine {
                 });
                 let waiting: Vec<String> = entry.parks.keys().cloned().collect();
                 entry.backoff.retain(|hash, _| waiting.contains(hash));
-                entry.requested.insert(hash.as_str().to_owned());
+                if let Trigger::Requested(hash) = &trigger {
+                    entry.requested.insert(hash.as_str().to_owned());
+                }
             } else {
                 entry.parks.clear();
                 entry.backoff.clear();

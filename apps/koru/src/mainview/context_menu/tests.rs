@@ -277,6 +277,7 @@ fn a_document_tab_adds_rename_and_trash_without_changing_other_tabs() {
             MenuAction::CloseAll,
             MenuAction::Divider,
             MenuAction::RevealInExplore,
+            MenuAction::CopyUrl,
             MenuAction::Rename,
             MenuAction::MoveToTrash,
             MenuAction::NewSocialPost,
@@ -879,6 +880,7 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
             MenuAction::MoveNodesTo(4),
             MenuAction::OpenInNewTab,
             MenuAction::OpenDocumentInNewWindow,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveNodesToTrash(4),
@@ -889,8 +891,10 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     assert_eq!(node_items(4)[2].label(), "Move to\u{2026}");
     assert_eq!(node_items(4)[3].label(), "Open in new tabs");
     assert_eq!(node_items(4)[4].label(), "Open in a new window");
-    assert_eq!(node_items(4)[5].label(), "Export");
-    assert_eq!(node_items(4)[7].label(), "Move to trash");
+    assert_eq!(node_items(4)[5].label(), "Copy URL");
+    assert_eq!(node_items(4)[5].icon(), Some(koru_draw::icons::LINK));
+    assert_eq!(node_items(4)[6].label(), "Export");
+    assert_eq!(node_items(4)[8].label(), "Move to trash");
     assert_eq!(
         node_items(1),
         vec![
@@ -899,6 +903,7 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
             MenuAction::Rename,
             MenuAction::Attributes,
             MenuAction::MoveTo,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveToTrash,
@@ -912,7 +917,9 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     assert_eq!(node_items(1)[3].label(), "Attributes");
     assert_eq!(node_items(1)[4].label(), "Move to\u{2026}");
     assert!(node_items(1)[4].shortcut().is_some());
-    assert_eq!(node_items(1)[7].label(), "Move to trash");
+    assert_eq!(node_items(1)[5].label(), "Copy URL");
+    assert_eq!(node_items(1)[5].icon(), Some(koru_draw::icons::LINK));
+    assert_eq!(node_items(1)[8].label(), "Move to trash");
     // Attributes is a submenu parent, and its flyout holds the four pickers
     // R0 ships — A2's two, then A3/A4's.
     assert_eq!(

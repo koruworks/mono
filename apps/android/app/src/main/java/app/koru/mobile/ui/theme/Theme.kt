@@ -134,7 +134,7 @@ object AppearanceStore {
  */
 private val Light = lightColorScheme(
     background = Color.White, surface = Color.White,
-    onBackground = Color(0xFF1F1F1F), onSurface = Color(0xFF1F1F1F),
+    onBackground = Color(0xFF000000), onSurface = Color(0xFF000000),
     onSurfaceVariant = Color(0xFF6B6B6B),
     primary = Color(0xFF2F5FAF), onPrimary = Color.White,
     primaryContainer = Color(0xFFF4F7FC), onPrimaryContainer = Color(0xFF234A8A),

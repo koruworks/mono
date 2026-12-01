@@ -406,10 +406,14 @@ impl MobileHost {
                 .locate(document)
                 .map_err(|error| error.code().as_str().to_owned())?
                 .ok_or_else(|| "document_not_found".to_owned())?;
-            let snapshot = store
-                .snapshot(workspace, document)
+            let fork = store
+                .fork_document(workspace, document)
                 .map_err(|error| error.code().as_str().to_owned())?;
-            let mut model = koru_core::WorkspaceDoc::from_snapshot(&snapshot)
+            // The Store's own peer, as a body edit writes on: a fresh peer per
+            // tick would be a version-vector entry every replica keeps forever.
+            fork.set_peer_id(store.peer_id())
+                .map_err(|_| "document_peer_failed".to_owned())?;
+            let mut model = koru_core::WorkspaceDoc::adopt(fork)
                 .map_err(|_| "invalid_document_snapshot".to_owned())?;
             let before = model.version();
             // The same two stamps the rename seam writes, after `before` so
