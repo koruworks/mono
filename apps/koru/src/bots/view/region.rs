@@ -100,6 +100,8 @@ pub(crate) const FOLDER_PATH: Key = Key::surface(SURFACE, "folder-path");
 pub(crate) const CHANGE_FOLDER: Key = Key::surface(SURFACE, "change-folder");
 pub(crate) const FOLDER_FIXED: Key = Key::surface(SURFACE, "folder-fixed");
 pub(crate) const FOLDER_PENDING: Key = Key::surface(SURFACE, "folder-pending");
+pub(crate) const FOLDER_MOVE_HINT: Key = Key::surface(SURFACE, "folder-move-hint");
+pub(crate) const FOLDER_MOVE_NOTE: Key = Key::surface(SURFACE, "folder-move-note");
 pub(crate) const PAUSE: Key = Key::surface(SURFACE, "pause");
 pub(crate) const PAUSE_PENDING: Key = Key::surface(SURFACE, "pause-pending");
 pub(crate) const PAUSED_NOTICE: Key = Key::surface(SURFACE, "paused-notice");
@@ -717,31 +719,41 @@ impl BotView {
             actions.child(line(
                 "Bot folder pending",
                 FOLDER_PENDING,
-                self.words(Words::BotsSaving),
+                self.folder_pending_words(),
                 Ink::Hint,
             ))
-        } else if settings.folder_changeable() {
+        } else {
             // Inert, not hidden, while a change of the Bot is still being
-            // delivered: the owner would refuse it.
+            // delivered: the owner would refuse it. Once the folder is fixed
+            // the same button moves the Bot (2026-12-01).
             actions.child(self.button(
                 engine,
                 "Bot change folder",
                 CHANGE_FOLDER,
                 self.words(Words::BotsChangeFolder),
                 ActionStyle::Secondary,
-                !settings.can_change_folder(),
+                !settings.can_choose_folder(),
             ))
-        } else {
-            actions.child(
+        };
+        if !settings.folder_changeable() {
+            actions = actions.child(
                 line(
-                    "Bot folder fixed",
-                    FOLDER_FIXED,
-                    self.words(Words::BotsFolderFixed),
+                    "Bot folder move hint",
+                    FOLDER_MOVE_HINT,
+                    self.words(Words::BotsFolderMoveHint),
                     Ink::Hint,
                 )
                 .fill(),
+            );
+        }
+        let note = self.folder_move_words().map(|words| {
+            line(
+                "Bot folder move note",
+                FOLDER_MOVE_NOTE,
+                words,
+                Ink::Secondary,
             )
-        };
+        });
         card(FOLDER_CARD, Words::BotsFolder)
             .child(
                 text(self.words(Words::BotsRunsOnThisComputer))
@@ -757,6 +769,66 @@ impl BotView {
                 Ink::Secondary,
             ))
             .child(actions)
+            .children(note)
+    }
+
+    /// What the folder card says while its change is on its way: *Saving…*
+    /// for a folder chosen before the first task; *Moving…*, or that the
+    /// Bot is working and the move waits, for a move.
+    fn folder_pending_words(&self) -> String {
+        if self.settings.folder_changeable() {
+            return self.words(Words::BotsSaving);
+        }
+        match self.settings.folder_move() {
+            Some(super::super::settings::FolderMove::Waiting) => koru_i18n::fill(
+                t(self.lang, Words::BotsFolderMoveWaiting),
+                &[&self
+                    .settings
+                    .bot()
+                    .map(|bot| bot.config.name.clone())
+                    .unwrap_or_default()],
+            ),
+            _ => self.words(Words::BotsFolderMoving),
+        }
+    }
+
+    /// **Why a move did not happen**: the names the new folder already has.
+    fn folder_move_words(&self) -> Option<String> {
+        let super::super::settings::FolderMove::Clashes {
+            folder,
+            names,
+            more,
+        } = self.settings.folder_move()?
+        else {
+            return None;
+        };
+        let mut listed = names.join(", ");
+        if *more > 0 {
+            listed = koru_i18n::fill(
+                t(self.lang, Words::BotsFolderMoveClashesMore),
+                &[&listed, &more.to_string()],
+            );
+        }
+        Some(koru_i18n::fill(
+            t(self.lang, Words::BotsFolderMoveClashes),
+            &[folder, &listed],
+        ))
+    }
+
+    /// **Choose another folder for the Bot** (the card's *Change…* and the
+    /// roster's *Change folder…*, 2026-12-01): the folder dialog opens on
+    /// the Bot's folder. Before the first task the choice is saved; after,
+    /// it moves the Bot there.
+    pub(crate) fn choose_folder(&mut self) -> bool {
+        if !self.settings.can_choose_folder() {
+            return false;
+        }
+        let start = self
+            .settings
+            .bot()
+            .map(|bot| std::path::PathBuf::from(&bot.config.working_folder));
+        self.folder_request = Some(start);
+        true
     }
 
     fn pause_card(&self, engine: &mut TextEngine, paused: bool) -> El {
@@ -1165,17 +1237,7 @@ impl BotView {
                 self.open_page_picker();
                 return true;
             }
-            Act::ChangeFolder => {
-                if !self.settings.folder_changeable() {
-                    return false;
-                }
-                let start = self
-                    .settings
-                    .bot()
-                    .map(|bot| std::path::PathBuf::from(&bot.config.working_folder));
-                self.folder_request = Some(start);
-                return true;
-            }
+            Act::ChangeFolder => return self.choose_folder(),
             Act::Choose(access) => {
                 self.settings.choose_access(access);
                 return true;
@@ -1873,11 +1935,10 @@ impl BotView {
             k if k == MODEL_NOTE => self.words(Words::BotsAppliesToNewConversations),
             k if k == AGENT_READINESS => return self.agent_readiness_words(),
             k if k == MODEL_SAVED => self.words(Words::BotsSaved),
-            k if k == NAME_PENDING
-                || k == ACCESS_PENDING
-                || k == FOLDER_PENDING
-                || k == MODEL_PENDING =>
-            {
+            k if k == FOLDER_PENDING => self.folder_pending_words(),
+            k if k == FOLDER_MOVE_HINT => self.words(Words::BotsFolderMoveHint),
+            k if k == FOLDER_MOVE_NOTE => return self.folder_move_words(),
+            k if k == NAME_PENDING || k == ACCESS_PENDING || k == MODEL_PENDING => {
                 self.words(Words::BotsSaving)
             }
             k if k == PAUSE_PENDING => self.words(if settings.is_pending(Change::Resume) {

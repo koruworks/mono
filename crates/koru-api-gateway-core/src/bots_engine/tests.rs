@@ -120,6 +120,7 @@ impl Fixture {
                     avatar: None,
                     configuration: koru_bots_engine::configuration::Configuration {
                         fresh_session: false,
+                        folder_since_ms: None,
                         provider: "claude-acp".parse().unwrap(),
                         selection: Default::default(),
                         working_folder: None,
@@ -356,6 +357,7 @@ async fn window_failures_keep_existing_ui_codes_and_retryability() {
         (Error::RevisionConflict, "revision_conflict", false),
         (Error::TeamRevisionConflict, "team_revision_conflict", false),
         (Error::FolderFrozen, "folder_locked", false),
+        (Error::TurnRunning, "bot_working", false),
         (Error::NotAllowed, "wrong_owner", false),
         (Error::EngineUnavailable, "bot_unavailable", true),
     ] {

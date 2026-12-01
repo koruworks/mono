@@ -26,6 +26,7 @@ impl Fixture {
             avatar: None,
             configuration: Configuration {
                 fresh_session: false,
+                folder_since_ms: None,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,
@@ -509,4 +510,71 @@ fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
             .unwrap();
     assert_eq!(owed, 0, "nothing is left to start on its own");
     let _ = waiting;
+}
+
+/// **A Bot moves to another folder only while it is not working**
+/// (2026-12-01), even once its folder is fixed: the folder and the time of
+/// the move are recorded, and each of its conversations says so.
+#[test]
+fn a_fixed_folder_moves_while_the_bot_is_not_working() {
+    let mut f = Fixture::new();
+    f.send(f.bot.main_thread);
+    let path = if cfg!(windows) {
+        r"C:\synthetic\moved"
+    } else {
+        "/synthetic/moved"
+    };
+    let bot = f.bot.id;
+    let action = |revision: u64| Change::MoveFolder {
+        bot,
+        revision,
+        folder: Some(path.into()),
+    };
+    // Working: a running turn keeps it where it is.
+    let turn = Uuid::new_v4();
+    f.db.connection.execute("INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms) VALUES (?1,?2,?3,x'7b7d','running',1,x'7b7d',1)",params![turn.to_string(),f.bot.main_thread.to_string(),f.bot.id.to_string()]).unwrap();
+    assert_eq!(
+        change::apply(&mut f.db, &f.who, Uuid::new_v4(), &action(1), 6).err(),
+        Some(Error::TurnRunning)
+    );
+    // A turn that could not start holds nothing up.
+    f.db.connection
+        .execute(
+            "UPDATE turns SET state='needs_you',details=?2 WHERE id=?1",
+            params![
+                turn.to_string(),
+                br#"{"setup_failure":"provider"}"#.as_slice()
+            ],
+        )
+        .unwrap();
+    let value = f.change(action(1));
+    assert_eq!(value["definition"]["configuration"]["working_folder"], path);
+    assert_eq!(value["definition"]["configuration"]["folder_since_ms"], 5);
+    let notes: Vec<String> = f
+        .db
+        .connection
+        .prepare("SELECT CAST(payload AS TEXT) FROM messages WHERE thread=?1 AND kind='setup_note'")
+        .unwrap()
+        .query_map([f.bot.main_thread.to_string()], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    let note: serde_json::Value = serde_json::from_str(&notes[0]).unwrap();
+    assert_eq!(note["references"][0]["notice"], "folder_moved");
+    assert_eq!(note["references"][0]["to"], path);
+    assert!(
+        note["references"][0]["from"].is_null(),
+        "it left Koru's folder"
+    );
+    // The conversation's next turn reads the move from the Bot.
+    let settings =
+        crate::configuration::conversation(&f.db.connection, f.bot.id, f.bot.main_thread).unwrap();
+    assert_eq!(settings.configuration.folder_since_ms, Some(5));
+    assert_eq!(settings.configuration.working_folder.as_deref(), Some(path));
+    // Moving to the folder it is in is no move.
+    assert_eq!(
+        change::apply(&mut f.db, &f.who, Uuid::new_v4(), &action(2), 7).err(),
+        Some(Error::InvalidRequest)
+    );
 }

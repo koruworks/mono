@@ -2181,6 +2181,13 @@ pub enum Key {
     BotsChangeFolder,
     /// Said in place of *Change…* once the owner has locked the folder for the first task.
     BotsFolderFixed,
+    BotsMoveFolder,
+    BotsFolderMoveHint,
+    BotsFolderMoving,
+    BotsFolderMoveWaiting,
+    BotsFolderMoveClashes,
+    BotsFolderMoveClashesMore,
+    BotsEngineFolderMoved,
     /// Pauses the Bot's new work.
     BotsPause,
     /// Resumes a paused Bot.
@@ -5875,7 +5882,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4232] = [
+    pub const ALL: [Key; 4239] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7402,6 +7409,13 @@ impl Key {
         Key::BotsRunsOnThisComputer,
         Key::BotsChangeFolder,
         Key::BotsFolderFixed,
+        Key::BotsMoveFolder,
+        Key::BotsFolderMoveHint,
+        Key::BotsFolderMoving,
+        Key::BotsFolderMoveWaiting,
+        Key::BotsFolderMoveClashes,
+        Key::BotsFolderMoveClashesMore,
+        Key::BotsEngineFolderMoved,
         Key::BotsPause,
         Key::BotsResume,
         Key::BotsPausing,
@@ -20882,6 +20896,13 @@ pub const ROWS: &[Row] = &[
         zh_hans: "第一个任务开始后，文件夹即固定。",
         ja: "最初のタスクが始まると、フォルダーは固定されます。",
     },
+    Row { key: Key::BotsMoveFolder, en: "Change folder…", es: "Cambiar carpeta…", pt_br: "Alterar pasta…", de: "Ordner ändern…", fr: "Changer de dossier…", ar: "تغيير المجلد…", zh_hans: "更改文件夹…", ja: "フォルダーを変更…" },
+    Row { key: Key::BotsFolderMoveHint, en: "Changing it moves the bot's files to the new folder. Each conversation then continues in a new session there.", es: "Al cambiarla, los archivos del bot se mueven a la nueva carpeta. Cada conversación sigue luego en una sesión nueva allí.", pt_br: "Ao alterá-la, os arquivos do bot vão para a nova pasta. Cada conversa continua depois em uma nova sessão lá.", de: "Beim Ändern werden die Dateien des Bots in den neuen Ordner verschoben. Jede Unterhaltung geht dort dann in einer neuen Sitzung weiter.", fr: "Le changer déplace les fichiers du bot dans le nouveau dossier. Chaque conversation continue ensuite dans une nouvelle session.", ar: "يؤدي تغييره إلى نقل ملفات البوت إلى المجلد الجديد. ثم تستمر كل محادثة في جلسة جديدة هناك.", zh_hans: "更改后，机器人的文件会移到新文件夹。之后每个对话都会在那里以新会话继续。", ja: "変更すると、ボットのファイルは新しいフォルダーに移動します。各会話はそこで新しいセッションとして続きます。" },
+    Row { key: Key::BotsFolderMoving, en: "Moving…", es: "Moviendo…", pt_br: "Movendo…", de: "Wird verschoben…", fr: "Déplacement…", ar: "جارٍ النقل…", zh_hans: "正在移动…", ja: "移動しています…" },
+    Row { key: Key::BotsFolderMoveWaiting, en: "{} is working. Its folder moves as soon as it finishes.", es: "{} está trabajando. Su carpeta se moverá en cuanto termine.", pt_br: "{} está trabalhando. A pasta será movida assim que terminar.", de: "{} arbeitet gerade. Der Ordner wird verschoben, sobald er fertig ist.", fr: "{} travaille. Son dossier sera déplacé dès qu’il aura fini.", ar: "{} يعمل الآن. سيُنقل مجلده فور انتهائه.", zh_hans: "{} 正在工作。完成后会立即移动其文件夹。", ja: "{} は作業中です。終わり次第、フォルダーを移動します。" },
+    Row { key: Key::BotsFolderMoveClashes, en: "Nothing was moved: {} already has {}. Rename or remove them there, then try again.", es: "No se movió nada: {} ya tiene {}. Cámbiales el nombre o quítalos allí y vuelve a intentarlo.", pt_br: "Nada foi movido: {} já tem {}. Renomeie ou remova lá e tente de novo.", de: "Nichts wurde verschoben: {} enthält bereits {}. Benenne sie dort um oder entferne sie und versuche es erneut.", fr: "Rien n’a été déplacé : {} contient déjà {}. Renommez-les ou retirez-les, puis réessayez.", ar: "لم يُنقل شيء: يحتوي {} بالفعل على {}. أعد تسميتها أو أزلها هناك، ثم حاول مرة أخرى.", zh_hans: "未移动任何内容：{} 中已有 {}。请在那里重命名或移除后重试。", ja: "何も移動していません：{} にはすでに {} があります。名前を変えるか削除してから、もう一度お試しください。" },
+    Row { key: Key::BotsFolderMoveClashesMore, en: "{} and {} more", es: "{} y {} más", pt_br: "{} e mais {}", de: "{} und {} weitere", fr: "{} et {} autres", ar: "{} و{} أخرى", zh_hans: "{} 以及另外 {} 项", ja: "{} ほか {} 件" },
+    Row { key: Key::BotsEngineFolderMoved, en: "Moved to {}. This conversation continues in a new session there.", es: "Se movió a {}. Esta conversación sigue en una sesión nueva allí.", pt_br: "Movido para {}. Esta conversa continua em uma nova sessão lá.", de: "Verschoben nach {}. Diese Unterhaltung geht dort in einer neuen Sitzung weiter.", fr: "Déplacé vers {}. Cette conversation continue dans une nouvelle session.", ar: "نُقل إلى {}. تستمر هذه المحادثة في جلسة جديدة هناك.", zh_hans: "已移至 {}。此对话将在那里以新会话继续。", ja: "{} に移動しました。この会話はそこで新しいセッションとして続きます。" },
     Row {
         key: Key::BotsPause,
         en: "Pause bot",

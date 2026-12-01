@@ -7,6 +7,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod relocate;
+
 /// Retains the existing Bot creation contract's byte bound.
 pub const PATH_LIMIT: usize = 32768;
 

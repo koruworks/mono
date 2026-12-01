@@ -387,6 +387,9 @@ pub enum MenuAction {
     /// **Edit a Bot's role** (2026-12-01): its Role page opens as a page
     /// tab; the Bot reads it again at its next turn.
     EditBotRole,
+    /// **Move a Bot to another folder** (2026-12-01): the folder dialog,
+    /// then its files move and its conversations continue there.
+    MoveBotFolder,
     BotSettings,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
@@ -1385,6 +1388,12 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsEditRole,
+                ));
+            }
+            MenuAction::MoveBotFolder => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsMoveFolder,
                 ));
             }
             MenuAction::BotSettings => {

@@ -52,6 +52,12 @@ pub(super) fn run(
     // *Start new*: the saved session is the one that would not start.
     let previous = previous
         .filter(|_| !start.fresh)
+        // A session saved before the Bot moved ran in its old folder.
+        .filter(|row| {
+            start
+                .fresh_before_ms
+                .is_none_or(|since| row.saved_at_ms >= since)
+        })
         .and_then(|row| serde_json::from_slice::<Saved>(&row.resume_state).ok())
         .filter(|saved| saved.version == 1 && saved.inputs.len() <= MAX_SAVED_INPUTS);
     let token = previous.as_ref().and_then(|saved| saved.token.clone());

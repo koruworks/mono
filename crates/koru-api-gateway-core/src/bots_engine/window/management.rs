@@ -43,6 +43,97 @@ impl Gateway {
             role: Some(config.role.document.as_uuid()),
         })
     }
+    /// **Move a Bot to `folder`** (2026-12-01), off the engine's actor:
+    ///
+    /// 1. `folder` must be a folder that exists, not one of Koru's own, and
+    ///    neither inside the Bot's folder nor holding it.
+    /// 2. If it already holds any name of the Bot's, nothing moves and the
+    ///    clashing names are the answer.
+    /// 3. Every entry of the Bot's folder moves into it, all or none.
+    /// 4. The engine records the folder only while the Bot is not working
+    ///    (`bot_working` otherwise); if it refuses, the files go back.
+    /// 5. The folder Koru kept for the Bot is removed once empty; a folder
+    ///    the person chose stays.
+    ///
+    /// A request asked again after it was made finds nothing left to move
+    /// and the engine's receipt answers it.
+    fn move_folder(
+        &self,
+        owner: BotOwner,
+        request_id: BotRequestId,
+        bot_id: BotId,
+        expected_revision: u64,
+        folder: &str,
+    ) -> Result<BotResponse, Error> {
+        use koru_bots_engine::folders::{self, relocate};
+        let current: person::Bot = self.person_read(
+            owner,
+            Query::Bot {
+                bot: bot_id.as_uuid(),
+            },
+        )?;
+        let managed = folders::managed_path(&self.root, bot_id.as_uuid());
+        let chosen = current.definition.configuration.working_folder.clone();
+        let from = chosen
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| managed.clone());
+        let to = folders::selected(
+            self.folders.as_ref(),
+            std::path::Path::new(folder),
+            std::slice::from_ref(&self.root),
+        )
+        .map_err(|error| match error {
+            folders::Failure::Unavailable => Error::StorageUnavailable,
+            folders::Failure::Reserved => Error::NotAllowed,
+            _ => Error::InvalidRequest,
+        })?;
+        if to.starts_with(&from) || from.starts_with(&to) {
+            return Err(Error::InvalidRequest);
+        }
+        let target = to.to_str().ok_or(Error::InvalidRequest)?.to_owned();
+        let present = from.is_dir();
+        if present {
+            let clashes = relocate::clashes(&from, &to).map_err(|_| Error::StorageUnavailable)?;
+            if !clashes.is_empty() {
+                let more = clashes.len().saturating_sub(MAX_FOLDER_CLASHES) as u32;
+                return Ok(BotResponse::FolderNotMoved {
+                    clashes: clashes.into_iter().take(MAX_FOLDER_CLASHES).collect(),
+                    more,
+                });
+            }
+        }
+        let moved = if present {
+            relocate::move_all(&from, &to).map_err(|error| {
+                tracing::warn!(target: "koru::bots", event = "folder.move_failed", %error);
+                Error::StorageUnavailable
+            })?
+        } else {
+            Vec::new()
+        };
+        let action = Change::MoveFolder {
+            bot: bot_id.as_uuid(),
+            revision: expected_revision,
+            folder: Some(target),
+        };
+        match self.window_change::<person::Bot>(owner, request_id, action) {
+            Ok(bot) => {
+                if chosen.is_none() && present {
+                    let _ = relocate::remove_if_empty(&from);
+                }
+                tracing::info!(target: "koru::bots", event = "folder.moved", bot = %bot_id.as_uuid(), entries = moved.len());
+                Ok(BotResponse::Bot {
+                    bot: self.bot_view(owner, bot)?,
+                })
+            }
+            Err(error) => {
+                if let Err(undo) = relocate::move_back(&moved, &from, &to) {
+                    tracing::error!(target: "koru::bots", event = "folder.move_back_failed", %undo);
+                }
+                Err(error)
+            }
+        }
+    }
     fn control_response(
         bot_id: BotId,
         request_id: BotRequestId,
@@ -196,6 +287,12 @@ impl Gateway {
                     bot: self.bot_view(owner, bot)?,
                 })
             }
+            BotCommand::MoveFolder {
+                request_id,
+                bot_id,
+                expected_revision,
+                folder,
+            } => self.move_folder(owner, request_id, bot_id, expected_revision, &folder),
             BotCommand::ReadLibrary { bot_id } => {
                 let bot = self.person_read(
                     owner,

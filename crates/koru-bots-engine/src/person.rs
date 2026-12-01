@@ -316,6 +316,15 @@ pub enum Change {
         #[serde(default)]
         role: Option<Uuid>,
     },
+    /// **Move the Bot to another folder** (2026-12-01): its files were
+    /// already moved by the gateway; this records the folder, only while the
+    /// Bot is not working, and tells each of its conversations. `None` is
+    /// the folder Koru keeps for it.
+    MoveFolder {
+        bot: Uuid,
+        revision: u64,
+        folder: Option<String>,
+    },
     Knowledge {
         bot: Uuid,
         revision: u64,

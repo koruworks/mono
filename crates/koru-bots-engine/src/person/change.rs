@@ -87,6 +87,7 @@ pub(super) fn authorize(c: &Connection, who: &Person, action: &Change) -> Result
             }
         }
         Change::Configure { bot, .. }
+        | Change::MoveFolder { bot, .. }
         | Change::Knowledge { bot, .. }
         | Change::Memory { bot, .. }
         | Change::Library { bot, .. }
@@ -217,6 +218,77 @@ pub(super) fn apply(
                 params![bot.to_string(), label, encode(configuration)?, avatar, role.map(|id| id.to_string())],
             )?;
             updated(&tx, *bot, now)?;
+            value(read::bot(&tx, who, *bot)?)?
+        }
+        Change::MoveFolder {
+            bot,
+            revision: rev,
+            folder,
+        } => {
+            let current = revision(&tx, who, *bot, *rev, true)?;
+            if folder
+                .as_deref()
+                .is_some_and(|path| !crate::folders::valid_binding(path))
+                || current.definition.configuration.working_folder == *folder
+            {
+                return Err(Error::InvalidRequest);
+            }
+            // **Only while it is not working**: a turn running, queued or
+            // waiting on the person's answer would carry on in a folder its
+            // files left. A turn that could not start holds no session.
+            let working: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND stopped=0 AND (state IN ('queued','running') OR (state='needs_you' AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NULL)))",
+                [bot.to_string()],
+                |r| r.get(0),
+            )?;
+            if working {
+                return Err(Error::TurnRunning);
+            }
+            let mut configuration = current.definition.configuration.clone();
+            let from = configuration.working_folder.clone();
+            configuration.working_folder = folder.clone();
+            configuration.folder_since_ms = Some(now);
+            tx.execute(
+                "UPDATE bots SET settings=?2 WHERE id=?1",
+                params![bot.to_string(), encode(&configuration)?],
+            )?;
+            updated(&tx, *bot, now)?;
+            // **Every conversation it is in says so**: the person reads why
+            // the next turn starts fresh, and the Bot reads where it is now.
+            let threads = {
+                let mut statement = tx.prepare(
+                    "SELECT p.thread FROM participants p JOIN threads t ON t.id=p.thread WHERE p.participant=?1 AND p.kind='bot' AND t.lifecycle='active'",
+                )?;
+                statement
+                    .query_map([bot.to_string()], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for thread in threads {
+                let content = crate::messages::Content {
+                    body: String::new(),
+                    attachments: vec![],
+                    references: vec![serde_json::json!({
+                        "notice": "folder_moved",
+                        "from": from,
+                        "to": folder,
+                    })],
+                    in_reply_to: None,
+                    deadline_ms: None,
+                    reply_to: crate::messages::ReplyTo::Thread,
+                };
+                let thread = Uuid::parse_str(&thread).map_err(|_| Error::StorageUnavailable)?;
+                tx.execute(
+                    "INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'setup_note',?5,'published',?6)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        thread.to_string(),
+                        crate::messages::next_sequence(&tx, thread)?,
+                        bot.to_string(),
+                        encode(&content)?,
+                        now
+                    ],
+                )?;
+            }
             value(read::bot(&tx, who, *bot)?)?
         }
         Change::Knowledge {

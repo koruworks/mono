@@ -3758,7 +3758,9 @@ mod tests {
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            let body = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            // The page embeds the whole contract, which passed 2 MiB as the
+            // catalog grew (2026-12-01); this is only how much the test reads.
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
                 .await
                 .unwrap();
             let body = std::str::from_utf8(&body).unwrap();

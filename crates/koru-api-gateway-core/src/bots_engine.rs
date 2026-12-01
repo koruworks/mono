@@ -553,6 +553,7 @@ fn window_failed(error: Error) -> Response {
             (StatusCode::CONFLICT, BotError::TeamRevisionConflict.code())
         }
         Error::FolderFrozen => (StatusCode::CONFLICT, BotError::FolderLocked.code()),
+        Error::TurnRunning => (StatusCode::CONFLICT, BotError::Working.code()),
         Error::StorageUnavailable => (StatusCode::INTERNAL_SERVER_ERROR, BotError::Storage.code()),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable"),
     };

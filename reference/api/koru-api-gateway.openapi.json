@@ -4680,6 +4680,40 @@
           },
           {
             "additionalProperties": false,
+            "description": "**Move a Bot to another folder** (2026-12-01), even once its folder\nis fixed: its files move with it, nothing in `folder` is overwritten,\nand each conversation's next turn starts a new session there. Refused\nas `bot_working` while it works; answered `FolderNotMoved` when\n`folder` already holds a name of the Bot's.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "command": {
+                "enum": [
+                  "move_folder"
+                ],
+                "type": "string"
+              },
+              "expected_revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "folder": {
+                "type": "string"
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/BotRequestId"
+              }
+            },
+            "required": [
+              "command",
+              "request_id",
+              "bot_id",
+              "expected_revision",
+              "folder"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "access": {
                 "$ref": "#/components/schemas/BotAccess2"
@@ -6630,6 +6664,34 @@
       },
       "BotResponse": {
         "oneOf": [
+          {
+            "description": "**A move that did not happen** (2026-12-01): the new folder already\nholds these names of the Bot's (at most [`MAX_FOLDER_CLASHES`]), and\n`more` beyond them. Nothing moved.",
+            "properties": {
+              "clashes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "result": {
+                "enum": [
+                  "folder_not_moved"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "clashes"
+            ],
+            "type": "object"
+          },
           {
             "description": "A Bot, or one of its conversations, deleted forever.",
             "properties": {
@@ -11849,6 +11911,37 @@
           },
           {
             "additionalProperties": false,
+            "description": "**Move the Bot to another folder** (2026-12-01): its files were\nalready moved by the gateway; this records the folder, only while the\nBot is not working, and tells each of its conversations. `None` is\nthe folder Koru keeps for it.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "folder": {
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "move_folder"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "revision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "bot": {
                 "format": "uuid",
@@ -13580,6 +13673,12 @@
       "Configuration": {
         "additionalProperties": false,
         "properties": {
+          "folder_since_ms": {
+            "description": "**When the Bot last moved to another folder** (2026-12-01), read\nfrom the Bot like the folder. A saved agent session from before it\nran in the old folder and is never resumed: each conversation's next\nturn starts a new session there, rebuilt from the conversation.",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "provider": {
             "$ref": "#/components/schemas/ProviderKind"
           },

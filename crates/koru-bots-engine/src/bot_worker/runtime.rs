@@ -337,6 +337,7 @@ pub(super) fn run(
                         account,
                     };
                     let fresh = configuration.fresh_session;
+                    let fresh_before_ms = configuration.folder_since_ms;
                     tracing::info!(
                         target: "koru::bots",
                         event = "turn.admitted",
@@ -348,6 +349,7 @@ pub(super) fn run(
                         thread: reservation.key.thread,
                         worker: bootstrap.incarnation,
                         fresh,
+                        fresh_before_ms,
                         request,
                         factory: Arc::clone(&factory),
                         port: port.clone(),

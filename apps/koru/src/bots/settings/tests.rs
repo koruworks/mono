@@ -285,8 +285,74 @@ fn the_folder_changes_only_while_unlocked_and_is_pending_until_answered() {
         bot.folder_frozen_at_ms = frozen;
         settings.know(bot);
         assert!(!settings.folder_changeable());
-        assert!(settings.folder_chosen(&folder).is_none());
+        // A fixed folder is not changed but moved, files and all
+        // (2026-12-01).
+        let (_, sent) = write(settings.folder_chosen(&folder).unwrap());
+        assert!(matches!(sent, BotCommand::MoveFolder { .. }));
     }
+}
+
+/// **A move waits while the Bot works, says which names clash, and is
+/// shown made only on the owner's answer** (2026-12-01).
+#[test]
+fn a_move_waits_for_a_working_bot_and_names_what_clashes() {
+    let (mut settings, mut bot) = known();
+    bot.folder_frozen_at_ms = Some(1);
+    settings.know(bot.clone());
+    let folder = std::path::PathBuf::from(if cfg!(windows) {
+        r"D:\build\guia"
+    } else {
+        "/build/guia"
+    });
+    let now = Instant::now();
+    let (request, sent) = write(settings.folder_chosen(&folder).unwrap());
+    assert!(matches!(
+        &sent,
+        BotCommand::MoveFolder { folder: to, expected_revision, .. }
+            if to == folder.to_str().unwrap() && *expected_revision == bot.revision
+    ));
+    // Working: the move waits, and is asked again, as itself, on the clock.
+    settings.answer(request, Err(Failure::Refused("bot_working".into())), now);
+    assert!(settings.is_pending(Change::Folder));
+    assert_eq!(settings.folder_move(), Some(&FolderMove::Waiting));
+    assert!(settings.polls(now).is_empty(), "not at once");
+    let again = settings.polls(now + MOVE_RETRY);
+    assert_eq!(again.len(), 1);
+    let (asked, resent) = write(again.into_iter().next().unwrap());
+    assert_eq!((asked, &resent), (request, &sent), "the same request");
+    // A clash: nothing moved, the names are said, nothing is pending.
+    settings.answer(
+        request,
+        Ok(BotResponse::FolderNotMoved {
+            clashes: vec!["index.html".into()],
+            more: 2,
+        }),
+        now,
+    );
+    assert!(!settings.is_pending(Change::Folder));
+    assert_eq!(
+        settings.folder_move(),
+        Some(&FolderMove::Clashes {
+            folder: folder.to_str().unwrap().into(),
+            names: vec!["index.html".into()],
+            more: 2,
+        })
+    );
+    // Asked again once clear: the Bot as moved, and nothing left to say.
+    let (request, _) = write(settings.folder_chosen(&folder).unwrap());
+    assert_eq!(
+        settings.folder_move(),
+        None,
+        "a new choice clears the old answer"
+    );
+    let mut moved = bot.clone();
+    moved.config.working_folder = folder.to_str().unwrap().to_owned();
+    settings.answer(request, Ok(BotResponse::Bot { bot: moved }), now);
+    assert!(!settings.is_pending(Change::Folder));
+    assert_eq!(
+        settings.bot().unwrap().config.working_folder,
+        folder.to_str().unwrap()
+    );
 }
 
 /// **Every refusal code is a sentence of its own**, a conflict is the
@@ -764,7 +830,7 @@ fn while_a_change_is_delivered_its_commands_send_nothing() {
     assert!(!settings.can_save_access() && settings.save_access().is_none());
     assert!(!settings.can_toggle_pause() && settings.toggle_pause().is_none());
     assert!(settings.folder_changeable(), "the folder is not fixed");
-    assert!(!settings.can_change_folder() && settings.folder_chosen(&folder).is_none());
+    assert!(!settings.can_choose_folder() && settings.folder_chosen(&folder).is_none());
     assert_eq!(settings.name_shown(), "Other", "the draft stays");
 
     settings.know(bot);

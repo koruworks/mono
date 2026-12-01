@@ -361,6 +361,17 @@ pub enum BotCommand {
         expected_revision: u64,
         config: BotConfig,
     },
+    /// **Move a Bot to another folder** (2026-12-01), even once its folder
+    /// is fixed: its files move with it, nothing in `folder` is overwritten,
+    /// and each conversation's next turn starts a new session there. Refused
+    /// as `bot_working` while it works; answered `FolderNotMoved` when
+    /// `folder` already holds a name of the Bot's.
+    MoveFolder {
+        request_id: BotRequestId,
+        bot_id: BotId,
+        expected_revision: u64,
+        folder: String,
+    },
     UpdateAccess {
         request_id: BotRequestId,
         bot_id: BotId,
@@ -559,6 +570,14 @@ impl BotCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum BotResponse {
+    /// **A move that did not happen** (2026-12-01): the new folder already
+    /// holds these names of the Bot's (at most [`MAX_FOLDER_CLASHES`]), and
+    /// `more` beyond them. Nothing moved.
+    FolderNotMoved {
+        clashes: Vec<String>,
+        #[serde(default)]
+        more: u32,
+    },
     /// A Bot, or one of its conversations, deleted forever.
     DeletedForever {
         bot_id: BotId,
@@ -952,7 +971,13 @@ pub enum BotError {
     /// `expected_team_revision` is not the team's current revision (M8):
     /// read the team pause again.
     TeamRevisionConflict,
+    /// The Bot is working (2026-12-01): a turn runs, is queued or waits on
+    /// the person. A folder move waits until it is not.
+    Working,
 }
+
+/// The most clashing names a refused folder move lists.
+pub const MAX_FOLDER_CLASHES: usize = 20;
 impl BotError {
     pub const fn code(self) -> &'static str {
         match self {
@@ -970,6 +995,7 @@ impl BotError {
             Self::ConnectionUnavailable => "connection_unavailable",
             Self::TeamPaused => "team_paused",
             Self::TeamRevisionConflict => "team_revision_conflict",
+            Self::Working => "bot_working",
         }
     }
 }

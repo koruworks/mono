@@ -17,6 +17,7 @@ impl Fixture {
             avatar: Some(3),
             configuration: crate::configuration::Configuration {
                 fresh_session: false,
+                folder_since_ms: None,
                 provider: "claude-acp".parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,

@@ -102,6 +102,9 @@ pub struct Start {
     pub worker: Uuid,
     /// Ignore the saved agent session: the person asked to start new.
     pub fresh: bool,
+    /// **Ignore a saved session from before this** (2026-12-01): the Bot
+    /// moved folder then, and a session from before ran in the old one.
+    pub fresh_before_ms: Option<i64>,
     pub request: ManagedProviderRequest,
     pub factory: Arc<dyn ManagedProviderFactory>,
     pub port: Arc<dyn Port>,

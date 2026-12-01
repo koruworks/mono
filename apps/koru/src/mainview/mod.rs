@@ -5050,6 +5050,7 @@ impl MainView {
                     MenuAction::ArchiveBot
                     | MenuAction::EditBotIdentity
                     | MenuAction::EditBotRole
+                    | MenuAction::MoveBotFolder
                     | MenuAction::BotNewConversation,
                 ) => self
                     .explore

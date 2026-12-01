@@ -148,8 +148,27 @@ pub(crate) struct Settled {
     pub bot: Option<Bot>,
 }
 
+/// **A folder move not done yet** (2026-12-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FolderMove {
+    /// The Bot is working: the move is asked again until it is not.
+    Waiting,
+    /// The new folder already holds these names of the Bot's, and `more`
+    /// beyond them: nothing moved.
+    Clashes {
+        folder: String,
+        names: Vec<String>,
+        more: u32,
+    },
+}
+
+/// How often a move waiting on a working Bot is asked again.
+const MOVE_RETRY: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 pub(crate) struct Settings {
+    /// A folder move waiting on the Bot, or refused for clashing names.
+    folder_move: Option<FolderMove>,
     bot: Option<Bot>,
     name_draft: Option<String>,
     avatar_draft: Option<u8>,
@@ -468,23 +487,44 @@ impl Settings {
         }) && !self.is_pending(Change::Folder)
     }
 
-    /// Whether the folder may be changed *now*: changeable, and no change of
-    /// the Bot still being delivered (which the owner would refuse).
-    pub(crate) fn can_change_folder(&self) -> bool {
-        self.folder_changeable() && !self.delivering()
+    /// **Whether the Bot may move to another folder** (2026-12-01): once
+    /// its folder is fixed, choosing another moves it, files and all.
+    pub(crate) fn folder_movable(&self) -> bool {
+        self.bot.is_some() && !self.is_pending(Change::Folder)
+    }
+
+    /// Whether a folder may be chosen *now*, either way.
+    pub(crate) fn can_choose_folder(&self) -> bool {
+        (self.folder_changeable() || self.folder_movable()) && !self.delivering()
+    }
+
+    /// The move not done yet, if any.
+    pub(crate) fn folder_move(&self) -> Option<&FolderMove> {
+        self.folder_move.as_ref()
     }
 
     /// The folder the person chose in the folder dialog: an `Update` of the
     /// configuration the tab read — the owner's name, not an unsaved edit —
     /// with the new folder.
     pub(crate) fn folder_chosen(&mut self, folder: &std::path::Path) -> Option<Command> {
-        if !self.can_change_folder() || !folder.is_absolute() {
+        if !self.can_choose_folder() || !folder.is_absolute() {
             return None;
         }
         let bot = self.bot.as_ref()?;
         let folder = folder.to_str()?.to_owned();
         if folder == bot.config.working_folder {
             return None;
+        }
+        self.folder_move = None;
+        // **A fixed folder moves** (2026-12-01): the files go with it.
+        if !self.folder_changeable() {
+            let (bot_id, revision) = (bot.id, bot.revision);
+            return Some(self.send(Change::Folder, |request| BotCommand::MoveFolder {
+                request_id: request,
+                bot_id,
+                expected_revision: revision,
+                folder: folder.clone(),
+            }));
         }
         let mut config = bot.config.clone();
         config.working_folder = folder;
@@ -698,19 +738,25 @@ impl Settings {
         self.pending
             .iter_mut()
             .filter(|pending| {
-                pending.operation
+                (pending.operation || matches!(pending.command, BotCommand::MoveFolder { .. }))
                     && !pending.in_flight
                     && pending.next_poll.is_some_and(|at| at <= now)
             })
             .map(|pending| {
                 pending.in_flight = true;
+                // A move waiting on a working Bot is asked again as itself.
+                let command = if pending.operation {
+                    BotCommand::ReadOperation {
+                        request_id: pending.request,
+                        bot_id: bot,
+                    }
+                } else {
+                    pending.command.clone()
+                };
                 Command::Write {
                     bot,
                     request: pending.request,
-                    command: Box::new(BotCommand::ReadOperation {
-                        request_id: pending.request,
-                        bot_id: bot,
-                    }),
+                    command: Box::new(command),
                 }
             })
             .collect()
@@ -759,6 +805,31 @@ impl Settings {
             bot: None,
         };
         match result {
+            // **Nothing moved**: the new folder holds names of the Bot's.
+            Ok(BotResponse::FolderNotMoved { clashes, more })
+                if self.pending[index].change == Change::Folder =>
+            {
+                let pending = self.pending.remove(index);
+                self.unanswered = None;
+                if let BotCommand::MoveFolder { folder, .. } = pending.command {
+                    self.folder_move = Some(FolderMove::Clashes {
+                        folder,
+                        names: clashes,
+                        more,
+                    });
+                }
+            }
+            // **The Bot is working**: the move waits, asked again on the
+            // clock until it is not.
+            Err(Failure::Refused(code))
+                if code == "bot_working"
+                    && matches!(self.pending[index].command, BotCommand::MoveFolder { .. }) =>
+            {
+                let pending = &mut self.pending[index];
+                pending.in_flight = false;
+                pending.next_poll = Some(now.checked_add(MOVE_RETRY).unwrap_or(now));
+                self.folder_move = Some(FolderMove::Waiting);
+            }
             Ok(BotResponse::Bot { bot })
                 if matches!(
                     self.pending[index].change,
@@ -766,6 +837,9 @@ impl Settings {
                 ) && self.bot.as_ref().is_none_or(|known| known.id == bot.id) =>
             {
                 let saved = self.pending.remove(index);
+                if saved.change == Change::Folder {
+                    self.folder_move = None;
+                }
                 self.unanswered = None;
                 self.notice = None;
                 self.know(bot.clone());

@@ -48,6 +48,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 koru-session-runtime = { path = "../koru-session-runtime" }
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }

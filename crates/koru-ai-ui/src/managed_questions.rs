@@ -766,6 +766,12 @@ fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<
         "secret_answer_not_delivered" => Some(t(lang, Words::BotsEngineSecretLost).to_owned()),
         "turn_stopped" => Some(t(lang, Words::BotsEngineStopped).to_owned()),
         "bot_chain_limit" => Some(t(lang, Words::BotsEngineChainLimit).to_owned()),
+        // **The Bot moved folder** (2026-12-01): where to, and why the next
+        // turn starts a new session.
+        "folder_moved" => Some(koru_i18n::fill(
+            t(lang, Words::BotsEngineFolderMoved),
+            &[reference.get("to").and_then(|v| v.as_str()).unwrap_or("")],
+        )),
         "input_too_large" => Some(t(lang, Words::BotsEngineInputTooLarge).to_owned()),
         "waiting_for_capacity" => {
             let names = reference

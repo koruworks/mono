@@ -21,6 +21,7 @@ impl MainView {
             action,
             MenuAction::EditBotIdentity
                 | MenuAction::EditBotRole
+                | MenuAction::MoveBotFolder
                 | MenuAction::BotSettings
                 | MenuAction::BotNewConversation
                 | MenuAction::ArchiveBot
@@ -64,6 +65,14 @@ impl MainView {
                         self.bot_roster_action = None;
                         return changed;
                     }
+                    // The folder dialog, over the Bot's settings so the
+                    // move's progress shows where it is asked for.
+                    if action == MenuAction::MoveBotFolder {
+                        view.set_settings_open(true);
+                        changed |= view.choose_folder();
+                        self.bot_roster_action = None;
+                        return changed;
+                    }
                     if action == MenuAction::BotNewConversation {
                         view.set_settings_open(false);
                         changed |= view.new_conversation();
@@ -87,6 +96,7 @@ impl MainView {
                     MenuAction::BotNewConversation,
                     MenuAction::EditBotIdentity,
                     MenuAction::EditBotRole,
+                    MenuAction::MoveBotFolder,
                     MenuAction::BotSettings,
                     MenuAction::Divider,
                     if archived {

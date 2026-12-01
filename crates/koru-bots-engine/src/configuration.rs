@@ -37,6 +37,7 @@ pub(crate) fn conversation(
     let current: Configuration =
         serde_json::from_slice(&current).map_err(|_| Error::StorageUnavailable)?;
     configuration.working_folder = current.working_folder;
+    configuration.folder_since_ms = current.folder_since_ms;
     Ok(ConversationSettings {
         revision,
         configuration,
@@ -97,6 +98,7 @@ pub(crate) fn set_conversation(
     }
     let saved = Configuration {
         fresh_session: false,
+        folder_since_ms: None,
         provider: provider.clone(),
         selection: selection.clone(),
         working_folder: None,
@@ -117,6 +119,12 @@ pub struct Configuration {
     /// Bot's managed workspace. It freezes when the first input is accepted.
     #[serde(default)]
     pub working_folder: Option<String>,
+    /// **When the Bot last moved to another folder** (2026-12-01), read
+    /// from the Bot like the folder. A saved agent session from before it
+    /// ran in the old folder and is never resumed: each conversation's next
+    /// turn starts a new session there, rebuilt from the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_since_ms: Option<i64>,
     /// **Start new** (2026-11-23): set only in what a worker is handed for
     /// an attempt the person asked to start fresh, never stored. The worker
     /// then ignores the saved agent session and opens a new one.

@@ -241,6 +241,7 @@ impl Fixture {
                         avatar: Some(2),
                         configuration: koru_bots_engine::configuration::Configuration {
                             fresh_session: false,
+                            folder_since_ms: None,
                             provider: "claude".parse().unwrap(),
                             selection: Default::default(),
                             working_folder: None,
@@ -853,4 +854,83 @@ fn pending_window_listing_follows_byte_limited_pages_without_hiding_creations() 
     };
     assert_eq!(page.creations.len(), c::MAX_PENDING_PER_OWNER);
     assert!(page.next_cursor.is_none());
+}
+
+/// **A Bot moves to another folder with its files** (2026-12-01): a name
+/// the new folder already has moves nothing and is named; otherwise every
+/// file moves, the Bot runs from the new folder, and the folder the person
+/// chose before stays, empty.
+#[test]
+fn a_bot_moves_to_another_folder_with_its_files_and_never_overwrites() {
+    use koru_ai_core::bots::*;
+    let f = Fixture::new();
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (old_path, new_path) = (old.path().to_path_buf(), new.path().to_path_buf());
+    for path in [&old_path, &new_path] {
+        f.fs.entries.lock().unwrap().insert(path.clone(), true);
+    }
+    let mut command = form(&f);
+    if let BotCommand::CreateBotWithRole { folder, .. } = &mut command {
+        *folder = BotFolderChoice::Selected {
+            path: old_path.to_str().unwrap().to_owned(),
+        };
+    }
+    let bot = creation(f.gateway.window_command(command).unwrap())
+        .bot
+        .unwrap();
+    std::fs::create_dir(old_path.join("site")).unwrap();
+    std::fs::write(old_path.join("site/index.html"), "<h1>Guia</h1>").unwrap();
+    std::fs::write(old_path.join("notes.md"), "# Notes").unwrap();
+    let move_to = |revision: u64| BotCommand::MoveFolder {
+        request_id: BotRequestId::from_uuid(Uuid::new_v4()),
+        bot_id: bot.id,
+        expected_revision: revision,
+        folder: new_path.to_str().unwrap().to_owned(),
+    };
+    // A clash: nothing moves, and the name is the answer.
+    std::fs::write(new_path.join("notes.md"), "mine").unwrap();
+    assert_eq!(
+        f.gateway.window_command(move_to(bot.revision)).unwrap(),
+        BotResponse::FolderNotMoved {
+            clashes: vec!["notes.md".into()],
+            more: 0
+        }
+    );
+    assert!(old_path.join("site/index.html").exists());
+    assert_eq!(
+        std::fs::read_to_string(new_path.join("notes.md")).unwrap(),
+        "mine"
+    );
+    // Clear: everything moves, and the Bot is there now.
+    std::fs::remove_file(new_path.join("notes.md")).unwrap();
+    let BotResponse::Bot { bot: moved } = f.gateway.window_command(move_to(bot.revision)).unwrap()
+    else {
+        panic!("the moved Bot")
+    };
+    assert_eq!(moved.config.working_folder, new_path.to_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(new_path.join("site/index.html")).unwrap(),
+        "<h1>Guia</h1>"
+    );
+    assert!(new_path.join("notes.md").exists());
+    assert!(old_path.exists(), "a folder the person chose stays");
+    assert!(
+        std::fs::read_dir(&old_path).unwrap().next().is_none(),
+        "empty"
+    );
+    // Into a folder inside its own is no move.
+    std::fs::create_dir(new_path.join("inner")).unwrap();
+    let inner = new_path.join("inner");
+    f.fs.entries.lock().unwrap().insert(inner.clone(), true);
+    assert_eq!(
+        f.gateway
+            .window_command(BotCommand::MoveFolder {
+                request_id: BotRequestId::from_uuid(Uuid::new_v4()),
+                bot_id: bot.id,
+                expected_revision: moved.revision,
+                folder: inner.to_str().unwrap().to_owned(),
+            })
+            .err(),
+        Some(Error::InvalidRequest)
+    );
 }

@@ -677,25 +677,29 @@ fn access_pause_and_folder_show_pending_until_the_owner_answers() {
     assert!(f.keys().contains(&CHANGE_FOLDER), "changeable again");
 }
 
-/// **Change… is absent while the folder is locked** — a first task's lock
-/// begun, or the folder frozen — and the sentence that it is fixed is said
-/// in its place.
+/// **Change… moves a Bot whose folder is fixed** (2026-12-01: "add support
+/// for moving bots to a new folder"): with a first task's lock begun or the
+/// folder frozen, *Change…* stays, the card says that changing it moves the
+/// Bot's files, and choosing opens the folder dialog on the Bot's folder.
+/// Before that, *Change…* just chooses, and says nothing about moving.
 #[test]
-fn change_folder_is_absent_while_the_folder_is_locked() {
+fn change_folder_moves_a_bot_whose_folder_is_fixed() {
     for (lock, frozen) in [(Some(BotRequestId::mint()), None), (None, Some(1))] {
         let mut locked = unpaused();
         locked.folder_lock_request = lock;
         locked.folder_frozen_at_ms = frozen;
+        let folder = std::path::PathBuf::from(&locked.config.working_folder);
         let mut f = Fixture::opened(locked);
         let keys = f.keys();
-        assert!(!keys.contains(&CHANGE_FOLDER));
-        assert!(keys.contains(&FOLDER_FIXED));
-        assert!(!f.view.perform(Act::ChangeFolder));
-        assert!(f.view.take_folder_request().is_none());
+        assert!(keys.contains(&CHANGE_FOLDER));
+        assert!(keys.contains(&super::region::FOLDER_MOVE_HINT));
+        assert!(!keys.contains(&FOLDER_FIXED));
+        assert!(f.view.perform(Act::ChangeFolder));
+        assert_eq!(f.view.take_folder_request(), Some(Some(folder)));
     }
     let mut f = Fixture::opened(unpaused());
     assert!(f.keys().contains(&CHANGE_FOLDER));
-    assert!(!f.keys().contains(&FOLDER_FIXED));
+    assert!(!f.keys().contains(&super::region::FOLDER_MOVE_HINT));
     assert!(f.view.take_folder_request().is_none());
 }
 

@@ -598,6 +598,7 @@ impl Fixture {
     fn start(&self) -> Start {
         Start {
             fresh: false,
+            fresh_before_ms: None,
             thread: self.thread,
             worker: self.port.worker,
             request: ManagedProviderRequest {
@@ -1367,4 +1368,48 @@ fn a_finished_turn_keeps_its_time_usage_and_tool_calls() {
     assert_eq!(stats.tools[0].label, "Read the sheet");
     assert_eq!(stats.tools[0].kind, "mcp_tool");
     assert!(stats.tools[0].succeeded);
+}
+
+/// **A session from before the Bot moved is not resumed** (2026-12-01):
+/// it ran in the old folder, so the conversation's next turn starts a new
+/// session, rebuilt from the conversation. One saved after the move is.
+#[test]
+fn a_session_saved_before_the_bot_moved_is_not_resumed() {
+    for (moved_at, resumed) in [(Some(5), false), (Some(1), true), (None, true)] {
+        let f = Fixture::new();
+        f.database
+            .lock()
+            .unwrap()
+            .save(&AgentState {
+                thread: f.thread,
+                session: Uuid::new_v4(),
+                provider: "scripted".into(),
+                resume_state: encode(&Saved {
+                    version: 1,
+                    token: Some("before-the-move".parse().unwrap()),
+                    context_hash: [0; 32],
+                    context_delivery: None,
+                    inputs: vec![],
+                })
+                .unwrap(),
+                last_delivery: None,
+                saved_at_ms: 3,
+            })
+            .unwrap();
+        let mut start = f.start();
+        start.fresh_before_ms = moved_at;
+        let (_, commands) = mpsc::sync_channel(1);
+        run::run(
+            start,
+            f.database.clone(),
+            Arc::new(AtomicBool::new(false)),
+            commands,
+        )
+        .unwrap();
+        assert_eq!(
+            f.records.lock().unwrap().starts,
+            vec![resumed],
+            "moved at {moved_at:?}"
+        );
+    }
 }

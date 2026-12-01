@@ -283,3 +283,18 @@ fn saved_questions_use_real_history_without_empty_user_answer_cards() {
             .contains(t(surface.lang, Words::AiQuestionsWithheld))
     );
 }
+
+/// **A Bot's move is said in each of its conversations** (2026-12-01):
+/// where it went, and that the conversation continues in a new session.
+#[test]
+fn a_folder_move_note_says_where_and_that_a_new_session_follows() {
+    let words = super::notice_words(
+        koru_i18n::Lang::En,
+        &serde_json::json!({"notice": "folder_moved", "from": null, "to": "/build/guia"}),
+    )
+    .unwrap();
+    assert!(
+        words.contains("/build/guia") && words.contains("new session"),
+        "{words}"
+    );
+}
