@@ -1687,3 +1687,17 @@ fn uncontrolled_children_are_refused_for_a_run_and_allowed_for_a_bot() {
             .any(|frame| frame["method"] == "session/new")
     );
 }
+
+/// **A Bot's Claude may start sub-agents; every other Claude session may
+/// not** (2026-12-01): only Agent and Task come off the exclusions, and a
+/// caller's own restriction stays.
+#[test]
+fn a_bots_claude_may_start_sub_agents_and_keeps_other_restrictions() {
+    let mut meta = json!({"claudeCode":{"options":{"disallowedTools":["WebFetch"]}}});
+    super::claude::enforce_child_exclusions(&mut meta).unwrap();
+    let disallowed =
+        |meta: &serde_json::Value| meta["claudeCode"]["options"]["disallowedTools"].clone();
+    assert_eq!(disallowed(&meta), json!(["WebFetch", "Agent", "Task"]));
+    super::claude::allow_children(&mut meta);
+    assert_eq!(disallowed(&meta), json!(["WebFetch"]));
+}

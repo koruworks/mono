@@ -1046,6 +1046,18 @@ impl AcpControl {
         let mut params = json!({"cwd":cwd,"mcpServers":servers});
         if let Some(meta) = &self.config.route.session_new_meta {
             params["_meta"] = meta.clone();
+            // **A Bot's Claude may start sub-agents** (2026-12-01): only the
+            // two tools that start them come off the exclusions, which every
+            // other session keeps.
+            if self.config.route.is_claude()
+                && self
+                    .config
+                    .delegation
+                    .as_ref()
+                    .is_some_and(|delegation| delegation.children_allowed)
+            {
+                claude::allow_children(&mut params["_meta"]);
+            }
         }
         let (session, native_session) = if let Some(token) = &start.resume {
             self.load_session(token, params)?
