@@ -26,13 +26,22 @@ pub(crate) const STORE: usize = 0;
 /// Auth's route: the membership session.
 pub(crate) const AUTH: usize = 1;
 
-/// The route a session's first frame names.
+/// The route a session's first frame names, or `None` for a kind of session
+/// this build does not have, which the router answers as unknown
+/// ([`koru_network_edge::collaborator::Refusal`]). Every frame on the channel
+/// starts with the common version 1 and a family byte: the Store's are its
+/// invitation messages (1 to 9), bootstrap (10), Live (18) and attachments
+/// (19); auth's membership session is 20. 21 is reserved for Chat's session,
+/// which adds its route here when the Chat branch merges. The Store checks
+/// the rest of its frames itself.
 pub(crate) fn classify(first: &[u8]) -> Option<usize> {
-    Some(if koru_auth_server::peer::is_begin(first) {
-        AUTH
-    } else {
-        STORE
-    })
+    if koru_auth_server::peer::is_begin(first) {
+        return Some(AUTH);
+    }
+    match first {
+        [1, 1..=10 | 18 | 19, ..] => Some(STORE),
+        _ => None,
+    }
 }
 
 /// The router over `link`'s collaborator channel. It registers nothing until

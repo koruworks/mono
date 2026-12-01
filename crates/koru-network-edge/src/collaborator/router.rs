@@ -24,9 +24,14 @@
 //!   route, and the session is queued for that route's listener with the
 //!   frame put back, so the consumer reads it as the first frame. The
 //!   consumer's listener marks it taken, so the owner's admission clock runs
-//!   from the consumer's accept, as before. A session whose route has no
-//!   listener, whose queue is full, or whose first frame names no route, is
-//!   reset.
+//!   from the consumer's accept, as before.
+//! - **A session handed to nobody is answered before it ends** ([`Refusal`]):
+//!   [`Refusal::Unknown`] when its first frame names no route this build has
+//!   (the opener needs a build that has that session), and
+//!   [`Refusal::Unavailable`] when the route exists but nothing takes the
+//!   session now (no listener, or its queue is full). Without the answer
+//!   both looked the same to the opener: a reset. A session that sends no
+//!   first frame in time is reset with no answer.
 //! - The known endpoints are the union of every consumer's set.
 //! - A consumer dials only while its own listener lives.
 //!
@@ -56,6 +61,50 @@ pub const FIRST_FRAME_WAIT: Duration = Duration::from_secs(5);
 /// at once: a stranger that opens and says nothing holds one of these until
 /// [`FIRST_FRAME_WAIT`], and no more than this many.
 pub const READING: usize = INCOMING_QUEUE * 2;
+
+/// The family byte of the frames the router itself sends. No session on the
+/// channel uses it: invitation messages start at 1.
+pub const ROUTER_FAMILY: u8 = 0;
+const ROUTER_VERSION: u8 = 1;
+/// The common frame version every session on the channel starts with.
+const COMMON_VERSION: u8 = 1;
+
+/// How long answering a refused session may take, from marking it taken to
+/// the opener ending its side. A remote that does not end its side by then
+/// is reset; it holds one reading place until it is.
+const REFUSAL_WAIT: Duration = Duration::from_secs(2);
+
+/// Why the router handed a session to no consumer, said to the opener in one
+/// frame before this side ends the session cleanly. An opener reads it as
+/// its first frame back ([`Refusal::of`]) and then ends its side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// This build has no session of the kind the first frame names.
+    Unknown,
+    /// This build has that session, but nothing takes it now: its worker is
+    /// not running, or is not taking more sessions.
+    Unavailable,
+}
+
+impl Refusal {
+    /// The frame that says it.
+    pub fn frame(self) -> [u8; 4] {
+        let reason = match self {
+            Self::Unknown => 1,
+            Self::Unavailable => 2,
+        };
+        [COMMON_VERSION, ROUTER_FAMILY, ROUTER_VERSION, reason]
+    }
+
+    /// The refusal `frame` says, if it is one.
+    pub fn of(frame: &[u8]) -> Option<Self> {
+        match frame {
+            [COMMON_VERSION, ROUTER_FAMILY, ROUTER_VERSION, 1] => Some(Self::Unknown),
+            [COMMON_VERSION, ROUTER_FAMILY, ROUTER_VERSION, 2] => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
 
 /// How long, and how often, registering waits for a registration the last
 /// route just withdrew to be let go.
@@ -263,14 +312,16 @@ async fn pump(
     ended.send_replace(true);
 }
 
-/// Read `session`'s first frame and queue it for its route. Anything that
-/// does not fit is dropped here, which resets it.
+/// Read `session`'s first frame and queue it for its route. A session that
+/// sends none in time is dropped, which resets it; one no consumer takes is
+/// answered with why ([`refuse`]).
 async fn route(router: &Router, mut session: CollaboratorSession) {
     let Ok(Ok(Some(first))) = tokio::time::timeout(FIRST_FRAME_WAIT, session.recv_frame()).await
     else {
         return;
     };
     let Some(route) = (router.shared.classify)(&first) else {
+        refuse(session, Refusal::Unknown).await;
         return;
     };
     let sender = router
@@ -279,10 +330,29 @@ async fn route(router: &Router, mut session: CollaboratorSession) {
         .get(&route)
         .map(|(_, sender)| sender.clone());
     let Some(sender) = sender else {
+        refuse(session, Refusal::Unavailable).await;
         return;
     };
     session.unread(first);
-    let _ = sender.try_send(session);
+    if let Err(full) = sender.try_send(session) {
+        refuse(full.into_inner(), Refusal::Unavailable).await;
+    }
+}
+
+/// Say `refusal` to the opener and end the session cleanly: taken (so the
+/// owner holds nothing against the remote for an untaken session), the one
+/// frame, this side finished, and then wait for the opener to end its side,
+/// so that dropping the session does not reset the answer away. All of it
+/// within [`REFUSAL_WAIT`]; past that the session is reset.
+async fn refuse(mut session: CollaboratorSession, refusal: Refusal) {
+    let _ = tokio::time::timeout(REFUSAL_WAIT, async {
+        session.mark_taken().await?;
+        session.send_frame(&refusal.frame()).await?;
+        session.finish();
+        while session.recv_frame().await?.is_some() {}
+        Ok::<_, CollaboratorError>(())
+    })
+    .await;
 }
 
 /// One consumer's way onto the shared registration.

@@ -27,15 +27,6 @@ async fn within<T>(work: impl std::future::Future<Output = T>) -> T {
         .expect("did not finish in time")
 }
 
-/// Whether the remote saw its session ended by this side: reset or
-/// cancelled, never a clean end or a frame.
-fn ended(read: Result<Option<Vec<u8>>, crate::EdgeError>) -> bool {
-    matches!(
-        read,
-        Err(crate::EdgeError::Reset(_) | crate::EdgeError::Cancelled)
-    )
-}
-
 /// The registrations the fake saw: `true` to listen, `false` to withdraw.
 fn listens(egress: &FakeEgress) -> Vec<bool> {
     egress
@@ -86,7 +77,7 @@ async fn two_consumers_share_one_registration_and_each_gets_its_own_sessions() {
     let mut membership = within(auth.accept()).await.unwrap();
     assert_eq!(membership.recv_frame().await.unwrap(), Some(vec![2, 20]));
 
-    // A first frame no route claims is reset.
+    // A first frame no route claims is answered as unknown.
     let (mut stranger, session) = incoming(endpoint());
     router.deliver(session);
     stranger
@@ -94,8 +85,58 @@ async fn two_consumers_share_one_registration_and_each_gets_its_own_sessions() {
         .send(encode_frame(&[9]).unwrap())
         .await
         .unwrap();
-    assert!(ended(within(stranger.receive.recv()).await));
+    assert_eq!(answer(&mut stranger).await, Some(Refusal::Unknown));
     drop((to_store, to_auth));
+}
+
+/// What the router said to `remote` before ending: the session is marked
+/// taken, then one refusal frame, then this side's clean end.
+async fn answer(remote: &mut TransportSession) -> Option<Refusal> {
+    let mut decoder = FrameDecoder::with_admit_marker();
+    let mut items = Vec::new();
+    loop {
+        match within(remote.receive.recv()).await {
+            Ok(Some(chunk)) => {
+                decoder.push(&chunk).unwrap();
+                while let Some(item) = decoder.next_item().unwrap() {
+                    items.push(item);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => panic!("the answer was reset away: {error:?}"),
+        }
+    }
+    match items.as_slice() {
+        [Item::Taken, Item::Frame(frame)] => Refusal::of(frame),
+        other => panic!("unexpected answer: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_session_handed_to_nobody_is_told_why_before_it_ends() {
+    let egress = Arc::new(FakeEgress::default());
+    let router = router(&egress);
+    // Route 1 exists in this build but nothing listens on it: unavailable.
+    let _store = router.port(0).listen().await.unwrap();
+    let (mut remote, session) = incoming(endpoint());
+    router.deliver(session);
+    remote
+        .send
+        .send(encode_frame(&[2, 21]).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(answer(&mut remote).await, Some(Refusal::Unavailable));
+    // A first frame no route names: unknown.
+    let (mut remote, session) = incoming(endpoint());
+    router.deliver(session);
+    remote.send.send(encode_frame(&[7]).unwrap()).await.unwrap();
+    assert_eq!(answer(&mut remote).await, Some(Refusal::Unknown));
+    // The frames are this router's own and no session's.
+    for refusal in [Refusal::Unknown, Refusal::Unavailable] {
+        assert_eq!(Refusal::of(&refusal.frame()), Some(refusal));
+        assert_eq!(refusal.frame()[1], ROUTER_FAMILY);
+    }
+    assert_eq!(Refusal::of(&[1, 0, 1, 3]), None);
 }
 
 #[tokio::test]
@@ -130,11 +171,12 @@ async fn the_registration_lives_while_any_consumer_listens() {
     let auth = router.port(1).listen().await.unwrap();
     drop(store);
     assert_eq!(listens(&egress), vec![true], "auth still listens");
-    // The Store's sessions are reset while it does not listen.
+    // The Store's sessions are answered as unavailable while it does not
+    // listen.
     let (mut late, session) = incoming(endpoint());
     router.deliver(session);
     late.send.send(encode_frame(&[1]).unwrap()).await.unwrap();
-    assert!(ended(within(late.receive.recv()).await));
+    assert_eq!(answer(&mut late).await, Some(Refusal::Unavailable));
     // The Store listening again joins the same registration.
     let store = router.port(0).listen().await.unwrap();
     assert_eq!(listens(&egress), vec![true]);

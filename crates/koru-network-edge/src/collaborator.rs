@@ -1018,7 +1018,9 @@ impl CollaboratorPort for EdgeCollaboratorPort {
 }
 
 mod router;
-pub use router::{Classifier, FIRST_FRAME_WAIT, READING, Router, RouterPort};
+pub use router::{
+    Classifier, FIRST_FRAME_WAIT, READING, ROUTER_FAMILY, Refusal, Router, RouterPort,
+};
 
 #[cfg(test)]
 mod tests;
