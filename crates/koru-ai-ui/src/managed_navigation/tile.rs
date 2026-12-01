@@ -146,6 +146,15 @@ impl Leaf for Painter {
             p.code_bg,
             &scene::rect(at.x, at.y, at.w, BAND_H),
         );
+        // **Nothing of the page passes the band** (2026-12-01: "The document
+        // artifact is overlapping"): the sheet runs past the band's foot so
+        // its lower corners never show, and a page's lines with it — this
+        // clip ends both at the band's edge.
+        canvas.push_clip_layer(
+            vello::peniko::Fill::NonZero,
+            root,
+            &scene::rect(at.x, at.y, at.w, BAND_H),
+        );
         let sheet = Rect::new(
             at.x + SHEET_X,
             at.y + SHEET_TOP,
@@ -171,6 +180,7 @@ impl Leaf for Painter {
             }
             _ => sketch(canvas, root, page),
         }
+        canvas.pop_layer();
         canvas.pop_layer();
         scene::stroke(
             canvas,
