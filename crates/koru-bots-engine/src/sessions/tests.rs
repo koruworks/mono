@@ -46,6 +46,8 @@ struct Records {
     attachment_counts: Vec<usize>,
     plans: VecDeque<Plan>,
     inputs: Vec<String>,
+    /// Each turn's approval mode.
+    modes: Vec<Option<String>>,
     histories: std::collections::BTreeMap<String, Vec<[u8; 32]>>,
     credentials: Vec<String>,
     starts: Vec<bool>,
@@ -165,6 +167,9 @@ impl AgentControl for Agent {
         {
             let mut records = self.records.lock().unwrap();
             records.attachment_counts.push(input.attachments.len());
+            records
+                .modes
+                .push(input.mode.as_ref().map(|mode| mode.as_str().to_owned()));
             records.skills.push(input.skills);
             records
                 .histories
@@ -1414,4 +1419,33 @@ fn a_session_saved_before_the_bot_moved_is_not_resumed() {
             "moved at {moved_at:?}"
         );
     }
+}
+
+/// **Every turn carries the conversation's approval mode** (2026-12-01):
+/// Codex reads a turn with none as *Ask for approval*, so a Bot on
+/// *Approve for me* asked before every command.
+#[test]
+fn each_turn_carries_the_conversations_approval_mode() {
+    let f = Fixture::new();
+    let mut start = f.start();
+    start.request.selection = Some(koru_session_protocol::LaunchSelection {
+        mode: Some("auto-review".parse().unwrap()),
+        ..Default::default()
+    });
+    let (_, commands) = mpsc::sync_channel(1);
+    run::run(
+        start,
+        f.database.clone(),
+        Arc::new(AtomicBool::new(false)),
+        commands,
+    )
+    .unwrap();
+    let modes = f.records.lock().unwrap().modes.clone();
+    assert!(!modes.is_empty(), "a turn ran");
+    assert!(
+        modes
+            .iter()
+            .all(|mode| mode.as_deref() == Some("auto-review")),
+        "{modes:?}"
+    );
 }

@@ -298,7 +298,10 @@ fn drive(
             })
             .collect::<Result<_, Error>>()?,
         references: vec![],
-        mode: None,
+        // The conversation's approval mode, every turn (2026-12-01): a
+        // turn with none is *Ask for approval* to Codex, whatever the
+        // session started in.
+        mode: turn_mode(start),
         fast: None,
         reasoning: None,
         model: None,
@@ -574,6 +577,18 @@ fn observe(
 // Claude ACP 0.76.0 collaboration run accepted two steers, emitted reply text,
 // then never completed its prompt. Until a route passes that production case,
 // incoming work stays owed for the next turn (D16). Never infer completion.
+/// **The approval mode a turn carries**: the conversation's, as its session
+/// started in it. Codex reads a turn with none as *Ask for approval*, so a
+/// Bot on *Approve for me* asked before every command (Steven, 2026-12-01:
+/// "I should not be being asked since it is in auto mode").
+fn turn_mode(start: &Start) -> Option<koru_session_protocol::AgentModeId> {
+    start
+        .request
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.mode.clone())
+}
+
 fn qualified_steering(caps: &koru_session_runtime::providers::AgentCapabilities) -> bool {
     #[cfg(test)]
     if caps.provider.as_str() == "scripted"
@@ -627,7 +642,10 @@ fn steer(
         text,
         attachments: vec![],
         references: vec![],
-        mode: None,
+        // The conversation's approval mode, every turn (2026-12-01): a
+        // turn with none is *Ask for approval* to Codex, whatever the
+        // session started in.
+        mode: turn_mode(start),
         fast: None,
         reasoning: None,
         model: None,
