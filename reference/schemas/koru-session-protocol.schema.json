@@ -4355,6 +4355,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "What a delegated launch hands the adapter beyond the profile: the MCP\nendpoint it must render, the bearer that authenticates this attempt\nthere, the tools it may allow, and the resume token of the attempt it\ncontinues, if any.\n\nIts presence on a creation is what makes the creation a delegation. A\nhost that did not negotiate `delegation` refuses it rather than spawning\na provider that would never reach its tools.",
     "properties": {
+      "children_allowed": {
+        "description": "**The agent may start sub-agents Koru cannot switch off** (Steven,\n2026-12-01: \"Support running bots even if we can't stop sub\nagents\"). Set only for a Bot's own sessions: the Bot's tools are\nstill answered only through its credential, and its session process,\nwith whatever it started, ends with the turn. A delegated run keeps\nthe rule that its children must be stoppable. Defaulted, so a peer\nthat predates it reads `false`.",
+        "type": "boolean"
+      },
       "credential": {
         "anyOf": [
           {

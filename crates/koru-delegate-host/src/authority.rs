@@ -154,6 +154,7 @@ impl McpEndpoints for GatewayAuthority {
             })?),
             tools: self.tools.clone(),
             resume: None,
+            children_allowed: false,
         })
     }
 

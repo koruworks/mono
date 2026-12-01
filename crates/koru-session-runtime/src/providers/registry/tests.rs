@@ -152,6 +152,7 @@ fn explicit_model_never_reaches_a_factory_without_selection_support() {
         credential: None,
         tools: Default::default(),
         resume: None,
+        children_allowed: false,
     });
     assert_eq!(
         registry.create(request.clone()).err().unwrap().code,

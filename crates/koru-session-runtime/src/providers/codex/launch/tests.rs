@@ -22,6 +22,7 @@ fn delegated() -> DelegationLaunch {
         credential: Some("koru_run_0123456789abcdef".parse().unwrap()),
         tools: McpToolAllowlist::new(RUN_TOOLS.iter().map(|name| name.parse().unwrap())).unwrap(),
         resume: None,
+        children_allowed: false,
     }
 }
 

@@ -124,6 +124,7 @@ fn production_worker_offer_allows_selected_model_to_reach_session_host() {
         credential: None,
         tools: Default::default(),
         resume: None,
+        children_allowed: false,
     };
     let result = client.create_delegated(
         uuid::Uuid::new_v4().to_string().parse().unwrap(),

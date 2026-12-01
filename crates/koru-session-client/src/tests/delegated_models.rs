@@ -9,6 +9,7 @@ fn launch(model: bool) -> DelegationLaunch {
         credential: Some("fixture-bearer".parse().unwrap()),
         tools: koru_session_protocol::McpToolAllowlist::new(["read".parse().unwrap()]).unwrap(),
         resume: Some("fixture-resume".parse().unwrap()),
+        children_allowed: false,
     }
 }
 fn client(version: u32, models: bool, selection: bool) -> (SessionClient, Arc<Mutex<Vec<u8>>>) {

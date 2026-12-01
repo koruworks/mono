@@ -413,6 +413,7 @@ impl Port for TestPort {
                 credential: Some(session.to_string().parse().unwrap()),
                 tools: Default::default(),
                 resume: None,
+                children_allowed: false,
             },
         })
     }

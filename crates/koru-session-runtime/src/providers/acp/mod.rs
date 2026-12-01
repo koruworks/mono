@@ -929,7 +929,13 @@ impl AcpControl {
                 ProviderDiagnostic::VersionRejected,
             ));
         }
-        if self.config.delegation.is_some()
+        // A delegated run's children must be stoppable; a Bot's session
+        // may run an agent whose children are not (2026-12-01).
+        if self
+            .config
+            .delegation
+            .as_ref()
+            .is_some_and(|delegation| !delegation.children_allowed)
             && self.config.route.child_sessions == ChildSessionPolicy::Uncontrolled
         {
             return Err(failure(

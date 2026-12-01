@@ -1370,6 +1370,7 @@ mod tests {
             .unwrap(),
             credential: Some("SECRET_BEARER_92741".parse().unwrap()),
             resume: Some("SECRET_RESUME_92741".parse().unwrap()),
+            children_allowed: false,
         };
         let create = CreateProfileSession {
             idempotency_key: key,

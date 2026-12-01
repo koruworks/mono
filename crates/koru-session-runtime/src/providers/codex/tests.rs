@@ -1785,6 +1785,7 @@ fn live_codex_reaches_a_stub_mcp_endpoint_when_opted_in() {
         )
         .unwrap(),
         resume: None,
+        children_allowed: false,
     };
     // The installed CLI is the one under test: probe its version rather than
     // assuming a pin, and let the adapter's own gate say whether it is one

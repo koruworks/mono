@@ -204,6 +204,9 @@ impl sessions::Port for Port {
                     credential: Some(secret.expose().parse().map_err(|_| Error::InvalidRequest)?),
                     tools: tools.try_into().map_err(|_| Error::InvalidRequest)?,
                     resume: None,
+                    // A Bot runs even when its agent's sub-agents cannot
+                    // be switched off (2026-12-01).
+                    children_allowed: true,
                 },
             });
         }

@@ -440,6 +440,7 @@ fn delegation() -> koru_session_protocol::DelegationLaunch {
         credential: Some(McpBearer::from_str("secret-bearer-test").unwrap()),
         tools: McpToolAllowlist::default(),
         resume: None,
+        children_allowed: false,
     }
 }
 
@@ -1650,3 +1651,39 @@ fn the_walk_reads_each_models_levels() {
 
 mod questions;
 mod resume;
+
+/// **An agent whose sub-agents Koru cannot switch off runs for a Bot, not
+/// for a delegated run** (2026-12-01): the delegated launch is refused
+/// before anything is sent; the Bot's launch, which allows children, starts.
+#[test]
+fn uncontrolled_children_are_refused_for_a_run_and_allowed_for_a_bot() {
+    let mut run = harness(FakeAcpConfig::default(), None, None);
+    run.control.config.route.child_sessions = ChildSessionPolicy::Uncontrolled;
+    run.control.config.delegation = Some(delegation());
+    assert_eq!(
+        run.control
+            .start(AgentStart::fresh(SessionId::mint(), None))
+            .unwrap_err()
+            .code,
+        ErrorCode::CapabilityNotNegotiated
+    );
+    assert!(
+        run.state.lock().unwrap().sent().is_empty(),
+        "nothing started"
+    );
+    let mut bot = harness(FakeAcpConfig::default(), None, None);
+    bot.control.config.route.child_sessions = ChildSessionPolicy::Uncontrolled;
+    bot.control.config.delegation = Some(koru_session_protocol::DelegationLaunch {
+        children_allowed: true,
+        ..delegation()
+    });
+    start(&mut bot.control);
+    assert!(
+        bot.state
+            .lock()
+            .unwrap()
+            .sent()
+            .iter()
+            .any(|frame| frame["method"] == "session/new")
+    );
+}

@@ -61,6 +61,7 @@ impl Port for Boundary {
                 credential: Some(format!("synthetic-probe-{stage}").parse().unwrap()),
                 tools: Default::default(),
                 resume: None,
+                children_allowed: false,
             },
         })
     }
@@ -206,6 +207,7 @@ fn main() {
             thread,
             worker,
             fresh: false,
+            fresh_before_ms: None,
             factory: factory.clone(),
             port: boundary.clone(),
             request: ManagedProviderRequest {

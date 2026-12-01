@@ -75,6 +75,7 @@ fn live_claude_wrapper_registers_through_koru_endpoint_and_cancels_when_opted_in
         )
         .unwrap(),
         resume: None,
+        children_allowed: false,
     };
     let mut route = AcpRoute::claude_code();
     // Endpoint exercise has no built-in tools. Effective native child

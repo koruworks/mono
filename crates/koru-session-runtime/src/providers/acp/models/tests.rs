@@ -191,6 +191,7 @@ pub(in crate::providers::acp) fn selected_control(
         credential: None,
         tools: Default::default(),
         resume: None,
+        children_allowed: false,
     });
     (
         AcpControl::with_transport(

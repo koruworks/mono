@@ -305,6 +305,7 @@ fn launch_secrets_are_bounded_and_never_printed() {
         credential: Some(bearer),
         tools: duplicates,
         resume: Some(token),
+        children_allowed: false,
     };
     assert!(!format!("{launch:?}").contains(SECRET));
     let request = ManagedProviderRequest {
