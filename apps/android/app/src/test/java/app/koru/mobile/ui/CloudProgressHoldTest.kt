@@ -10,7 +10,7 @@ import org.junit.Test
 
 /**
  * **A hold is said in the words the file transfer panel already uses** for
- * the same code, so the Sync status screen and the Documents screen never
+ * the same code, so the Sync status screen and the Docs tab never
  * describe one hold two ways; a code with no sentence is left for *Waiting:*.
  */
 class CloudProgressHoldTest {

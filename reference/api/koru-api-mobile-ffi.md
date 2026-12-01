@@ -22,9 +22,11 @@ Generated from the public mobile operation catalog. Do not edit.
 | `store.blob_arrivals` | `client.store().blob_arrivals` | not HTTP-exposed | `koru_api_store_blob_arrivals` | store.read_documents | `BlobArrivalsRequest` | `BlobArrivals` |
 | `store.run` | `client.store().run` | not HTTP-exposed | `koru_api_store_run` | store.read_documents | `RunRequest` | `RunView` |
 | `store.run_timeline` | `client.store().run_timeline` | not HTTP-exposed | `koru_api_store_run_timeline` | store.read_documents | `RunTimelineRequest` | `RunTimelineWindow` |
+| `store.tasks` | `client.store().tasks` | not HTTP-exposed | `koru_api_store_tasks` | store.read_documents | `TasksRequest` | `TasksView` |
 | `store.mutate_workspace` | `client.store().mutate_workspace` | not HTTP-exposed | `koru_api_store_mutate_workspace` | store.manage_workspaces | `WorkspaceMutation` | `MutationResult` |
 | `store.mutate_profile` | `client.store().mutate_profile` | not HTTP-exposed | `koru_api_store_mutate_profile` | store.manage_workspaces | `ProfileMutation` | `MutationResult` |
 | `store.mutate_document` | `client.store().mutate_document` | not HTTP-exposed | `koru_api_store_mutate_document` | store.edit_documents | `DocumentMutation` | `MutationResult` |
+| `store.mutate_task` | `client.store().mutate_task` | not HTTP-exposed | `koru_api_store_mutate_task` | store.edit_documents | `TaskMutation` | `MutationResult` |
 | `store.import_file` | `client.store().import_file` | not HTTP-exposed | `koru_api_store_import_file` | store.edit_documents | `ImportFileRequest` | `DocumentIdResult` |
 | `store.ensure_file_note` | `client.store().ensure_file_note` | not HTTP-exposed | `koru_api_store_ensure_file_note` | store.edit_documents | `FileNoteRequest` | `DocumentIdResult` |
 | `start_pairing` | `client.start_pairing` | not HTTP-exposed | `koru_api_start_pairing` | platform principal | `StartPairingRequest` | `PairingOffer` |

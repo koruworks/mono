@@ -192,6 +192,12 @@ protobuf_export!(
     koru_mobile_host::protobuf::run_timeline
 );
 protobuf_export!(
+    koru_api_store_tasks,
+    pb::TasksRequest,
+    pb::TasksView,
+    koru_mobile_host::protobuf::tasks
+);
+protobuf_export!(
     koru_api_store_mutate_workspace,
     pb::WorkspaceMutation,
     pb::MutationResult,
@@ -208,6 +214,12 @@ protobuf_export!(
     pb::DocumentMutation,
     pb::MutationResult,
     koru_mobile_host::protobuf::mutate_document
+);
+protobuf_export!(
+    koru_api_store_mutate_task,
+    pb::TaskMutation,
+    pb::MutationResult,
+    koru_mobile_host::protobuf::mutate_task
 );
 protobuf_export!(
     koru_api_store_import_file,

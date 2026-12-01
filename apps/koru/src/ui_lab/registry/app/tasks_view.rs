@@ -25,7 +25,10 @@ pub(super) const RECORDS: &[Entry] = &[
         None,
         &[],
         source(KORU, "koru::tasks_view", VIEW),
-        DESKTOP_SHARED,
+        // Android: a queue's or a list's rows in its Tasks tab
+        // (C-ANDROID-HOME), read-only, each opening its page. iOS is still
+        // unread for this.
+        desktop_and(Availability::NativePartial, Availability::NotAudited),
         &[
             host_only("koru::tasks_view::TasksView"),
             component(

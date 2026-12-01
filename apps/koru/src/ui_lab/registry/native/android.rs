@@ -21,6 +21,8 @@ const OWNER: &str = "app.koru.mobile";
 
 const THEME: &str = "apps/android/app/src/main/java/app/koru/mobile/ui/theme/Theme.kt";
 const KORU_APP: &str = "apps/android/app/src/main/java/app/koru/mobile/ui/KoruApp.kt";
+const HOME: &str = "apps/android/app/src/main/java/app/koru/mobile/ui/HomeScreen.kt";
+const ONBOARDING: &str = "apps/android/app/src/main/java/app/koru/mobile/ui/Onboarding.kt";
 const DOCUMENT_EDITOR: &str =
     "apps/android/app/src/main/java/app/koru/mobile/ui/editor/DocumentEditor.kt";
 const CLOUD_COPY: &str =
@@ -90,6 +92,51 @@ const DOCUMENT_PROJECTION: OptionSet = values(
     &[literal("Documents"), literal("Files")],
 );
 
+const HOME_TAB: OptionSet = values(
+    Key::UiLabControlMode,
+    "app.koru.mobile::ui.HomeTab",
+    HOME,
+    Declared::Enum,
+    &[
+        literal("Today"),
+        literal("Docs"),
+        literal("Tasks"),
+        literal("Chat"),
+    ],
+);
+
+const SYNC_GLANCE: OptionSet = values(
+    Key::UiLabControlState,
+    "app.koru.mobile::ui.SyncGlance",
+    HOME,
+    Declared::Enum,
+    &[literal("Cloud"), literal("Devices"), literal("Local")],
+);
+
+const READY_PATH: OptionSet = values(
+    Key::UiLabControlMode,
+    "app.koru.mobile::ui.ReadyPath",
+    ONBOARDING,
+    Declared::Enum,
+    &[literal("Cloud"), literal("Linked")],
+);
+
+const READY_STATE: OptionSet = values(
+    Key::UiLabControlState,
+    "app.koru.mobile::ui.ReadyState",
+    ONBOARDING,
+    Declared::Enum,
+    &[
+        literal("Waiting"),
+        literal("Syncing"),
+        literal("Arriving"),
+        literal("Done"),
+        literal("Failed"),
+        literal("OnPhone"),
+        literal("NotOnPhone"),
+    ],
+);
+
 const CLOUD_COPY_PHASE: OptionSet = values(
     Key::UiLabControlState,
     "app.koru.mobile::ui.editor.CloudCopyPhase",
@@ -149,6 +196,10 @@ pub(super) const RECORDS: &[Entry] = &[
             helper("app.koru.mobile::ui.theme.rememberKoruFontFamily"),
             helper("app.koru.mobile::ui.theme.AppearancePreferences"),
             helper("app.koru.mobile::ui.theme.AppearanceStore"),
+            helper("app.koru.mobile::ui.theme.KoruColors"),
+            helper("app.koru.mobile::ui.theme.KoruType"),
+            helper("app.koru.mobile::ui.theme.KoruRadius"),
+            helper("app.koru.mobile::ui.theme.KoruTokens"),
             helper("app.koru.mobile::ui.EntityTileColors"),
             helper("app.koru.mobile::ui.workspaceTileColor"),
             helper("app.koru.mobile::ui.profileTileColors"),
@@ -177,67 +228,200 @@ pub(super) const RECORDS: &[Entry] = &[
             helper("app.koru.mobile::ui.localizedError"),
         ],
     ),
-    // Construction: pure composables over the rows a screen hands them
+    // Construction: pure composables over what a screen hands them; every
+    // measurement and color comes from the theme's tokens
     record(
-        "C-ANDROID-ENTITY-LIST",
-        "EntityListScreen",
-        Key::UiLabAndroidEntityListName,
-        Key::UiLabAndroidEntityListPurpose,
+        "C-ANDROID-COMPONENTS",
+        "KoruComponents",
+        Key::UiLabAndroidComponentsName,
+        Key::UiLabAndroidComponentsPurpose,
         Family::Controls,
         Kind::NativeAdapter,
         None,
         &[],
-        android(KORU_APP),
+        android("apps/android/app/src/main/java/app/koru/mobile/ui/KoruComponents.kt"),
         ANDROID_APP,
         &[
-            view("app.koru.mobile::ui.EntityListScreen"),
-            view("app.koru.mobile::ui.BoxedEntityIcon"),
+            view("app.koru.mobile::ui.BackButton"),
+            view("app.koru.mobile::ui.KoruTopBar"),
+            view("app.koru.mobile::ui.SectionLabel"),
+            view("app.koru.mobile::ui.ScreenTitle"),
+            view("app.koru.mobile::ui.Hairline"),
+            view("app.koru.mobile::ui.EntityTile"),
+            view("app.koru.mobile::ui.StatusDot"),
+            view("app.koru.mobile::ui.Pill"),
+            view("app.koru.mobile::ui.KoruCard"),
+            view("app.koru.mobile::ui.KoruPrimaryButton"),
+            view("app.koru.mobile::ui.KoruSecondaryButton"),
+            view("app.koru.mobile::ui.KoruSegmented"),
+            view("app.koru.mobile::ui.InfoNote"),
+            view("app.koru.mobile::ui.PlaceholderState"),
+            view("app.koru.mobile::ui.LinkRow"),
             view("app.koru.mobile::ui.WorkspaceActionRow"),
-            view("app.koru.mobile::ui.EmptyState"),
-            view("app.koru.mobile::ui.CreateDialog"),
+            helper("app.koru.mobile::ui.inkOnEntityColor"),
+        ],
+    ),
+    // Construction: pure over the account worker's projection and the
+    // profiles the view model reads; shown until the first-launch choice is
+    // made, and skipped for a phone that already holds content
+    record(
+        "C-ANDROID-FIRST-LAUNCH",
+        "WelcomeScreen",
+        Key::UiLabAndroidFirstLaunchName,
+        Key::UiLabAndroidFirstLaunchPurpose,
+        Family::Compositions,
+        Kind::NativeAdapter,
+        None,
+        &[],
+        android(ONBOARDING),
+        ANDROID_APP,
+        &[
+            view("app.koru.mobile::ui.WelcomeScreen"),
+            view("app.koru.mobile::ui.SignInScreen"),
+            view("app.koru.mobile::ui.ReadyScreen"),
+            view("app.koru.mobile::ui.OnboardingPage"),
+            view("app.koru.mobile::ui.PageTitle"),
+            view("app.koru.mobile::ui.PageBody"),
+            view("app.koru.mobile::ui.StartOption"),
+            view("app.koru.mobile::ui.AppleSignInButton"),
+            view("app.koru.mobile::ui.ReadyMessage"),
+            view("app.koru.mobile::ui.ReadyProfileRow"),
+            helper_with("app.koru.mobile::ui.ReadyPath", &[READY_PATH]),
+            helper_with("app.koru.mobile::ui.ReadyState", &[READY_STATE]),
+            helper("app.koru.mobile::ui.ReadyRow"),
+            helper("app.koru.mobile::ui.readyRows"),
+            helper("app.koru.mobile::ui.offersSyncAll"),
         ],
     ),
     // Construction: reads the device-link state the view model polls from
-    // the store host; the QR button prepares Google Play's code scanner
+    // the store host; the frame prepares Google Play's code scanner
     record(
         "C-ANDROID-LINK-DEVICE",
-        "LinkDeviceScreen",
+        "LinkScreen",
         Key::UiLabAndroidLinkDeviceName,
         Key::UiLabAndroidLinkDevicePurpose,
         Family::Compositions,
         Kind::NativeAdapter,
         None,
         &[],
-        android(KORU_APP),
+        android(ONBOARDING),
         ANDROID_APP,
         &[
-            view("app.koru.mobile::ui.LinkDeviceScreen"),
+            view("app.koru.mobile::ui.LinkScreen"),
+            view("app.koru.mobile::ui.ScanFrame"),
+            view("app.koru.mobile::ui.PairingOfferPanel"),
             view("app.koru.mobile::ui.IdentityMismatchBanner"),
-            view("app.koru.mobile::ui.LinkedDevicesList"),
-            view("app.koru.mobile::ui.RenameDeviceDialog"),
-            view("app.koru.mobile::ui.QrScanButton"),
-            helper("app.koru.mobile::ui.relayStatusLine"),
-            helper("app.koru.mobile::ui.deviceEventLabel"),
-            helper("app.koru.mobile::ui.isAnotherInstallation"),
+            helper("app.koru.mobile::ui.rememberQrScan"),
+            helper("app.koru.mobile::ui.QrScan"),
             helper("app.koru.mobile::ui.qrBitmap"),
         ],
     ),
-    // Construction: the start route, over the profiles the view model reads
+    // Construction: the start route once the first launch is done; reads the
+    // remembered place, the profiles, workspaces and documents the view
+    // model observes, and a file's details when its sheet opens
     record(
-        "C-ANDROID-PROFILES",
-        "ProfilesScreen",
-        Key::UiLabAndroidProfilesName,
-        Key::UiLabAndroidProfilesPurpose,
+        "C-ANDROID-HOME",
+        "HomeScreen",
+        Key::UiLabAndroidHomeName,
+        Key::UiLabAndroidHomePurpose,
         Family::Compositions,
         Kind::NativeAdapter,
         None,
         &[],
-        android(KORU_APP),
+        android(HOME),
         ANDROID_APP,
         &[
-            view("app.koru.mobile::ui.ProfilesScreen"),
+            view("app.koru.mobile::ui.HomeScreen"),
+            view("app.koru.mobile::ui.HomeHeader"),
+            view("app.koru.mobile::ui.HomeTabBar"),
+            view("app.koru.mobile::ui.TodayTab"),
+            view("app.koru.mobile::ui.DocsTab"),
+            view("app.koru.mobile::ui.ComingTab"),
+            view("app.koru.mobile::ui.TasksTab"),
+            view("app.koru.mobile::ui.TaskGroupRow"),
+            view("app.koru.mobile::ui.TaskRowItem"),
+            view("app.koru.mobile::ui.taskDueLabel"),
+            view("app.koru.mobile::ui.NoWorkspace"),
+            view("app.koru.mobile::ui.PageMark"),
+            view("app.koru.mobile::ui.SearchField"),
+            view("app.koru.mobile::ui.FileSheetDetails"),
+            view("app.koru.mobile::ui.FileWhereabouts"),
+            view("app.koru.mobile::ui.RenameDocumentDialog"),
+            helper_with("app.koru.mobile::ui.HomeTab", &[HOME_TAB]),
+            helper_with("app.koru.mobile::ui.SyncGlance", &[SYNC_GLANCE]),
+            helper_with(
+                "app.koru.mobile::ui.DocumentProjection",
+                &[DOCUMENT_PROJECTION],
+            ),
+            helper("app.koru.mobile::ui.syncGlance"),
+            helper("app.koru.mobile::ui.syncGlanceText"),
+            helper("app.koru.mobile::ui.chooseHomeProfile"),
+            helper("app.koru.mobile::ui.chooseHomeWorkspace"),
+            helper("app.koru.mobile::ui.recentPages"),
+            helper("app.koru.mobile::ui.changedJustNow"),
+            helper("app.koru.mobile::ui.taskBucketLabel"),
+            helper("app.koru.mobile::ui.taskPlace"),
+            helper("app.koru.mobile::ui.taskDueInstant"),
+            helper("app.koru.mobile::ui.matchingDocuments"),
+            helper("app.koru.mobile::ui.fileExtensionLabel"),
+            helper("app.koru.mobile::ui.documentVisible"),
+        ],
+    ),
+    // Construction: pure over the profile and workspace rows; filtering and
+    // sorting are the sheet's own state
+    record(
+        "C-ANDROID-SWITCHER",
+        "SwitcherSheet",
+        Key::UiLabAndroidSwitcherName,
+        Key::UiLabAndroidSwitcherPurpose,
+        Family::Compositions,
+        Kind::NativeAdapter,
+        None,
+        &[],
+        android("apps/android/app/src/main/java/app/koru/mobile/ui/SwitcherSheet.kt"),
+        ANDROID_APP,
+        &[
+            view("app.koru.mobile::ui.SwitcherSheet"),
             view("app.koru.mobile::ui.CloudSyncActionRow"),
             view("app.koru.mobile::ui.RenameProfileDialog"),
+            view("app.koru.mobile::ui.WorkspaceDebugDialog"),
+            view("app.koru.mobile::ui.DebugRow"),
+            view("app.koru.mobile::ui.RenameWorkspaceDialog"),
+            view("app.koru.mobile::ui.DeleteWorkspaceDialog"),
+            view("app.koru.mobile::ui.WorkspaceFilterRow"),
+            view("app.koru.mobile::ui.WorkspaceSortRow"),
+            helper_with("app.koru.mobile::ui.WorkspaceAction", &[WORKSPACE_ACTION]),
+            helper_with("app.koru.mobile::ui.WorkspaceSort", &[WORKSPACE_SORT]),
+            helper("app.koru.mobile::ui.workspaceActions"),
+            helper("app.koru.mobile::ui.sortWorkspaces"),
+            helper("app.koru.mobile::ui.workspaceVisible"),
+            helper("app.koru.mobile::ui.cloudSyncDetailText"),
+            helper("app.koru.mobile::ui.buildVersionLabel"),
+        ],
+    ),
+    // Construction: reads the account worker's projection, each profile's
+    // Cloud sync state and the device list the view model polls from the
+    // store host
+    record(
+        "C-ANDROID-SYNC",
+        "SyncScreen",
+        Key::UiLabAndroidSyncName,
+        Key::UiLabAndroidSyncPurpose,
+        Family::Compositions,
+        Kind::NativeAdapter,
+        None,
+        &[],
+        android("apps/android/app/src/main/java/app/koru/mobile/ui/SyncScreen.kt"),
+        ANDROID_APP,
+        &[
+            view("app.koru.mobile::ui.SyncScreen"),
+            view("app.koru.mobile::ui.Chevron"),
+            view("app.koru.mobile::ui.LinkedDevicesContent"),
+            view("app.koru.mobile::ui.RelayRows"),
+            view("app.koru.mobile::ui.RenameDeviceDialog"),
+            helper("app.koru.mobile::ui.relayStatusLine"),
+            helper("app.koru.mobile::ui.deviceEventLabel"),
+            helper("app.koru.mobile::ui.isAnotherInstallation"),
         ],
     ),
     // Construction: the update notice is only ever shown by the nightly
@@ -257,59 +441,6 @@ pub(super) const RECORDS: &[Entry] = &[
             view("app.koru.mobile::ui.UpdateBanner"),
             helper("app.koru.mobile::services.UpdateNotice"),
             helper("app.koru.mobile::services.AppUpdates"),
-        ],
-    ),
-    // Construction: pure over the workspace rows; sorting and filtering are
-    // the screen's own state
-    record(
-        "C-ANDROID-WORKSPACES",
-        "WorkspacesScreen",
-        Key::UiLabAndroidWorkspacesName,
-        Key::UiLabAndroidWorkspacesPurpose,
-        Family::Compositions,
-        Kind::NativeAdapter,
-        None,
-        &[],
-        android(KORU_APP),
-        ANDROID_APP,
-        &[
-            view("app.koru.mobile::ui.WorkspacesScreen"),
-            view("app.koru.mobile::ui.WorkspaceDebugDialog"),
-            view("app.koru.mobile::ui.DebugRow"),
-            view("app.koru.mobile::ui.RenameWorkspaceDialog"),
-            view("app.koru.mobile::ui.DeleteWorkspaceDialog"),
-            view("app.koru.mobile::ui.WorkspaceFilterRow"),
-            view("app.koru.mobile::ui.WorkspaceSortRow"),
-            helper_with("app.koru.mobile::ui.WorkspaceAction", &[WORKSPACE_ACTION]),
-            helper_with("app.koru.mobile::ui.WorkspaceSort", &[WORKSPACE_SORT]),
-            helper("app.koru.mobile::ui.workspaceActions"),
-            helper("app.koru.mobile::ui.sortWorkspaces"),
-            helper("app.koru.mobile::ui.workspaceVisible"),
-        ],
-    ),
-    // Construction: pure over the document rows; a file's details are read
-    // from the store host when its sheet opens
-    record(
-        "C-ANDROID-DOCUMENTS",
-        "DocumentsScreen",
-        Key::UiLabAndroidDocumentsName,
-        Key::UiLabAndroidDocumentsPurpose,
-        Family::Compositions,
-        Kind::NativeAdapter,
-        None,
-        &[],
-        android(KORU_APP),
-        ANDROID_APP,
-        &[
-            view("app.koru.mobile::ui.DocumentsScreen"),
-            view("app.koru.mobile::ui.FileSheetDetails"),
-            view("app.koru.mobile::ui.FileWhereabouts"),
-            view("app.koru.mobile::ui.RenameDocumentDialog"),
-            helper_with(
-                "app.koru.mobile::ui.DocumentProjection",
-                &[DOCUMENT_PROJECTION],
-            ),
-            helper("app.koru.mobile::ui.documentVisible"),
         ],
     ),
     // Construction: pure over the blob engine's transfer report
@@ -352,6 +483,8 @@ pub(super) const RECORDS: &[Entry] = &[
             view("app.koru.mobile::ui.SignInWithAppleButton"),
             view("app.koru.mobile::ui.CloudStorageSection"),
             helper("app.koru.mobile::ui.localProfileAccountLabel"),
+            helper("app.koru.mobile::ui.accountProgressLabel"),
+            helper("app.koru.mobile::ui.accountFailureText"),
         ],
     ),
     // Construction: pages read through the signed-in account's Cloud client

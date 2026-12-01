@@ -83,8 +83,8 @@ and the notification boundary crate (4). No list in this page is left "to
 do" or "for the next batch"; where an earlier batch said a later one owed
 something, the later section says what became of it. Every record has a
 localized name and one-line purpose in all eight languages. Every platform
-cell has an answer except three phone cells and one desktop cell, each
-left `NotAudited` with its reason: `C-TASKS-VIEW` on Android and iOS,
+cell has an answer except two phone cells and one desktop cell, each
+left `NotAudited` with its reason: `C-TASKS-VIEW` on iOS,
 `C-BUTTON` on Android (see *Reconciliation*), and `C-WINDOW-FRAME` on Linux
 (batch 2b: no page says what the frame is there).
 
@@ -255,17 +255,17 @@ batch's counts.
 | app modules classified | 281 |
 | app modules excluded | 145 |
 | records: app crates | 65 |
-| native files: Android | 24 |
+| native files: Android | 30 |
 | native files: iOS | 10 |
 | native files: macOS | 1 |
-| native composables | 89 |
+| native composables | 131 |
 | native views | 30 |
-| native entry points baselined | 30 |
-| records: native platforms | 35 |
-| records | 335 |
+| native entry points baselined | 32 |
+| records: native platforms | 36 |
+| records | 336 |
 | records: foundations | 61 |
 | records: controls | 89 |
-| records: application compositions | 185 |
+| records: application compositions | 186 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
@@ -273,27 +273,27 @@ batch's counts.
 | kind: support | 73 |
 | kind: domain composition | 57 |
 | kind: app-local | 60 |
-| kind: native adapter | 35 |
+| kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2400 |
+| symbols | 2465 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
 | disposition: story exists | 21 |
 | disposition: no story yet | 193 |
 | disposition: nonvisual | 63 |
-| disposition: platform-only | 33 |
+| disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 433 |
-| symbol story: nonvisual | 1684 |
-| symbol story: platform-only | 98 |
+| symbol story: nonvisual | 1713 |
+| symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2348 |
+| A2UI: not supported | 2413 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 36 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 34 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 36 | 3 | 1 |
-| Android | 0 | 18 | 0 | 73 | 13 | 198 | 28 | 3 | 2 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 33 | 6 | 1 |
+| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 197 | 28 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 34 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -1783,46 +1783,52 @@ therefore hand review, as a new painter in an app is.
 
 ### Android (`apps/android`)
 
-68 non-test Kotlin files under `app/src/main/java/app/koru/mobile`. 24 are
-compiled into the checks and were **read in full**: all 17 under `ui/`
+78 non-test Kotlin files under `app/src/main/java/app/koru/mobile`. 30 are
+compiled into the checks and were **read in full**: all 23 under `ui/`
 (`AccountScreen`, `BlobTransferPanel`, `CloudInventoryScreen`,
 `CloudProgressScreen`, `CloudStorageSection`, `EntityTileColors`,
-`KoruApp` — 2,203 lines —, `OpenSourceLicensesScreen`, `QrScanButton`,
-`SettingsScreen`, `editor/{CloudCopyBody, CloudCopyScreen, DocumentEditor,
+`HomeScreen`, `KoruApp`, `KoruComponents`, `Onboarding`,
+`OpenSourceLicensesScreen`, `QrScan`, `SettingsScreen`, `SwitcherSheet`,
+`SyncScreen`, `TasksTab`, `editor/{CloudCopyBody, CloudCopyScreen, DocumentEditor,
 NativeRichEditor}`, `run/{RunPresentation, RunScreen}`, `theme/Theme`),
 the three activities (`MainActivity`, `ShareActivity`,
 `BrowserSignInReturnActivity`), and the four services that hand a person to
 a system surface (`AndroidGoogleAccountDialog`, `AndroidQrScanner`,
 `BrowserSignIn`, and `AppUpdates`, read to line 150 of 212 with its restore
-and parsing helpers searched). The other 44 were **searched** for any
+and parsing helpers searched). The other 48 were **searched** for any
 Compose, `android.widget`, dialog, notification or widget use (none
 outside the files above; `BlobTransfer.kt` names Compose only in a comment)
 and draw nothing: `AppContainer` and `AppViewModel` (the service container
-and the screens' state), `domain/` (4, the model), `logging/AppLogger`,
-the other 33 `services/` (account, vault, blob, Cloud presentation,
-contract, store and run adapters, mocks), and `sharing/` (4, the share
+and the screens' state), `domain/` (5, the model), `logging/AppLogger`,
+the other 36 `services/` (account, vault, blob, Cloud presentation,
+contract, store, run and task adapters, mocks, and `HomePlaceStore`, which
+remembers where the tabs open), and `sharing/` (4, the share
 intent reader, staging, recent destinations and text normalization). The
-47 test files (`app/src/test`, `app/src/androidTest`) are left out. The
+50 test files (`app/src/test`, `app/src/androidTest`) are left out. The
 manifest (`AndroidManifest.xml`, and the nightly overlay, which adds only
 the installer permission) declares no service, receiver, widget, alias or
 notification channel; the app posts no notification.
 
-89 `@Composable` functions are declared in the compiled-in files (the
-"101 occurrences" of the reconnaissance counted the annotation where it
-types a parameter, too). Records (`*` minted here, `C-`/`T-` and the
+131 `@Composable` functions are declared in the compiled-in files (the
+reconnaissance's larger figure counted the annotation where it types a
+parameter, too). The 2026-11 mobile design replaced the three drill-down list
+screens and the tabbed link screen with the tabs, the switcher sheet, the
+Sync page and the first-launch pages; their records replaced
+`C-ANDROID-ENTITY-LIST`, `-PROFILES`, `-WORKSPACES` and `-DOCUMENTS`. Records (`*` minted here, `C-`/`T-` and the
 platform's name):
 
 | Record | Draws | Desktop records it stands beside |
 | --- | --- | --- |
 | `T-ANDROID-THEME`* | Material theme in Koru's colors, `KoruSpacing` (xs…xl, five steps), theme and font choices, workspace and callout colors | `T-SPACE`, `T-SURFACE`, `T-INK`, `T-ACCENT`, `T-APPEARANCE`, `T-FONTS`, `T-NAMED-COLORS` |
 | `C-ANDROID-APP`* | `MainActivity`, the `NavHost` and its routes, the error dialog | `H-MAIN-VIEW`, `H-MANAGER-VIEW` |
-| `C-ANDROID-ENTITY-LIST`* | the list scaffold every list screen uses, entity tiles, action rows, empty state, create dialog | none: each desktop list is its surface's own rows |
-| `C-ANDROID-LINK-DEVICE`* | link tabs (show QR, enter code, linked devices), relay switch, device history sheet, identity reset, QR scan button | `C-LINK-DEVICE-PANEL`, `C-MANAGE-DEVICES` |
-| `C-ANDROID-PROFILES`* | the start screen, the profile sheet with Cloud sync switch | `C-MANAGE`, `C-EXPLORE-POPOVERS` (profile switcher) |
+| `C-ANDROID-COMPONENTS`* | the pieces a screen is assembled from: the back-arrow bar, section label, hairline, entity tile, pill, card, buttons, segmented choice, info note, placeholder, link and action rows | none as one record: the desktop's are the shared `C-` controls each stands beside |
+| `C-ANDROID-FIRST-LAUNCH`* | Welcome (sign in or use offline), sign-in with a provider account, Ready with each profile's state and *Sync all profiles* | `C-ONBOARDING` |
+| `C-ANDROID-LINK-DEVICE`* | the link page: a frame that opens the scanner, a typed code, this phone's own code as a QR, identity reset, *Not now* on a first launch | `C-LINK-DEVICE-PANEL` |
+| `C-ANDROID-HOME`* | the four tabs: Today's tasks and recent pages, Docs with Pages/Files and a title filter, the file sheet, rename and trash, Tasks with the five queues, the lists and their rows (read-only), and the Chat placeholder | `C-EXPLORE` |
+| `C-ANDROID-SWITCHER`* | the profile and workspace sheet: profile chips, workspaces with filters and sort, the action and debug sheets, the profile sheet with its Cloud sync switch, the build label | `C-EXPLORE-POPOVERS` (profile and workspace switchers), `C-MANAGE-WORKSPACES` |
+| `C-ANDROID-SYNC`* | Sync & devices: Koru Cloud and the account, each profile's Cloud sync switch, linked devices and their history sheet, relay switch, relink, settings, sign-out | `C-MANAGE`, `C-MANAGE-DEVICES` |
 | `C-ANDROID-UPDATE-NOTICE`* | the nightly's update card and installer hand-off | `C-UPDATE-PROMPTS` |
-| `C-ANDROID-WORKSPACES`* | workspaces with filters, sort and the action and debug sheets | `C-MANAGE-WORKSPACES`, `C-EXPLORE-POPOVERS` (workspace switcher) |
-| `C-ANDROID-DOCUMENTS`* | Documents/Files tabs, file sheet, rename, trash | `C-EXPLORE` |
-| `C-ANDROID-FILE-TRANSFERS`* | the Files tab's transfer card | `C-CONTEXT-COLUMN` (its Cloud sync section) |
+| `C-ANDROID-FILE-TRANSFERS`* | the transfer card over the Docs tab's files | `C-CONTEXT-COLUMN` (its Cloud sync section) |
 | `C-ANDROID-ACCOUNT`* | sign-in, held accounts, profile enrollment, Cloud storage | `C-ONBOARDING` (sign-in), `C-ACCOUNT-SWITCHER`, `C-MANAGE-CLOUD` |
 | `C-ANDROID-CLOUD-INVENTORY`* | the paged Cloud listing | `C-MANAGE-CLOUD` |
 | `C-ANDROID-CLOUD-COPY`* | one Cloud copy, read-only, with file removal | `C-MANAGE-CLOUD` |
@@ -1836,7 +1842,8 @@ platform's name):
 
 Option sets, each held to its Kotlin enum: `KoruThemePreference`,
 `KoruFontChoice`, `WorkspaceAction`, `WorkspaceSort`,
-`DocumentProjection`, `CloudCopyPhase`, `RunGlyph`. They are listed as
+`DocumentProjection`, `HomeTab`, `SyncGlance`, `ReadyPath`, `ReadyState`,
+`CloudCopyPhase`, `RunGlyph`. They are listed as
 their identifiers: the Lab never offers a platform-only choice to a person.
 Dispositions: 18 platform-only, 1 boundary (`C-ANDROID-SYSTEM-SURFACES`).
 
@@ -2070,7 +2077,9 @@ Settings screen.
 Settings correction on each). **Left `NotAudited`: 2 Android, 1 iOS** —
 `C-TASKS-VIEW` on both (CATCHUP says Android shows a Tasks page's rows,
 but whether a Tasks page reaches either phone's document view was not
-established), and `C-BUTTON` on Android: Material's `Button`,
+established; Android's cell was answered on 2026-11-30, native partial,
+when its Tasks tab gained the queues, the lists and their rows), and
+`C-BUTTON` on Android: Material's `Button`,
 `OutlinedButton` and `TextButton` (with an error-colored text button for
 destructive answers) would make it native partial, but the Button was the
 Lab's one storied record and its cells are pinned by
@@ -2110,16 +2119,16 @@ compositions' helper takes the platforms as every other helper does.
 | `C-FONT-PICKER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-IMPORT-DIALOG` | unavailable | unavailable | CATCHUP *The other importers*: a phone has single-item share import only |
 | `C-MOVE-TO` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-NAME-PROMPTS` | native partial | native partial | the rename and create dialogs of C-ANDROID-PROFILES, -WORKSPACES, -DOCUMENTS and C-ANDROID-ENTITY-LIST; the rename alerts and creation sheet of C-IOS-APP, -WORKSPACES, -DOCUMENTS |
+| `C-NAME-PROMPTS` | native partial | native partial | the rename dialogs of C-ANDROID-SWITCHER and C-ANDROID-HOME (Android offers no create); the rename alerts and creation sheet of C-IOS-APP, -WORKSPACES, -DOCUMENTS |
 | `C-REMINDER-EDITOR` | unavailable | unavailable | CATCHUP *Reminders*: wanted, phase 2; neither phone schedules or delivers |
 | `C-UPDATE-PROMPTS` | native partial | not applicable | Android: the nightly's C-ANDROID-UPDATE-NOTICE (stable builds and store installs have none); iOS: CATCHUP *Auto-update*: decided never; phones update through their stores |
 | `C-DICTATION-STRIP` | unavailable | unavailable | CATCHUP *Voice input*: wanted; neither phone has capture |
 | `C-PROFILE-WAIT` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-APP-MENUS` | native partial | native partial | the long-press action sheets (Android) and context menus (iOS) the list screens' own source calls each row's actions; PLATFORMS.md warns against *assuming* right-click becomes long-press, and this is the source's mapping, not an assumption |
 | `C-APP-WELCOME` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-MANAGE` | native partial | native partial | Android: C-ANDROID-PROFILES and C-ANDROID-ACCOUNT; iOS: the profiles list of C-IOS-APP (no sign-in) |
-| `C-MANAGE-WORKSPACES` | native partial | native partial | C-ANDROID-WORKSPACES, C-IOS-WORKSPACES |
-| `C-MANAGE-DEVICES` | native partial | native partial | C-ANDROID-LINK-DEVICE, C-IOS-DEVICES |
+| `C-MANAGE` | native partial | native partial | Android: C-ANDROID-SYNC and C-ANDROID-ACCOUNT; iOS: the profiles list of C-IOS-APP (no sign-in) |
+| `C-MANAGE-WORKSPACES` | native partial | native partial | C-ANDROID-SWITCHER, C-IOS-WORKSPACES |
+| `C-MANAGE-DEVICES` | native partial | native partial | C-ANDROID-SYNC, C-IOS-DEVICES |
 | `C-MANAGE-CLOUD` | native partial | unavailable | Android: C-ANDROID-ACCOUNT's Cloud storage, C-ANDROID-CLOUD-INVENTORY, -CLOUD-COPY and -CLOUD-PROGRESS (no subscription: CATCHUP); iOS: CATCHUP *Manage Profiles' Cloud sync progress*: iOS has the bindings and no screen |
 | `C-TRASH-PAGE` | unavailable | unavailable | neither phone lists or restores trashed documents (CATCHUP says both restore; see the defects) |
 | `C-FEEDBACK-PAGE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
@@ -2134,14 +2143,14 @@ compositions' helper takes the platforms as every other helper does.
 | `H-MANAGER-VIEW` | native partial | native partial | the routes of C-ANDROID-APP and C-IOS-APP |
 | `H-APP-TAB-HOSTS` | unavailable | unavailable | the phones show one screen at a time (`NavHost`, `NavigationStack`); no tabs, panes or sidebar in their source |
 | `C-JUMP-LIST` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-EXPLORE` | native partial | native partial | the documents and files lists: C-ANDROID-DOCUMENTS, C-IOS-DOCUMENTS |
+| `C-EXPLORE` | native partial | native partial | the documents and files lists: C-ANDROID-HOME, C-IOS-DOCUMENTS |
 | `C-APPS-RAIL` | unavailable | unavailable | PLATFORMS.md *Mini-app pin group*: no Android or iOS adapter |
-| `C-TASKS-RAIL` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
+| `C-TASKS-RAIL` | native partial | unavailable | Android: the five queues and the workspace's lists with their counts, at the top of the Tasks tab of C-ANDROID-HOME (2026-11-30); they open a page and nothing is created, renamed or reordered. iOS: no counterpart in its UI source (read in full) |
 | `C-HOME-NAV` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-HOME-PAGE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-EXPLORE-POPOVERS` | native partial | native partial | the profile and workspace screens that switch between them: C-ANDROID-PROFILES/-WORKSPACES, C-IOS-APP/-WORKSPACES |
+| `C-EXPLORE-POPOVERS` | native partial | native partial | what switches between them: Android's sheet C-ANDROID-SWITCHER, iOS's screens C-IOS-APP/-WORKSPACES |
 | `C-CONTEXT-COLUMN` | native partial | unavailable | Android: C-ANDROID-FILE-TRANSFERS, the Cloud sync section's equivalent (CATCHUP *The Cloud sync tab as the one place*); iOS: no counterpart anywhere in the phone's UI source (read in full) |
-| `C-TASKS-VIEW` | not audited | not audited | CATCHUP says Android shows a Tasks page's rows; both phones draw task blocks in their document view, but whether a Tasks page reaches them as a document was not established |
+| `C-TASKS-VIEW` | native partial | not audited | Android: one queue's or one list's rows in the Tasks tab of C-ANDROID-HOME (2026-11-30), from the same store query, read-only, each row opening its page. iOS draws task blocks in its document view, but whether a Tasks page reaches it as a document was not established |
 | `C-CAPTION` | unavailable | unavailable | no window chrome in either phone's source; PLATFORMS.md still owes the native applicability decision (KoruCaption row), which would make this not applicable |
 | `C-WELCOME` | native partial | unavailable | Android: C-ANDROID-ACCOUNT's sign-in choices and its continue-offline action; iOS: CATCHUP *Hosted account parity*: iOS account surfaces remain I6; none in source |
 | `C-LAUNCHER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
@@ -2154,7 +2163,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-CHIP` | native partial | unavailable | Android: Material `FilterChip` (theme, language, font); iOS: no counterpart anywhere in the phone's UI source (read in full) |
 | `C-TOGGLE` | native partial | native partial | Material `Switch` / SwiftUI `Toggle` (relay, transfers, Cloud sync, filters) |
 | `C-COLOR-PICKER-ROW` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-PROFILE-PICKER` | native partial | native partial | the profile rows with initials tiles (C-ANDROID-PROFILES, the share screens' profile choice; `ProfileBadge`) |
+| `C-PROFILE-PICKER` | native partial | native partial | the profile rows with initials tiles (C-ANDROID-SWITCHER, the share screens' profile choice; `ProfileBadge`) |
 | `C-BADGE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-LABEL-CHIP` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-CONTEXT-CHIP` | unavailable | unavailable | no AI chat in either phone's UI source |
@@ -2163,7 +2172,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-TEXT-AREA` | native partial | native partial | the share screens' multi-line note fields |
 | `C-TEXT-INPUT` | native partial | native partial | Material `OutlinedTextField` / SwiftUI `TextField` (link code, names) |
 | `C-DATE-GRID` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-SELECTABLE-LIST` | native partial | native partial | the platform lists of C-ANDROID-ENTITY-LIST and C-IOS-ENTITY-LIST (no keyboard stepping) |
+| `C-SELECTABLE-LIST` | native partial | native partial | the platform lists of C-ANDROID-HOME and C-ANDROID-SWITCHER, and C-IOS-ENTITY-LIST (no keyboard stepping) |
 | `C-EXIT-LIST` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-TABLE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): a document's table is C-DOCUMENT-TABLE's |
 | `C-CHIP-NAV` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
@@ -2173,7 +2182,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-MODAL` | native partial | native partial | Material `AlertDialog` and `ModalBottomSheet` / SwiftUI sheets |
 | `C-PLACE-CHOOSER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-PROMPT` | native partial | native partial | Material `AlertDialog` / SwiftUI alerts |
-| `C-MENU` | native partial | native-owned | Android: the action sheets of C-ANDROID-ENTITY-LIST; iOS: SwiftUI `Menu` and context menus, drawn by the system |
+| `C-MENU` | native partial | native-owned | Android: the action sheets of C-ANDROID-HOME and C-ANDROID-SWITCHER; iOS: SwiftUI `Menu` and context menus, drawn by the system |
 | `C-MENU-ITEM` | native partial | native-owned | Android: `WorkspaceActionRow`; iOS: a system menu's items |
 | `C-CONFIRM` | native partial | native partial | the delete, start-over, free-up-space, remove and discard confirmations / `confirmationDialog` |
 | `C-CHOICE-DIALOG` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
@@ -2279,7 +2288,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-STATUS-CHIP` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-STATUS-MARK` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-TAB-STRIP` | unavailable | unavailable | the phones show one screen at a time (`NavHost`, `NavigationStack`); no tabs, panes or sidebar in their source |
-| `P-PAGE-EMOJI` | native partial | unavailable | Android: a document's emoji tile in C-ANDROID-DOCUMENTS; iOS: documents show none |
+| `P-PAGE-EMOJI` | native partial | unavailable | Android: a page's emoji in C-ANDROID-HOME; iOS: documents show none |
 | `H-BANNER-SLOTS` | unavailable | unavailable | no window chrome in either phone's source; PLATFORMS.md still owes the native applicability decision (KoruCaption row), which would make this not applicable |
 | `H-CAPTION-LAYOUT` | unavailable | unavailable | no window chrome in either phone's source; PLATFORMS.md still owes the native applicability decision (KoruCaption row), which would make this not applicable |
 | `H-LANE-LAYOUT` | unavailable | unavailable | the phones show one screen at a time (`NavHost`, `NavigationStack`); no tabs, panes or sidebar in their source |

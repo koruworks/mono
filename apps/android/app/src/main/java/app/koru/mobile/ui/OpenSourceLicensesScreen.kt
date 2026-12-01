@@ -76,7 +76,7 @@ fun OpenSourceLicensesScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     }
     Scaffold(topBar = { TopAppBar(
         title = { Text(stringResource(R.string.open_source_licenses)) },
-        navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+        navigationIcon = { BackButton(onBack) },
     ) }) { padding ->
         LazyColumn(
             Modifier.padding(padding),
@@ -118,7 +118,7 @@ fun OpenSourceLicenseDocumentScreen(file: String, onBack: () -> Unit) {
     }
     Scaffold(topBar = { TopAppBar(
         title = { Text(stringResource(title ?: R.string.open_source_licenses)) },
-        navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+        navigationIcon = { BackButton(onBack) },
     ) }) { padding ->
         val loaded = chunks
         when {

@@ -100,9 +100,27 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/HomeScreen.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/HomeScreen.kt"
+        ),
+    ),
+    (
         "apps/android/app/src/main/java/app/koru/mobile/ui/KoruApp.kt",
         include_str!(
             "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/KoruApp.kt"
+        ),
+    ),
+    (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/KoruComponents.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/KoruComponents.kt"
+        ),
+    ),
+    (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/Onboarding.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/Onboarding.kt"
         ),
     ),
     (
@@ -112,15 +130,33 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         ),
     ),
     (
-        "apps/android/app/src/main/java/app/koru/mobile/ui/QrScanButton.kt",
+        "apps/android/app/src/main/java/app/koru/mobile/ui/QrScan.kt",
         include_str!(
-            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/QrScanButton.kt"
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/QrScan.kt"
         ),
     ),
     (
         "apps/android/app/src/main/java/app/koru/mobile/ui/SettingsScreen.kt",
         include_str!(
             "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/SettingsScreen.kt"
+        ),
+    ),
+    (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/SwitcherSheet.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/SwitcherSheet.kt"
+        ),
+    ),
+    (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/SyncScreen.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/SyncScreen.kt"
+        ),
+    ),
+    (
+        "apps/android/app/src/main/java/app/koru/mobile/ui/TasksTab.kt",
+        include_str!(
+            "../../../../../../../apps/android/app/src/main/java/app/koru/mobile/ui/TasksTab.kt"
         ),
     ),
     (
@@ -323,7 +359,7 @@ fn skip_generics(text: &str) -> &str {
 }
 
 /// Every name `line` declares after one of `keywords`, each keyword a whole
-/// word: `private fun <T> EntityListScreen(` declares `EntityListScreen`, a
+/// word: `private fun <T> ListScreen(` declares `ListScreen`, a
 /// Kotlin extension `fun Receiver.name(` declares `name`.
 fn declared_names<'a>(line: &'a str, keywords: &[&str]) -> Vec<&'a str> {
     let mut names = Vec::new();
@@ -710,10 +746,15 @@ const ANDROID_COMPONENTS: &[(&str, Module)] = &[
 /// The Android app's navigation routes, by the constant `Routes` declares,
 /// and the records each opens.
 const ANDROID_ROUTES: &[(&str, Module)] = &[
-    ("Devices", Module::Records(&["C-ANDROID-LINK-DEVICE"])),
-    ("Profiles", Module::Records(&["C-ANDROID-PROFILES"])),
-    ("Workspaces", Module::Records(&["C-ANDROID-WORKSPACES"])),
-    ("Documents", Module::Records(&["C-ANDROID-DOCUMENTS"])),
+    ("Welcome", Module::Records(&["C-ANDROID-FIRST-LAUNCH"])),
+    ("SignIn", Module::Records(&["C-ANDROID-FIRST-LAUNCH"])),
+    ("Link", Module::Records(&["C-ANDROID-LINK-DEVICE"])),
+    ("Ready", Module::Records(&["C-ANDROID-FIRST-LAUNCH"])),
+    (
+        "Home",
+        Module::Records(&["C-ANDROID-HOME", "C-ANDROID-SWITCHER"]),
+    ),
+    ("Sync", Module::Records(&["C-ANDROID-SYNC"])),
     ("Document", Module::Records(&["C-ANDROID-DOCUMENT-VIEWER"])),
     ("Run", Module::Records(&["C-ANDROID-RUN"])),
     ("Diagnostics", Module::Records(&["C-ANDROID-SETTINGS"])),

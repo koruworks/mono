@@ -44,6 +44,7 @@ pub mod document_observer;
 mod document_removal;
 pub mod protobuf;
 mod run_view;
+pub mod tasks;
 
 use run_view::{DeviceNames, RUN_PILL_ROLE, RunView, TimelineWindow};
 

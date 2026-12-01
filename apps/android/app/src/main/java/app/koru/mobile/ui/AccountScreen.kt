@@ -65,17 +65,8 @@ fun AccountScreen(
         val next = drafts.filterKeys { it in living } + (scope to draft)
         if (next != drafts) drafts = next
     }
-    val progressLabel = stringResource(when (state.phase) {
-        AccountPhase.Restoring -> R.string.account_wait_restore
-        AccountPhase.Provider -> if (state.pending == AccountIntent.SignInWithApple) R.string.account_wait_provider_apple else R.string.account_wait_provider
-        AccountPhase.Exchanging -> R.string.account_wait_exchange
-        AccountPhase.Refreshing -> R.string.account_wait_refresh
-        else -> if (state.pending == AccountIntent.RefreshProfiles) R.string.account_loading_profiles else R.string.account_operation
-    })
-    Scaffold(topBar = { TopAppBar(
-        title = { Text(stringResource(R.string.account_title)) },
-        navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
-    ) }) { padding ->
+    val progressLabel = accountProgressLabel(state)
+    Scaffold(topBar = { KoruTopBar(stringResource(R.string.account_title), onBack) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).selectableGroup(),
             contentPadding = PaddingValues(KoruSpacing.md),
             verticalArrangement = Arrangement.spacedBy(KoruSpacing.md)) {
@@ -115,6 +106,7 @@ fun AccountScreen(
                 Text(stringResource(R.string.account_sign_in_again))
                 Button(onClick = { onAction(AccountIntent.SignIn, null) }) { Text(stringResource(R.string.account_google)) }
                 SignInWithAppleButton(onClick = { onAction(AccountIntent.SignInWithApple, null) })
+                OutlinedButton(onClick = { onAction(AccountIntent.SignInWithEmail, null) }) { Text(stringResource(R.string.account_email)) }
             }
             if (state.phase == AccountPhase.AwaitingCreation) item {
                 Column(verticalArrangement = Arrangement.spacedBy(KoruSpacing.sm),
@@ -138,13 +130,7 @@ fun AccountScreen(
                 }
             }
             if (state.failure != null || state.phase == AccountPhase.Failed) item {
-                Text(stringResource(when (state.failure) {
-                    "provider_session_clear_failed" -> R.string.account_provider_clear_failed
-                    "account_confirmation_expired" -> R.string.account_creation_expired_body
-                    "profile_lifecycle_owner_unproven" -> R.string.account_removal_owner_unproven
-                    "account_repair_identity_mismatch" -> R.string.account_repair_identity_mismatch
-                    else -> R.string.account_failed
-                }),
+                Text(accountFailureText(state),
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 if (state.phase == AccountPhase.Failed && state.retryAllowedForFailure) TextButton(
                     enabled = state.canRetry,
@@ -264,6 +250,31 @@ fun AccountScreen(
         }
     }
 }
+
+/** What the account worker is doing right now, in a sentence. The Account
+ *  page and the sign-in page both show it, so it is chosen in one place. */
+@Composable
+internal fun accountProgressLabel(state: AccountScreenState): String = stringResource(when (state.phase) {
+    AccountPhase.Restoring -> R.string.account_wait_restore
+    AccountPhase.Provider -> when (state.pending) {
+        AccountIntent.SignInWithApple -> R.string.account_wait_provider_apple
+        AccountIntent.SignInWithEmail -> R.string.account_wait_provider_email
+        else -> R.string.account_wait_provider
+    }
+    AccountPhase.Exchanging -> R.string.account_wait_exchange
+    AccountPhase.Refreshing -> R.string.account_wait_refresh
+    else -> if (state.pending == AccountIntent.RefreshProfiles) R.string.account_loading_profiles else R.string.account_operation
+})
+
+/** The sentence for an account operation that did not finish. */
+@Composable
+internal fun accountFailureText(state: AccountScreenState): String = stringResource(when (state.failure) {
+    "provider_session_clear_failed" -> R.string.account_provider_clear_failed
+    "account_confirmation_expired" -> R.string.account_creation_expired_body
+    "profile_lifecycle_owner_unproven" -> R.string.account_removal_owner_unproven
+    "account_repair_identity_mismatch" -> R.string.account_repair_identity_mismatch
+    else -> R.string.account_failed
+})
 
 /** Apple's Human Interface Guidelines button: black with a white mark and the
  * title "Sign in with Apple", or white with a black mark on a dark screen. The

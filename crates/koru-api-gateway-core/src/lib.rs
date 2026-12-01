@@ -771,6 +771,15 @@ pub const MOBILE_OPERATIONS: &[MobileOperation] = &[
         response: "RunTimelineWindow",
     },
     MobileOperation {
+        id: "store.tasks",
+        client: "client.store().tasks",
+        http: None,
+        ffi: "koru_api_store_tasks",
+        scope: Some("store.read_documents"),
+        request: "TasksRequest",
+        response: "TasksView",
+    },
+    MobileOperation {
         id: "store.mutate_workspace",
         client: "client.store().mutate_workspace",
         http: None,
@@ -795,6 +804,15 @@ pub const MOBILE_OPERATIONS: &[MobileOperation] = &[
         ffi: "koru_api_store_mutate_document",
         scope: Some("store.edit_documents"),
         request: "DocumentMutation",
+        response: "MutationResult",
+    },
+    MobileOperation {
+        id: "store.mutate_task",
+        client: "client.store().mutate_task",
+        http: None,
+        ffi: "koru_api_store_mutate_task",
+        scope: Some("store.edit_documents"),
+        request: "TaskMutation",
         response: "MutationResult",
     },
     MobileOperation {

@@ -4,18 +4,11 @@ package app.koru.mobile.ui
 
 import android.util.Log
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.koru.mobile.R
 import app.koru.mobile.services.AndroidQrScanner
 import app.koru.mobile.services.scanQrCode
 import app.koru.mobile.services.scannerFailureCode
@@ -24,10 +17,32 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
-/** Own the complete scanner attempt with this UI, so leaving the link tab
- * retires preparation and cannot open the scanner later from a stale callback. */
+/**
+ * One scanner attempt, as the screen that started it sees it.
+ *
+ * [preparing] is the wait before the system scanner is on screen — the part a
+ * person can still cancel from here. [failed] says the last attempt ended
+ * without a code, for whatever reason; the reason goes to the log, not the
+ * screen, because none of them is something a person can act on differently.
+ */
+internal class QrScan(
+    val busy: Boolean,
+    val preparing: Boolean,
+    val failed: Boolean,
+    val start: () -> Unit,
+    val cancel: () -> Unit,
+)
+
+/**
+ * Own the complete scanner attempt with this UI, so leaving the page retires
+ * preparation and cannot open the scanner later from a stale callback.
+ *
+ * The scanner is Google's own full-screen one (`play-services-code-scanner`),
+ * which is why the page draws a frame to tap rather than a live camera: Koru
+ * holds no camera permission and never sees a frame.
+ */
 @Composable
-internal fun QrScanButton(enabled: Boolean, onScanned: (String) -> Unit) {
+internal fun rememberQrScan(enabled: Boolean, onScanned: (String) -> Unit): QrScan {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scanner = remember(context) { AndroidQrScanner(context) }
@@ -49,8 +64,13 @@ internal fun QrScanButton(enabled: Boolean, onScanned: (String) -> Unit) {
     }
     BackHandler(enabled = busy && preparing) { job?.cancel() }
 
-    Column {
-        Button(enabled = enabled && !busy, onClick = {
+    return QrScan(
+        busy = busy,
+        preparing = preparing,
+        failed = failed,
+        cancel = { job?.cancel() },
+        start = start@{
+            if (!enabled || busy) return@start
             busy = true
             preparing = true
             failed = false
@@ -87,10 +107,6 @@ internal fun QrScanButton(enabled: Boolean, onScanned: (String) -> Unit) {
                     preparing = false
                 }
             }
-        }) { Text(stringResource(if (busy && preparing) R.string.qr_preparing else R.string.scan_qr)) }
-        if (busy && preparing) {
-            TextButton(onClick = { job?.cancel() }) { Text(stringResource(R.string.cancel)) }
-        }
-        if (failed) Text(stringResource(R.string.qr_unavailable), color = MaterialTheme.colorScheme.error)
-    }
+        },
+    )
 }
