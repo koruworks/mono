@@ -937,6 +937,30 @@ impl MainView {
         if let Some(menu) = self.menu.clone() {
             let enabled = self.enabled_items(&menu);
             menu.draw_inspected(scene, root, &mut self.engine, self.viewport, &enabled, None);
+            // A *Forward to* menu's Bots wear their faces, in the room
+            // their rows keep for them.
+            if matches!(
+                menu.subject,
+                super::context_menu::MenuSubject::Forward { .. }
+            ) {
+                for (index, item) in menu.items().iter().enumerate() {
+                    let super::context_menu::MenuAction::ForwardToBot(bot) = item else {
+                        continue;
+                    };
+                    let Some(at) = menu.lead_rect(self.viewport, index) else {
+                        continue;
+                    };
+                    if let Some(row) = self.explore.bots().bots().iter().find(|row| row.id == *bot)
+                    {
+                        koru_draw::face::Face::new(row.avatar, &row.name).draw(
+                            scene,
+                            root,
+                            &mut self.engine,
+                            at,
+                        );
+                    }
+                }
+            }
         }
         // After its parent, because it overlaps it — a submenu drawn first would
         // have the parent's own panel painted over the top of it.

@@ -1674,3 +1674,17 @@ fn the_canvases_rows_speak_every_language() {
         koru_i18n::t(lang, koru_i18n::Key::CanvasNew)
     );
 }
+
+/// **A Bot to forward to keeps room for its face** (2026-12-01), the size
+/// of its row's text so the row keeps the menu's height; a chat does not.
+#[test]
+fn a_forward_menus_bot_row_keeps_room_for_its_face() {
+    use koru_ui::MenuItem;
+    let bot = MenuAction::ForwardToBot(koru_ai_core::bots::BotId::from_uuid(
+        uuid::Uuid::from_u128(7),
+    ));
+    let chat = MenuAction::ForwardToChat(koru_ai_ui::ChatId::from_uuid(uuid::Uuid::from_u128(8)));
+    assert_eq!(bot.reserved_lead(), forward_face_side());
+    assert!(forward_face_side() > 0.0 && forward_face_side() <= bot.height());
+    assert_eq!(chat.reserved_lead(), 0.0);
+}

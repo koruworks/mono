@@ -827,6 +827,12 @@ thread_local! {
     static FORWARD_NAMES: RefCell<Vec<(uuid::Uuid, String)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The side of the face a *Forward to* menu's Bot row leads with: its
+/// row's text height, so the row keeps the menu's own height.
+pub(crate) fn forward_face_side() -> f32 {
+    theme::text_metrics::SM.line_height
+}
+
 /// Snapshot the *Forward to* menu's names.
 pub fn set_forward_names(names: Vec<(uuid::Uuid, String)>) {
     FORWARD_NAMES.with(|cell| *cell.borrow_mut() = names);
@@ -2032,6 +2038,17 @@ impl koru_ui::MenuItem for MenuAction {
 
     fn icon(&self) -> Option<char> {
         (*self).icon()
+    }
+
+    /// **A Bot to forward to wears its face** (2026-12-01: "Show the
+    /// avatars for the bots when forwarding the message"): the menu keeps
+    /// the room and the window paints the face there
+    /// ([`forward_face_side`]).
+    fn reserved_lead(&self) -> f32 {
+        match self {
+            MenuAction::ForwardToBot(_) => forward_face_side(),
+            _ => 0.0,
+        }
     }
 
     fn filled_icon(&self) -> bool {
