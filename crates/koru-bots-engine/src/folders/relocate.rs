@@ -15,11 +15,51 @@
 //! - **Across drives too**: an entry that cannot be renamed onto another
 //!   volume is copied, and the original removed only once the copy is whole.
 //!   A link is never followed or copied: it refuses the move.
+//! - **Past a busy folder** (2026-12-01: "I changed the root directory …
+//!   and it doesn't work" — *Access is denied*): Windows refuses to rename
+//!   a folder while a program holds it or anything in it. A refused rename
+//!   is tried again for a moment, a scanner's hold being brief; a folder
+//!   still refused moves entry by entry. What stays refused is named
+//!   ([`Refused::in_use`]) so the person can close what holds it.
 
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
+
+/// How often, and how far apart, a refused rename is tried again.
+const RENAME_TRIES: u32 = 5;
+const RENAME_WAIT: Duration = Duration::from_millis(150);
+
+/// **Why a move did not happen**, and the entry of the old folder it
+/// stopped at. Nothing moved.
+#[derive(Debug)]
+pub struct Refused {
+    pub error: io::Error,
+    pub entry: OsString,
+}
+
+impl Refused {
+    /// A program holds the entry, or something in it, open.
+    pub fn in_use(&self) -> bool {
+        busy(&self.error)
+    }
+}
+
+/// **A program holds it**: *Access is denied*, or on Windows a sharing
+/// violation (a file open without sharing) or a lock.
+fn busy(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || error.kind() == io::ErrorKind::ResourceBusy
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.entry.to_string_lossy(), self.error)
+    }
+}
 
 /// The names of `from`'s entries that `to` already holds, sorted.
 pub fn clashes(from: &Path, to: &Path) -> io::Result<Vec<String>> {
@@ -37,15 +77,20 @@ pub fn clashes(from: &Path, to: &Path) -> io::Result<Vec<String>> {
 /// **Move every entry of `from` into `to`**, or none: on a failure the
 /// entries already moved go back. Returns the names moved, which
 /// [`move_back`] takes to undo the move.
-pub fn move_all(from: &Path, to: &Path) -> io::Result<Vec<OsString>> {
-    let entries = fs::read_dir(from)?.collect::<io::Result<Vec<_>>>()?;
+pub fn move_all(from: &Path, to: &Path) -> Result<Vec<OsString>, Refused> {
+    let entries = fs::read_dir(from)
+        .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
+        .map_err(|error| Refused {
+            error,
+            entry: OsString::new(),
+        })?;
     let mut moved = Vec::with_capacity(entries.len());
     for entry in entries {
         let name = entry.file_name();
         if let Err(error) = move_one(&from.join(&name), &to.join(&name)) {
             // Best effort: the error the person sees is the first one.
             let _ = move_back(&moved, from, to);
-            return Err(error);
+            return Err(Refused { error, entry: name });
         }
         moved.push(name);
     }
@@ -86,9 +131,14 @@ fn occupied(path: &Path) -> io::Result<bool> {
 /// whole and only then removed.
 fn move_one(from: &Path, to: &Path) -> io::Result<()> {
     if occupied(to)? {
-        return Err(io::ErrorKind::AlreadyExists.into());
+        // An empty folder a move past a busy folder left behind is no
+        // clash: a move back puts the entry where it was.
+        if !empty_dir(to) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::remove_dir(to)?;
     }
-    match fs::rename(from, to) {
+    match rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             if let Err(error) = copy_tree(from, to) {
@@ -98,8 +148,52 @@ fn move_one(from: &Path, to: &Path) -> io::Result<()> {
             }
             remove_tree(from)
         }
+        Err(error) if busy(&error) && from.is_dir() => move_contents(from, to),
         Err(error) => Err(error),
     }
+}
+
+/// A rename, tried again for a moment while it is refused: a scanner or an
+/// indexer holds a file only briefly.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if busy(&error) && tries < RENAME_TRIES => {
+                tries += 1;
+                std::thread::sleep(RENAME_WAIT);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// **A folder Windows will not rename, moved entry by entry**: a new folder
+/// of the same name, each entry into it, then the old one removed if
+/// nothing holds it — an empty one left behind is harmless. All or nothing:
+/// an entry that cannot move puts back those that did.
+fn move_contents(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    let names = fs::read_dir(from)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut moved: Vec<OsString> = Vec::with_capacity(names.len());
+    for name in names {
+        if let Err(error) = move_one(&from.join(&name), &to.join(&name)) {
+            for back in moved.iter().rev() {
+                let _ = move_one(&to.join(back), &from.join(back));
+            }
+            let _ = fs::remove_dir(to);
+            return Err(error);
+        }
+        moved.push(name);
+    }
+    let _ = fs::remove_dir(from);
+    Ok(())
+}
+
+fn empty_dir(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {

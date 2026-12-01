@@ -794,13 +794,21 @@ impl BotView {
 
     /// **Why a move did not happen**: the names the new folder already has.
     fn folder_move_words(&self) -> Option<String> {
-        let super::super::settings::FolderMove::Clashes {
-            folder,
-            names,
-            more,
-        } = self.settings.folder_move()?
-        else {
-            return None;
+        use super::super::settings::FolderMove;
+        let (folder, names, more) = match self.settings.folder_move()? {
+            FolderMove::Clashes {
+                folder,
+                names,
+                more,
+            } => (folder, names, more),
+            // **Held open** (2026-12-01): what, and what to do about it.
+            FolderMove::InUse { folder, names } => {
+                return Some(koru_i18n::fill(
+                    t(self.lang, Words::BotsFolderMoveInUse),
+                    &[folder, &names.join(", ")],
+                ));
+            }
+            FolderMove::Waiting => return None,
         };
         let mut listed = names.join(", ");
         if *more > 0 {

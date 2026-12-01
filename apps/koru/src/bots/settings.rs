@@ -160,6 +160,9 @@ pub(crate) enum FolderMove {
         names: Vec<String>,
         more: u32,
     },
+    /// **A program holds these open** (2026-12-01): Windows would not move
+    /// them; nothing moved. Close it and choose the folder again.
+    InUse { folder: String, names: Vec<String> },
 }
 
 /// How often a move waiting on a working Bot is asked again.
@@ -806,16 +809,25 @@ impl Settings {
         };
         match result {
             // **Nothing moved**: the new folder holds names of the Bot's.
-            Ok(BotResponse::FolderNotMoved { clashes, more })
-                if self.pending[index].change == Change::Folder =>
-            {
+            Ok(BotResponse::FolderNotMoved {
+                clashes,
+                more,
+                in_use,
+            }) if self.pending[index].change == Change::Folder => {
                 let pending = self.pending.remove(index);
                 self.unanswered = None;
                 if let BotCommand::MoveFolder { folder, .. } = pending.command {
-                    self.folder_move = Some(FolderMove::Clashes {
-                        folder,
-                        names: clashes,
-                        more,
+                    self.folder_move = Some(if in_use.is_empty() {
+                        FolderMove::Clashes {
+                            folder,
+                            names: clashes,
+                            more,
+                        }
+                    } else {
+                        FolderMove::InUse {
+                            folder,
+                            names: in_use,
+                        }
                     });
                 }
             }

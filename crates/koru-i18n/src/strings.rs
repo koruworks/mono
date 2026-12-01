@@ -2192,6 +2192,7 @@ pub enum Key {
     BotsFolderMoveWaiting,
     BotsFolderMoveClashes,
     BotsFolderMoveClashesMore,
+    BotsFolderMoveInUse,
     BotsEngineFolderMoved,
     BotsEngineHandoffNote,
     BotsEngineAgentSwitched,
@@ -5899,7 +5900,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4256] = [
+    pub const ALL: [Key; 4257] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7437,6 +7438,7 @@ impl Key {
         Key::BotsFolderMoveWaiting,
         Key::BotsFolderMoveClashes,
         Key::BotsFolderMoveClashesMore,
+        Key::BotsFolderMoveInUse,
         Key::BotsEngineFolderMoved,
         Key::BotsEngineHandoffNote,
         Key::BotsEngineAgentSwitched,
@@ -20941,6 +20943,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsFolderMoveWaiting, en: "{} is working. Its folder moves as soon as it finishes.", es: "{} está trabajando. Su carpeta se moverá en cuanto termine.", pt_br: "{} está trabalhando. A pasta será movida assim que terminar.", de: "{} arbeitet gerade. Der Ordner wird verschoben, sobald er fertig ist.", fr: "{} travaille. Son dossier sera déplacé dès qu’il aura fini.", ar: "{} يعمل الآن. سيُنقل مجلده فور انتهائه.", zh_hans: "{} 正在工作。完成后会立即移动其文件夹。", ja: "{} は作業中です。終わり次第、フォルダーを移動します。" },
     Row { key: Key::BotsFolderMoveClashes, en: "Nothing was moved: {} already has {}. Rename or remove them there, then try again.", es: "No se movió nada: {} ya tiene {}. Cámbiales el nombre o quítalos allí y vuelve a intentarlo.", pt_br: "Nada foi movido: {} já tem {}. Renomeie ou remova lá e tente de novo.", de: "Nichts wurde verschoben: {} enthält bereits {}. Benenne sie dort um oder entferne sie und versuche es erneut.", fr: "Rien n’a été déplacé : {} contient déjà {}. Renommez-les ou retirez-les, puis réessayez.", ar: "لم يُنقل شيء: يحتوي {} بالفعل على {}. أعد تسميتها أو أزلها هناك، ثم حاول مرة أخرى.", zh_hans: "未移动任何内容：{} 中已有 {}。请在那里重命名或移除后重试。", ja: "何も移動していません：{} にはすでに {} があります。名前を変えるか削除してから、もう一度お試しください。" },
     Row { key: Key::BotsFolderMoveClashesMore, en: "{} and {} more", es: "{} y {} más", pt_br: "{} e mais {}", de: "{} und {} weitere", fr: "{} et {} autres", ar: "{} و{} أخرى", zh_hans: "{} 以及另外 {} 项", ja: "{} ほか {} 件" },
+    Row { key: Key::BotsFolderMoveInUse, en: "Nothing moved to {}: {} is open in another program — an editor, a terminal or File Explorer. Close it and choose the folder again.", es: "No se movió nada a {}: {} está abierto en otro programa (un editor, una terminal o el Explorador de archivos). Ciérralo y vuelve a elegir la carpeta.", pt_br: "Nada foi movido para {}: {} está aberto em outro programa (um editor, um terminal ou o Explorador de Arquivos). Feche-o e escolha a pasta de novo.", de: "Nichts wurde nach {} verschoben: {} ist in einem anderen Programm geöffnet – einem Editor, einem Terminal oder dem Explorer. Schließe es und wähle den Ordner erneut.", fr: "Rien n’a été déplacé vers {} : {} est ouvert dans un autre programme (un éditeur, un terminal ou l’Explorateur de fichiers). Fermez-le et choisissez à nouveau le dossier.", ar: "لم يُنقل شيء إلى {}: {} مفتوح في برنامج آخر — محرر أو طرفية أو مستكشف الملفات. أغلقه واختر المجلد مرة أخرى.", zh_hans: "没有移动任何内容到 {}：{} 正在另一个程序中打开（编辑器、终端或文件资源管理器）。关闭它后重新选择文件夹。", ja: "{} には何も移動していません。{} が別のプログラム（エディター、ターミナル、エクスプローラー）で開かれています。閉じてからフォルダーをもう一度選んでください。" },
     Row { key: Key::BotsEngineFolderMoved, en: "Moved to {}. This conversation continues in a new session there.", es: "Se movió a {}. Esta conversación sigue en una sesión nueva allí.", pt_br: "Movido para {}. Esta conversa continua em uma nova sessão lá.", de: "Verschoben nach {}. Diese Unterhaltung geht dort in einer neuen Sitzung weiter.", fr: "Déplacé vers {}. Cette conversation continue dans une nouvelle session.", ar: "نُقل إلى {}. تستمر هذه المحادثة في جلسة جديدة هناك.", zh_hans: "已移至 {}。此对话将在那里以新会话继续。", ja: "{} に移動しました。この会話はそこで新しいセッションとして続きます。" },
     Row { key: Key::BotsEngineHandoffNote, en: "Asked {} for a handoff note for {}", es: "Se pidió a {} una nota de traspaso para {}", pt_br: "Pedimos a {} uma nota de passagem para {}", de: "{} wurde um eine Übergabenotiz für {} gebeten", fr: "Note de passation demandée à {} pour {}", ar: "طُلب من {} كتابة ملاحظة تسليم إلى {}", zh_hans: "已请 {} 为 {} 写交接说明", ja: "{} に {} 向けの引き継ぎメモを依頼しました" },
     Row { key: Key::BotsEngineAgentSwitched, en: "Handed over from {} to {}. The note and the conversation are in {}", es: "Traspasado de {} a {}. La nota y la conversación están en {}", pt_br: "Passado de {} para {}. A nota e a conversa estão em {}", de: "Von {} an {} übergeben. Notiz und Unterhaltung liegen in {}", fr: "Passé de {} à {}. La note et la conversation sont dans {}", ar: "سُلّمت المحادثة من {} إلى {}. الملاحظة والمحادثة في {}", zh_hans: "已从 {} 交接给 {}。交接说明和对话在 {}", ja: "{} から {} に引き継ぎました。メモと会話は {} にあります" },

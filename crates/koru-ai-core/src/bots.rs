@@ -577,6 +577,11 @@ pub enum BotResponse {
         clashes: Vec<String>,
         #[serde(default)]
         more: u32,
+        /// **What a program holds open** (2026-12-01): the entry of the
+        /// Bot's folder Windows would not move — an editor, a terminal or
+        /// File Explorer has it or something in it. Nothing moved.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        in_use: Vec<String>,
     },
     /// A Bot, or one of its conversations, deleted forever.
     DeletedForever {

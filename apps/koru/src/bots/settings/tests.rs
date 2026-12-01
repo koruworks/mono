@@ -324,6 +324,7 @@ fn a_move_waits_for_a_working_bot_and_names_what_clashes() {
     settings.answer(
         request,
         Ok(BotResponse::FolderNotMoved {
+            in_use: vec![],
             clashes: vec!["index.html".into()],
             more: 2,
         }),
@@ -921,4 +922,37 @@ fn an_avatar_only_edit_preserves_the_name_and_uses_the_read_revision() {
     assert_eq!(config.avatar, Some(face));
     assert_eq!(expected_revision, bot.revision);
     assert_eq!(config.model, bot.config.model);
+}
+
+/// **A file a program holds open is named** (2026-12-01: "I changed the
+/// root directory … and it doesn't work"): nothing moved, and the card
+/// says what to close.
+#[test]
+fn a_move_names_what_a_program_holds_open() {
+    let (mut settings, mut bot) = known();
+    bot.folder_frozen_at_ms = Some(1);
+    settings.know(bot);
+    let folder = std::path::PathBuf::from(if cfg!(windows) {
+        r"D:\projects\weware.ai"
+    } else {
+        "/projects/weware.ai"
+    });
+    let (request, _) = write(settings.folder_chosen(&folder).unwrap());
+    settings.answer(
+        request,
+        Ok(BotResponse::FolderNotMoved {
+            clashes: vec![],
+            more: 0,
+            in_use: vec![".koru".into()],
+        }),
+        Instant::now(),
+    );
+    assert!(!settings.is_pending(Change::Folder));
+    assert_eq!(
+        settings.folder_move(),
+        Some(&FolderMove::InUse {
+            folder: folder.to_str().unwrap().into(),
+            names: vec![".koru".into()],
+        })
+    );
 }

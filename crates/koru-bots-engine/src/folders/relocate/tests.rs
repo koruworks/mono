@@ -85,3 +85,49 @@ fn a_tree_is_copied_whole() {
     );
     assert!(!old.path().join("site").exists());
 }
+
+/// **A folder moved entry by entry** (2026-12-01) arrives whole, and a move
+/// back goes over the empty folder such a move may leave.
+#[test]
+fn a_busy_folder_moves_entry_by_entry_and_back() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tree(old.path());
+    move_contents(&old.path().join("site"), &new.path().join("site")).unwrap();
+    assert_eq!(
+        fs::read_to_string(new.path().join("site/assets/app.js")).unwrap(),
+        "go()"
+    );
+    // As a holder of the old folder would leave it: empty, still there.
+    fs::create_dir(old.path().join("site")).unwrap();
+    move_back(&[OsString::from("site")], old.path(), new.path()).unwrap();
+    assert_eq!(
+        fs::read_to_string(old.path().join("site/index.html")).unwrap(),
+        "<h1>Guia</h1>"
+    );
+}
+
+/// **A file a program holds is named, and nothing moves** (2026-12-01:
+/// *Access is denied*): the move says what is in use.
+#[cfg(windows)]
+#[test]
+fn a_file_held_open_is_named_and_nothing_moves() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tree(old.path());
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(old.path().join("site/index.html"))
+        .unwrap();
+    let refused = move_all(old.path(), new.path()).unwrap_err();
+    assert!(refused.in_use(), "{refused}");
+    assert_eq!(refused.entry, OsString::from("site"));
+    drop(held);
+    assert!(old.path().join("site/index.html").exists());
+    assert!(old.path().join("notes.md").exists());
+    assert!(
+        fs::read_dir(new.path()).unwrap().next().is_none(),
+        "nothing moved"
+    );
+}

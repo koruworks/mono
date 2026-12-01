@@ -6692,6 +6692,13 @@
                 },
                 "type": "array"
               },
+              "in_use": {
+                "description": "**What a program holds open** (2026-12-01): the entry of the\nBot's folder Windows would not move — an editor, a terminal or\nFile Explorer has it or something in it. Nothing moved.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "more": {
                 "default": 0,
                 "format": "uint32",

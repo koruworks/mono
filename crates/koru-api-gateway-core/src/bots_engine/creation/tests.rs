@@ -893,6 +893,7 @@ fn a_bot_moves_to_another_folder_with_its_files_and_never_overwrites() {
     assert_eq!(
         f.gateway.window_command(move_to(bot.revision)).unwrap(),
         BotResponse::FolderNotMoved {
+            in_use: vec![],
             clashes: vec!["notes.md".into()],
             more: 0
         }

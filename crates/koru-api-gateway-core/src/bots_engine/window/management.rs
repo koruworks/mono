@@ -98,16 +98,29 @@ impl Gateway {
             if !clashes.is_empty() {
                 let more = clashes.len().saturating_sub(MAX_FOLDER_CLASHES) as u32;
                 return Ok(BotResponse::FolderNotMoved {
+                    in_use: Vec::new(),
                     clashes: clashes.into_iter().take(MAX_FOLDER_CLASHES).collect(),
                     more,
                 });
             }
         }
         let moved = if present {
-            relocate::move_all(&from, &to).map_err(|error| {
-                tracing::warn!(target: "koru::bots", event = "folder.move_failed", %error);
-                Error::StorageUnavailable
-            })?
+            match relocate::move_all(&from, &to) {
+                Ok(moved) => moved,
+                // **Held open by a program**: named, so it can be closed.
+                Err(refused) if refused.in_use() => {
+                    tracing::warn!(target: "koru::bots", event = "folder.move_in_use", %refused);
+                    return Ok(BotResponse::FolderNotMoved {
+                        clashes: Vec::new(),
+                        more: 0,
+                        in_use: vec![refused.entry.to_string_lossy().into_owned()],
+                    });
+                }
+                Err(refused) => {
+                    tracing::warn!(target: "koru::bots", event = "folder.move_failed", %refused);
+                    return Err(Error::StorageUnavailable);
+                }
+            }
         } else {
             Vec::new()
         };
