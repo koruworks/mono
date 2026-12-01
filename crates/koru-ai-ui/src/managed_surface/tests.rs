@@ -596,3 +596,76 @@ fn a_host_opens_the_model_picker_once_the_chat_is_read() {
     assert!(surface.open_model_choice());
     assert!(surface.chat_model_open);
 }
+
+/// **Choosing another agent's model only chooses it** (2026-12-01: "there
+/// should be an explicit switch button. I also don't see the effort
+/// selection"): nothing is sent; the picker offers its levels, the note
+/// toggle and *Switch*, which sends the handoff with what was chosen.
+#[test]
+fn another_agents_model_waits_for_switch_with_its_level_and_note() {
+    use koru_agent_config_ui::effort::{Effort, Level};
+    use koru_agent_config_ui::picker::Outcome;
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_mut().unwrap();
+    state.ingest(crate::managed::tests::message(90, uuid::Uuid::new_v4()));
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    assert!(surface.open_model_choice());
+    let target = koru_ai_core::AiProviderId::parse("agent-handoff-target").unwrap();
+    assert!(
+        surface.apply_picker_outcome(Outcome::Model {
+            provider: target.clone(),
+            model: "target-model".into(),
+        }) == Some(true)
+    );
+    assert!(
+        !commands.try_iter().any(|c| matches!(
+            c,
+            Command::Engine {
+                command: C::Settings { .. },
+                ..
+            }
+        )),
+        "chosen, not sent"
+    );
+    let offer = surface.switch_offer().expect("the switch row");
+    assert!(offer.label.starts_with("Switch to"), "{}", offer.label);
+    assert_eq!(offer.note.as_ref().map(|(_, on)| *on), Some(true));
+    // Its level and the note, kept with the choice.
+    surface.apply_picker_outcome(Outcome::Level(Effort::Level(Level::High)));
+    surface.apply_picker_outcome(Outcome::SwitchNote(false));
+    let staged = surface.handoff_choice.clone().unwrap();
+    assert_eq!(
+        staged.model.default_reasoning,
+        ReasoningChoice::Level(koru_ai_core::ReasoningLevel::High)
+    );
+    assert!(!staged.note);
+    // Switch.
+    assert_eq!(surface.apply_picker_outcome(Outcome::Switch), Some(true));
+    assert!(!surface.chat_model_open);
+    assert!(surface.handoff_choice.is_none());
+    let Some(C::Settings {
+        model,
+        handoff: Some(handoff),
+        ..
+    }) = commands.try_iter().find_map(|c| match c {
+        Command::Engine {
+            command: settings @ C::Settings { .. },
+            ..
+        } => Some(settings),
+        _ => None,
+    })
+    else {
+        panic!("the handoff")
+    };
+    assert_eq!(model.provider, target);
+    assert_eq!(
+        model.default_reasoning,
+        ReasoningChoice::Level(koru_ai_core::ReasoningLevel::High)
+    );
+    assert!(handoff.skip_note);
+    // Opening the picker again starts on the chat's own model.
+    surface.handoff_choice = Some(staged);
+    surface.open_model_choice();
+    assert!(surface.handoff_choice.is_none());
+}

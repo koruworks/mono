@@ -195,6 +195,16 @@ pub struct FooterOffer {
     pub context: Option<Context>,
 }
 
+/// **The switch the footer offers** ([`Inputs::switch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchOffer {
+    /// The button's words: *Switch to GPT-6.2-Astra*.
+    pub label: String,
+    /// The note toggle's words and whether it is on; `None` where no note
+    /// can be asked.
+    pub note: Option<(String, bool)>,
+}
+
 /// Where the picker opens: the control that opened it, the viewport it
 /// keeps inside, and the width of the composer it is as wide as.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -219,6 +229,10 @@ pub struct Inputs<'a, P> {
     /// (a Bot's chat, 2026-12-01): the rail stays, and another ready
     /// agent's models can be chosen — the host hands the conversation over.
     pub handoff: bool,
+    /// **A switch to another agent, chosen and not yet made** (2026-12-01:
+    /// "there should be an explicit switch button"): the footer's last row,
+    /// its note toggle and its button.
+    pub switch: Option<SwitchOffer>,
     /// The agent the rail opens on when nothing else decides.
     pub preferred: Option<P>,
     pub favorites: &'a [FavoriteModel],
@@ -342,6 +356,10 @@ pub enum Outcome<P> {
     },
     /// The **+** at the end of an agent's accounts.
     AddAccount(P),
+    /// **Switch**: the conversation moves to the chosen agent's model.
+    Switch,
+    /// The switch's note toggle, to on or off.
+    SwitchNote(bool),
 }
 
 impl<P> Outcome<P> {
@@ -355,6 +373,7 @@ impl<P> Outcome<P> {
                 | Self::Level(_)
                 | Self::Fast(_)
                 | Self::Context(_)
+                | Self::Switch
         )
     }
 }

@@ -40,7 +40,7 @@ pub mod view;
 pub use inputs::{
     AccountChoice, AccountLimit, Agent, AgentAccounts, AgentId, Applies, Builtin, BuiltinModel,
     Context, Current, DEFAULT_MODEL, FooterOffer, Inputs, Listing, ModelRecord, Outcome, Place,
-    Readiness,
+    Readiness, SwitchOffer,
 };
 pub use paint::{SearchLeaf, SearchPaint};
 pub use view::{ModelPicker, Picker};

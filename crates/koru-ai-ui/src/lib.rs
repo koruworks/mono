@@ -976,6 +976,9 @@ pub struct ChatSurface {
     /// **The footer's words for a Bot chat's switch to another agent on
     /// its way** (2026-12-01), kept with it.
     handoff_line: Option<String>,
+    /// Another agent's model chosen in the picker, not yet switched to
+    /// ([`model_picker::HandoffChoice`]).
+    handoff_choice: Option<model_picker::HandoffChoice>,
     /// *Open* where it was last drawn, for the press.
     stored_open_link: Option<Rect>,
     /// The failed-start line's actions, where they were last drawn.
@@ -1517,6 +1520,7 @@ impl ChatSurface {
             ollama_search_link: None,
             stored_document: None,
             handoff_line: None,
+            handoff_choice: None,
             stored_open_link: None,
             failure_links: Vec::new(),
             footer: Default::default(),
@@ -5988,6 +5992,8 @@ impl ChatSurface {
 
     /// Open the composer's model picker, as a press on its chip does.
     fn open_model_picker(&mut self) -> bool {
+        // Each opening starts on the chat's own model.
+        self.handoff_choice = None;
         self.tool_access_open = false;
         self.tool_mode_open = false;
         self.approval_mode_open = false;

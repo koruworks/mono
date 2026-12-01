@@ -2200,6 +2200,8 @@ pub enum Key {
     BotsEngineModelSwitched,
     BotsHandoffWaiting,
     BotsHandoffWriting,
+    BotsHandoffSwitchTo,
+    BotsHandoffNoteToggle,
     /// Pauses the Bot's new work.
     BotsPause,
     /// Resumes a paused Bot.
@@ -5894,7 +5896,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4251] = [
+    pub const ALL: [Key; 4253] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7440,6 +7442,8 @@ impl Key {
         Key::BotsEngineModelSwitched,
         Key::BotsHandoffWaiting,
         Key::BotsHandoffWriting,
+        Key::BotsHandoffSwitchTo,
+        Key::BotsHandoffNoteToggle,
         Key::BotsPause,
         Key::BotsResume,
         Key::BotsPausing,
@@ -20939,6 +20943,8 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsEngineModelSwitched, en: "Model changed from {} to {}", es: "Modelo cambiado de {} a {}", pt_br: "Modelo alterado de {} para {}", de: "Modell von {} zu {} gewechselt", fr: "Modèle changé de {} à {}", ar: "تغيّر النموذج من {} إلى {}", zh_hans: "模型已从 {} 改为 {}", ja: "モデルを {} から {} に変更しました" },
     Row { key: Key::BotsHandoffWaiting, en: "Switching to {} when this turn ends…", es: "Cambiando a {} cuando termine este turno…", pt_br: "Mudando para {} quando este turno terminar…", de: "Wechsel zu {}, sobald diese Runde endet…", fr: "Passage à {} à la fin de ce tour…", ar: "سيتم التبديل إلى {} عند انتهاء هذه الجولة…", zh_hans: "本轮结束后切换到 {}…", ja: "このターンが終わったら {} に切り替えます…" },
     Row { key: Key::BotsHandoffWriting, en: "{} is writing a handoff note for {}…", es: "{} está escribiendo una nota de traspaso para {}…", pt_br: "{} está escrevendo uma nota de passagem para {}…", de: "{} schreibt eine Übergabenotiz für {}…", fr: "{} rédige une note de passation pour {}…", ar: "يكتب {} ملاحظة تسليم إلى {}…", zh_hans: "{} 正在为 {} 写交接说明…", ja: "{} が {} 向けの引き継ぎメモを書いています…" },
+    Row { key: Key::BotsHandoffSwitchTo, en: "Switch to {}", es: "Cambiar a {}", pt_br: "Mudar para {}", de: "Zu {} wechseln", fr: "Passer à {}", ar: "التبديل إلى {}", zh_hans: "切换到 {}", ja: "{} に切り替え" },
+    Row { key: Key::BotsHandoffNoteToggle, en: "Handoff note", es: "Nota de traspaso", pt_br: "Nota de passagem", de: "Übergabenotiz", fr: "Note de passation", ar: "ملاحظة التسليم", zh_hans: "交接说明", ja: "引き継ぎメモ" },
     Row {
         key: Key::BotsPause,
         en: "Pause bot",

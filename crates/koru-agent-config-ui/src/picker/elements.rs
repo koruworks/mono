@@ -112,6 +112,9 @@ pub const TOGGLES: &str = "Footer toggles";
 pub const FAST_PILL: &str = "Fast pill";
 pub const CONTEXT_PILL: &str = "Context pill";
 pub const READOUT: &str = "Effort readout";
+pub const SWITCH_ROW: &str = "Switch row";
+pub const SWITCH_BUTTON: &str = "Switch button";
+pub const NOTE_PILL: &str = "Handoff note pill";
 
 /// The picker, as its keys name it.
 pub const SURFACE: &str = "model-picker";
@@ -125,6 +128,8 @@ pub const LIST_KEY: Key = Key::surface(SURFACE, "list");
 pub const FAST_KEY: Key = Key::surface(SURFACE, "fast");
 pub const CONTEXT_KEY: Key = Key::surface(SURFACE, "context");
 pub const EFFORT_KEY: Key = Key::surface(SURFACE, "effort");
+pub const SWITCH_KEY: Key = Key::surface(SURFACE, "switch");
+pub const NOTE_KEY: Key = Key::surface(SURFACE, "switch-note");
 
 /// A level's segment in the effort strip, by the level: the same key in
 /// every frame and for every model that offers it.
@@ -288,6 +293,17 @@ pub struct Footer {
     pub context: Option<Pill>,
     /// The readout, longest first ([`super::readout`]); empty without levels.
     pub readout: Vec<String>,
+    /// **A switch to another agent** (2026-12-01): its note toggle and its
+    /// button, the footer's last row.
+    pub switch: Option<SwitchSpec>,
+}
+
+/// The footer's switch row ([`Footer::switch`]).
+pub struct SwitchSpec {
+    /// *Switch to GPT-6.2-Astra*.
+    pub label: String,
+    /// *Handoff note from Gemini 4*, on or off.
+    pub note: Option<Pill>,
 }
 
 impl Footer {
@@ -311,6 +327,7 @@ impl Footer {
             } else {
                 Vec::new()
             },
+            switch: None,
         })
     }
 }
@@ -446,6 +463,35 @@ fn footer(spec: &Footer) -> El {
     if any {
         block = block.child(toggles);
     }
+    if let Some(switch) = &spec.switch {
+        let mut bar = row(SWITCH_ROW).h(PILL_HEIGHT).gap(PILL_GAP).items_center();
+        if let Some(note) = &switch.note {
+            bar = bar.child(pill(NOTE_PILL, NOTE_KEY, note).name_text(note.label.clone()));
+        }
+        bar = bar.child(boxed("Switch gap").fill());
+        let width = pill_width(&Pill {
+            label: switch.label.clone(),
+            icon: None,
+            on: false,
+            disabled: false,
+        });
+        bar = bar.child(
+            leaf(
+                SWITCH_BUTTON,
+                super::paint::SwitchLeaf {
+                    label: switch.label.clone(),
+                    width,
+                },
+            )
+            .semantic()
+            .id(SWITCH_KEY)
+            .hit()
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name_text(switch.label.clone()),
+        );
+        block = block.child(bar);
+    }
     col(FOOTER).child(divider(Line::Divider)).child(block)
 }
 
@@ -482,13 +528,21 @@ pub struct Painted {
 /// person's base colour, rounded at its start corners where the panel is,
 /// inside the panel's hairline.
 pub fn rail_column(slots: impl IntoIterator<Item = (El, bool)>) -> El {
-    let mut rail = col(RAIL_COLUMN)
-        .fill()
-        .bg(Surface::Ground)
-        .radius_start(Radius::Metric(GROUND_RADIUS))
-        .pad_end(HAIRLINE)
-        .pad_y(GROUND_INSET)
-        .items_center();
+    rail_column_over(slots, false)
+}
+
+/// [`rail_column`], with sections under the picker (`above`): then only
+/// its top corner is the panel's, and its foot meets them square
+/// (2026-12-01: "the bottom left rail is rounded but the bottom is flat for
+/// the next section").
+pub fn rail_column_over(slots: impl IntoIterator<Item = (El, bool)>, above: bool) -> El {
+    let rail = col(RAIL_COLUMN).fill().bg(Surface::Ground);
+    let rail = if above {
+        rail.radius_top_start(Radius::Metric(GROUND_RADIUS))
+    } else {
+        rail.radius_start(Radius::Metric(GROUND_RADIUS))
+    };
+    let mut rail = rail.pad_end(HAIRLINE).pad_y(GROUND_INSET).items_center();
     for (mark, divider_after) in slots {
         rail = rail.child(mark).child(boxed("Rail gap").pad_top(MARK_GAP));
         if divider_after {
@@ -952,7 +1006,10 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
     } else {
         row(PICKER)
             .gap(CONTENT_GAP)
-            .child(rail_column(slots))
+            .child(rail_column_over(
+                slots,
+                spec.report.is_some() || spec.accounts.is_some(),
+            ))
             .child(content)
     };
     if spec.report.is_some() || spec.accounts.is_some() {

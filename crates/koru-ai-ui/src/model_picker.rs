@@ -179,8 +179,21 @@ pub enum AccountRequest {
 /// What the chat works out before it lends the picker its fields: where the
 /// picker opens, what the footer offers, whom the rail opens on, a begun
 /// chat's built-in provider, and what the choosing applies to.
+/// **Another agent's model, chosen and not yet switched to** (a Bot's
+/// chat, 2026-12-01: "there should be an explicit switch button. I also
+/// don't see the effort selection"): the picker shows it as the chat's,
+/// with its own levels, the old agent's note and *Switch*.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HandoffChoice {
+    pub model: koru_ai_core::ModelSelection,
+    /// Ask the old agent for its note first.
+    pub note: bool,
+}
+
 struct Precomputed {
     report: Option<cfg::report::Report>,
+    /// The switch row, while another agent's model is chosen.
+    switch: Option<cfg::SwitchOffer>,
     /// The chat's id, once it is made: whose own account the strip shows.
     chat: Option<String>,
     place: Place,
@@ -218,6 +231,7 @@ fn chat_inputs<'a>(
     order: &'a [String],
     favorites: &'a [FavoriteModel],
     owned: &'a Option<crate::OwnedConversation>,
+    staged: &'a Option<HandoffChoice>,
     manage: bool,
     accounts: &'a [AgentAccountsView],
     pre: Precomputed,
@@ -268,7 +282,10 @@ fn chat_inputs<'a>(
         agents,
         builtin: pre.builtin,
         current: transcript.as_ref().map(|transcript| {
-            let model = &transcript.chat.current_model;
+            // A model chosen to switch to stands in for the chat's.
+            let model = staged
+                .as_ref()
+                .map_or(&transcript.chat.current_model, |staged| &staged.model);
             Current {
                 provider: &model.provider,
                 model: &model.requested_model,
@@ -282,6 +299,7 @@ fn chat_inputs<'a>(
             .filter(|owned| !owned.offers.handoff)
             .map(|owned| &owned.provider),
         handoff: owned.as_ref().is_some_and(|owned| owned.offers.handoff),
+        switch: pre.switch,
         preferred: pre.preferred,
         favorites,
         manage,
@@ -304,6 +322,7 @@ macro_rules! inputs_of {
             &$surface.agent_order,
             &$surface.favorite_models,
             &$surface.owned,
+            &$surface.handoff_choice,
             $surface.agent_settings_offered,
             &$surface.agent_accounts,
             $pre,
@@ -358,13 +377,26 @@ impl crate::ChatSurface {
                 viewport: self.viewport,
                 width: self.composer_hit_rect.w,
             },
-            footer: FooterOffer {
-                levels: self.effort_control().and_then(effort::levels),
-                fast: self.picker_fast().map(|fast| fast.on),
-                context: self.picker_context().map(|window| Context {
-                    tokens: window.tokens,
-                    long: window.chosen_long,
-                }),
+            switch: self.switch_offer(),
+            footer: match &self.handoff_choice {
+                // The chosen model's own levels; its new session's Fast
+                // and window are its defaults.
+                Some(staged) => FooterOffer {
+                    levels: self
+                        .agent_model_control(&staged.model)
+                        .filter(|control| !effort::stops(control).is_empty())
+                        .and_then(effort::levels),
+                    fast: None,
+                    context: None,
+                },
+                None => FooterOffer {
+                    levels: self.effort_control().and_then(effort::levels),
+                    fast: self.picker_fast().map(|fast| fast.on),
+                    context: self.picker_context().map(|window| Context {
+                        tokens: window.tokens,
+                        long: window.chosen_long,
+                    }),
+                },
             },
             // The default agent where one is set (D40), else the last
             // chosen.
@@ -374,11 +406,13 @@ impl crate::ChatSurface {
                     .and_then(|settings| settings.selected_provider.clone())
             }),
             builtin,
+            // A model chosen to switch to starts a new session: nothing of
+            // it is locked.
             applies: Applies::Conversation {
                 begun,
                 agent_begun: self.agent_chat_begun(),
-                model_locked: self.model_locked(),
-                effort_locked: self.effort_locked(),
+                model_locked: self.model_locked() && self.handoff_choice.is_none(),
+                effort_locked: self.effort_locked() && self.handoff_choice.is_none(),
             },
         }
     }
@@ -436,10 +470,17 @@ impl crate::ChatSurface {
 
     /// **One choice carried out** the way the chat always has; `Some` with
     /// the chat's answer for a choice that answers the call that made it.
-    fn apply_picker_outcome(&mut self, outcome: Outcome<AiProviderId>) -> Option<bool> {
+    pub(crate) fn apply_picker_outcome(&mut self, outcome: Outcome<AiProviderId>) -> Option<bool> {
         let answers = outcome.answers();
         let answer = match outcome {
             Outcome::Model { provider, model } => self.choose_agent_model(provider, model),
+            Outcome::Switch => self.switch_agent(),
+            Outcome::SwitchNote(on) => {
+                if let Some(staged) = &mut self.handoff_choice {
+                    staged.note = on;
+                }
+                true
+            }
             Outcome::BuiltinModel(model) => self.change_chat_model(model),
             Outcome::Level(choice) => self.choose_level(effort::reasoning(choice)),
             Outcome::EffortLocked => {
@@ -814,6 +855,45 @@ impl crate::ChatSurface {
     /// An agent's model as its row reads it — its *Default*, its name, or
     /// its id formatted — with the longer window named when the id is that
     /// window's (koru-ai D10): what a note about the model says.
+    /// **The switch row** while another agent's model is chosen: *Switch to
+    /// GPT-6.2-Astra*, and the old agent's note, on unless turned off.
+    pub(crate) fn switch_offer(&self) -> Option<cfg::SwitchOffer> {
+        let staged = self.handoff_choice.as_ref()?;
+        let name = self.agent_model_name(&staged.model.provider, &staged.model.requested_model);
+        Some(cfg::SwitchOffer {
+            label: koru_i18n::fill(t(self.lang, Key::BotsHandoffSwitchTo), &[&name]),
+            note: Some((
+                t(self.lang, Key::BotsHandoffNoteToggle).to_owned(),
+                staged.note,
+            )),
+        })
+    }
+
+    /// **Switch**: the chosen model is sent as the chat's, which its owner
+    /// turns into the handoff ([`Self::managed_command`]); the picker
+    /// closes.
+    pub(crate) fn switch_agent(&mut self) -> bool {
+        let Some(staged) = self.handoff_choice.clone() else {
+            return false;
+        };
+        let Some(chat) = self
+            .transcript
+            .as_ref()
+            .map(|transcript| transcript.chat.id)
+        else {
+            return false;
+        };
+        let sent = self.send_command(crate::Command::UpdateModel(
+            chat,
+            koru_ai_wire::UpdateChatModelRequest {
+                model: staged.model,
+            },
+        ));
+        self.handoff_choice = None;
+        self.chat_model_open = false;
+        sent
+    }
+
     pub(crate) fn agent_model_name(&self, agent: &AiProviderId, id: &str) -> String {
         let models = self.listed_agent_models(agent);
         if id == AGENT_DEFAULT_MODEL {
@@ -839,6 +919,11 @@ impl crate::ChatSurface {
     /// agent chat it applies from the next message (D70), read only where
     /// the session host takes no level per message.
     pub(crate) fn choose_level(&mut self, choice: ReasoningChoice) -> bool {
+        // A model chosen to switch to takes its level with it.
+        if let Some(staged) = &mut self.handoff_choice {
+            staged.model.default_reasoning = choice;
+            return true;
+        }
         if self.effort_locked() {
             self.status = Some(t(self.lang, Key::AiEffortLockedAfterStart).to_owned());
             return true;

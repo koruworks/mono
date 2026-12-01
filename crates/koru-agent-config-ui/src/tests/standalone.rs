@@ -77,6 +77,9 @@ struct Host {
     accounts: Vec<crate::picker::AgentAccounts<String>>,
     /// Another ready agent, and the conversation may move to it.
     handoff: bool,
+    /// The switch the footer offers, and whether it was pressed.
+    switch: Option<crate::picker::SwitchOffer>,
+    switched: bool,
 }
 
 impl Host {
@@ -93,6 +96,8 @@ impl Host {
             asked: Vec::new(),
             accounts: Vec::new(),
             handoff: false,
+            switch: None,
+            switched: false,
         }
     }
 
@@ -143,6 +148,7 @@ impl Host {
             applies: self.applies,
             allowed: None,
             handoff: self.handoff,
+            switch: self.switch.clone(),
             preferred: None,
             favorites: &self.favorites,
             manage: true,
@@ -180,6 +186,12 @@ impl Host {
             Outcome::Context(long) => self.long = long,
             Outcome::Favorites(next) => self.favorites = next,
             Outcome::Catalog(agent) | Outcome::Refresh(agent) => self.asked.push(agent),
+            Outcome::Switch => self.switched = true,
+            Outcome::SwitchNote(on) => {
+                if let Some((_, note)) = self.switch.as_mut().and_then(|s| s.note.as_mut()) {
+                    *note = on;
+                }
+            }
             Outcome::BuiltinModel(_)
             | Outcome::EffortLocked
             | Outcome::Setup
@@ -557,6 +569,30 @@ fn a_handoff_host_offers_another_agents_models_in_a_begun_conversation() {
             .all(|(row, can)| !can || *row == Row::LegacyToggle),
         "its own agent stays as its host locks it"
     );
+}
+
+/// **The switch row** (2026-12-01: "there should be an explicit switch
+/// button"): the note toggle turns, and *Switch* is its own outcome.
+#[test]
+fn the_switch_row_turns_its_note_and_switches() {
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.switch = Some(crate::picker::SwitchOffer {
+        label: "Switch to Sonnet".into(),
+        note: Some(("Handoff note from Opus".into(), true)),
+    });
+    open(&mut host, &mut lent);
+    let footer = read(&host, &lent, |picker| picker.footer().unwrap());
+    let switch = footer.switch.unwrap();
+    assert_eq!(switch.label, "Switch to Sonnet");
+    assert!(switch.note.unwrap().on);
+    press(&mut host, &mut lent, elements::NOTE_KEY);
+    assert_eq!(
+        host.switch.as_ref().unwrap().note.as_ref().unwrap().1,
+        false
+    );
+    assert!(!host.switched);
+    press(&mut host, &mut lent, elements::SWITCH_KEY);
+    assert!(host.switched);
 }
 
 #[test]

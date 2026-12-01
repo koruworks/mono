@@ -1116,6 +1116,32 @@ impl crate::ChatSurface {
             .transcript
             .as_ref()
             .is_some_and(|transcript| !chat_is_empty(Some(transcript)));
+        // **Another agent, where the owner takes handoffs** (2026-12-01):
+        // chosen, not sent — the picker offers its levels, the note and
+        // *Switch*. Back on the chat's own agent, the choice is let go.
+        if begun
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.offers.handoff)
+        {
+            let on = self
+                .transcript
+                .as_ref()
+                .is_some_and(|transcript| transcript.chat.current_model.provider == agent);
+            if !on {
+                self.handoff_choice = Some(crate::model_picker::HandoffChoice {
+                    model: koru_ai_core::ModelSelection {
+                        provider: agent,
+                        requested_model,
+                        default_reasoning: koru_ai_core::ReasoningChoice::Default,
+                    },
+                    note: true,
+                });
+                return true;
+            }
+            self.handoff_choice = None;
+        }
         // *Default* names no model a live session could be moved to: the
         // agent decides it when a session starts.
         if begun

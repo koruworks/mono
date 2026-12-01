@@ -101,6 +101,7 @@ fn inputs<'a>(
         applies: Applies::NextTask,
         allowed,
         handoff: false,
+        switch: None,
         preferred: None,
         favorites: &settings.favorites,
         // *Manage agent providers* is not routed from a Bot tab yet: the
@@ -469,7 +470,12 @@ impl BotView {
                 }
                 return;
             }
-            Outcome::BuiltinModel(_) | Outcome::EffortLocked | Outcome::Setup => return,
+            // No switch row here: the card chooses for new conversations.
+            Outcome::BuiltinModel(_)
+            | Outcome::EffortLocked
+            | Outcome::Setup
+            | Outcome::Switch
+            | Outcome::SwitchNote(_) => return,
         }
         self.edit_agent_draft(draft);
     }

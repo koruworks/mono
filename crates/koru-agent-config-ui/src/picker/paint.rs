@@ -292,6 +292,56 @@ impl Leaf for PillLeaf {
     }
 }
 
+/// **The switch button** (2026-12-01): the footer's one filled control,
+/// in the accent, its words on it.
+pub struct SwitchLeaf {
+    pub label: String,
+    /// Its words and inset: measured as the tree was built.
+    pub width: f32,
+}
+
+impl Leaf for SwitchLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.width, PILL_HEIGHT.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        state: ElState,
+    ) {
+        let palette = cx.palette();
+        let radius = at.h * 0.5;
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, radius);
+        scene::fill(scene, root, palette.accent, &shape);
+        if state.hovered {
+            scene::fill(scene, root, cx.surface(Surface::Hover), &shape);
+        }
+        let words = engine.simple_layout(&self.label, roles::META.style());
+        scene::draw_layout_first_line(
+            scene,
+            root,
+            &words,
+            at.x + PILL_PAD.token.px(cx.profile),
+            scene::centre_y_in(&words, at),
+            Some(palette.on_accent),
+        );
+        if state.focused {
+            scene::stroke(
+                scene,
+                root,
+                palette.accent,
+                1.0,
+                &scene::rrect(at.x - 2.0, at.y - 2.0, at.w + 4.0, at.h + 4.0, radius + 2.0),
+            );
+        }
+    }
+}
+
 /// **The readout** (D76, M7): *Effort: High (default)* in the secondary
 /// ink at the end of the pills' row, the design's `margin-left: auto`. Its
 /// longest form that fits the room the pills leave, the shortest whatever.

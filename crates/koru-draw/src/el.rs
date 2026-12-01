@@ -816,6 +816,13 @@ impl El {
         self
     }
 
+    /// The top corner at the start edge alone (a rail inside a panel that
+    /// goes on below it).
+    pub fn radius_top_start(mut self, radius: Radius) -> Self {
+        self.radius[0] = radius;
+        self
+    }
+
     /// The two corners at the end edge.
     pub fn radius_end(mut self, radius: Radius) -> Self {
         self.radius[1] = radius;

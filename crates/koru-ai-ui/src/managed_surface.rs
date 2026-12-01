@@ -178,6 +178,7 @@ impl ChatSurface {
             self.messages_dirty = true;
         }
         self.handoff_line = None;
+        self.handoff_choice = None;
     }
 
     pub(crate) fn managed_command(&mut self, command: Command) -> Option<Command> {
@@ -249,7 +250,11 @@ impl ChatSurface {
                     handoff: Some(koru_ai_wire::bot_threads::Handoff {
                         from: self.model_name(&chat.current_model),
                         to: self.model_name(&request.model),
-                        skip_note: false,
+                        // The picker's note toggle, turned off.
+                        skip_note: self
+                            .handoff_choice
+                            .as_ref()
+                            .is_some_and(|choice| !choice.note),
                     }),
                     model: request.model,
                     // Mode and Fast are the old agent's: the gateway gives

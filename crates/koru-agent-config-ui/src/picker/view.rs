@@ -43,6 +43,7 @@ use winit::window::CursorIcon;
 
 use super::elements::{
     self, Footer, LIGHTNING, ListRow, MarkName, MarkSpec, Painted, Pill, Segment, Spec, StarSpec,
+    SwitchSpec,
 };
 use super::inputs::{
     AgentId, DEFAULT_MODEL, Inputs, Listing, Outcome, Readiness, default_model_label, find_listed,
@@ -1043,7 +1044,11 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let lang = self.lang();
         let offer = &self.inputs.footer;
         let levels = offer.levels.as_ref();
-        if levels.is_none() && offer.fast.is_none() && offer.context.is_none() {
+        if levels.is_none()
+            && offer.fast.is_none()
+            && offer.context.is_none()
+            && self.inputs.switch.is_none()
+        {
             return None;
         }
         let locked = self.inputs.applies.effort_locked();
@@ -1088,6 +1093,15 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             readout: levels
                 .map(|levels| readout(Some(levels), choice, lang))
                 .unwrap_or_default(),
+            switch: self.inputs.switch.as_ref().map(|offer| SwitchSpec {
+                label: offer.label.clone(),
+                note: offer.note.as_ref().map(|(label, on)| Pill {
+                    label: label.clone(),
+                    icon: on.then_some(koru_draw::icons::CHECK),
+                    on: *on,
+                    disabled: false,
+                }),
+            }),
         })
     }
 
@@ -1509,6 +1523,22 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
     /// A press while the picker is open. `None` when the press is not the
     /// picker's — on its anchor, which toggles it — and `Some` when the
     /// picker took it, closing it for a press outside.
+    /// **The switch row's controls** (2026-12-01), by the key pressed:
+    /// *Switch*, or its note toggle turned. `None` for any other key.
+    fn press_switch(&mut self, key: Option<ElKey>) -> Option<bool> {
+        let offer = self.inputs.switch.as_ref()?;
+        if key == Some(elements::SWITCH_KEY) {
+            self.emit(Outcome::Switch);
+            return Some(true);
+        }
+        if key == Some(elements::NOTE_KEY) {
+            let on = offer.note.as_ref().is_some_and(|(_, on)| *on);
+            self.emit(Outcome::SwitchNote(!on));
+            return Some(true);
+        }
+        None
+    }
+
     pub fn mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         let (geometry, spec, frame) = self.read().frame()?;
         if !geometry.panel.contains(x, y) {
@@ -1592,6 +1622,9 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         if geometry.context.is_some_and(|pill| pill.contains(x, y)) {
             self.state.focus = PickerFocus::Context;
             return Some(self.toggle_context());
+        }
+        if let Some(pressed) = self.press_switch(hit) {
+            return Some(pressed);
         }
         if geometry.list.contains(x, y) {
             self.state.focus = PickerFocus::List;
@@ -1706,6 +1739,9 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         if key == elements::CONTEXT_KEY {
             self.state.focus = PickerFocus::Context;
             return Some(self.toggle_context());
+        }
+        if let Some(pressed) = self.press_switch(Some(key)) {
+            return Some(pressed);
         }
         if let Some(entry) = self
             .read()
