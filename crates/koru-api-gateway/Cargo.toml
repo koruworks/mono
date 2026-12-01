@@ -61,6 +61,8 @@ koru-session-protocol = { path = "../koru-session-protocol" }
 # hands it down once, before serving.
 koru-settings = { path = "../koru-settings" }
 serde_json.workspace = true
+# The Agent's control protocol: the gateway serves the control endpoint.
+koru-sync-control = { path = "../koru-sync-control" }
 tokio.workspace = true
 tracing.workspace = true
 
@@ -75,7 +77,6 @@ koru-store-wire = { path = "../koru-store-wire" }
 # `composition/creation/tests/joint.rs`. `test-support` exports the fence;
 # it is never enabled outside a dev-dependency.
 koru-store-server = { path = "../../apps/koru-store-server", features = ["test-support"] }
-koru-sync-control = { path = "../koru-sync-control" }
 koru-mcp-server = { path = "../koru-mcp-server" }
 koru-events = { path = "../koru-events" }
 axum.workspace = true

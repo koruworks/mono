@@ -434,6 +434,16 @@ impl AppState {
         self
     }
 
+    /// The control session's state, from a host that serves the control
+    /// endpoint and so owns it; before anything is served.
+    pub fn with_sync_control(
+        mut self,
+        host: Arc<std::sync::Mutex<koru_sync_control::ControlHost>>,
+    ) -> Self {
+        self.sync_control = host;
+        self
+    }
+
     /// Hand the reader's installer down, once, before anything is served.
     pub fn set_reader_service(
         &self,

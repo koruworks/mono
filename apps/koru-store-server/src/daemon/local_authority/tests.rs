@@ -1380,6 +1380,7 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
         super::super::compose_state(
             Some(koru_auth_server::in_memory()),
             None,
+            None,
             memory_store(),
             "<memory>".into(),
             "test".into(),

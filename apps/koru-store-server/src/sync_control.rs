@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The Store end of the Agent-owned replication control session.
+//!
+//! **Two ways to be served.** A Store with no host above it listens on the
+//! control endpoint itself ([`start`]). Under the gateway, the gateway owns
+//! the endpoint, the greeting and the session state, and answers the
+//! identity publications itself while the Store worker is not running; while
+//! it runs, the Store installs a [`ControlHandler`] into the gateway's
+//! [`HandlerSlot`] ([`host_in`]) and every request of a session is answered
+//! here exactly as the socket loop below answers it.
 
 use crate::cloud_inspection_host::{InspectionHub, Owner as InspectionOwner};
 use std::sync::{Arc, Mutex};
@@ -284,6 +292,118 @@ pub(crate) fn answer(
         // reached from the Manage tab through the local Store route.
     }
     Some(response)
+}
+
+/// The Store's part of a control session another host serves (the
+/// gateway). Called on that host's control thread, never on an async
+/// runtime: each answer runs exactly as [`answer`] runs on the Store's own
+/// control thread.
+pub trait ControlHandler: Send + Sync {
+    /// A session began (the host already began it in its `ControlHost` and
+    /// in the identity feed), or this handler was installed during one.
+    fn opened(&self, session: koru_sync_control::ControlSessionId);
+    /// One request of that session. `None`: the session ends.
+    fn answer(
+        &self,
+        session: koru_sync_control::ControlSessionId,
+        request: koru_sync_control::ControlRequest,
+        frame_bytes: usize,
+    ) -> Option<koru_sync_control::ControlResponse>;
+    /// A reply could not be written: put back what it carried away.
+    fn undelivered(&self, response: koru_sync_control::ControlResponse);
+    /// The session ended (the host ends it in its `ControlHost` and in the
+    /// identity feed after this).
+    fn closed(&self, session: koru_sync_control::ControlSessionId);
+}
+
+/// Where a running Store's [`ControlHandler`] is, for the host that serves
+/// the control endpoint. Empty while the Store worker is not running.
+pub type HandlerSlot = Arc<Mutex<Option<Arc<dyn ControlHandler>>>>;
+
+/// The Store's handler, over the same parts the socket loop uses.
+struct Hosted {
+    host: Arc<Mutex<ControlHost>>,
+    replication: ReplicationRuntime,
+    grace: std::time::Duration,
+    store: crate::StoreWorkerClient,
+    local: Option<Arc<LocalAuthority>>,
+    inspections: Arc<InspectionHub>,
+}
+
+impl ControlHandler for Hosted {
+    fn opened(&self, _: koru_sync_control::ControlSessionId) {
+        // As the socket loop: reclaim what the last session released.
+        self.replication.retain();
+    }
+
+    fn answer(
+        &self,
+        session: koru_sync_control::ControlSessionId,
+        request: koru_sync_control::ControlRequest,
+        frame_bytes: usize,
+    ) -> Option<koru_sync_control::ControlResponse> {
+        answer(
+            &self.host,
+            session,
+            &self.replication,
+            &self.store,
+            self.local.as_deref(),
+            &self.inspections,
+            request,
+            frame_bytes,
+        )
+    }
+
+    fn undelivered(&self, response: koru_sync_control::ControlResponse) {
+        if let koru_sync_control::ControlResponse::PairingEvents { events } = response {
+            self.replication.restore_pairing_events(events);
+        }
+    }
+
+    fn closed(&self, session: koru_sync_control::ControlSessionId) {
+        self.inspections.close_session(session.as_uuid());
+        self.replication.release(self.grace);
+    }
+}
+
+/// Removes the Store's handler from the host's slot when the worker stops.
+pub(crate) struct HostedGuard {
+    slot: HandlerSlot,
+}
+
+impl Drop for HostedGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.take();
+        }
+    }
+}
+
+/// Install the Store's handler into `slot`, served by the host that owns the
+/// control endpoint, until the returned guard is dropped.
+pub(crate) fn host_in(
+    slot: &HandlerSlot,
+    host: Arc<Mutex<ControlHost>>,
+    replication: impl Into<ReplicationRuntime>,
+    grace: std::time::Duration,
+    store: crate::StoreWorkerClient,
+    local: Option<Arc<LocalAuthority>>,
+    inspections: Arc<InspectionHub>,
+) -> HostedGuard {
+    let handler: Arc<dyn ControlHandler> = Arc::new(Hosted {
+        host,
+        replication: replication.into(),
+        grace,
+        store,
+        local,
+        inspections,
+    });
+    if let Ok(mut held) = slot.lock() {
+        *held = Some(handler);
+    }
+    HostedGuard {
+        slot: Arc::clone(slot),
+    }
 }
 
 fn serve(
@@ -1391,6 +1511,77 @@ mod tests {
         ControlRequest, ControlResponse, ControlSessionId, EndpointSecretBytes, RequestFrame,
         ResponseFrame,
     };
+
+    /// Under the gateway the Store answers through the host's slot while it
+    /// runs: installed by `host_in`, an authorization it answers reaches the
+    /// shared identity feed before the acknowledgement, and the worker
+    /// stopping (the guard dropped) empties the slot.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hosted_store_answers_through_the_slot_until_it_stops() {
+        let host = Arc::new(Mutex::new(ControlHost::default()));
+        let replication = koru_network_iroh::RuntimeHandle::spawn(
+            koru_network_iroh::IrohNetworkConfig::isolated(),
+        );
+        let local = production_fence();
+        let feed = Arc::clone(local.as_ref().unwrap().feed());
+        let slot = HandlerSlot::default();
+        let guard = host_in(
+            &slot,
+            Arc::clone(&host),
+            replication.clone(),
+            std::time::Duration::from_millis(200),
+            test_store_client(),
+            local.clone(),
+            InspectionHub::new(tokio::runtime::Handle::current()),
+        );
+        let handler = slot.lock().unwrap().clone().expect("the Store's handler");
+        let device = koru_device::DeviceId::new();
+        let session = ControlSessionId::new();
+        // The host's part: the session begins in the host and the feed.
+        let hello = ControlHello {
+            protocol_version: CONTROL_PROTOCOL_VERSION,
+            session_id: session,
+            local_device: device,
+        };
+        assert!(host.lock().unwrap().begin_session(&hello).is_ok());
+        feed.begin(session);
+        handler.opened(session);
+        let answering = Arc::clone(&handler);
+        let response = tokio::task::spawn_blocking(move || {
+            answering.answer(
+                session,
+                ControlRequest::ReplaceAuthorization {
+                    snapshot: koru_sync_control::AuthorizationSnapshot {
+                        evidence_fingerprint: [4; 32],
+                        session_id: session,
+                        sequence: 1,
+                        local_device: device,
+                        peers: vec![],
+                        local_build: None,
+                    },
+                },
+                0,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            response,
+            Some(ControlResponse::AuthorizationApplied {
+                session_id: session,
+                sequence: 1,
+            })
+        );
+        assert_eq!(
+            feed.identity()
+                .control_epoch()
+                .map(|(_, sequence)| sequence),
+            Some(1)
+        );
+        handler.closed(session);
+        drop(guard);
+        assert!(slot.lock().unwrap().is_none());
+    }
 
     /// **The round trip against a real Store** (trash-recovery PLAN.final
     /// P2): the placeholder the host answered is replaced by what this

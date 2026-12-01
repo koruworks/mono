@@ -26,6 +26,7 @@
 
 mod auth_peer;
 mod collaborators;
+mod control;
 mod creation;
 mod settings;
 mod signer;
@@ -108,6 +109,7 @@ pub(crate) fn open(
         ));
     }
 
+    let bridged = bridge.is_some();
     let (worker_config, bridge_forwarders) = match bridge {
         Some(bridge) => {
             let (sessions_tx, sessions_rx) = tokio::sync::mpsc::channel(32);
@@ -198,6 +200,34 @@ pub(crate) fn open(
     let worker_config = match events.clone() {
         Some(events) => worker_config.with_events(events),
         None => worker_config,
+    };
+    // **The Agent's control endpoint is the gateway's** wherever the Store
+    // would have served it (the bridged network edge) and auth is there to
+    // be told who this device is: the session state lives here, the
+    // identity publications reach auth with the Store stopped, and the
+    // Store answers its own requests while it runs. A gateway that cannot
+    // bind it leaves it to the Store worker, as before.
+    let worker_config = match (&identity_feed, bridged) {
+        (Some(feed), true) => {
+            let host = Arc::new(std::sync::Mutex::new(
+                koru_sync_control::ControlHost::default(),
+            ));
+            let slot = koru_store_server::HandlerSlot::default();
+            match control::start(
+                store_root,
+                segment,
+                Arc::clone(&host),
+                Arc::clone(feed),
+                Arc::clone(&slot),
+            ) {
+                Ok(()) => worker_config.with_hosted_control(host, slot),
+                Err(error) => {
+                    tracing::error!(%error, "the gateway could not serve the control endpoint; the Store worker serves it");
+                    worker_config
+                }
+            }
+        }
+        _ => worker_config,
     };
     let worker_config = match identity_feed {
         Some(feed) => worker_config.with_identity_feed(feed),

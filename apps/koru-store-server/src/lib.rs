@@ -29,6 +29,8 @@ mod shared_workspace_client_tests;
 mod shared_workspace_readers_tests;
 mod store_backup;
 mod sync_control;
+/// The Store's part of an Agent control session a host (the gateway) serves.
+pub use sync_control::{ControlHandler, HandlerSlot};
 mod systemdoc;
 mod tagnames;
 mod tasks;

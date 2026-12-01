@@ -193,8 +193,19 @@ pub struct WorkerConfig {
     /// (the gateway, which runs its refresher). Without one the worker
     /// makes its own and runs the refresher itself.
     identity_feed: Option<Arc<crate::identity_feed::IdentityFeed>>,
+    /// The control session's host state and the slot for the Store's
+    /// handler, from a host that serves the control endpoint (the gateway).
+    /// Without them the worker listens on the endpoint itself.
+    hosted_control: Option<HostedControl>,
     #[cfg(test)]
     panic_after_claim: bool,
+}
+
+/// What a host that serves the control endpoint shares with the worker.
+#[derive(Clone)]
+struct HostedControl {
+    host: Arc<Mutex<koru_sync_control::ControlHost>>,
+    slot: crate::sync_control::HandlerSlot,
 }
 
 #[derive(Clone)]
@@ -258,6 +269,7 @@ impl WorkerConfig {
             reader: crate::readings::ReaderLaunch::None,
             offline_sink: None,
             identity_feed: None,
+            hosted_control: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -284,6 +296,7 @@ impl WorkerConfig {
             reader: crate::readings::ReaderLaunch::Sibling,
             offline_sink: None,
             identity_feed: None,
+            hosted_control: None,
             #[cfg(test)]
             panic_after_claim: false,
         }
@@ -317,6 +330,18 @@ impl WorkerConfig {
     /// session and fence use it, and the host runs its refresher.
     pub fn with_identity_feed(mut self, feed: Arc<crate::identity_feed::IdentityFeed>) -> Self {
         self.identity_feed = Some(feed);
+        self
+    }
+
+    /// A host serves the control endpoint (the gateway): it owns `host`, the
+    /// session state, and the worker installs its handler into `slot` while
+    /// it runs instead of listening itself.
+    pub fn with_hosted_control(
+        mut self,
+        host: Arc<Mutex<koru_sync_control::ControlHost>>,
+        slot: crate::sync_control::HandlerSlot,
+    ) -> Self {
+        self.hosted_control = Some(HostedControl { host, slot });
         self
     }
 
@@ -1144,6 +1169,7 @@ async fn run(
         reader,
         offline_sink,
         identity_feed,
+        hosted_control,
         #[cfg(test)]
         panic_after_claim,
     } = config;
@@ -1274,6 +1300,9 @@ async fn run(
     let (state, local_authority) = compose_state(
         auth,
         identity_feed,
+        hosted_control
+            .as_ref()
+            .map(|hosted| Arc::clone(&hosted.host)),
         store,
         root.display().to_string(),
         channel_name.clone(),
@@ -1322,6 +1351,8 @@ async fn run(
     }
     tracing::info!("store startup: backup service ready");
     let mut peer_hydration: Option<Arc<dyn koru_store_api::state::BlobHydrationService>> = None;
+    // The Store's handler in the gateway's control endpoint, while it runs.
+    let mut hosted_guard = None;
     // Filled once the read model opens, below. The Cloud acceptor has to exist
     // before the first bridged session can arrive and the engine cannot exist
     // before `projection.db` does, so the two meet through this rather than
@@ -1384,17 +1415,32 @@ async fn run(
         let _ = state.set_replication_notifier(Arc::new(move || {
             replication_wakeup.notify_local_change();
         }));
-        crate::sync_control::start(
-            &root,
-            &channel_name,
-            Arc::clone(&state.sync_control),
-            crate::sync_control::ReplicationRuntime::Session(replication.clone()),
-            SYNC_SESSION_GRACE,
-            store_client.clone(),
-            local_authority.clone(),
-            Arc::clone(&inspections),
-        )
-        .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
+        match &hosted_control {
+            // The gateway serves the endpoint and the session state; the
+            // Store answers its own requests while it runs.
+            Some(hosted) => {
+                hosted_guard = Some(crate::sync_control::host_in(
+                    &hosted.slot,
+                    Arc::clone(&state.sync_control),
+                    crate::sync_control::ReplicationRuntime::Session(replication.clone()),
+                    SYNC_SESSION_GRACE,
+                    store_client.clone(),
+                    local_authority.clone(),
+                    Arc::clone(&inspections),
+                ));
+            }
+            None => crate::sync_control::start(
+                &root,
+                &channel_name,
+                Arc::clone(&state.sync_control),
+                crate::sync_control::ReplicationRuntime::Session(replication.clone()),
+                SYNC_SESSION_GRACE,
+                store_client.clone(),
+                local_authority.clone(),
+                Arc::clone(&inspections),
+            )
+            .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?,
+        }
         // The Cloud owner is installed before the first bridged session can
         // be accepted below, so a Cloud stream never meets a runtime that
         // has nowhere to send it.
@@ -1732,6 +1778,7 @@ async fn run(
     // A stopped Store neither holds a change back nor keeps workspaces
     // offline for auth's membership session.
     drop(follower);
+    drop(hosted_guard);
     state.offline_changed(Default::default());
     if let Some(gateway) = standalone_gateway {
         gateway.abort();
@@ -1804,6 +1851,7 @@ impl koru_store_core::service::DuplicatePlacement for BackupPlacement {
 fn compose_state(
     auth: Option<Arc<koru_auth_server::RootAuth>>,
     identity_feed: Option<Arc<crate::identity_feed::IdentityFeed>>,
+    sync_control: Option<Arc<Mutex<koru_sync_control::ControlHost>>>,
     mut store: crate::WorkerStore,
     root: String,
     channel: String,
@@ -1821,10 +1869,12 @@ fn compose_state(
         Some(auth) => crate::auth::Ledger::new(Arc::clone(auth)),
         None => crate::auth::Ledger::closed(),
     }));
-    let state = Arc::new(
-        AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
-            .with_creation(creation),
-    );
+    let state = AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
+        .with_creation(creation);
+    let state = Arc::new(match sync_control {
+        Some(host) => state.with_sync_control(host),
+        None => state,
+    });
     let local = local_authority::install(&state, auth.as_deref(), identity_feed);
     assert!(state.set_scoped_blob_service(Arc::new(client.clone())));
     if let Some(local) = &local {
