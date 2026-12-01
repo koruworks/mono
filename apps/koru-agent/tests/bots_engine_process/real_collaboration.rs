@@ -32,7 +32,10 @@ fn approve(stack: &Stack, thread: Uuid) {
     let questions: Vec<koru_ai_wire::bot_threads::Question> =
         serde_json::from_value(questions["questions"].clone()).unwrap();
     for q in questions.into_iter().filter(|q| q.state == "open") {
-        let Prompt::Approval { summary, choices } = q.prompt else {
+        let Prompt::Approval {
+            summary, choices, ..
+        } = q.prompt
+        else {
             panic!("only fixture tool approvals");
         };
         assert!(

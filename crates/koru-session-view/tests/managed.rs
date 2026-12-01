@@ -131,6 +131,7 @@ fn approval_is_keyboard_safe_exactly_once_and_stale_state_is_inert() {
             approval_id,
             summary: "Run a bounded command".into(),
             choices: Vec::new(),
+            detail: None,
         },
     )])
     .unwrap();
@@ -169,6 +170,7 @@ fn dismissed_approval_can_be_reopened_from_its_transcript_row() {
             approval_id,
             summary: "Review me later".into(),
             choices: Vec::new(),
+            detail: None,
         },
     )])
     .unwrap();
@@ -201,6 +203,7 @@ fn resolved_approval_stops_owning_keyboard_focus() {
                 approval_id,
                 summary: "No longer pending".into(),
                 choices: Vec::new(),
+                detail: None,
             },
         ),
         event(
@@ -250,6 +253,7 @@ fn oversized_approval_cannot_be_approved() {
             approval_id,
             summary: "x".repeat(MANAGED_MESSAGE_BLOCK_BYTE_LIMIT + 1),
             choices: Vec::new(),
+            detail: None,
         },
     )])
     .unwrap();
@@ -276,6 +280,7 @@ fn drawing_does_not_mark_an_approval_read_but_confirmed_presentation_does_once()
                 approval_id: ApprovalId::mint(),
                 summary: "Review me".into(),
                 choices: Vec::new(),
+                detail: None,
             },
         )])
         .unwrap();
@@ -472,6 +477,7 @@ fn a_read_only_transcript_offers_nothing_a_lease_would_be_needed_for() {
             approval_id,
             summary: "Run a bounded command".into(),
             choices: Vec::new(),
+            detail: None,
         },
     )])
     .unwrap();

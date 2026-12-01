@@ -843,6 +843,13 @@
             },
             "type": "array"
           },
+          "detail": {
+            "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kind": {
             "const": "approval_required",
             "type": "string"
@@ -1458,6 +1465,13 @@
                   "$ref": "#/$defs/ApprovalChoice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "approval_required",
@@ -10302,6 +10316,13 @@
                   "$ref": "#/$defs/ApprovalChoice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "approval_required",

@@ -419,6 +419,18 @@ impl AcpControl {
                 .as_str()
                 .unwrap_or("provider_action")
                 .to_owned(),
+            // The command it asks to run, when the call says (2026-12-01).
+            detail: match &params["toolCall"]["rawInput"]["command"] {
+                Value::String(line) => koru_session_protocol::bound_tool_content(line),
+                Value::Array(parts) => koru_session_protocol::bound_tool_content(
+                    &parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                _ => None,
+            },
         })
     }
 

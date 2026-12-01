@@ -336,3 +336,59 @@ fn a_handoff_is_said_in_the_conversation() {
         "Model changed from default to claude-sonnet-5-5"
     );
 }
+
+/// **A permission says what it runs, and goes once allowed** (2026-12-01:
+/// "Is not clear what command the bot wants to run … Once run, hide the
+/// box"): the card names the command; allowed, it takes no room and is not
+/// drawn; rejected, it stays.
+#[test]
+fn a_permission_names_its_command_and_goes_once_allowed() {
+    let allow = Uuid::new_v4();
+    let reject = Uuid::new_v4();
+    let prompt: wire::Prompt = serde_json::from_value(serde_json::json!({
+        "kind": "approval",
+        "summary": "command_execution",
+        "detail": "npm run build",
+        "choices": [
+            {"id": reject, "intent": "reject", "label": ""},
+            {"id": allow, "intent": "allow", "label": ""},
+        ],
+    }))
+    .unwrap();
+    let (mut surface, _commands, _updates, id) = surface(prompt.clone(), true);
+    let card = &surface.managed_cards[&id];
+    assert_eq!(card.body(surface.lang), "Run a command\nnpm run build");
+    assert!(card.height > 0.0 && !card.hidden());
+    surface.activate_managed_question(id, questions::Control::Option(0, 1));
+    // Still shown while the answer is on its way.
+    assert!(!surface.managed_cards[&id].hidden());
+    settle(&mut surface, id);
+    let card = &surface.managed_cards[&id];
+    assert!(card.hidden(), "allowed");
+    assert_eq!(card.height, 0.0);
+
+    let (mut surface, _commands, _updates, id) = self::surface(prompt, true);
+    surface.activate_managed_question(id, questions::Control::Option(0, 0));
+    settle(&mut surface, id);
+    assert!(!surface.managed_cards[&id].hidden(), "rejected stays");
+}
+
+/// The engine took the card's answer.
+fn settle(surface: &mut ChatSurface, id: Uuid) {
+    let request = surface.managed_cards[&id]
+        .pending
+        .as_ref()
+        .and_then(request_id)
+        .expect("an answer on its way");
+    let thread = surface.managed.as_ref().unwrap().thread();
+    surface.settle_managed_request(
+        thread,
+        &wire::Response::Answered {
+            request,
+            question: id,
+            continued: true,
+            replayed: false,
+        },
+    );
+    surface.rebuild_messages(600.0);
+}

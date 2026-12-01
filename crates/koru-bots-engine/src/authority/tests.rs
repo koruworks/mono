@@ -268,6 +268,7 @@ fn a_question_hold_does_not_allow_a_second_provider_credential() {
             approval_id: koru_session_protocol::ApprovalId::mint(),
             summary: "synthetic permission".into(),
             choices: vec![],
+            detail: None,
         },
         4,
     )

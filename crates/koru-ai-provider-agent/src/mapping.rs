@@ -221,6 +221,7 @@ impl AgentEventMapper {
                 approval_id,
                 summary,
                 choices,
+                ..
             } if turn_id == self.turn => {
                 let invocation = *self
                     .approvals

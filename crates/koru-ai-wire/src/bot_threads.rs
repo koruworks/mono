@@ -311,6 +311,9 @@ pub enum Prompt {
     Approval {
         summary: String,
         choices: Vec<koru_session_protocol::ApprovalChoice>,
+        /// What exactly is asked: the command line (2026-12-01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     Questions {
         questions: Vec<koru_session_protocol::AgentQuestion>,

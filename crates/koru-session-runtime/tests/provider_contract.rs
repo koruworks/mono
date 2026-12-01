@@ -484,6 +484,7 @@ impl FakeControl {
             approval_id,
             summary: "fixture approval".into(),
             choices: Vec::new(),
+            detail: None,
         }));
     }
 

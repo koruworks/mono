@@ -442,6 +442,7 @@ impl ManagedModel {
                 approval_id,
                 summary,
                 mut choices,
+                ..
             } => {
                 let safely_reviewable = summary.len() <= MANAGED_MESSAGE_BLOCK_BYTE_LIMIT
                     && choices.len() <= MANAGED_ITEM_LIMIT

@@ -92,6 +92,7 @@ impl CodexControl {
             approval_id,
             summary: approval_summary(method).to_owned(),
             choices,
+            detail: approval_detail(params),
         })?;
         self.queue(AgentEvent::ProviderState {
             provider: provider_kind(),
@@ -512,5 +513,51 @@ impl CodexControl {
             .and_then(Value::as_str)
             .and_then(|value| self.native_turns.get(value))
             .copied()
+    }
+}
+
+/// **What an approval asks for exactly** (2026-12-01: "Is not clear what
+/// command the bot wants to run"): the command line a command asks to run
+/// — a string, or its arguments — else the reason Codex gives.
+fn approval_detail(params: &Value) -> Option<String> {
+    let command = match &params["command"] {
+        Value::String(line) => Some(line.clone()),
+        Value::Array(parts) => Some(
+            parts
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        _ => None,
+    };
+    command
+        .and_then(|line| koru_session_protocol::bound_tool_content(&line))
+        .or_else(|| {
+            params["reason"]
+                .as_str()
+                .and_then(koru_session_protocol::bound_tool_content)
+        })
+}
+
+#[cfg(test)]
+mod approval_detail_tests {
+    use serde_json::json;
+
+    #[test]
+    fn an_approval_names_its_command_or_its_reason() {
+        assert_eq!(
+            super::approval_detail(&json!({"command": "npm test", "reason": "network"})).as_deref(),
+            Some("npm test")
+        );
+        assert_eq!(
+            super::approval_detail(&json!({"command": ["git", "push"]})).as_deref(),
+            Some("git push")
+        );
+        assert_eq!(
+            super::approval_detail(&json!({"reason": "Write outside the folder"})).as_deref(),
+            Some("Write outside the folder")
+        );
+        assert_eq!(super::approval_detail(&json!({})), None);
     }
 }

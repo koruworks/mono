@@ -117,8 +117,9 @@ pub fn run(stack: &Stack, bot: Uuid, thread: Uuid) {
             let questions: Vec<koru_ai_wire::bot_threads::Question> =
                 serde_json::from_value(questions["questions"].clone()).unwrap();
             for question in questions.into_iter().filter(|q| q.state == "open") {
-                let koru_ai_wire::bot_threads::Prompt::Approval { summary, choices } =
-                    question.prompt
+                let koru_ai_wire::bot_threads::Prompt::Approval {
+                    summary, choices, ..
+                } = question.prompt
                 else {
                     panic!("fixture expected only tool approval");
                 };

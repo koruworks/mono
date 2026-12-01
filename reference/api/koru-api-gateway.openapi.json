@@ -758,6 +758,11 @@
                 },
                 "type": "array"
               },
+              "detail": {
+                "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+                "nullable": true,
+                "type": "string"
+              },
               "kind": {
                 "enum": [
                   "approval_required"
@@ -10316,6 +10321,11 @@
                   "$ref": "#/components/schemas/ApprovalChoice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "description": "What exactly is asked: the command line (2026-12-01).",
+                "nullable": true,
+                "type": "string"
               },
               "kind": {
                 "enum": [

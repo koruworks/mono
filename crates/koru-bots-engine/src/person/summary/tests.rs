@@ -49,6 +49,7 @@ fn questions_and_approvals_agree_with_current_tab_attention() {
                 approval_id: p::ApprovalId::mint(),
                 summary: "Approve".into(),
                 choices: p::one_time_approval_choices(),
+                detail: None,
             }
         } else {
             p::AgentEvent::QuestionsRequired {

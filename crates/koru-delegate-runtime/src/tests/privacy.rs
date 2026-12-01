@@ -56,6 +56,7 @@ fn no_objective_preamble_delta_or_summary_reaches_a_fact_a_body_a_step_or_an_err
             approval_id: approval,
             summary: "APPROVAL-SUMMARY-SENTINEL".into(),
             choices: Vec::new(),
+            detail: None,
         },
     );
     h.agent(

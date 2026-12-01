@@ -149,6 +149,7 @@ fn events() -> Vec<SequencedAgentEvent> {
                     intent: ApprovalIntent::AllowRemembered,
                     label: "<redacted>".into(),
                 }],
+                detail: None,
             },
         },
         SequencedAgentEvent {

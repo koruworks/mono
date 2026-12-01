@@ -83,6 +83,7 @@ fn approval_labels_evict_replay_and_force_old_cursors_to_resynchronize() {
             intent: ApprovalIntent::Reject,
             label: "x".repeat(REPLAY_BYTE_CAPACITY / 2),
         }],
+        detail: None,
     };
     stream.publish(session_id, offer(), &stats);
     stream.publish(session_id, offer(), &stats);

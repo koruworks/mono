@@ -24,6 +24,9 @@ pub enum Prompt {
     Approval {
         summary: String,
         choices: Vec<protocol::ApprovalChoice>,
+        /// What exactly is asked: the command line (2026-12-01).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     Questions {
         questions: Vec<protocol::AgentQuestion>,
@@ -229,12 +232,14 @@ impl Database {
                 approval_id,
                 summary,
                 choices,
+                detail,
                 ..
             } => Some((
                 approval_id.as_uuid(),
                 Prompt::Approval {
                     summary: summary.clone(),
                     choices: choices.clone(),
+                    detail: detail.clone(),
                 },
             )),
             E::QuestionsRequired {

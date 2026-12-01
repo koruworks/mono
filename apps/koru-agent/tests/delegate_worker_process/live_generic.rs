@@ -598,6 +598,7 @@ fn pending_fixture_approvals<'a>(
                 approval_id,
                 summary,
                 choices,
+                ..
             } => {
                 let candidate = outstanding
                     .get(turn_id)
@@ -746,6 +747,7 @@ fn fixture_approval_requires_one_current_unconsumed_tool() {
         approval_id,
         summary: "mcp__koru_run__create".into(),
         choices: vec![choice.clone()],
+        detail: None,
     };
     let pending = |events: &[AgentEvent]| pending_fixture_approvals("claude", events.iter());
     assert_eq!(

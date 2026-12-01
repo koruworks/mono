@@ -271,6 +271,7 @@ fn explicit_approval_choice_is_validated_and_provider_resolution_closes_it() {
         approval_id: key,
         summary: "synthetic approval".into(),
         choices: choices.clone(),
+        detail: None,
     };
     f.db.question_event(f.turn, &event, 3).unwrap();
     f.db.question_event(f.turn, &event, 3).unwrap();

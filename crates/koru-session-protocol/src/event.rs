@@ -223,6 +223,13 @@ pub enum AgentEvent {
         summary: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<crate::ApprovalChoice>,
+        /// **What exactly is asked** (2026-12-01: "Is not clear what command
+        /// the bot wants to run"): the command line, or the agent's reason,
+        /// bounded to [`TOOL_CONTENT_CHARS`]. `None` when the
+        /// provider gave none, and from an older peer. Added without a
+        /// protocol bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     ApprovalResolved {
         turn_id: AgentTurnId,

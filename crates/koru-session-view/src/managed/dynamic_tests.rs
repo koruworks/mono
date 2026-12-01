@@ -32,6 +32,7 @@ fn offer(
                     approval_id: id,
                     summary,
                     choices,
+                    detail: None,
                 },
             }],
             true,
@@ -216,6 +217,7 @@ fn keyboard_visits_each_choice_in_both_directions_and_activates_exact_id() {
             approval_id: id,
             summary: "details".into(),
             choices,
+            detail: None,
         },
     }])
     .unwrap();
@@ -257,6 +259,7 @@ fn real_dynamic_render_clips_short_viewports_scrolls_long_labels_and_reuses_layo
             approval_id: ApprovalId::mint(),
             summary: "provider details".into(),
             choices,
+            detail: None,
         },
     }])
     .unwrap();
@@ -320,6 +323,7 @@ fn approval_content_is_absent_from_event_and_view_diagnostics() {
             label: private.into(),
             ..option(ApprovalIntent::AllowRemembered)
         }],
+        detail: Some(private.into()),
     };
     assert!(!format!("{event:?}").contains(private));
     let mut model = ManagedModel::default();

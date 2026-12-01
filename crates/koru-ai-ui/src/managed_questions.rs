@@ -24,6 +24,20 @@ pub(crate) struct RequestCard {
 }
 
 impl RequestCard {
+    /// **A permission allowed is not kept in the conversation** (2026-12-01:
+    /// "Once run, hide the box"): what it ran shows in the reply's work. A
+    /// rejected one stays, saying so.
+    pub(crate) fn hidden(&self) -> bool {
+        !self.open
+            && matches!(
+                self.answer,
+                Some(wire::Answer::Approval {
+                    decision: wire::ApprovalDecision::Approve,
+                    ..
+                })
+            )
+    }
+
     fn labels(&self, lang: koru_i18n::Lang) -> Vec<(String, bool)> {
         if !self.open {
             return vec![];
@@ -86,7 +100,17 @@ impl RequestCard {
             return t(lang, Words::BotsEngineQuestionLost).into();
         }
         match &self.prompt {
-            wire::Prompt::Approval { summary, .. } => agents::summary_words(lang, summary),
+            // The kind in words, then what exactly: the command line.
+            wire::Prompt::Approval {
+                summary, detail, ..
+            } => match detail.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                Some(detail) => format!(
+                    "{}
+{detail}",
+                    agents::summary_words(lang, summary)
+                ),
+                None => agents::summary_words(lang, summary),
+            },
             wire::Prompt::Questions { questions, .. } => questions
                 .iter()
                 .map(|question| {
@@ -293,7 +317,9 @@ impl ChatSurface {
                     card.form = None;
                 }
             }
-            card.height = if let Some((data, form)) = &card.form {
+            card.height = if card.hidden() {
+                0.0
+            } else if let Some((data, form)) = &card.form {
                 questions::input::height(&mut self.engine, self.lang, id, data, form, width)
             } else {
                 Actions {
@@ -333,14 +359,16 @@ impl ChatSurface {
         for (_, id) in ids {
             let card = self.managed_cards.get_mut(&id).expect("collected above");
             card.top = top;
-            top += card.height + CARD_GAP;
+            if !card.hidden() {
+                top += card.height + CARD_GAP;
+            }
         }
         top
     }
 
     pub(crate) fn draw_managed_cards(&mut self, canvas: &mut Scene, root: Affine) {
         let area = self.conversation_rect();
-        for card in self.managed_cards.values() {
+        for card in self.managed_cards.values().filter(|card| !card.hidden()) {
             let row = Rect::new(
                 area.x,
                 area.y - self.conversation_scroll + card.top,
