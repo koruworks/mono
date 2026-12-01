@@ -779,12 +779,16 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let place = self.inputs.place;
         let (w, h) = size(place.width, rail_h);
         let accounts = self.accounts_spec();
+        let switch = self.switch_spec();
         let report_h = self
             .inputs
             .report
             .as_ref()
             .map_or(0.0, |report| report.height(w))
-            + accounts.as_ref().map_or(0.0, |strip| strip.height(w));
+            + accounts.as_ref().map_or(0.0, |strip| strip.height(w))
+            + switch
+                .as_ref()
+                .map_or(0.0, |switch| elements::switch_bar_height(switch, w));
         let panel = PopoverShell::anchored(
             place.anchor,
             place.viewport,
@@ -800,6 +804,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             hide_rail,
             report: self.inputs.report.clone(),
             accounts,
+            switch,
             ..Spec::default()
         };
         let tree = elements::tree(&spec, Painted::default());
@@ -929,6 +934,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         Spec {
             report: self.inputs.report.clone(),
             accounts: self.accounts_spec(),
+            switch: self.switch_spec(),
             hide_rail,
             marks: rail
                 .iter()
@@ -1044,11 +1050,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         let lang = self.lang();
         let offer = &self.inputs.footer;
         let levels = offer.levels.as_ref();
-        if levels.is_none()
-            && offer.fast.is_none()
-            && offer.context.is_none()
-            && self.inputs.switch.is_none()
-        {
+        if levels.is_none() && offer.fast.is_none() && offer.context.is_none() {
             return None;
         }
         let locked = self.inputs.applies.effort_locked();
@@ -1093,14 +1095,19 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             readout: levels
                 .map(|levels| readout(Some(levels), choice, lang))
                 .unwrap_or_default(),
-            switch: self.inputs.switch.as_ref().map(|offer| SwitchSpec {
-                label: offer.label.clone(),
-                note: offer.note.as_ref().map(|(label, on)| Pill {
-                    label: label.clone(),
-                    icon: on.then_some(koru_draw::icons::CHECK),
-                    on: *on,
-                    disabled: false,
-                }),
+        })
+    }
+
+    /// **The switch bar** at the popover's foot, while another agent's
+    /// model is chosen ([`Inputs::switch`]).
+    pub fn switch_spec(&self) -> Option<SwitchSpec> {
+        self.inputs.switch.as_ref().map(|offer| SwitchSpec {
+            label: offer.label.clone(),
+            note: offer.note.as_ref().map(|(label, on)| Pill {
+                label: label.clone(),
+                icon: on.then_some(koru_draw::icons::CHECK),
+                on: *on,
+                disabled: false,
             }),
         })
     }

@@ -256,6 +256,9 @@ pub struct Spec {
     pub refresh: Option<bool>,
     /// The footer under the list (D76), while the model offers a part.
     pub footer: Option<Footer>,
+    /// The switch bar at the popover's foot, while another agent's model
+    /// is chosen.
+    pub switch: Option<SwitchSpec>,
     /// Every row of the list, and the first one shown.
     pub list: Vec<ListRow>,
     pub offset: usize,
@@ -293,12 +296,11 @@ pub struct Footer {
     pub context: Option<Pill>,
     /// The readout, longest first ([`super::readout`]); empty without levels.
     pub readout: Vec<String>,
-    /// **A switch to another agent** (2026-12-01): its note toggle and its
-    /// button, the footer's last row.
-    pub switch: Option<SwitchSpec>,
 }
 
-/// The footer's switch row ([`Footer::switch`]).
+/// **The switch bar** ([`Spec::switch`]): the popover's last band, under
+/// everything else — the last thing the person does (2026-12-01: "The
+/// buttons should be at the bottom of the popover").
 pub struct SwitchSpec {
     /// *Switch to GPT-6.2-Astra*.
     pub label: String,
@@ -327,7 +329,6 @@ impl Footer {
             } else {
                 Vec::new()
             },
-            switch: None,
         })
     }
 }
@@ -463,36 +464,73 @@ fn footer(spec: &Footer) -> El {
     if any {
         block = block.child(toggles);
     }
-    if let Some(switch) = &spec.switch {
-        let mut bar = row(SWITCH_ROW).h(PILL_HEIGHT).gap(PILL_GAP).items_center();
-        if let Some(note) = &switch.note {
-            bar = bar.child(pill(NOTE_PILL, NOTE_KEY, note).name_text(note.label.clone()));
-        }
-        bar = bar.child(boxed("Switch gap").fill());
-        let width = pill_width(&Pill {
-            label: switch.label.clone(),
-            icon: None,
-            on: false,
-            disabled: false,
-        });
-        bar = bar.child(
-            leaf(
-                SWITCH_BUTTON,
-                super::paint::SwitchLeaf {
-                    label: switch.label.clone(),
-                    width,
-                },
-            )
-            .semantic()
-            .id(SWITCH_KEY)
-            .hit()
-            .action(Action::Click)
-            .semantics(Role::Button)
-            .name_text(switch.label.clone()),
-        );
-        block = block.child(bar);
-    }
     col(FOOTER).child(divider(Line::Divider)).child(block)
+}
+
+/// A pill toggle as an element: as wide as its words, pressed by `key`.
+fn pill_el(name: &'static str, key: Key, pill: &Pill) -> El {
+    leaf(
+        name,
+        PillLeaf {
+            label: pill.label.clone(),
+            icon: pill.icon,
+            on: pill.on,
+            width: pill_width(pill),
+        },
+    )
+    .semantic()
+    .id(key)
+    .hit()
+    .action(Action::Click)
+    .semantics(Role::Button)
+    .selected(pill.on)
+    .disabled(pill.disabled)
+}
+
+/// **The switch bar** ([`SwitchSpec`]): a divider across the popover, then
+/// the note toggle at the start and *Switch* at the end.
+pub fn switch_bar(switch: &SwitchSpec) -> El {
+    let mut bar = row(SWITCH_ROW).h(PILL_HEIGHT).gap(PILL_GAP).items_center();
+    if let Some(note) = &switch.note {
+        bar = bar.child(pill_el(NOTE_PILL, NOTE_KEY, note).name_text(note.label.clone()));
+    }
+    bar = bar.child(boxed("Switch gap").fill());
+    let width = pill_width(&Pill {
+        label: switch.label.clone(),
+        icon: None,
+        on: false,
+        disabled: false,
+    });
+    bar = bar.child(
+        leaf(
+            SWITCH_BUTTON,
+            super::paint::SwitchLeaf {
+                label: switch.label.clone(),
+                width,
+            },
+        )
+        .semantic()
+        .id(SWITCH_KEY)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(switch.label.clone()),
+    );
+    col("Switch band")
+        .child(divider(Line::Divider))
+        .child(col("Switch bar").pad(PANEL_INSET).child(bar))
+}
+
+/// The switch bar's height at `width`.
+pub fn switch_bar_height(switch: &SwitchSpec, width: f32) -> f32 {
+    let tree = col("Switch measurement").child(switch_bar(switch));
+    layout(
+        &tree,
+        Rect::new(0.0, 0.0, width, u16::MAX as f32),
+        FrameCx::root(),
+    )
+    .rect_of("Switch band")
+    .map_or(0.0, |rect| rect.h)
 }
 
 /// A list row's key, and its ☆'s, from what the row chooses: `id` names
@@ -1008,11 +1046,11 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
             .gap(CONTENT_GAP)
             .child(rail_column_over(
                 slots,
-                spec.report.is_some() || spec.accounts.is_some(),
+                spec.report.is_some() || spec.accounts.is_some() || spec.switch.is_some(),
             ))
             .child(content)
     };
-    if spec.report.is_some() || spec.accounts.is_some() {
+    if spec.report.is_some() || spec.accounts.is_some() || spec.switch.is_some() {
         col("Model picker and usage")
             .child(picker.fill())
             .children(spec.report.iter().map(super::report::Report::tree))
@@ -1021,6 +1059,7 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
                     .iter()
                     .map(super::accounts::AccountsSpec::tree),
             )
+            .children(spec.switch.iter().map(switch_bar))
     } else {
         picker
     }

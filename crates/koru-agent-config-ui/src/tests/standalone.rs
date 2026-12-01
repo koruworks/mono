@@ -581,8 +581,21 @@ fn the_switch_row_turns_its_note_and_switches() {
         note: Some(("Handoff note from Opus".into(), true)),
     });
     open(&mut host, &mut lent);
-    let footer = read(&host, &lent, |picker| picker.footer().unwrap());
-    let switch = footer.switch.unwrap();
+    let switch = read(&host, &lent, |picker| picker.switch_spec()).unwrap();
+    // The popover's last band: under the list, its footer and its sections.
+    let (bar, list) = read(&host, &lent, |picker| {
+        let (_, _, frame) = picker.frame().unwrap();
+        (
+            frame.node(elements::SWITCH_KEY).unwrap().rect,
+            frame.node(elements::LIST_KEY).unwrap().rect,
+        )
+    });
+    let panel = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(bar.y > list.y + list.h, "under the list");
+    assert!(
+        panel.y + panel.h - (bar.y + bar.h) < 24.0,
+        "at the popover's foot: {bar:?} in {panel:?}"
+    );
     assert_eq!(switch.label, "Switch to Sonnet");
     assert!(switch.note.unwrap().on);
     press(&mut host, &mut lent, elements::NOTE_KEY);
