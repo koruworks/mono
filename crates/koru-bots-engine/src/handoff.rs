@@ -40,6 +40,10 @@ pub struct State {
     /// The conversation's agent could not start its last turn: no note can
     /// be asked of it, and switching away is what the person needs.
     pub stuck: bool,
+    /// The Bot, its team, or the conversation is paused: no turn runs, so
+    /// no note can be written (2026-12-01: "Why did it pause?").
+    #[serde(default)]
+    pub paused: bool,
     /// The note asked since the conversation last changed agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
@@ -84,9 +88,21 @@ pub struct Line {
 /// has taken yet — a note just asked, a message just sent. Work owed behind
 /// a turn that could not start is the agent being stuck, not working.
 fn working(c: &Connection, bot: Uuid, thread: Uuid) -> Result<bool, Error> {
+    // Paused, owed work waits for no turn: only a turn already under way.
+    let owed_counts = !paused(c, bot, thread)?;
     Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND stopped=0 AND (state IN ('queued','running','parked') OR (state='needs_you' AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NULL))) \
-         OR (EXISTS(SELECT 1 FROM obligations WHERE bot=?1 AND thread=?2 AND state='owed') AND NOT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND stopped=0 AND state='needs_you' AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL))",
+         OR (?3 AND EXISTS(SELECT 1 FROM obligations WHERE bot=?1 AND thread=?2 AND state='owed') AND NOT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND stopped=0 AND state='needs_you' AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL))",
+        params![bot.to_string(), thread.to_string(), owed_counts],
+        |r| r.get(0),
+    )?)
+}
+
+/// No turn runs in the conversation: its Bot or team is paused, or it is
+/// not active.
+fn paused(c: &Connection, bot: Uuid, thread: Uuid) -> Result<bool, Error> {
+    Ok(c.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM bots b JOIN threads t ON t.id=?2 LEFT JOIN team ON team.owner=b.owner WHERE b.id=?1 AND b.paused=0 AND b.lifecycle='active' AND t.lifecycle='active' AND COALESCE(team.paused,0)=0)",
         params![bot.to_string(), thread.to_string()],
         |r| r.get(0),
     )?)
@@ -146,6 +162,7 @@ pub(crate) fn state(c: &Connection, bot: Uuid, thread: Uuid) -> Result<State, Er
     Ok(State {
         working: working(c, bot, thread)?,
         stuck: stuck(c, bot, thread)?,
+        paused: paused(c, bot, thread)?,
         note,
     })
 }
@@ -235,7 +252,7 @@ pub(crate) fn ask_note(
     if state.working {
         return Err(Error::TurnRunning);
     }
-    if state.stuck || state.note.is_some() {
+    if state.stuck || state.paused || state.note.is_some() {
         return Err(Error::Conflict);
     }
     let message = notice(
@@ -315,6 +332,15 @@ pub(crate) fn switch(
             bot.to_string(),
             serde_json::to_vec(&saved).map_err(|_| Error::InvalidRequest)?
         ],
+    )?;
+    // A note still owed is the old agent's to write, never the new one's.
+    c.execute(
+        "UPDATE obligations SET state='cancelled' WHERE bot=?1 AND thread=?2 AND state IN ('owed','delivered') AND message IN (SELECT id FROM messages WHERE thread=?2 AND kind='setup_note' AND json_extract(CAST(payload AS TEXT),'$.references[0].notice')='handoff_note')",
+        params![bot.to_string(), thread.to_string()],
+    )?;
+    c.execute(
+        "DELETE FROM inbox WHERE bot=?1 AND thread=?2 AND id IN (SELECT id FROM obligations WHERE bot=?1 AND thread=?2 AND state='cancelled')",
+        params![bot.to_string(), thread.to_string()],
     )?;
     // The old agent's stuck turn: its owed work goes to the new agent.
     c.execute(

@@ -535,7 +535,8 @@ impl Gateway {
         let answered = lines
             .iter()
             .any(|line| matches!(line.sender, handoff::Sender::Bot { .. }));
-        if answered && !choice.skip_note && !state.stuck && state.note.is_none() {
+        // A paused Bot runs no turn: no note can be written.
+        if answered && !choice.skip_note && !state.stuck && !state.paused && state.note.is_none() {
             execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-note"),
                 action: Change::HandoffNote {

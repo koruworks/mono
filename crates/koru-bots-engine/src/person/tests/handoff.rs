@@ -357,3 +357,52 @@ fn the_handoff_file_holds_the_note_and_the_conversation_and_keeps_the_last_twent
     });
     assert!(none.contains("_Claude · Opus 5.5 wrote no note._"));
 }
+
+/// **A paused Bot switches without a note** (2026-12-01: "Why did it
+/// pause?"): no turn runs to write one, so none is asked, owed work holds
+/// nothing up, and a note asked before the pause is not left to the new
+/// agent.
+#[test]
+fn a_paused_bot_switches_without_a_note() {
+    let mut f = Fixture::new();
+    let main = f.bot.main_thread;
+    let asked: Uuid = serde_json::from_value(f.change(Change::HandoffNote {
+        bot: f.bot.id,
+        thread: main,
+        revision: revision(&f, main),
+        from: "Codex · GPT-6.2-Astra".into(),
+        to: "OpenCode · Deepseek".into(),
+    }))
+    .unwrap();
+    f.db.connection
+        .execute(
+            "UPDATE bots SET paused=1 WHERE id=?1",
+            [f.bot.id.to_string()],
+        )
+        .unwrap();
+    let now = state(&f, main);
+    assert!(now.paused);
+    assert!(!now.working, "owed work waits for no turn while paused");
+    f.change(switch(&f, main, revision(&f, main), false));
+    let owed: String =
+        f.db.connection
+            .query_row(
+                "SELECT state FROM obligations WHERE message=?1",
+                [asked.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(
+        owed, "cancelled",
+        "the new agent is never asked for the old one's note"
+    );
+    // Asking a paused Bot for a note asks nothing.
+    let ask = Change::HandoffNote {
+        bot: f.bot.id,
+        thread: main,
+        revision: revision(&f, main),
+        from: "a".into(),
+        to: "b".into(),
+    };
+    assert_eq!(refused(&mut f, ask), Some(Error::Conflict));
+}
