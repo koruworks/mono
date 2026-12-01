@@ -13746,15 +13746,15 @@ pub const ROWS: &[Row] = &[
         key: Key::AiReplyRetry,
         en: "Retry reply", es: "Reintentar respuesta", pt_br: "Tentar responder novamente", de: "Antwort erneut versuchen", fr: "Réessayer la réponse", ar: "إعادة محاولة الرد", zh_hans: "重试回复", ja: "返信を再試行",
     },
+    Row {
+        key: Key::AiReplyDetails,
+        en: "View work details", es: "Ver detalles del trabajo", pt_br: "Ver detalhes do trabalho", de: "Arbeitsdetails anzeigen", fr: "Voir les détails du travail", ar: "عرض تفاصيل العمل", zh_hans: "查看工作详情", ja: "作業の詳細を表示",
+    },
     Row { key: Key::AiReplyReply, en: "Reply", es: "Responder", pt_br: "Responder", de: "Antworten", fr: "Répondre", ar: "رد", zh_hans: "回复", ja: "返信" },
     Row { key: Key::AiReplyForward, en: "Forward", es: "Reenviar", pt_br: "Encaminhar", de: "Weiterleiten", fr: "Transférer", ar: "إعادة توجيه", zh_hans: "转发", ja: "転送" },
     Row { key: Key::AiQuoteRemove, en: "Remove", es: "Quitar", pt_br: "Remover", de: "Entfernen", fr: "Retirer", ar: "إزالة", zh_hans: "移除", ja: "削除" },
     Row { key: Key::AiForwardBots, en: "Bots", es: "Bots", pt_br: "Bots", de: "Bots", fr: "Bots", ar: "البوتات", zh_hans: "Bot", ja: "Bot" },
     Row { key: Key::AiForwardChats, en: "Chats", es: "Chats", pt_br: "Chats", de: "Chats", fr: "Chats", ar: "المحادثات", zh_hans: "聊天", ja: "チャット" },
-    Row {
-        key: Key::AiReplyDetails,
-        en: "View work details", es: "Ver detalles del trabajo", pt_br: "Ver detalhes do trabalho", de: "Arbeitsdetails anzeigen", fr: "Voir les détails du travail", ar: "عرض تفاصيل العمل", zh_hans: "查看工作详情", ja: "作業の詳細を表示",
-    },
     Row {
         key: Key::AiModelDuringReply,
         en: "An answer is in progress. {} applies to your next message.",

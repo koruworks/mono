@@ -23,8 +23,8 @@ impl ReplyAction {
     fn glyph(self) -> char {
         match self {
             Self::Copy => icons::COPY,
-            Self::Reply => icons::UNDO,
-            Self::Forward => icons::REDO,
+            Self::Reply => icons::REPLY,
+            Self::Forward => icons::FORWARD,
             Self::Branch => icons::GIT_BRANCH,
             Self::Store => icons::FLOPPY_DISK,
             Self::Link => icons::LINK,

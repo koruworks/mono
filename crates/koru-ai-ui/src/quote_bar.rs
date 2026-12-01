@@ -116,8 +116,8 @@ impl ChatSurface {
         scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &shape);
         let glyph = self.engine.icon_layout(
             match quoted.kind {
-                QuoteKind::Reply => icons::UNDO,
-                QuoteKind::Forward => icons::REDO,
+                QuoteKind::Reply => icons::REPLY,
+                QuoteKind::Forward => icons::FORWARD,
             },
             ICON,
         );

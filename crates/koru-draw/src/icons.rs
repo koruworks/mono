@@ -64,6 +64,10 @@ pub const UNDO: char = '\u{E038}';
 pub const RESET: char = UNDO;
 /// redo — `ph-arrow-clockwise`
 pub const REDO: char = '\u{E036}';
+/// reply to a message — `ph-arrow-bend-up-left`
+pub const REPLY: char = '\u{E024}';
+/// forward a message — `ph-arrow-bend-up-right`
+pub const FORWARD: char = '\u{E026}';
 /// heading level — `ph-text-h`
 pub const HEADING: char = '\u{E6BA}';
 /// heading level one — `ph-text-h-one`
@@ -579,7 +583,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 155] = [
+pub const ALL: [(&str, char); 157] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -597,6 +601,8 @@ pub const ALL: [(&str, char); 155] = [
     ("IMPORT", IMPORT),
     ("UNDO", UNDO),
     ("REDO", REDO),
+    ("REPLY", REPLY),
+    ("FORWARD", FORWARD),
     ("HEADING", HEADING),
     ("HEADING_1", HEADING_1),
     ("HEADING_2", HEADING_2),

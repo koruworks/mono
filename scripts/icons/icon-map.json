@@ -803,6 +803,20 @@
     "remix_filled": "Arrows/arrow-go-forward-fill",
     "tabler": "arrow-forward-up"
   },
+  "REPLY": {
+    "filled": null,
+    "lucide": "reply",
+    "remix": "Arrows/corner-up-left-line",
+    "remix_filled": "Arrows/corner-up-left-fill",
+    "tabler": "corner-up-left"
+  },
+  "FORWARD": {
+    "filled": null,
+    "lucide": "forward",
+    "remix": "Arrows/corner-up-right-line",
+    "remix_filled": "Arrows/corner-up-right-fill",
+    "tabler": "corner-up-right"
+  },
   "REPLACE": {
     "filled": null,
     "lucide": "arrow-left-right",
