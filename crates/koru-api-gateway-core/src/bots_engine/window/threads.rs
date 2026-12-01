@@ -575,11 +575,20 @@ impl Gateway {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_millis() as i64),
         };
+        // By its full path: the chat opens it, and the agent reads it, from
+        // wherever they are.
         let path = handoff::write(&folder, &file)
             .inspect_err(|error| {
                 tracing::warn!(target: "koru::bots", event = "handoff.file_unwritten", %error);
             })
-            .ok();
+            .ok()
+            .map(|relative| {
+                relative
+                    .split('/')
+                    .fold(folder.clone(), |path, part| path.join(part))
+                    .display()
+                    .to_string()
+            });
         let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
             convert(execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-switch"),

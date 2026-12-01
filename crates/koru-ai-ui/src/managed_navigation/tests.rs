@@ -1041,3 +1041,73 @@ fn a_tiles_title_is_cut_to_two_lines() {
         .count();
     assert!(lines <= 2);
 }
+
+/// **A handoff is a card** (2026-12-01: "Show the icons for the models
+/// before the model mention … Show the document as an artifact the user
+/// can click"): each agent's mark beside its name, the file as a tile that
+/// opens it — and no line of text besides.
+#[test]
+fn a_handoff_is_a_card_with_both_agents_and_its_file() {
+    let path = if cfg!(windows) {
+        r"D:\build\weware\.koru\handoffs\2026-12-01-151734-gemini-to-gpt.md"
+    } else {
+        "/build/weware/.koru/handoffs/2026-12-01-151734-gemini-to-gpt.md"
+    };
+    let reference = serde_json::json!({
+        "notice": "agent_switched",
+        "from": "Antigravity · Gemini 4 Neon (High)",
+        "to": "Codex · GPT-6.2-Astra",
+        "from_provider": "antigravity",
+        "to_provider": "codex",
+        "note": false,
+        "path": path,
+    });
+    let card = super::handoff::card(&reference, koru_i18n::Lang::En).unwrap();
+    assert_eq!(card.heading, "Handed over");
+    assert_eq!(
+        card.from_provider.as_ref().map(|p| p.as_str()),
+        Some("agent-antigravity")
+    );
+    assert_eq!(
+        card.to_provider.as_ref().map(|p| p.as_str()),
+        Some("agent-codex")
+    );
+    let file = card.file.as_ref().unwrap();
+    assert_eq!(file.name, "2026-12-01-151734-gemini-to-gpt.md");
+    assert_eq!(file.holds, "The conversation so far");
+    assert_eq!(file.path, path);
+    assert!(
+        super::handoff::card(
+            &serde_json::json!({"notice": "folder_moved"}),
+            koru_i18n::Lang::En
+        )
+        .is_none()
+    );
+
+    // In the chat: a card that opens the file, and no notice line.
+    let (mut surface, _, _) = surface();
+    let mut message = crate::managed::tests::message(7, Uuid::new_v4());
+    message.kind = "setup_note".into();
+    message.content.body.clear();
+    message.content.references = vec![reference];
+    let id = message.id;
+    surface.managed.as_mut().unwrap().ingest(message);
+    surface.rebuild_managed_navigation(420.0);
+    let row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == id)
+        .expect("the card");
+    assert!(matches!(&row.action, Some(super::Action::File(file)) if file == path));
+    assert!(row.targets.is_empty(), "the card opens the file, not a Bot");
+    let card = row.handoff.as_ref().unwrap();
+    assert!(card.wrap, "two lines in a narrow chat");
+    assert_eq!(row.height, super::handoff::height(card));
+    surface.notice_layouts.clear();
+    surface.rebuild_managed_notices(420.0);
+    assert!(surface.notice_layouts.is_empty(), "no line of text besides");
+}

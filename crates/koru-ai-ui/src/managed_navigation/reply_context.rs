@@ -52,6 +52,7 @@ pub(super) fn rows(state: &managed::State, lang: koru_i18n::Lang) -> Vec<Row> {
                 routine: false,
                 stalled: None,
                 tile: None,
+                handoff: None,
             })
         })
         .collect()

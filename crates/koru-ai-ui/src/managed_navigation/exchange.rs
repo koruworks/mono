@@ -178,6 +178,7 @@ fn summary(
         routine: false,
         stalled: None,
         tile: None,
+        handoff: None,
     })
 }
 

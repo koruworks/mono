@@ -289,7 +289,7 @@ pub(crate) fn switch(
 ) -> Result<(), Error> {
     label(from)?;
     label(to)?;
-    if handoff.is_some_and(|path| path.is_empty() || path.chars().count() > 1024) {
+    if handoff.is_some_and(|path| path.is_empty() || path.chars().count() > 4096) {
         return Err(Error::InvalidRequest);
     }
     let prior = check(c, bot, thread, revision)?;
@@ -341,6 +341,9 @@ pub(crate) fn switch(
             "notice": "agent_switched",
             "from": from,
             "to": to,
+            // The agents, for their marks beside the names (2026-12-01).
+            "from_provider": prior.provider.as_str(),
+            "to_provider": provider.as_str(),
             "note": note,
             "path": handoff,
             "instruction": instruction,

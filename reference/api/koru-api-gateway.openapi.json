@@ -11959,7 +11959,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "**Move the conversation to another agent** (2026-12-01), once it is\nnot working. `handoff` is the file the gateway wrote in the Bot's\nfolder, relative to it; `note` whether it holds the old agent's note.",
+            "description": "**Move the conversation to another agent** (2026-12-01), once it is\nnot working. `handoff` is the file the gateway wrote in the Bot's\nfolder, by its full path; `note` whether it holds the old agent's\nnote.",
             "properties": {
               "bot": {
                 "format": "uuid",

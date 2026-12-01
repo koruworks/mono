@@ -8,6 +8,7 @@ use questions::input::Actions;
 use uuid::Uuid;
 mod chip;
 mod exchange;
+mod handoff;
 mod reply;
 mod reply_context;
 mod routine;
@@ -52,6 +53,9 @@ pub(crate) struct State {
 enum Action {
     Thread(koru_ai_core::bots::BotId, String, ChatId),
     Document(DocumentId),
+    /// **A file on this computer**, opened as a changed file's path is: a
+    /// handoff's (2026-12-01).
+    File(String),
     Review(koru_ai_core::bots::BotId, Uuid),
     Join,
 }
@@ -72,6 +76,8 @@ struct Row {
     stalled: Option<exchange::Stalled>,
     /// **A document a Bot made, drawn as its tile** (2026-12-01).
     tile: Option<tile::Tile>,
+    /// **A handoff to another agent, drawn as its card** (2026-12-01).
+    handoff: Option<handoff::Card>,
 }
 impl Row {
     fn rect(&self, area: Rect, scroll: f32) -> Rect {
@@ -104,6 +110,7 @@ impl Row {
 
     fn compact(&self) -> bool {
         self.tile.is_some()
+            || self.handoff.is_some()
             || matches!(
                 self.action,
                 Some(Action::Thread(..) | Action::Review(..)) | None
@@ -117,6 +124,9 @@ impl Row {
     ) -> koru_draw::el::El {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
+        }
+        if let Some(card) = &self.handoff {
+            return handoff::tree(self, card);
         }
         if matches!(self.action, Some(Action::Review(..))) {
             return reply_context::tree(self, engine, width);
@@ -376,6 +386,7 @@ impl ChatSurface {
                 routine: false,
                 stalled: None,
                 tile: None,
+                handoff: None,
             })
         };
         if !state.snapshot.joined && !observer {
@@ -519,6 +530,7 @@ impl ChatSurface {
                     replies: Vec::new(),
                     routine: false,
                     stalled: None,
+                    handoff: None,
                     tile: Some(tile::Tile {
                         document,
                         workspace: card.workspace,
@@ -534,6 +546,43 @@ impl ChatSurface {
         }
         drop(push);
         rows.extend(tiles);
+        // **Each handoff to another agent, as its card** (2026-12-01), before
+        // the reply that follows it.
+        for message in state.messages.values().filter(|m| m.kind == "setup_note") {
+            let Some(card) = message
+                .content
+                .references
+                .first()
+                .and_then(|reference| handoff::card(reference, lang))
+            else {
+                continue;
+            };
+            let before = state
+                .messages
+                .values()
+                .find(|m| m.sequence > message.sequence && m.kind == "words")
+                .map(|m| MessageId::from_uuid(m.id));
+            rows.push(Row {
+                id: message.id,
+                heading: card.heading.clone(),
+                body: format!("{} → {}", card.from, card.to),
+                label: String::new(),
+                action: card
+                    .file
+                    .as_ref()
+                    .map(|file| Action::File(file.path.clone())),
+                before,
+                after: None,
+                top: f32::NAN,
+                height: 0.0,
+                targets: Vec::new(),
+                replies: Vec::new(),
+                routine: false,
+                stalled: None,
+                tile: None,
+                handoff: Some(card),
+            });
+        }
         rows.extend(reply_context::rows(state, lang));
         for card in state.navigation.items.iter().filter(|card| {
             card.routine.is_some()
@@ -551,7 +600,10 @@ impl ChatSurface {
         }
         // An observed exchange identifies the author of each actual message.
         // These are labels, not controls that send or join the conversation.
-        for row in rows.iter_mut().filter(|row| row.action.is_none()) {
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.action.is_none() && row.handoff.is_none())
+        {
             if let Some(message) = state.messages.values().find(|m| m.id == row.id)
                 && let Some(speaker) = state
                     .snapshot
@@ -602,7 +654,12 @@ impl ChatSurface {
                     .unwrap_or(usize::MAX),
                 match row.action {
                     Some(Action::Join) => 0,
-                    Some(Action::Thread(..) | Action::Document(..) | Action::Review(..)) => 1,
+                    Some(
+                        Action::Thread(..)
+                        | Action::Document(..)
+                        | Action::File(..)
+                        | Action::Review(..),
+                    ) => 1,
                     _ => 2,
                 },
                 sequences.get(&row.id).copied().unwrap_or(0),
@@ -647,8 +704,13 @@ impl ChatSurface {
         }
         for row in &mut rows {
             reply::prepare(row, &mut self.engine, width);
+            if let Some(card) = &mut row.handoff {
+                card.wrap = handoff::wraps(&mut self.engine, card, width);
+            }
             row.height = if row.tile.is_some() {
                 tile::height()
+            } else if let Some(card) = &row.handoff {
+                handoff::height(card)
             } else if row.compact() {
                 row.compact_height(&mut self.engine, &self.bot_faces, width)
             } else {
@@ -1029,6 +1091,7 @@ impl ChatSurface {
                 state.navigation.open = Some((bot, name, chat));
                 return true;
             }
+            Action::File(path) => return self.open_changed_file(&path),
             Action::Document(document) => {
                 self.request_document_open(koru_link::KoruLink::Document {
                     document: document.as_uuid(),

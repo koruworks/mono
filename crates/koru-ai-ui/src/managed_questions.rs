@@ -154,8 +154,14 @@ impl ChatSurface {
             return;
         };
         for message in state.messages.values().filter(|message| {
-            message.kind == "setup_note"
-                || (message.kind == "words" && !message.sender.starts_with("person:"))
+            (message.kind == "setup_note"
+                || (message.kind == "words" && !message.sender.starts_with("person:")))
+                // A handoff is its own card ([`crate::managed_navigation`]).
+                && !message
+                    .content
+                    .references
+                    .iter()
+                    .any(|reference| reference["notice"] == "agent_switched")
         }) {
             let Some(words) = message
                 .content

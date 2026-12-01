@@ -142,6 +142,9 @@ fn a_conversation_moves_to_another_agent_after_its_note() {
     let done = notices(&f, main, "agent_switched");
     assert_eq!(done.len(), 1);
     assert_eq!(done[0]["note"], true);
+    // The agents' kinds, for their marks in the chat.
+    assert_eq!(done[0]["from_provider"], "claude-acp");
+    assert_eq!(done[0]["to_provider"], "codex-acp");
     assert_eq!(done[0]["path"], ".koru/handoffs/handoff.md");
     let instruction = done[0]["instruction"].as_str().unwrap();
     assert!(instruction.contains(".koru/handoffs/handoff.md"));

@@ -324,7 +324,8 @@ pub enum Change {
     },
     /// **Move the conversation to another agent** (2026-12-01), once it is
     /// not working. `handoff` is the file the gateway wrote in the Bot's
-    /// folder, relative to it; `note` whether it holds the old agent's note.
+    /// folder, by its full path; `note` whether it holds the old agent's
+    /// note.
     SwitchAgent {
         bot: Uuid,
         thread: Uuid,

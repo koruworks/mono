@@ -2202,6 +2202,9 @@ pub enum Key {
     BotsHandoffWriting,
     BotsHandoffSwitchTo,
     BotsHandoffNoteToggle,
+    BotsHandoffHeading,
+    BotsHandoffFileNote,
+    BotsHandoffFileConversation,
     /// Pauses the Bot's new work.
     BotsPause,
     /// Resumes a paused Bot.
@@ -5896,7 +5899,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4253] = [
+    pub const ALL: [Key; 4256] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7444,6 +7447,9 @@ impl Key {
         Key::BotsHandoffWriting,
         Key::BotsHandoffSwitchTo,
         Key::BotsHandoffNoteToggle,
+        Key::BotsHandoffHeading,
+        Key::BotsHandoffFileNote,
+        Key::BotsHandoffFileConversation,
         Key::BotsPause,
         Key::BotsResume,
         Key::BotsPausing,
@@ -20945,6 +20951,9 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsHandoffWriting, en: "{} is writing a handoff note for {}…", es: "{} está escribiendo una nota de traspaso para {}…", pt_br: "{} está escrevendo uma nota de passagem para {}…", de: "{} schreibt eine Übergabenotiz für {}…", fr: "{} rédige une note de passation pour {}…", ar: "يكتب {} ملاحظة تسليم إلى {}…", zh_hans: "{} 正在为 {} 写交接说明…", ja: "{} が {} 向けの引き継ぎメモを書いています…" },
     Row { key: Key::BotsHandoffSwitchTo, en: "Switch to {}", es: "Cambiar a {}", pt_br: "Mudar para {}", de: "Zu {} wechseln", fr: "Passer à {}", ar: "التبديل إلى {}", zh_hans: "切换到 {}", ja: "{} に切り替え" },
     Row { key: Key::BotsHandoffNoteToggle, en: "Handoff note", es: "Nota de traspaso", pt_br: "Nota de passagem", de: "Übergabenotiz", fr: "Note de passation", ar: "ملاحظة التسليم", zh_hans: "交接说明", ja: "引き継ぎメモ" },
+    Row { key: Key::BotsHandoffHeading, en: "Handed over", es: "Traspasado", pt_br: "Passado adiante", de: "Übergeben", fr: "Passé la main", ar: "تم التسليم", zh_hans: "已交接", ja: "引き継ぎ" },
+    Row { key: Key::BotsHandoffFileNote, en: "Handoff note and conversation", es: "Nota de traspaso y conversación", pt_br: "Nota de passagem e conversa", de: "Übergabenotiz und Unterhaltung", fr: "Note de passation et conversation", ar: "ملاحظة التسليم والمحادثة", zh_hans: "交接说明和对话", ja: "引き継ぎメモと会話" },
+    Row { key: Key::BotsHandoffFileConversation, en: "The conversation so far", es: "La conversación hasta ahora", pt_br: "A conversa até agora", de: "Die bisherige Unterhaltung", fr: "La conversation jusqu’ici", ar: "المحادثة حتى الآن", zh_hans: "目前的对话", ja: "これまでの会話" },
     Row {
         key: Key::BotsPause,
         en: "Pause bot",

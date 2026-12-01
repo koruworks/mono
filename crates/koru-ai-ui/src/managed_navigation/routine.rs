@@ -49,6 +49,7 @@ pub(super) fn row(
         routine: true,
         stalled: None,
         tile: None,
+        handoff: None,
     })
 }
 
