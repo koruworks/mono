@@ -154,6 +154,7 @@ impl AgentEventMapper {
                 tool_call_id,
                 label,
                 input,
+                ..
             } if turn_id == self.turn => {
                 let invocation = *self
                     .tools

@@ -109,6 +109,7 @@ mod tests {
             tool_call_id: koru_session_protocol::ToolCallId::mint(),
             label: "Read".into(),
             input: None,
+            parent: None,
         }
     }
 

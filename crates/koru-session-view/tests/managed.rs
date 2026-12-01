@@ -100,6 +100,7 @@ fn transcript_retention_keeps_the_newest_items_and_one_truncation_notice() {
                 tool_call_id: ToolCallId::mint(),
                 label: format!("tool-{index}"),
                 input: None,
+                parent: None,
             },
         )
     });
@@ -307,6 +308,7 @@ fn visible_layout_work_is_bounded_by_the_viewport() {
                 tool_call_id: ToolCallId::mint(),
                 label: format!("tool-{index}"),
                 input: None,
+                parent: None,
             },
         )
     });

@@ -76,6 +76,7 @@ fn transcript(chat: ChatId, reply: MessageId) -> koru_ai_ui::TestChatTranscript 
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         }],
         sources: vec![],
         notices: vec![],

@@ -16330,6 +16330,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.reader = Some(reader);
         surface.transcript = Some(transcript);
@@ -16410,6 +16411,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.transcript = Some(transcript.clone());
         let mut delete = call("mcp__koru_run__delete_routine", ToolActivityStatus::Running);
@@ -16463,6 +16465,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.transcript = Some(transcript.clone());
         let mut opened = call(r#"{"opened": true, "directory": "D:\\build\\169"}"#);
@@ -16533,6 +16536,7 @@ mod tests {
             text_offset: None,
             display_target: Some("Launch plan".into()),
             live: None,
+            parent: None,
         };
         surface.transcript = Some(transcript);
         surface.upsert_tool_activity(activity.clone());
@@ -16625,6 +16629,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         surface.transcript = Some(transcript);
         let conversation_width = surface.conversation_rect().w;
@@ -16675,6 +16680,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         surface.transcript = Some(transcript);
         surface.pending_user = Some("What can I access?".into());
@@ -16725,6 +16731,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.upsert_tool_activity(activity);
         assert!(commands.recv_timeout(Duration::from_millis(10)).is_err());
@@ -19068,6 +19075,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         assert!(surface.needs_you());
         assert_eq!(

@@ -57,6 +57,7 @@ fn source_identity_can_be_restored_and_staged_mapping_discarded() {
         tool_call_id: source,
         label: "tool".into(),
         input: None,
+        parent: None,
     };
     let mut staged = committed.clone();
     staged.seed(AgentSource::Tool(source), id);

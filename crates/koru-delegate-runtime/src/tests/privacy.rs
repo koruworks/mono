@@ -29,6 +29,7 @@ fn no_objective_preamble_delta_or_summary_reaches_a_fact_a_body_a_step_or_an_err
             tool_call_id: call,
             label: "TOOL-LABEL-SENTINEL".into(),
             input: None,
+            parent: None,
         },
     );
     // The completion the coalesced step is built from. Its two new fields

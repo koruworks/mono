@@ -94,6 +94,7 @@ fn one_turn(mut h: Harness, deltas: usize) -> Vec<String> {
                 tool_call_id: call,
                 label: "a tool".into(),
                 input: None,
+                parent: None,
             },
         );
         h.agent(

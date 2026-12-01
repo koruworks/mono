@@ -17,6 +17,7 @@ fn started(state: &State, cursor: u64, call: Uuid) -> wire::Event {
         tool_call_id: call.to_string().parse().unwrap(),
         label: "Read source".into(),
         input: Some("{\"file\":\"fixture.rs\"}".into()),
+        parent: None,
     };
     entry
 }
@@ -194,4 +195,28 @@ fn observed_tool_memory_is_bounded_on_utf8_boundaries() {
                 && call.row.agent_output.as_ref().unwrap().len() <= MAX_CONTENT
         )
     );
+}
+
+/// **A Bot's sub-agent call keeps the call that started it** (2026-12-01),
+/// so the work view lists it there.
+#[test]
+fn a_sub_agents_call_keeps_its_starter() {
+    let state = State::new(&mut opened(), Instant::now());
+    let boot = Uuid::new_v4();
+    let mut tools = Observed::default();
+    let (starter, call) = (Uuid::new_v4(), Uuid::new_v4());
+    let first = started(&state, 1, starter);
+    let mut second = started(&state, 2, call);
+    if let wire::AgentEvent::ToolStarted { parent, .. } = &mut second.observation.event {
+        *parent = Some(starter.to_string().parse().unwrap());
+    }
+    assert!(tools.apply(
+        &feed(boot, vec![first, second]),
+        &state.snapshot,
+        &state.snapshot,
+        &HashSet::new()
+    ));
+    let rows = tools.rows();
+    assert_eq!(rows[0].parent, None);
+    assert_eq!(rows[1].parent.map(|id| id.as_uuid()), Some(starter));
 }

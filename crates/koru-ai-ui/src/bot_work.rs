@@ -275,19 +275,40 @@ impl ChatSurface {
         }
         // One retained call per group, including discovery and read-only
         // permission/question evidence. No hidden conversation filter here.
+        // **A sub-agent is one group** (2026-12-01): the call that started
+        // it, holding the calls it made, in that call's place.
+        let below = |row: &ToolActivity| tool_groups::sub_agent_of(&rows, row);
+        let starters: HashSet<ToolInvocationId> =
+            rows.iter().filter_map(|row| below(row)).collect();
         let groups: Vec<_> = rows
             .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                open.groups.insert((open.reply, index));
+            .filter(|row| below(row).is_none())
+            .map(|row| {
+                if starters.contains(&row.id) {
+                    return tool_groups::StepGroup {
+                        kind: tool_groups::StepKind::SubAgent,
+                        rows: rows
+                            .iter()
+                            .copied()
+                            .filter(|call| below(call) == Some(row.id))
+                            .collect(),
+                        offset: row.text_offset.map(|value| value as usize),
+                        asked: Vec::new(),
+                        agent: Some(*row),
+                    };
+                }
                 tool_groups::StepGroup {
                     kind: tool_groups::step_kind(row).unwrap_or(tool_groups::StepKind::Tool),
                     rows: vec![*row],
                     offset: row.text_offset.map(|value| value as usize),
                     asked: Vec::new(),
+                    agent: None,
                 }
             })
             .collect();
+        for index in 0..groups.len() {
+            open.groups.insert((open.reply, index));
+        }
         open.names = groups
             .iter()
             .flat_map(|group| {
@@ -928,6 +949,7 @@ pub(crate) fn summary(rows: &[&ToolActivity], lang: Lang) -> Summary {
                 rows: vec![row],
                 offset: None,
                 asked: Vec::new(),
+                agent: None,
             }),
         }
     }

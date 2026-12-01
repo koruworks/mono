@@ -109,6 +109,7 @@ fn row(
         text_offset: offset,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 

@@ -746,6 +746,17 @@
           "label": {
             "type": "string"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolCallId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
+          },
           "tool_call_id": {
             "$ref": "#/$defs/ToolCallId"
           },
@@ -1350,6 +1361,17 @@
               },
               "label": {
                 "type": "string"
+              },
+              "parent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCallId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
               },
               "tool_call_id": {
                 "$ref": "#/$defs/ToolCallId"
@@ -10183,6 +10205,17 @@
               },
               "label": {
                 "type": "string"
+              },
+              "parent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCallId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
               },
               "tool_call_id": {
                 "$ref": "#/$defs/ToolCallId"

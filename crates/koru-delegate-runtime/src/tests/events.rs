@@ -115,6 +115,7 @@ fn every_row_of_the_table_writes_what_it_says_and_nothing_else() {
             tool_call_id: ToolCallId::mint(),
             label: "tool".into(),
             input: None,
+            parent: None,
         },
     );
     let commits_before = h.documents.lock().unwrap().commits;

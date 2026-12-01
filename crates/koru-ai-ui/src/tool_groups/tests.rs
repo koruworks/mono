@@ -33,6 +33,7 @@ pub(crate) fn row(
         text_offset: offset,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 
@@ -271,4 +272,46 @@ fn a_rows_activity_line_names_its_start_and_its_length() {
     let running = row("agent.command", None, ToolActivityStatus::Running, None);
     assert!(!activity_line(&running, Lang::En, 2_000).contains("Elapsed"));
     assert_eq!(seconds(65_400), "1m 05s");
+}
+
+/// **A sub-agent's work is one line, in the place of the call that started
+/// it** (2026-12-01): its calls, and those of a sub-agent it started, leave
+/// the agent's own lines; it says what it was asked to do and how many
+/// steps it took, or that it is still working. A call whose starter is not
+/// among the rows stays the agent's own.
+#[test]
+fn a_sub_agents_calls_are_one_line_under_the_call_that_started_it() {
+    let mut agent = row("agent.other", Some("Task"), DONE, Some(0));
+    agent.agent_input = Some(r#"{"description":"Explore the codebase","prompt":"…"}"#.into());
+    let read = row("agent.read", Some("Read a.rs"), DONE, Some(0));
+    let mut inner = row("agent.read", Some("Read b.rs"), DONE, Some(0));
+    inner.parent = Some(agent.id);
+    let mut nested = row("agent.other", Some("Task"), DONE, Some(0));
+    nested.parent = Some(agent.id);
+    let mut deeper = row("agent.command", Some("cargo test"), DONE, Some(0));
+    deeper.parent = Some(nested.id);
+    let mut orphan = row("agent.command", Some("ls"), DONE, Some(0));
+    orphan.parent = Some(ToolInvocationId::new());
+    let rows = [&read, &agent, &inner, &nested, &deeper, &orphan];
+    let groups = group_steps(&rows, stored);
+    assert_eq!(
+        groups.len(),
+        3,
+        "the agent's read, the sub-agent, the orphan"
+    );
+    assert_eq!(groups[1].kind, StepKind::SubAgent);
+    assert_eq!(groups[1].agent.map(|agent| agent.id), Some(agent.id));
+    let inside: Vec<_> = groups[1].rows.iter().map(|row| row.id).collect();
+    assert_eq!(inside, [inner.id, nested.id, deeper.id]);
+    assert_eq!(
+        lines(&rows),
+        [
+            "Read a file".to_owned(),
+            "Sub-agent: Explore the codebase · 3 steps".to_owned(),
+            lines(&[&orphan])[0].clone(),
+        ]
+    );
+    agent.status = ToolActivityStatus::Running;
+    let rows = [&agent, &inner];
+    assert_eq!(lines(&rows), ["Sub-agent working: Explore the codebase"]);
 }

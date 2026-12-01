@@ -33,6 +33,7 @@ fn call(tool: &str, label: Option<&str>, input: Option<&str>) -> ToolActivity {
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 
@@ -389,6 +390,7 @@ fn status_follows_the_actual_live_call_then_returns_to_thinking_and_details() {
                     rows,
                     offset: None,
                     asked: vec![],
+                    agent: None,
                 }],
                 names: Names::default(),
                 activity: None,

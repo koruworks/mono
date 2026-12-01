@@ -1623,6 +1623,7 @@ pub(super) fn agent_row(
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 

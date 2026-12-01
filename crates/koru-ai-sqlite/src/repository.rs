@@ -2368,6 +2368,7 @@ fn tool_activity_from_row(row: &Row<'_>) -> rusqlite::Result<ToolActivity> {
             .transpose()?,
         display_target: None,
         live: None,
+        parent: None,
     })
 }
 

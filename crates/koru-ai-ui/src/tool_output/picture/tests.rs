@@ -34,6 +34,7 @@ fn read(tool: &str, label: &str, input: Option<&str>, output: Option<&str>) -> T
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 

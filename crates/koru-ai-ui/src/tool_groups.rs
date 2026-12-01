@@ -36,6 +36,10 @@ pub(crate) enum StepKind {
     Koru,
     Tool,
     Permission,
+    /// **A sub-agent's work** (2026-12-01: "Can we monitor and show sub
+    /// agent threads?"): the calls a sub-agent made, under the call that
+    /// started it, in that call's place.
+    SubAgent,
 }
 
 /// A pending permission request: a card with its choices, never folded.
@@ -90,6 +94,8 @@ pub(crate) struct StepGroup<'a> {
     pub offset: Option<usize>,
     /// The permissions asked for its calls, answered, by call.
     pub asked: Vec<(ToolInvocationId, Asked)>,
+    /// A sub-agent's group: the call that started it.
+    pub agent: Option<&'a ToolActivity>,
 }
 
 impl StepGroup<'_> {
@@ -181,7 +187,30 @@ pub(crate) fn group_steps<'a>(
 ) -> Vec<StepGroup<'a>> {
     let folded = fold_permissions(rows);
     let mut groups: Vec<StepGroup<'a>> = Vec::new();
+    // **Sub-agents** (2026-12-01): a call that started one, and the calls
+    // of every sub-agent below it, by the call at the top of that line.
+    let top = |row: &ToolActivity| sub_agent_of(rows, row);
+    let starters: std::collections::HashSet<ToolInvocationId> =
+        rows.iter().filter_map(|row| top(row)).collect();
     for row in rows {
+        // A sub-agent's call is listed under the call that started it.
+        if top(row).is_some() {
+            continue;
+        }
+        if starters.contains(&row.id) {
+            groups.push(StepGroup {
+                kind: StepKind::SubAgent,
+                rows: rows
+                    .iter()
+                    .copied()
+                    .filter(|call| top(call) == Some(row.id) && step_kind(call).is_some())
+                    .collect(),
+                offset: offset(row),
+                asked: Vec::new(),
+                agent: Some(row),
+            });
+            continue;
+        }
         let Some(kind) = step_kind(row) else {
             continue;
         };
@@ -203,6 +232,7 @@ pub(crate) fn group_steps<'a>(
                     rows: vec![row],
                     offset: at,
                     asked: Vec::new(),
+                    agent: None,
                 });
                 groups.last_mut().unwrap()
             }
@@ -217,12 +247,70 @@ pub(crate) fn group_steps<'a>(
     groups
 }
 
+/// **The call at the top of the sub-agents that made `row`**, when `row`
+/// was made by one: following each call's `parent` up to a call the agent
+/// made itself. `None` for the agent's own calls, and for a call whose
+/// starter is not among `rows` (it stays among the agent's own).
+pub(crate) fn sub_agent_of(rows: &[&ToolActivity], row: &ToolActivity) -> Option<ToolInvocationId> {
+    let mut at = row.parent?;
+    let mut found = None;
+    // Bounded: a cycle in what a provider said can never loop.
+    for _ in 0..rows.len() {
+        let call = rows.iter().find(|call| call.id == at)?;
+        found = Some(call.id);
+        match call.parent {
+            Some(up) => at = up,
+            None => return found,
+        }
+    }
+    found
+}
+
+/// What a sub-agent was asked to do: the `description` its call was given,
+/// else the call's own title, else *a task*.
+fn sub_agent_name(agent: &ToolActivity, lang: Lang) -> String {
+    let described = agent
+        .agent_input
+        .as_deref()
+        .and_then(|input| serde_json::from_str::<serde_json::Value>(input).ok())
+        .and_then(|input| {
+            input["description"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        });
+    described
+        .or_else(|| {
+            agent
+                .agent_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty() && !GENERIC_LABELS.contains(label))
+                .map(|label| label.lines().next().unwrap_or(label).to_owned())
+        })
+        .unwrap_or_else(|| t(lang, Key::AiStepSubAgentTask).to_owned())
+}
+
 /// A group's line: what it did and how often, or — while a call in it is
 /// still running — what it is doing; a failure is counted after a dot.
 pub(crate) fn group_line(group: &StepGroup<'_>, lang: Lang) -> String {
     let running = group.rows.iter().find(|row| !row.status.is_terminal());
     let count = group.rows.len();
-    let text = if let Some(running) = running {
+    let text = if let Some(agent) = group.agent {
+        // *Sub-agent working: Explore the codebase*, then what it did.
+        let name = sub_agent_name(agent, lang);
+        if !agent.status.is_terminal() {
+            fill(t(lang, Key::AiStepSubAgentWorking), &[&name])
+        } else if count == 1 {
+            fill(t(lang, Key::AiStepSubAgentOne), &[&name])
+        } else {
+            fill(
+                t(lang, Key::AiStepSubAgentMany),
+                &[&name, &count.to_string()],
+            )
+        }
+    } else if let Some(running) = running {
         let doing = t(
             lang,
             match group.kind {
@@ -232,7 +320,7 @@ pub(crate) fn group_line(group: &StepGroup<'_>, lang: Lang) -> String {
                 StepKind::Command => Key::AiStepRunning,
                 StepKind::Edit => Key::AiStepEditing,
                 StepKind::Koru => Key::AiStepUsingKoru,
-                StepKind::Tool => Key::AiStepUsingTool,
+                StepKind::Tool | StepKind::SubAgent => Key::AiStepUsingTool,
                 StepKind::Permission => Key::AiStepWaitingPermission,
             },
         );
@@ -249,7 +337,7 @@ pub(crate) fn group_line(group: &StepGroup<'_>, lang: Lang) -> String {
             StepKind::Command => (Key::AiAgentRanCommand, Key::AiStepCommandMany),
             StepKind::Edit => (Key::AiStepEditOne, Key::AiStepEditMany),
             StepKind::Koru => (Key::AiStepKoruOne, Key::AiStepKoruMany),
-            StepKind::Tool => (Key::AiAgentUsedTool, Key::AiStepToolMany),
+            StepKind::Tool | StepKind::SubAgent => (Key::AiAgentUsedTool, Key::AiStepToolMany),
             StepKind::Permission => (Key::AiAgentAskedPermission, Key::AiStepPermissionMany),
         };
         if count == 1 {
@@ -350,6 +438,7 @@ pub(crate) fn call_line(activity: &ToolActivity, lang: Lang) -> String {
         rows: vec![activity],
         offset: None,
         asked: Vec::new(),
+        agent: None,
     };
     group_line(&group, lang)
 }

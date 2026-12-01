@@ -276,6 +276,7 @@ fn native_streamed_prose_and_actual_tools_use_the_same_bot_disclosure() {
         tool_call_id: uuid::Uuid::new_v4().to_string().parse().unwrap(),
         label: "Read fixture".into(),
         input: Some("fixture.rs".into()),
+        parent: None,
     };
     let events = vec![
         crate::managed::tests::event(&state, 1, None),

@@ -36,6 +36,7 @@ fn row(tool: &str, label: Option<&str>, status: ToolActivityStatus) -> ToolActiv
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 

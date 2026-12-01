@@ -654,6 +654,20 @@
               "label": {
                 "type": "string"
               },
+              "parent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ToolCallId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
+              },
               "tool_call_id": {
                 "$ref": "#/components/schemas/ToolCallId"
               },
@@ -30505,6 +30519,20 @@
               }
             ],
             "description": "A local agent's live state for this row — the choices a pending\npermission request offers — populated only from the worker's live\nturn table while the turn runs. `None` on every repository read and\nafter the turn ends. The agent's wording lives on the row's own\n`agent_*` fields."
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolInvocationId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "**The call that started the sub-agent making this one** (2026-12-01),\nwhen the agent said: the work view lists it under that call. `None`\nfor the agent's own calls and for every stored row."
           },
           "proposed_at": {
             "$ref": "#/components/schemas/Timestamp"

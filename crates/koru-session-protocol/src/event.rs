@@ -178,6 +178,13 @@ pub enum AgentEvent {
         /// from an older peer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
+        /// **The call that started the sub-agent making this one**
+        /// (2026-12-01: "Can we monitor and show sub agent threads?"), when
+        /// the provider says: Claude's Agent or Task call. `None` for the
+        /// agent's own calls, and from an older peer. Added without a
+        /// protocol bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ToolCallId>,
     },
     ToolCompleted {
         turn_id: AgentTurnId,

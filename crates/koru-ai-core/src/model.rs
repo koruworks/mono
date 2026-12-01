@@ -220,6 +220,11 @@ pub struct ToolActivity {
     /// `agent_*` fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<crate::AgentActivityLive>,
+    /// **The call that started the sub-agent making this one** (2026-12-01),
+    /// when the agent said: the work view lists it under that call. `None`
+    /// for the agent's own calls and for every stored row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ToolInvocationId>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

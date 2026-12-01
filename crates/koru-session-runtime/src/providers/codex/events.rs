@@ -239,6 +239,7 @@ impl CodexControl {
                 tool_call_id,
                 label: label.to_owned(),
                 input: normalize::item_input(item),
+                parent: None,
             })
         }
     }
@@ -305,6 +306,7 @@ impl CodexControl {
                     tool_call_id,
                     label: LABEL.to_owned(),
                     input: normalize::item_input(item),
+                    parent: None,
                 })?;
                 if !completed {
                     self.tools.insert(key, tool_call_id);

@@ -154,6 +154,9 @@ struct Tool {
     diff: Option<String>,
     text: Option<String>,
     raw_output: Option<String>,
+    /// The provider's id for the call that started the sub-agent making
+    /// this one (Claude's `_meta.claudeCode.parentToolUseId`).
+    parent: Option<String>,
 }
 
 #[derive(Clone)]
@@ -524,6 +527,13 @@ impl AcpControl {
                     .clone()
                     .unwrap_or_else(|| tool.kind.as_str().to_owned()),
                 input: tool.input.clone(),
+                // The sub-agent's call, under the call that started it,
+                // once that call is known here.
+                parent: tool
+                    .parent
+                    .as_ref()
+                    .and_then(|parent| self.tools.get(parent))
+                    .map(|parent| parent.id),
             };
             self.push_event(event)?;
         }

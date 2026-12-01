@@ -156,6 +156,8 @@ pub(super) fn line(call: &ToolActivity, kind: StepKind, lang: Lang, names: Names
             _ => Key::AiStepUsingTool,
         },
         StepKind::Permission => Key::AiStepWaitingPermission,
+        // A call's own kind is never a sub-agent's; the group is.
+        StepKind::SubAgent => Key::AiStepUsingTool,
     };
     t(lang, key).into()
 }

@@ -567,6 +567,7 @@ fn pending_fixture_approvals<'a>(
                 tool_call_id,
                 label,
                 input,
+                ..
             } => {
                 for (owner, choice, _) in pending.values_mut() {
                     if *owner == *turn_id {
@@ -737,6 +738,7 @@ fn fixture_approval_requires_one_current_unconsumed_tool() {
         AgentEvent::ToolStarted {
         turn_id, tool_call_id, label: "mcp__koru_run__create".into(),
         input: Some(serde_json::json!({"path":"fixture.txt","title":"Generic qualification","mime":"text/plain"}).to_string()),
+        parent: None,
     }
     };
     let required = |turn_id, approval_id| AgentEvent::ApprovalRequired {

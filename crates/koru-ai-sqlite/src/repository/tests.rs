@@ -295,6 +295,7 @@ fn tool_audit_keeps_only_stable_targets_and_public_failure_context() {
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     };
     repository.create_tool_activity(&activity).unwrap();
     activity.status = ToolActivityStatus::Denied;
@@ -363,6 +364,7 @@ fn an_agent_row_records_where_the_reply_stood_when_it_began() {
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     };
     let agent = row(AgentToolKind::Tool.as_token());
     repository.create_tool_activity(&agent).unwrap();

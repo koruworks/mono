@@ -260,6 +260,7 @@ fn native_activity_stops_typing_at_tools_and_forgets_it_after_a_feed_gap() {
         tool_call_id: Uuid::new_v4().to_string().parse().unwrap(),
         label: "WebFetch".into(),
         input: None,
+        parent: None,
     };
     state.observe(Feed {
         boot,

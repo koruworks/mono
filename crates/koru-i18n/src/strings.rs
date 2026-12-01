@@ -464,6 +464,10 @@ pub enum Key {
     AiStepUsingTool,
     AiStepWaitingPermission,
     AiStepFailed,
+    AiStepSubAgentWorking,
+    AiStepSubAgentOne,
+    AiStepSubAgentMany,
+    AiStepSubAgentTask,
     AiActivitySearchPages,
     AiActivityListPages,
     AiActivityReadPage,
@@ -5882,7 +5886,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4239] = [
+    pub const ALL: [Key; 4243] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6222,6 +6226,10 @@ impl Key {
         Key::AiStepUsingTool,
         Key::AiStepWaitingPermission,
         Key::AiStepFailed,
+        Key::AiStepSubAgentWorking,
+        Key::AiStepSubAgentOne,
+        Key::AiStepSubAgentMany,
+        Key::AiStepSubAgentTask,
         Key::AiActivitySearchPages,
         Key::AiActivityListPages,
         Key::AiActivityReadPage,
@@ -13606,6 +13614,10 @@ pub const ROWS: &[Row] = &[
         zh_hans: "{} 个失败",
         ja: "{} 件失敗",
     },
+    Row { key: Key::AiStepSubAgentWorking, en: "Sub-agent working: {}", es: "Subagente trabajando: {}", pt_br: "Subagente trabalhando: {}", de: "Unteragent arbeitet: {}", fr: "Sous-agent au travail : {}", ar: "وكيل فرعي يعمل: {}", zh_hans: "子智能体工作中：{}", ja: "サブエージェントが作業中：{}" },
+    Row { key: Key::AiStepSubAgentOne, en: "Sub-agent: {} · 1 step", es: "Subagente: {} · 1 paso", pt_br: "Subagente: {} · 1 etapa", de: "Unteragent: {} · 1 Schritt", fr: "Sous-agent : {} · 1 étape", ar: "وكيل فرعي: {} · خطوة واحدة", zh_hans: "子智能体：{} · 1 步", ja: "サブエージェント：{} · 1 ステップ" },
+    Row { key: Key::AiStepSubAgentMany, en: "Sub-agent: {} · {} steps", es: "Subagente: {} · {} pasos", pt_br: "Subagente: {} · {} etapas", de: "Unteragent: {} · {} Schritte", fr: "Sous-agent : {} · {} étapes", ar: "وكيل فرعي: {} · {} خطوات", zh_hans: "子智能体：{} · {} 步", ja: "サブエージェント：{} · {} ステップ" },
+    Row { key: Key::AiStepSubAgentTask, en: "a task", es: "una tarea", pt_br: "uma tarefa", de: "eine Aufgabe", fr: "une tâche", ar: "مهمة", zh_hans: "一项任务", ja: "タスク" },
     Row {
         key: Key::AiActivitySearchPages,
         en: "Searching pages…",

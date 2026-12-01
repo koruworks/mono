@@ -721,6 +721,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         }
     }
 

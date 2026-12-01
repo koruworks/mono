@@ -208,6 +208,7 @@ impl AgentControl for Agent {
                     tool_call_id: tool_call_id.clone(),
                     label: "Read the sheet".into(),
                     input: None,
+                    parent: None,
                 });
                 self.events.push_back(AgentEvent::ToolCompleted {
                     turn_id: input.turn_id,

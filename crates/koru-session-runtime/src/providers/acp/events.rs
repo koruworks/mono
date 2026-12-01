@@ -271,6 +271,7 @@ impl AcpControl {
                     diff: None,
                     text: None,
                     raw_output: None,
+                    parent: None,
                 },
             );
             self.unstarted.push(native_id.to_owned());
@@ -517,6 +518,15 @@ fn empty_input(input: &Value) -> bool {
 fn refine_tool(tool: &mut Tool, update: &Value) {
     /// A title is a line, not a transcript.
     const TOOL_LABEL_CHARS: usize = 160;
+    // **Which sub-agent made the call** (2026-12-01): Claude stamps a
+    // sub-agent's calls with the Agent or Task call that started it.
+    if let Some(parent) = update
+        .pointer("/_meta/claudeCode/parentToolUseId")
+        .and_then(Value::as_str)
+        .filter(|parent| valid_native_id(parent))
+    {
+        tool.parent = Some(parent.to_owned());
+    }
     if let Some(title) = update["title"]
         .as_str()
         .map(str::trim)

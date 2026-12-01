@@ -115,6 +115,7 @@ fn row(chat: ChatId, questions: Vec<AgentQuestion>, blocking: bool) -> ToolActiv
             choices: Vec::new(),
             questions,
         }),
+        parent: None,
     }
 }
 

@@ -4811,6 +4811,7 @@ impl WorkerState {
                 text_offset: None,
                 display_target: None,
                 live: None,
+                parent: None,
             };
             self.repository.create_tool_activity(&activity)?;
             self.publish_tool_activity(activity.clone());

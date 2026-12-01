@@ -1701,3 +1701,39 @@ fn a_bots_claude_may_start_sub_agents_and_keeps_other_restrictions() {
     super::claude::allow_children(&mut meta);
     assert_eq!(disallowed(&meta), json!(["WebFetch"]));
 }
+
+/// **A sub-agent's call names the call that started it** (2026-12-01):
+/// Claude stamps it with `_meta.claudeCode.parentToolUseId`, the Agent or
+/// Task call's id; the start carries that call's id as Koru knows it. The
+/// agent's own calls carry none.
+#[test]
+fn a_sub_agents_call_starts_under_the_call_that_started_it() {
+    let mut h = harness(FakeAcpConfig::default(), None, None);
+    start(&mut h.control);
+    let id = AgentTurnId::mint();
+    h.control.submit(input(id)).unwrap();
+    inject_updates(
+        &mut h,
+        [
+            json!({"sessionUpdate":"tool_call","toolCallId":"task-1","title":"Explore the codebase","kind":"think","status":"in_progress",
+                "rawInput":{"description":"Explore the codebase","prompt":"Find the folder code","subagent_type":"Explore"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read folders.rs","kind":"read","status":"in_progress",
+                "rawInput":{"file_path":"folders.rs"},"_meta":{"claudeCode":{"toolName":"Read","parentToolUseId":"task-1"}}}),
+        ],
+    );
+    let events = drain(&mut h.control);
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolStarted {
+                tool_call_id,
+                parent,
+                ..
+            } => Some((*tool_call_id, *parent)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[0].1, None, "the agent's own call");
+    assert_eq!(started[1].1, Some(started[0].0), "under the Task call");
+}

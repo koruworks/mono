@@ -106,7 +106,12 @@ impl Observed {
                 continue;
             };
             match &event.event {
-                wire::AgentEvent::ToolStarted { label, input, .. } => {
+                wire::AgentEvent::ToolStarted {
+                    label,
+                    input,
+                    parent,
+                    ..
+                } => {
                     if known.is_some() || published.contains(&reply) {
                         continue;
                     }
@@ -137,6 +142,8 @@ impl Observed {
                             text_offset: None,
                             display_target: None,
                             live: None,
+                            parent: parent
+                                .map(|parent| ToolInvocationId::from_uuid(parent.as_uuid())),
                         },
                     });
                     changed = true;
