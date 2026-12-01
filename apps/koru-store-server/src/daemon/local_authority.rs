@@ -110,6 +110,7 @@ use koru_auth_server::identity::Denied;
 use koru_device::DevicePublicKey;
 use koru_device::collaboration::TrustedBindings;
 use koru_store_api::AppState;
+#[cfg(any(test, feature = "test-support"))]
 use koru_store_api::creation::Composition;
 use koru_store_core::admission::Target;
 use koru_store_core::admission::workspace::{CurrentEvidence, Standing};
@@ -119,7 +120,9 @@ use koru_store_core::collaboration::{
 use koru_store_core::model::Timestamp;
 use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
-use koru_sync_control::{AuthorizationSnapshot, ControlSessionId, LocalBindingsSnapshot};
+use koru_sync_control::ControlSessionId;
+#[cfg(any(test, feature = "test-support"))]
+use koru_sync_control::{AuthorizationSnapshot, LocalBindingsSnapshot};
 
 /// What one admitted effect was admitted under, the Agent's list of the
 /// Profiles this device speaks for, and one decoded entry of it: auth's
