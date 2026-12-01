@@ -29,6 +29,9 @@ pub enum Scope {
     Live,
     /// Auth's membership session between members' devices.
     Membership,
+    // 4 is reserved for Chat's session, which adds the scope (and the
+    // Agent signer's support for it) when the Chat branch merges, so a
+    // Membership or Live proof never admits a Chat session.
 }
 
 impl Scope {

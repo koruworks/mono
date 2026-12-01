@@ -31,7 +31,10 @@ use koru_auth_core::{ProfileId, WorkspaceId};
 
 /// The common frame version every session on the channel starts with.
 pub const COMMON_VERSION: u8 = 1;
-/// The membership session's family byte.
+/// The membership session's family byte. The channel's families so far:
+/// invitation messages below 10, bootstrap 10, Live 18, attachments 19, this
+/// session 20, and **21 reserved for Chat's session**, which brings it with
+/// its route on the gateway's router when the Chat branch merges.
 pub const FAMILY: u8 = 20;
 pub const VERSION: u8 = 1;
 /// The channel's frame bound.
