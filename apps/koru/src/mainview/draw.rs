@@ -150,6 +150,9 @@ impl MainView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        // The pages Bots made, read since the last frame, drawn once for
+        // their tiles before any chat draws.
+        self.draw_document_previews(images);
         // Clone only the already-discovered client. No Store request occurs on
         // the frame thread; both reminder controllers dispatch work later.
         self.reminder_preferences

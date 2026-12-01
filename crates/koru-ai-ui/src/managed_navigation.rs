@@ -11,6 +11,7 @@ mod exchange;
 mod reply;
 mod reply_context;
 mod routine;
+mod tile;
 mod turn;
 
 static THREAD_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
@@ -69,10 +70,16 @@ struct Row {
     routine: bool,
     /// A recipient's turn that could not start: the row offers *Retry*.
     stalled: Option<exchange::Stalled>,
+    /// **A document a Bot made, drawn as its tile** (2026-12-01).
+    tile: Option<tile::Tile>,
 }
 impl Row {
     fn rect(&self, area: Rect, scroll: f32) -> Rect {
-        Rect::new(area.x, area.y - scroll + self.top, area.w, self.height)
+        let top = area.y - scroll + self.top;
+        match &self.tile {
+            Some(tile) => tile::rect(tile, area, top, self.height),
+            None => Rect::new(area.x, top, area.w, self.height),
+        }
     }
 
     fn compact_height(
@@ -96,10 +103,11 @@ impl Row {
     }
 
     fn compact(&self) -> bool {
-        matches!(
-            self.action,
-            Some(Action::Thread(..) | Action::Review(..)) | None
-        )
+        self.tile.is_some()
+            || matches!(
+                self.action,
+                Some(Action::Thread(..) | Action::Review(..)) | None
+            )
     }
     fn compact_tree(
         &self,
@@ -107,6 +115,9 @@ impl Row {
         faces: &HashMap<Uuid, u8>,
         width: f32,
     ) -> koru_draw::el::El {
+        if let Some(tile) = &self.tile {
+            return tile::tree(self, tile);
+        }
         if matches!(self.action, Some(Action::Review(..))) {
             return reply_context::tree(self, engine, width);
         }
@@ -364,6 +375,7 @@ impl ChatSurface {
                 replies: Vec::new(),
                 routine: false,
                 stalled: None,
+                tile: None,
             })
         };
         if !state.snapshot.joined && !observer {
@@ -446,6 +458,16 @@ impl ChatSurface {
         // five times stacked five identical cards between the same two
         // messages. The page's card shows once there.
         let mut documents_shown = std::collections::HashSet::new();
+        // The newest card naming each document: a later save of the page
+        // asks for its preview again.
+        let mut revisions: HashMap<DocumentId, u64> = HashMap::new();
+        for card in &state.navigation.items {
+            if let Some(document) = card.document {
+                let revision = revisions.entry(document).or_default();
+                *revision = (*revision).max(card.sequence);
+            }
+        }
+        let mut tiles = Vec::new();
         for card in &state.navigation.items {
             if !card.dispatches.is_empty() || card.routine.is_some() {
                 continue;
@@ -483,17 +505,35 @@ impl ChatSurface {
                     .filter(|s| !s.is_empty())
                     .or_else(|| (!card.title.is_empty()).then(|| card.title.clone()))
                     .unwrap_or_else(|| t(lang, Words::AiDocumentLinkUntitled).into());
-                push(
-                    card.id,
-                    t(lang, Words::ArtifactsTitle).into(),
-                    title,
-                    t(lang, Words::AiOpenStoredDocument).into(),
-                    Some(Action::Document(document)),
+                tiles.push(Row {
+                    id: card.id,
+                    heading: t(lang, Words::ArtifactsTitle).into(),
+                    body: title.clone(),
+                    label: t(lang, Words::AiOpenStoredDocument).into(),
+                    action: Some(Action::Document(document)),
                     before,
-                );
+                    after: None,
+                    top: f32::NAN,
+                    height: 0.0,
+                    targets: Vec::new(),
+                    replies: Vec::new(),
+                    routine: false,
+                    stalled: None,
+                    tile: Some(tile::Tile {
+                        document,
+                        workspace: card.workspace,
+                        revision: revisions.get(&document).copied().unwrap_or(card.sequence),
+                        kind: tile::kind_words(&card.kind, lang),
+                        title,
+                        col: 0,
+                        two_up: false,
+                        preview: None,
+                    }),
+                });
             }
         }
         drop(push);
+        rows.extend(tiles);
         rows.extend(reply_context::rows(state, lang));
         for card in state.navigation.items.iter().filter(|card| {
             card.routine.is_some()
@@ -568,9 +608,48 @@ impl ChatSurface {
                 sequences.get(&row.id).copied().unwrap_or(0),
             )
         });
+        // Tiles side by side where the chat is wide enough: each line's
+        // second place goes to the next tile under the same message.
+        let two_up = width >= tile::TWO_UP_MIN;
+        let mut line: Option<(Option<MessageId>, u8)> = None;
+        for row in &mut rows {
+            let before = row.before;
+            match &mut row.tile {
+                Some(tile) => {
+                    tile.two_up = two_up;
+                    tile.col = match line {
+                        Some((at, 0)) if two_up && at == before => 1,
+                        _ => 0,
+                    };
+                    line = Some((before, tile.col));
+                    // The preview the host already drew, else ask for it.
+                    match self.document_previews.get(&tile.document) {
+                        Some((revision, preview)) if *revision >= tile.revision => {
+                            tile.preview = preview.clone();
+                        }
+                        stale => {
+                            tile.preview = stale.and_then(|(_, preview)| preview.clone());
+                            if let Some(workspace) = tile.workspace
+                                && self.previews_asked.get(&tile.document) < Some(&tile.revision)
+                            {
+                                self.previews_asked.insert(tile.document, tile.revision);
+                                self.preview_requests.push(crate::DocumentPreviewRequest {
+                                    workspace,
+                                    document: tile.document,
+                                    revision: tile.revision,
+                                });
+                            }
+                        }
+                    }
+                }
+                None => line = None,
+            }
+        }
         for row in &mut rows {
             reply::prepare(row, &mut self.engine, width);
-            row.height = if row.compact() {
+            row.height = if row.tile.is_some() {
+                tile::height()
+            } else if row.compact() {
                 row.compact_height(&mut self.engine, &self.bot_faces, width)
             } else {
                 Actions {
@@ -604,12 +683,27 @@ impl ChatSurface {
         mut top: f32,
     ) -> f32 {
         {
+            let mut line: Option<f32> = None;
             for row in &mut self.navigation_mut().rows {
                 if row.top.is_nan()
                     && row.after.is_none()
                     && (before.is_none() || row.before == before)
                 {
+                    // A line's second tile sits beside its first.
+                    if let Some(tile) = &row.tile
+                        && tile.two_up
+                        && tile.col == 1
+                        && let Some(line_top) = line.take()
+                    {
+                        row.top = line_top;
+                        continue;
+                    }
                     row.top = top;
+                    line = row
+                        .tile
+                        .as_ref()
+                        .filter(|tile| tile.two_up && tile.col == 0)
+                        .map(|_| top);
                     top += row.height + CARD_GAP;
                 }
             }
@@ -700,6 +794,46 @@ impl ChatSurface {
             .draw(canvas, root, &mut self.engine, rect, self.pointer);
         }
     }
+    /// **The documents whose previews this chat wants**, taken once each
+    /// (2026-12-01): the host draws each page and answers with
+    /// [`Self::set_document_preview`]. A later save of a page asks again.
+    pub fn take_document_preview_requests(&mut self) -> Vec<crate::DocumentPreviewRequest> {
+        std::mem::take(&mut self.preview_requests)
+    }
+
+    /// **A document's preview, drawn by the host** — `None` for a page it
+    /// could not read, which keeps its tile's grey lines. An answer older
+    /// than one already held is ignored. Returns whether a tile changed.
+    pub fn set_document_preview(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        preview: Option<crate::DocumentPreview>,
+    ) -> bool {
+        if self
+            .document_previews
+            .get(&document)
+            .is_some_and(|(held, _)| *held > revision)
+        {
+            return false;
+        }
+        self.document_previews
+            .insert(document, (revision, preview.clone()));
+        let mut changed = false;
+        for state in self.managed.iter_mut() {
+            for row in &mut state.navigation.rows {
+                if let Some(tile) = &mut row.tile
+                    && tile.document == document
+                    && tile.revision <= revision
+                {
+                    tile.preview = preview.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn managed_navigation_extent(&self) -> f32 {
         self.navigation()
             .rows

@@ -636,6 +636,14 @@ pub struct ChatSurface {
     /// The message being replied to or forwarded, in the bar above the
     /// input, and the chat it is for.
     quoted: Option<Quoted>,
+    /// **Previews of the documents Bots made** (2026-12-01), by document,
+    /// with the card revision each was drawn for; `None` for a page the host
+    /// could not read.
+    document_previews: HashMap<DocumentId, (u64, Option<DocumentPreview>)>,
+    /// The revision each document's preview was last asked for, and the
+    /// asks not yet taken by the host.
+    previews_asked: HashMap<DocumentId, u64>,
+    preview_requests: Vec<DocumentPreviewRequest>,
     /// A message the person asked to forward, for the host to ask where.
     forward_request: Option<String>,
     settings: Option<ProviderSettingsResponse>,
@@ -1325,6 +1333,9 @@ impl ChatSurface {
             routines_changed: false,
             open_terminal_request: None,
             quoted: None,
+            document_previews: HashMap::new(),
+            previews_asked: HashMap::new(),
+            preview_requests: Vec::new(),
             forward_request: None,
             settings: None,
             chats: Vec::new(),
@@ -12468,6 +12479,25 @@ fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rec
             height as f64 / loaded.height.max(1) as f64,
         );
     canvas.draw_image(&loaded.brush, transform);
+}
+
+/// **A document's page, drawn once by the host** for the tile a Bot's
+/// document wears in the chat (2026-12-01). The host draws the page with
+/// the editor's own renderer at `page_width` and from its top-left corner;
+/// the tile replays the drawing scaled to its own width and clips it.
+#[derive(Clone)]
+pub struct DocumentPreview {
+    pub scene: std::sync::Arc<vello::Scene>,
+    pub page_width: f32,
+}
+
+/// **A document whose preview a chat wants**: which page, where it lives,
+/// and the card revision it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentPreviewRequest {
+    pub workspace: koru_ai_core::WorkspaceId,
+    pub document: DocumentId,
+    pub revision: u64,
 }
 
 /// **What the bar above the input quotes**: a message replied to or

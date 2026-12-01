@@ -2167,6 +2167,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "document_previews",
+                Module::Excluded(
+                    "orchestration: reads and draws the previews of pages Bots made for the chats' tiles; draws nothing of its own",
+                ),
+            ),
+            (
                 "draw",
                 Module::Records(&[
                     "H-MAIN-VIEW",

@@ -177,6 +177,7 @@ fn summary(
         replies: Vec::new(),
         routine: false,
         stalled: None,
+        tile: None,
     })
 }
 

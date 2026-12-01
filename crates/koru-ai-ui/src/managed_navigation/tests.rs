@@ -876,3 +876,168 @@ fn a_recipient_that_could_not_start_offers_retry() {
         "the engine's Retry for that turn"
     );
 }
+
+/// A Bot's output card naming `document`, at `sequence`.
+fn output_card(document: DocumentId, sequence: u64) -> wire::Card {
+    let mut card = side();
+    card.kind = "output".into();
+    card.thread = None;
+    card.bot = None;
+    card.workspace = Some(koru_ai_core::WorkspaceId::new());
+    card.document = Some(document);
+    card.sequence = sequence;
+    card
+}
+
+/// **A document a Bot made is a tile** (2026-12-01): it names the page and
+/// its kind, asks the host once for its preview, and opens the page.
+#[test]
+fn a_document_a_bot_made_is_a_tile_that_asks_once_for_its_preview() {
+    let (mut surface, _, _) = surface();
+    let document = DocumentId::new();
+    let card = output_card(document, 3);
+    let state = &mut surface.managed.as_mut().unwrap().navigation;
+    state.ingest(Page {
+        items: vec![card.clone()],
+        ..Default::default()
+    });
+    surface.rebuild_managed_navigation(420.0);
+    let row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == card.id)
+        .unwrap();
+    let tile = row.tile.as_ref().expect("a tile");
+    assert_eq!(tile.kind, "Doc");
+    assert!(!tile.two_up, "one to a line in a narrow chat");
+    assert_eq!(row.height, super::tile::height());
+    assert_eq!(
+        surface.take_document_preview_requests(),
+        vec![crate::DocumentPreviewRequest {
+            workspace: card.workspace.unwrap(),
+            document,
+            revision: 3,
+        }]
+    );
+    surface.rebuild_managed_navigation(420.0);
+    assert!(
+        surface.take_document_preview_requests().is_empty(),
+        "asked once"
+    );
+    let index = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .position(|r| r.id == card.id)
+        .unwrap();
+    surface.activate_managed_navigation(index);
+    assert!(matches!(
+        surface.take_open_document_request(),
+        Some(koru_link::KoruLink::Document { document: id, .. }) if id == document.as_uuid()
+    ));
+}
+
+/// **Two tiles share a line where the chat is wide** and stack where it
+/// is not.
+#[test]
+fn two_tiles_share_a_line_in_a_wide_chat_and_stack_in_a_narrow_one() {
+    let (mut surface, _, _) = surface();
+    let cards = vec![
+        output_card(DocumentId::new(), 2),
+        output_card(DocumentId::new(), 3),
+        output_card(DocumentId::new(), 4),
+    ];
+    surface.managed.as_mut().unwrap().navigation.ingest(Page {
+        items: cards.clone(),
+        ..Default::default()
+    });
+    let places = |surface: &mut ChatSurface, width: f32| {
+        surface.rebuild_managed_navigation(width);
+        surface.position_conversation_items();
+        let rows = &surface.managed.as_ref().unwrap().navigation.rows;
+        cards
+            .iter()
+            .map(|card| {
+                let row = rows.iter().find(|r| r.id == card.id).unwrap();
+                (row.top, row.tile.as_ref().unwrap().col)
+            })
+            .collect::<Vec<_>>()
+    };
+    let wide = places(&mut surface, 720.0);
+    assert_eq!((wide[0].1, wide[1].1, wide[2].1), (0, 1, 0));
+    assert_eq!(wide[0].0, wide[1].0, "the second sits beside the first");
+    assert!(wide[2].0 > wide[0].0, "the third starts the next line");
+    let narrow = places(&mut surface, 420.0);
+    assert!(narrow.iter().all(|(_, col)| *col == 0));
+    assert!(narrow[0].0 < narrow[1].0 && narrow[1].0 < narrow[2].0);
+}
+
+/// **The host's preview reaches the tile; an older one never replaces a
+/// newer one, and a later save asks again.**
+#[test]
+fn a_preview_fills_its_tile_and_a_later_save_asks_again() {
+    let (mut surface, _, _) = surface();
+    let document = DocumentId::new();
+    surface.managed.as_mut().unwrap().navigation.ingest(Page {
+        items: vec![output_card(document, 3)],
+        ..Default::default()
+    });
+    surface.rebuild_managed_navigation(420.0);
+    surface.take_document_preview_requests();
+    let drawn = |width: f32| crate::DocumentPreview {
+        scene: std::sync::Arc::new(vello::Scene::new()),
+        page_width: width,
+    };
+    let tile_width = |surface: &ChatSurface| {
+        surface.managed.as_ref().unwrap().navigation.rows[0]
+            .tile
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .map(|preview| preview.page_width)
+    };
+    assert!(surface.set_document_preview(document, 3, Some(drawn(700.0))));
+    assert_eq!(tile_width(&surface), Some(700.0));
+    assert!(
+        !surface.set_document_preview(document, 2, Some(drawn(500.0))),
+        "older"
+    );
+    assert_eq!(tile_width(&surface), Some(700.0));
+    surface.managed.as_mut().unwrap().navigation.ingest(Page {
+        items: vec![output_card(document, 3), output_card(document, 9)],
+        ..Default::default()
+    });
+    surface.rebuild_managed_navigation(420.0);
+    let asked = surface.take_document_preview_requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].revision, 9, "the newer save is asked for");
+    assert_eq!(
+        tile_width(&surface),
+        Some(700.0),
+        "the old drawing shows meanwhile"
+    );
+}
+
+/// A long title is cut to two lines, with `…` where it was cut.
+#[test]
+fn a_tiles_title_is_cut_to_two_lines() {
+    let mut engine = koru_draw::text::TextEngine::new();
+    let short = "Weekly plan";
+    assert_eq!(super::tile::title_within(&mut engine, short, 200.0), short);
+    let long = "Video in Koru: play video files and embed videos in documents, with captions, chapters and a picture-in-picture player";
+    let cut = super::tile::title_within(&mut engine, long, 200.0);
+    assert!(cut.ends_with('\u{2026}') && cut.len() < long.len());
+    let lines = engine
+        .simple_layout_wrapped(&cut, koru_draw::theme::role::section_heading(), 200.0)
+        .lines()
+        .count();
+    assert!(lines <= 2);
+}

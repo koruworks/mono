@@ -48,6 +48,7 @@ pub(super) fn row(
         replies,
         routine: true,
         stalled: None,
+        tile: None,
     })
 }
 

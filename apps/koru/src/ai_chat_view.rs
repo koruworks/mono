@@ -552,6 +552,22 @@ impl AiChatView {
         self.surface.take_open_document_request()
     }
 
+    /// The documents whose previews this chat wants, taken once.
+    pub fn take_document_preview_requests(&mut self) -> Vec<koru_ai_ui::DocumentPreviewRequest> {
+        self.surface.take_document_preview_requests()
+    }
+
+    /// A document's preview, drawn by the window.
+    pub fn set_document_preview(
+        &mut self,
+        document: koru_ai_core::DocumentId,
+        revision: u64,
+        preview: Option<koru_ai_ui::DocumentPreview>,
+    ) -> bool {
+        self.surface
+            .set_document_preview(document, revision, preview)
+    }
+
     /// A message the person asked to forward, taken once.
     pub fn take_forward_request(&mut self) -> Option<String> {
         self.surface.take_forward_request()
