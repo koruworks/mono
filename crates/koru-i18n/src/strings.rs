@@ -3492,6 +3492,7 @@ pub enum Key {
     SettingsApplyToAllLink,
     SettingsAppliedToAllDocuments,
     SettingsFollowApp,
+    SettingsFollowDocuments,
     SettingsSeparateInputArea,
     SettingsVoiceInput,
     SettingsTranscribedOnThisDevice,
@@ -5900,7 +5901,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4257] = [
+    pub const ALL: [Key; 4258] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8295,6 +8296,7 @@ impl Key {
         Key::SettingsApplyToAllLink,
         Key::SettingsAppliedToAllDocuments,
         Key::SettingsFollowApp,
+        Key::SettingsFollowDocuments,
         Key::SettingsSeparateInputArea,
         Key::SettingsVoiceInput,
         Key::SettingsTranscribedOnThisDevice,
@@ -23662,6 +23664,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SettingsApplyToAllLink, en: "apply to all", es: "aplicar a todos", pt_br: "aplicar a todos", de: "auf alle anwenden", fr: "appliquer à tous", ar: "تطبيق على الكل", zh_hans: "全部应用", ja: "すべてに適用" },
     Row { key: Key::SettingsAppliedToAllDocuments, en: "applied to all documents", es: "aplicado a todos los documentos", pt_br: "aplicado a todos os documentos", de: "auf alle Dokumente angewendet", fr: "appliqué à tous les documents", ar: "طُبِّق على كل المستندات", zh_hans: "已应用到所有文档", ja: "すべてのドキュメントに適用済み" },
     Row { key: Key::SettingsFollowApp, en: "Follow app", es: "Seguir la app", pt_br: "Seguir o app", de: "Wie die App", fr: "Comme l'app", ar: "مثل التطبيق", zh_hans: "跟随应用", ja: "アプリに合わせる" },
+    Row { key: Key::SettingsFollowDocuments, en: "Same as documents", es: "Igual que los documentos", pt_br: "Igual aos documentos", de: "Wie Dokumente", fr: "Comme les documents", ar: "مثل المستندات", zh_hans: "与文档相同", ja: "ドキュメントと同じ" },
     Row { key: Key::SettingsSeparateInputArea, en: "Separate input area", es: "Área de entrada separada", pt_br: "Área de entrada separada", de: "Separater Eingabebereich", fr: "Zone de saisie séparée", ar: "منطقة إدخال منفصلة", zh_hans: "独立输入区", ja: "独立した入力欄" },
     Row { key: Key::SettingsVoiceInput, en: "Voice input", es: "Entrada de voz", pt_br: "Entrada por voz", de: "Spracheingabe", fr: "Saisie vocale", ar: "الإدخال الصوتي", zh_hans: "语音输入", ja: "音声入力" },
     Row { key: Key::SettingsTranscribedOnThisDevice, en: "Transcribed on this device — audio never leaves it", es: "Se transcribe en este dispositivo: el audio nunca sale de él", pt_br: "Transcrito neste dispositivo — o áudio nunca sai dele", de: "Auf diesem Gerät transkribiert – das Audio verlässt es nie", fr: "Transcrit sur cet appareil — l'audio ne le quitte jamais", ar: "يُنسخ على هذا الجهاز — لا يغادره الصوت أبدًا", zh_hans: "在此设备上转写——音频不会离开设备", ja: "この端末で文字起こし — 音声は端末の外に出ません" },

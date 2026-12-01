@@ -444,6 +444,12 @@ pub struct TextBlock {
     /// for a renderer that sees one block at a time and still has to draw
     /// the line as inside the box, with the icon on the first.
     pub callout: Option<CalloutLine>,
+    /// **The item this block begins** (2026-12-01: the chat draws lists as
+    /// a document does): `Some` on a list item's first block — its number
+    /// in a numbered list, `0` in any other — and `None` on the item's later
+    /// paragraphs and outside a list. A renderer of one block at a time
+    /// draws the marker only where an item begins, and numbers it.
+    pub item: Option<u64>,
 }
 
 /// A text line's place inside a callout box.
@@ -551,6 +557,11 @@ struct Adapter {
     blocks: Vec<Block>,
     current: Option<TextBlock>,
     lists: Vec<ListStyle>,
+    /// Each open list's next item number, beside [`Self::lists`].
+    numbers: Vec<u64>,
+    /// An item has begun and its first block has not: that block carries
+    /// its number ([`TextBlock::item`]).
+    item_pending: Option<u64>,
     item_depth: u16,
     quote_depth: u16,
     callout: Option<OpenCallout>,
@@ -568,6 +579,8 @@ impl Adapter {
             blocks: Vec::new(),
             current: None,
             lists: Vec::new(),
+            numbers: Vec::new(),
+            item_pending: None,
             item_depth: 0,
             quote_depth: 0,
             callout: None,
@@ -587,6 +600,11 @@ impl Adapter {
                 }
             }),
             heading,
+            item: if self.item_depth > 0 && !matches!(kind, TextKind::Code { .. }) {
+                self.item_pending.take()
+            } else {
+                None
+            },
             kind,
             ..Default::default()
         });
@@ -1019,10 +1037,20 @@ pub fn parse(text: &str) -> Vec<Block> {
                     } else {
                         ListStyle::Bullet
                     });
+                    out.numbers.push(start.unwrap_or(1));
                 }
                 Tag::Item => {
                     out.flush();
                     out.item_depth = out.item_depth.saturating_add(1);
+                    let number = match (out.lists.last(), out.numbers.last_mut()) {
+                        (Some(ListStyle::Numbered), Some(next)) => {
+                            let number = *next;
+                            *next = next.saturating_add(1);
+                            number
+                        }
+                        _ => 0,
+                    };
+                    out.item_pending = Some(number);
                     out.ensure();
                 }
                 Tag::Emphasis => out.marks.change(Mark::Italic, true),
@@ -1057,6 +1085,7 @@ pub fn parse(text: &str) -> Vec<Block> {
                 TagEnd::List(_) => {
                     out.flush();
                     out.lists.pop();
+                    out.numbers.pop();
                 }
                 TagEnd::Item => {
                     out.flush();
@@ -1784,6 +1813,44 @@ fn import_failed(error: impl std::fmt::Display) -> ImportError {
 
 #[cfg(test)]
 mod tests {
+
+    /// **Each item knows its number and where it begins** (2026-12-01): a
+    /// numbered list counts from its start; a bullet item is `0`; an item's
+    /// later paragraph begins nothing.
+    #[test]
+    fn a_list_item_carries_its_number_where_it_begins() {
+        let items = |source: &str| -> Vec<(String, Option<u64>)> {
+            parse(source)
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Text(block) if block.list.is_some() => Some((block.text, block.item)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            items(
+                "3. three
+4. four
+
+   more of four
+"
+            ),
+            vec![
+                ("three".into(), Some(3)),
+                ("four".into(), Some(4)),
+                ("more of four".into(), None),
+            ]
+        );
+        assert_eq!(
+            items(
+                "- a
+- b
+"
+            ),
+            vec![("a".into(), Some(0)), ("b".into(), Some(0))]
+        );
+    }
     use super::*;
     use koru_import::{BlobSink, Importer, StoredBlob};
 

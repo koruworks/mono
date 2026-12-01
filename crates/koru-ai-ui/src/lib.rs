@@ -67,18 +67,19 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-/// One line of the composer's text: the app's text line at the current
-/// density ([`theme::DocMetrics::chat`]). The document text size does not
-/// reach the chat, so this does not follow it.
+/// One line of the composer's text: a document's body line at the current
+/// density ([`theme::DocMetrics::chat`]), as the messages above it are.
 pub(crate) fn chat_line_height() -> f32 {
     theme::DocMetrics::chat().line
 }
 
 /// A run of the chat's own text — a message, or what stands in for one —
-/// wrapped at `max_w`: the app's size, in the chat font
-/// ([`theme::chat_stack`], the app font until a person chooses another).
+/// wrapped at `max_w`: a document's body size, in the chat font
+/// ([`theme::chat_stack`], the body font until a person chooses another), so
+/// a message reads as the page it becomes (2026-12-01: "the font rendering
+/// sizes, etc should be consistent across chats and documents").
 pub(crate) fn chat_text_layout(engine: &mut TextEngine, text: &str, max_w: f32) -> Layout<Brush> {
-    engine.simple_layout_wrapped_in(text, role::ui(), theme::chat_stack(), max_w)
+    engine.simple_layout_wrapped_in(text, role::body(), theme::chat_stack(), max_w)
 }
 
 /// Paint only the glyph through a transform, so its button and hit area stay still.
@@ -12276,9 +12277,23 @@ fn render_chat_block(
     // A bare `https://…` in a reply is a link (D95): the chat follows
     // what it draws as one.
     let styles = koru_markdown::Styles::chat().with_bare_links();
-    let parsed = koru_import_markdown::parse(shown_markdown)
+    let mut parsed = koru_import_markdown::parse(shown_markdown)
         .into_iter()
         .next();
+    // **A nested item keeps its depth** (2026-12-01): a reply's list comes
+    // here a line at a time, which alone reads as a top-level item; its
+    // indentation says how deep it sits — two spaces a step, as a list
+    // under `- ` or `1. ` is written.
+    if let Some(koru_import_markdown::Block::Text(block)) = &mut parsed
+        && let Some(list) = &mut block.list
+    {
+        let spaces = shown_markdown
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<u16>();
+        list.depth = list.depth.max((spaces / 2).min(8));
+    }
     let diagram = match &parsed {
         Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
             Some(diagrams::Diagram::new(&block.text))
@@ -14898,12 +14913,12 @@ mod tests {
     }
 
     /// The width [`WORDS`] takes on one line in `face`, at the chat's size
-    /// and the weight `weight`.
+    /// — a document's body size — and the weight `weight`.
     fn words_width(face: theme::FontChoice, weight: theme::FontWeight) -> f32 {
         TextEngine::new()
             .simple_layout_wrapped_in(
                 WORDS,
-                role::ui().with_weight(weight),
+                role::body().with_weight(weight),
                 face.stack(),
                 f32::MAX,
             )
@@ -14953,7 +14968,7 @@ mod tests {
         );
         let answer_weight = mono.weight_for(None);
         let in_mono = TextEngine::new()
-            .simple_layout_at_weight(WORDS, role::ui().metrics, mono.stack(), answer_weight)
+            .simple_layout_at_weight(WORDS, role::body().metrics, mono.stack(), answer_weight)
             .width();
         assert_eq!(answer, in_mono);
     }
@@ -15034,6 +15049,36 @@ mod tests {
         surface.rebuild_messages(500.0);
         assert_eq!(surface.last_rebuild_stats.messages_reused, 0);
         assert_eq!(surface.last_rebuild_stats.blocks_laid_out, 1);
+    }
+
+    /// **A reply's list reads as a document's** (2026-12-01): a reply comes
+    /// a line at a time, and a nested item keeps its depth from its
+    /// indentation, set further in; a numbered one keeps its number.
+    #[test]
+    fn a_replys_nested_item_sits_further_in_and_numbers_stay() {
+        let mut engine = TextEngine::new();
+        let start = |source: &str, engine: &mut TextEngine| {
+            let block = render_chat_block(engine, MessageBlockId::new(), source, 400.0);
+            let first = block
+                .layout
+                .lines()
+                .next()
+                .and_then(|line| {
+                    line.items().find_map(|item| match item {
+                        parley::PositionedLayoutItem::GlyphRun(run) => Some(run.offset()),
+                        _ => None,
+                    })
+                })
+                .unwrap();
+            (block.text.clone(), first)
+        };
+        let (outer_text, outer) = start("- Why a roundup", &mut engine);
+        let (inner_text, inner) = start("   - Draft merge", &mut engine);
+        assert!(outer_text.starts_with('\u{2022}'));
+        assert!(inner_text.starts_with('\u{2022}'));
+        assert!(inner > outer + 8.0, "nested: {inner} after {outer}");
+        let (numbered, _) = start("4. ai personal assistant", &mut engine);
+        assert!(numbered.starts_with("4. "), "{numbered}");
     }
 
     #[test]

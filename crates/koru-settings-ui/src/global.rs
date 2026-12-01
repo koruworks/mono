@@ -395,7 +395,8 @@ fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
 
 /// One font role: a dropdown of every family, each set in its own face.
 ///
-/// The chat's list starts with *Follow app*: its default is the app font,
+/// The chat's list starts with *Same as documents*: its default is the
+/// documents' body font (2026-12-01; the app font before),
 /// followed rather than copied, so following is a choice of its own — ticked
 /// instead of the face it happens to draw, and the way back once a family
 /// was chosen.
@@ -411,8 +412,8 @@ fn font_row(b: &mut Builder<'_>, lang: Lang, role: FontRole, hint: Option<&str>)
     if role == FontRole::Chat {
         options.push((
             Action::FontSetting(role, FontSetting::FollowDefault),
-            DropdownOption::new(koru_i18n::t(lang, Key::SettingsFollowApp), follows)
-                .in_face(theme::chosen_font(theme::FontSlot::Ui).stack()),
+            DropdownOption::new(koru_i18n::t(lang, Key::SettingsFollowDocuments), follows)
+                .in_face(theme::chosen_font(theme::FontSlot::Body).stack()),
         ));
     }
     // Promote the Windows face through the existing installed-family setting;

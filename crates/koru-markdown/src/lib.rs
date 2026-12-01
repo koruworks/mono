@@ -62,8 +62,11 @@ impl Styles {
     }
     fn metrics(self) -> theme::TextMetrics {
         match self.role {
-            StyleRole::Ui | StyleRole::Chat => theme::role::ui().metrics,
-            StyleRole::Document => theme::role::body().metrics,
+            StyleRole::Ui => theme::role::ui().metrics,
+            // **A chat reads at a document's size** (Steven, 2026-12-01:
+            // "the font rendering sizes, etc should be consistent across
+            // chats and documents").
+            StyleRole::Chat | StyleRole::Document => theme::role::body().metrics,
         }
     }
     fn stack(self) -> &'static str {
@@ -334,13 +337,25 @@ pub fn render_parsed(
         Some(CalloutLine::Inside) => prefix.push_str("   "),
         None => {}
     }
-    if let Some(list) = block.list {
-        prefix.push_str(&"  ".repeat(list.depth as usize));
-        prefix.push_str(match block.task {
-            Some(true) => "\u{2611} ",
-            Some(false) => "\u{2610} ",
-            None => "\u{2022} ",
+    // **A list as a document draws it** (2026-12-01): the item's marker —
+    // its number in a numbered list — where the item begins, set in by its
+    // depth, the lines after the first hanging under its text
+    // ([`ListLead`]); an item's later paragraphs sit under that text too.
+    let list = block.list.map(|list| {
+        let marker = block.item.map(|number| match (block.task, list.style) {
+            (Some(true), _) => "\u{2611}".to_owned(),
+            (Some(false), _) => "\u{2610}".to_owned(),
+            (None, koru_core::ListStyle::Numbered) => format!("{}.", number.max(1)),
+            _ => "\u{2022}".to_owned(),
         });
+        ListLead {
+            depth: list.depth,
+            marker,
+        }
+    });
+    if let Some(marker) = list.as_ref().and_then(|list| list.marker.as_ref()) {
+        prefix.push_str(marker);
+        prefix.push(' ');
     }
     // A quote has no `│` in its text any more: the bar is drawn, beside
     // every line, and the text is set in to make room for it.
@@ -369,15 +384,29 @@ pub fn render_parsed(
         links.extend(bare_links(&text, &taken));
         links.sort_by_key(|link| link.range.start);
     }
-    text_layout(
+    text_layout_listed(
         engine,
         text,
         max_w,
         styles,
         links,
         Some((block, prefix_len)),
+        list,
     )
 }
+
+/// **Where a list item's lines start**: set in by its depth, its marker in
+/// a column of its own, every line of its text — the first after the
+/// marker, the rest hanging — at the same place.
+struct ListLead {
+    depth: u16,
+    /// The marker the text starts with, a space after it, where an item
+    /// begins.
+    marker: Option<String>,
+}
+
+/// A nested list's step in, and the marker's column, in ems of the text.
+const LIST_STEP_EM: f32 = 1.5;
 
 fn text_layout(
     engine: &mut TextEngine,
@@ -386,6 +415,18 @@ fn text_layout(
     styles: &Styles,
     links: Vec<LinkSpan>,
     parsed: Option<(koru_import_markdown::TextBlock, usize)>,
+) -> Rendered {
+    text_layout_listed(engine, text, max_w, styles, links, parsed, None)
+}
+
+fn text_layout_listed(
+    engine: &mut TextEngine,
+    text: String,
+    max_w: f32,
+    styles: &Styles,
+    links: Vec<LinkSpan>,
+    parsed: Option<(koru_import_markdown::TextBlock, usize)>,
+    list: Option<ListLead>,
 ) -> Rendered {
     use koru_import_markdown::TextKind;
     let (size, line_height, stack, weight) = if let Some((block, _)) = parsed.as_ref() {
@@ -433,6 +474,38 @@ fn text_layout(
     let quote = parsed
         .as_ref()
         .is_some_and(|(block, _)| matches!(block.kind, TextKind::Quote));
+    // The list's lead: the first line in by the depth and what the marker
+    // leaves of its column, the rest by the depth and the whole column.
+    let (list_first, list_rest) = match &list {
+        Some(list) => {
+            let column = (size * LIST_STEP_EM).round();
+            let depth = f32::from(list.depth) * column;
+            match &list.marker {
+                Some(marker) => {
+                    let marker_w = {
+                        let mut builder =
+                            engine
+                                .layout_cx
+                                .ranged_builder(&mut engine.font_cx, marker, 1.0, true);
+                        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
+                            Cow::Borrowed(stack),
+                        )));
+                        builder.push_default(StyleProperty::FontSize(size));
+                        koru_draw::text::push_axes(&mut builder, size, weight);
+                        let mut layout = builder.build(marker);
+                        layout.break_all_lines(None);
+                        layout.width()
+                    };
+                    // The marker ends a space short of the column's end.
+                    let space = size * 0.3;
+                    (depth + (column - marker_w - space).max(0.0), depth + column)
+                }
+                None => (depth + column, depth + column),
+            }
+        }
+        None => (0.0, 0.0),
+    };
+    let quote_inset = if quote { QUOTE_INSET_X } else { 0.0 };
     let mut builder = engine
         .layout_cx
         .ranged_builder(&mut engine.font_cx, &text, 1.0, true);
@@ -448,7 +521,7 @@ fn text_layout(
     } else {
         theme::p().text
     })));
-    if quote {
+    if quote || list.is_some() {
         // Every line set in by the inset: the first by a box of its width
         // ahead of the text, the ones after it by a hanging indent, so a
         // wrapped line lines up under the first rather than under the bar.
@@ -456,7 +529,7 @@ fn text_layout(
             id: QUOTE_INDENT_BOX,
             kind: parley::InlineBoxKind::InFlow,
             index: 0,
-            width: QUOTE_INSET_X,
+            width: quote_inset + list_first,
             height: 0.0,
         });
     }
@@ -493,9 +566,9 @@ fn text_layout(
         );
     }
     let mut layout = builder.build(&text);
-    if quote {
+    if quote || list.is_some() {
         layout.set_text_indent(
-            QUOTE_INSET_X,
+            quote_inset + list_rest,
             parley::IndentOptions {
                 each_line: false,
                 hanging: true,
@@ -535,6 +608,53 @@ mod tests {
         assert_eq!(&text[links[0].range.clone()], "Koru");
     }
 
+    /// **A list as a document draws it** (2026-12-01): a numbered item
+    /// shows its number; every line of its text starts at one place, the
+    /// wrapped ones hanging under the first.
+    #[test]
+    fn a_list_item_is_numbered_and_its_lines_hang_under_its_text() {
+        let mut engine = TextEngine::new();
+        let start = |layout: &parley::Layout<Brush>, line: usize| {
+            layout
+                .lines()
+                .nth(line)
+                .and_then(|line| {
+                    line.items().find_map(|item| match item {
+                        parley::PositionedLayoutItem::GlyphRun(run) => Some(run.offset()),
+                        _ => None,
+                    })
+                })
+                .unwrap()
+        };
+        let Rendered::Text { text, layout, .. } = render_block(
+            &mut engine,
+            "7. one two three four five six seven eight nine ten eleven twelve",
+            160.0,
+            &Styles::chat(),
+        ) else {
+            panic!("text")
+        };
+        assert!(text.starts_with("7. one"), "{text}");
+        assert!(layout.lines().count() > 2, "it wraps");
+        // The second line starts where the text after the number does.
+        let words = start(&layout, 1);
+        let line_one: Vec<f32> = layout
+            .lines()
+            .next()
+            .unwrap()
+            .items()
+            .filter_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run.offset()),
+                _ => None,
+            })
+            .collect();
+        assert!(line_one[0] < words, "the number stands out to the left");
+        assert!(
+            (start(&layout, 2) - words).abs() < 0.5,
+            "every wrapped line hangs alike"
+        );
+    }
+
     /// A quote is set in by its inset on every line — the first, and a
     /// wrapped one under it — so its bar runs beside the text, not
     /// through it; it is marked a quote and set in the dim ink.
@@ -561,7 +681,9 @@ mod tests {
                 first_glyph.unwrap() >= QUOTE_INSET_X - 0.5,
                 "every line starts past the bar: {first_glyph:?}"
             );
-            assert!(line.metrics().advance + line.metrics().offset <= 120.5);
+            // What is drawn fits; a line's trailing space may hang past it.
+            let metrics = line.metrics();
+            assert!(metrics.advance - metrics.trailing_whitespace + metrics.offset <= 120.5);
         }
         let brush = lines[0]
             .items()

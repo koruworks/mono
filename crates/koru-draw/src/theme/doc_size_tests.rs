@@ -134,31 +134,40 @@ fn a_font_role_keeps_its_setting_apart_from_its_face() {
     set_font_setting(FontSlot::Headings, was);
 }
 
-/// **The chat font follows the app font until chosen** (koru-ai D79) — live,
-/// not as a copy taken when it was set: an App font change, and a preview of
-/// one, carry an unchosen chat with them; a chosen one stays put; and a
-/// chosen family missing here draws the app font, keeping its name.
+/// **The chat font follows the documents' body font until chosen** (koru-ai
+/// D79; the body rather than the app font since 2026-12-01: "consistent
+/// across chats and documents") — live, not as a copy taken when it was
+/// set: a Body font change, and a preview of one, carry an unchosen chat
+/// with them; a chosen one stays put; and a chosen family missing here
+/// draws the body font, keeping its name.
 #[test]
-fn the_chat_font_follows_the_app_font_until_chosen() {
+fn the_chat_font_follows_the_body_font_until_chosen() {
     use koru_settings::{FamilyName, FontFamily, FontSetting};
     let _serial = super::preview::SERIAL
         .lock()
         .unwrap_or_else(|held| held.into_inner());
     let (was_ui, was_chat) = (font_setting(FontSlot::Ui), font_setting(FontSlot::Chat));
+    let was_body = font_setting(FontSlot::Body);
 
     set_font_setting(FontSlot::Chat, FontSetting::FollowDefault);
-    set_ui_font(FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Poppins));
     assert_eq!(chat_font(), FontChoice::Poppins);
-    set_ui_font(FontChoice::Nunito);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Nunito));
     assert_eq!(chat_font(), FontChoice::Nunito, "followed, not copied");
     assert_eq!(chosen_font(FontSlot::Chat), FontChoice::Nunito);
     assert_eq!(chat_stack(), FontChoice::Nunito.stack());
+    set_ui_font(FontChoice::Inter);
+    assert_eq!(
+        chat_font(),
+        FontChoice::Nunito,
+        "the app font is not the chat's"
+    );
     {
         let _preview = Preview::new(
-            PreviewSlot::Font(FontSlot::Ui),
+            PreviewSlot::Font(FontSlot::Body),
             u32::from(font_preview_value(FontChoice::Lora)),
         );
-        assert_eq!(chat_font(), FontChoice::Lora, "an App font preview too");
+        assert_eq!(chat_font(), FontChoice::Lora, "a Body font preview too");
     }
 
     set_chat_font(FontChoice::SourceSerif4);
@@ -182,14 +191,15 @@ fn the_chat_font_follows_the_app_font_until_chosen() {
     let missing = FontSetting::Installed(FamilyName::new("No Such Face 9000").unwrap());
     set_font_setting(FontSlot::Chat, missing.clone());
     assert_eq!(font_setting(FontSlot::Chat), missing, "the name is kept");
-    set_ui_font(FontChoice::Poppins);
-    assert_eq!(chat_font(), FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Poppins));
+    assert_eq!(chat_font(), FontChoice::Poppins, "drawn in the body font");
     assert_eq!(
         missing_font(FontSlot::Chat).as_deref(),
         Some("No Such Face 9000")
     );
 
     set_font_setting(FontSlot::Ui, was_ui);
+    set_font_setting(FontSlot::Body, was_body);
     set_font_setting(FontSlot::Chat, was_chat);
 }
 

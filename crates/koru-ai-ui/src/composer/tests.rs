@@ -340,7 +340,7 @@ fn an_inline_document_pill_is_a_control_under_the_pointer() {
     let step = row.type_step();
     let style = koru_draw::pill::PillTextStyle::new(step.size, step.size * step.line_height)
         .with_stack(row.font_choice().stack());
-    assert_eq!(style.size, koru_draw::theme::role::ui().metrics.size);
+    assert_eq!(style.size, koru_draw::theme::role::body().metrics.size);
     assert_eq!(style.stack, koru_draw::theme::chat_stack());
     let info = row.pills.values().next().expect("document pill");
     assert!(
@@ -676,9 +676,9 @@ fn the_composer_grows_line_by_line_and_stops_at_the_cap() {
     assert!((capped - eight).abs() < 0.5, "{capped} vs {eight}");
 }
 
-/// **The chat is not a document.** Its editor is set in the chat font — the
-/// app font until chosen — at the app's size, like the messages above it, so
-/// no document font, size or preview of one reaches it.
+/// **The composer reads like the chat above it** — the chat font (the
+/// documents' body font until chosen) at a document's body size, as the
+/// messages are since 2026-12-01 ("consistent across chats and documents").
 #[test]
 fn the_composer_is_set_in_the_chats_face() {
     use koru_draw::theme;
@@ -692,14 +692,14 @@ fn the_composer_is_set_in_the_chats_face() {
     assert_eq!(metrics.face, theme::TextFace::Chat);
     assert_eq!(
         metrics.scale * theme::FONT_SIZE,
-        theme::role::ui().metrics.size,
-        "the app's text size"
+        theme::role::body().metrics.size,
+        "a document's body size"
     );
     let row = composer.editor.body.first_body_row();
     assert_eq!(
         composer.editor.body.rows[row].font_choice(),
         theme::chat_font(),
-        "the chat font, not the document body font"
+        "the chat font"
     );
     assert_eq!(line_height(), crate::chat_line_height());
 }

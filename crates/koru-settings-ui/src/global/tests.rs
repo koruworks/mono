@@ -624,17 +624,20 @@ fn every_font_picker_moves_its_own_role_and_no_other() {
     }
 }
 
-/// **The Chat font row** (koru-ai D79): beside the App font, *Follow app*
-/// first and ticked until a family is chosen; while it follows, the chat
-/// draws the app font and moves with it; a family chosen holds whatever the
-/// app font does; and *Follow app* takes it back.
+/// **The Chat font row** (koru-ai D79): beside the App font, *Same as
+/// documents* first and ticked until a family is chosen; while it follows,
+/// the chat draws the documents' body font and moves with it, not with the
+/// app font (2026-12-01: "consistent across chats and documents"); a family
+/// chosen holds whatever the body font does; and *Same as documents* takes
+/// it back.
 #[test]
-fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
+fn the_chat_font_follows_the_body_font_until_a_family_is_chosen() {
     use koru_settings::FontSetting;
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let was = (
         theme::font_setting(theme::FontSlot::Ui),
         theme::font_setting(theme::FontSlot::Chat),
+        theme::font_setting(theme::FontSlot::Body),
     );
     theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
     theme::set_ui_font(theme::FontChoice::Inter);
@@ -665,21 +668,35 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
                 ))
             )
         })
-        .expect("the chat's list opens with Follow app");
+        .expect("the chat's list opens with Same as documents");
     let ticked: Vec<_> = chat_list
         .options
         .iter()
         .filter(|(_, option)| option.selected)
         .map(|(_, option)| option.label.as_str())
         .collect();
-    assert_eq!(ticked, ["Follow app"], "not the face it happens to draw");
+    assert_eq!(
+        ticked,
+        ["Same as documents"],
+        "not the face it happens to draw"
+    );
 
     choose_in(
         &mut surface,
-        FontRole::App,
+        FontRole::Body,
         theme::FontChoice::Poppins.label(),
     );
     assert_eq!(theme::chat_font(), theme::FontChoice::Poppins, "it follows");
+    choose_in(
+        &mut surface,
+        FontRole::App,
+        theme::FontChoice::Manrope.label(),
+    );
+    assert_eq!(
+        theme::chat_font(),
+        theme::FontChoice::Poppins,
+        "not the app font"
+    );
     assert_eq!(
         theme::font_setting(theme::FontSlot::Chat),
         FontSetting::FollowDefault
@@ -692,13 +709,13 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
     );
     assert_eq!(theme::chat_font(), theme::FontChoice::Lora);
     assert_eq!(
-        theme::ui_font(),
+        theme::body_font(),
         theme::FontChoice::Poppins,
-        "the app keeps its own"
+        "documents keep their own"
     );
     choose_in(
         &mut surface,
-        FontRole::App,
+        FontRole::Body,
         theme::FontChoice::Nunito.label(),
     );
     assert_eq!(
@@ -707,7 +724,7 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
         "a choice holds"
     );
 
-    choose_in(&mut surface, FontRole::Chat, "Follow app");
+    choose_in(&mut surface, FontRole::Chat, "Same as documents");
     assert_eq!(
         theme::font_setting(theme::FontSlot::Chat),
         FontSetting::FollowDefault
@@ -716,6 +733,7 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
 
     theme::set_font_setting(theme::FontSlot::Ui, was.0);
     theme::set_font_setting(theme::FontSlot::Chat, was.1);
+    theme::set_font_setting(theme::FontSlot::Body, was.2);
 }
 
 /// Font options are set in their own face — the point of a font picker.

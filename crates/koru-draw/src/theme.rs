@@ -1324,7 +1324,7 @@ fn previewed(slot: FontSlot) -> Option<FontChoice> {
 /// what its lists tick.
 pub fn chosen_font(slot: FontSlot) -> FontChoice {
     match role_global(slot).load(Ordering::Relaxed) {
-        FOLLOWS_APP => chosen_font(FontSlot::Ui),
+        FOLLOWS_BODY => chosen_font(FontSlot::Body),
         ROLE_DEFAULT => role_default(slot),
         value => font_of_value(value).unwrap_or_else(|| role_default(slot)),
     }
@@ -1430,17 +1430,17 @@ fn note_missing(slot: FontSlot, name: &str) {
 /// Callers must invalidate laid-out text afterwards.
 pub fn set_font_setting(slot: FontSlot, setting: koru_settings::FontSetting) {
     let face = resolve_font(slot, &setting);
-    // A chat that draws its default draws the app font as it is *now*, so
-    // it holds the mark rather than a copy that the next App font change
-    // would leave behind.
-    let follows_app = slot == FontSlot::Chat
+    // A chat that draws its default draws the documents' body font as it
+    // is *now*, so it holds the mark rather than a copy that the next Body
+    // font change would leave behind.
+    let follows_body = slot == FontSlot::Chat
         && match &setting {
             koru_settings::FontSetting::FollowDefault => true,
             koru_settings::FontSetting::Installed(_) => !matches!(face, FontChoice::Installed(_)),
             koru_settings::FontSetting::Chosen(_) => false,
         };
-    let value = if follows_app {
-        FOLLOWS_APP
+    let value = if follows_body {
+        FOLLOWS_BODY
     } else if setting == koru_settings::FontSetting::FollowDefault {
         ROLE_DEFAULT
     } else {
@@ -1562,25 +1562,27 @@ pub fn set_code_font(font: FontChoice) {
 
 // ------------------------------------------------------------ the chat font
 //
-// The AI chat's messages and composer (koru-ai D79). Not a document role and
-// not the chrome: a person may want to read answers in a serif and keep the
-// menus in a sans. **Until chosen it is the app font, followed rather than
-// copied** — so a person who never touches it sees no change, and an App
-// font change, or a preview of one, carries the chat with it.
+// The AI chat's messages and composer (koru-ai D79). Not the chrome: a person
+// may want to read answers in a serif and keep the menus in a sans. **Until
+// chosen it is the documents' body font, followed rather than copied**
+// (Steven, 2026-12-01: "the font rendering sizes, etc should be consistent
+// across chats and documents"; it followed the app font before) — so a reply
+// and the page it becomes read alike, and a Body font change, or a preview of
+// one, carries the chat with it.
 
-/// The chat's role global while it follows the app font: a mark past every
+/// The chat's role global while it follows the body font: a mark past every
 /// face [`font_preview_value`] can produce, not a face of its own.
-const FOLLOWS_APP: u16 = u16::MAX;
+const FOLLOWS_BODY: u16 = u16::MAX;
 
-static CHAT_FONT: AtomicU16 = AtomicU16::new(FOLLOWS_APP);
+static CHAT_FONT: AtomicU16 = AtomicU16::new(FOLLOWS_BODY);
 
 /// The typeface the AI chat's messages and composer are set in: a preview
-/// of it, the person's choice, or — while it follows — [`ui_font`], preview
-/// included. A code block or inline code keeps the code font.
+/// of it, the person's choice, or — while it follows — [`body_font`],
+/// preview included. A code block or inline code keeps the code font.
 pub fn chat_font() -> FontChoice {
     previewed(FontSlot::Chat).unwrap_or_else(|| {
-        if CHAT_FONT.load(Ordering::Relaxed) == FOLLOWS_APP {
-            ui_font()
+        if CHAT_FONT.load(Ordering::Relaxed) == FOLLOWS_BODY {
+            body_font()
         } else {
             chosen_font(FontSlot::Chat)
         }
@@ -2495,7 +2497,7 @@ pub enum TextFace {
     /// The document font roles: body, headings, code.
     #[default]
     Document,
-    /// The chat font ([`chat_font`]), which is the app font until chosen; a
+    /// The chat font ([`chat_font`]), which is the body font until chosen; a
     /// code block keeps the code font.
     Chat,
 }
@@ -2549,14 +2551,14 @@ impl DocMetrics {
         }
     }
 
-    /// **The chat's own text**, for an editor that is part of the app rather
-    /// than a document — the chat composer: the chat font, at the size the
-    /// app's text is set at for the current density ([`role::ui`]), so what
-    /// is typed reads like the messages above it.
+    /// **The chat's own text**, for the chat composer: the chat font, at
+    /// a document's body size for the current density ([`role::body`];
+    /// the app's text size before 2026-12-01), so what is typed reads like
+    /// the messages above it, and they like the pages they become.
     pub fn chat() -> Self {
         Self {
             face: TextFace::Chat,
-            ..Self::at(role::ui().metrics.size / FONT_SIZE)
+            ..Self::at(role::body().metrics.size / FONT_SIZE)
         }
     }
 
@@ -3381,7 +3383,7 @@ mod tests {
     #[test]
     fn defaults_and_indices_agree() {
         assert!(
-            (FontChoice::ALL.len() as u16) < ROLE_DEFAULT && ROLE_DEFAULT < FOLLOWS_APP,
+            (FontChoice::ALL.len() as u16) < ROLE_DEFAULT && ROLE_DEFAULT < FOLLOWS_BODY,
             "sentinel values sit past bundled indices"
         );
         assert_eq!(default_code_font(), FontChoice::JetBrainsMono);
