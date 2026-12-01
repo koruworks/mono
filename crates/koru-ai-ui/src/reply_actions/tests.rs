@@ -21,6 +21,8 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
         actions,
         [
             ReplyAction::Copy,
+            ReplyAction::Reply,
+            ReplyAction::Forward,
             ReplyAction::Store,
             ReplyAction::Link,
             ReplyAction::Details
@@ -92,6 +94,8 @@ fn legacy_bot_refuses_branch_commands_but_ordinary_chat_still_branches() {
         surface.reply_actions(message).collect::<Vec<_>>(),
         [
             ReplyAction::Copy,
+            ReplyAction::Reply,
+            ReplyAction::Forward,
             ReplyAction::Branch,
             ReplyAction::Store,
             ReplyAction::Link
@@ -115,7 +119,12 @@ fn native_actions_keep_capability_limits_and_observer_only_has_details() {
         .unwrap();
     assert_eq!(
         surface.reply_actions(message).collect::<Vec<_>>(),
-        [ReplyAction::Copy, ReplyAction::Details]
+        [
+            ReplyAction::Copy,
+            ReplyAction::Reply,
+            ReplyAction::Forward,
+            ReplyAction::Details
+        ]
     );
     // A published Bot reply in the engine's history saves as a document;
     // its layout block ids are still no link target.
@@ -144,7 +153,13 @@ fn native_actions_keep_capability_limits_and_observer_only_has_details() {
         .unwrap();
     assert_eq!(
         surface.reply_actions(message).collect::<Vec<_>>(),
-        [ReplyAction::Copy, ReplyAction::Store, ReplyAction::Details]
+        [
+            ReplyAction::Copy,
+            ReplyAction::Reply,
+            ReplyAction::Forward,
+            ReplyAction::Store,
+            ReplyAction::Details
+        ]
     );
     let state = surface.managed.as_mut().unwrap();
     state.snapshot.joined = false;
@@ -206,5 +221,72 @@ fn retry_has_its_own_localized_tooltip_and_never_takes_the_branch_label() {
             .unwrap()
             .label,
         "Retry reply"
+    );
+}
+
+/// **Reply and Forward** (2026-11-30): on the agent's reply and on the
+/// person's own message, the person's beside its card on the left; Reply
+/// puts the message in a bar at the composer's top, which a send turns into
+/// the message's first quote — a reply's opening words; Forward asks the
+/// host where to, and a forward handed to a chat is its bar, sent whole.
+#[test]
+fn reply_and_forward_quote_the_message_in_the_bar_then_in_the_send() {
+    let (mut surface, reply, _) = bot_surface();
+    let area = surface.conversation_rect();
+    surface.rebuild_messages(area.w);
+    let message = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(reply))
+        .unwrap();
+    let actions: Vec<_> = surface.reply_actions(message).collect();
+    assert!(actions.contains(&ReplyAction::Reply) && actions.contains(&ReplyAction::Forward));
+    if let Some(own) = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.role == ChatRole::User && m.id.is_some())
+    {
+        let actions: Vec<_> = surface.reply_actions(own).collect();
+        assert_eq!(actions, [ReplyAction::Reply, ReplyAction::Forward]);
+        let card = message_card(
+            area,
+            area.y + own.top,
+            surface.shown_message_height(own),
+            own,
+        );
+        let last = surface.reply_action_rect(own, card, 1);
+        assert!(last.x + last.w <= card.x, "to the left of the card");
+    }
+
+    let long = format!("{} end", "word ".repeat(100));
+    assert!(surface.perform_response_action(ResponseAction::Reply(long.clone())));
+    assert!(surface.quoted_here().is_some());
+    assert!(surface.quote_band() > 0.0);
+    let passage = surface.quoted_here().unwrap().passage();
+    assert!(
+        passage.ends_with('\u{2026}') && passage.chars().count() <= 281,
+        "a short quote"
+    );
+    surface.fold_quoted_into_composer();
+    assert!(surface.quoted_here().is_none());
+    let sent = surface.composer.message().markdown;
+    assert!(sent.trim_start().starts_with("> word"), "{sent}");
+
+    assert!(surface.perform_response_action(ResponseAction::Forward("The whole answer".into())));
+    assert_eq!(
+        surface.take_forward_request().as_deref(),
+        Some("The whole answer")
+    );
+    assert_eq!(surface.take_forward_request(), None);
+    surface.composer.stash();
+    surface.forward_here(None, "The whole answer".into());
+    assert!(
+        surface.composer_has_content(),
+        "a forward alone can be sent"
+    );
+    surface.fold_quoted_into_composer();
+    assert_eq!(
+        surface.composer.message().markdown.trim(),
+        "> The whole answer"
     );
 }

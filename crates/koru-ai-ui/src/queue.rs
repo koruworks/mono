@@ -231,7 +231,7 @@ impl ChatSurface {
     /// The composer holds something to send: text, a chip, a quote or an
     /// attachment.
     pub(crate) fn composer_has_content(&self) -> bool {
-        !self.composer.is_blank() || self.has_strip()
+        !self.composer.is_blank() || self.has_strip() || self.quoted_here().is_some()
     }
 
     pub(crate) fn send_mode(&self) -> SendMode {
@@ -290,6 +290,8 @@ impl ChatSurface {
         if !self.composer_has_content() {
             return false;
         }
+        // A reply's or a forward's bar is queued as the message's quote.
+        self.fold_quoted_into_composer();
         let message = self.composer.message();
         let Some(attachments) = self.take_attachments_for_queue(chat) else {
             return true;

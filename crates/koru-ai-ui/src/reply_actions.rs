@@ -8,6 +8,10 @@ use koru_i18n::{Key as Words, t};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ReplyAction {
     Copy,
+    /// Reply to this message: a bar above the input (2026-11-30).
+    Reply,
+    /// Forward it to a Bot or a chat (2026-11-30).
+    Forward,
     Branch,
     Store,
     Link,
@@ -19,6 +23,8 @@ impl ReplyAction {
     fn glyph(self) -> char {
         match self {
             Self::Copy => icons::COPY,
+            Self::Reply => icons::UNDO,
+            Self::Forward => icons::REDO,
             Self::Branch => icons::GIT_BRANCH,
             Self::Store => icons::FLOPPY_DISK,
             Self::Link => icons::LINK,
@@ -30,6 +36,8 @@ impl ReplyAction {
     pub(crate) fn words(self) -> Words {
         match self {
             Self::Copy => Words::AiReplyCopy,
+            Self::Reply => Words::AiReplyReply,
+            Self::Forward => Words::AiReplyForward,
             Self::Branch => Words::AiReplyBranch,
             Self::Store => Words::AiReplySave,
             Self::Link => Words::AiReplyLink,
@@ -67,10 +75,17 @@ impl ChatSurface {
             && message
                 .id
                 .is_some_and(|id| self.bot_work_replies.contains(&id));
-        [Copy, Branch, Store, Link, Retry, Details]
+        // **The person's own message**: Reply and Forward, beside it
+        // (2026-11-30: "We need a forward message and reply message").
+        let own = message.role == ChatRole::User
+            && message.id.is_some()
+            && !self.observing_bot_thread()
+            && !message.markdown.trim().is_empty();
+        [Copy, Reply, Forward, Branch, Store, Link, Retry, Details]
             .into_iter()
             .filter(move |action| match action {
                 Copy => complete,
+                Reply | Forward => complete || own,
                 Branch => complete && branch,
                 Store => complete && savable,
                 Link => complete && durable_blocks,
@@ -86,6 +101,17 @@ impl ChatSurface {
         index: usize,
     ) -> Rect {
         let rect = action_rect(card, index);
+        // The person's own card: its actions sit to its left, level with
+        // its foot, as a message app has them.
+        if message.role == ChatRole::User {
+            let gap = Space::S0_5.px(Profile::Desktop);
+            let count = self.reply_actions(message).count();
+            let x = card.x
+                - Space::S1_5.px(Profile::Desktop)
+                - (count - index) as f32 * (ACTION_H + gap)
+                + gap;
+            return Rect::new(x, card.y + card.h - ACTION_H, ACTION_H, ACTION_H);
+        }
         if self.bot_chat_flow() {
             Rect::new(
                 card.x
@@ -242,6 +268,8 @@ impl ChatSurface {
         let id = message.id?;
         Some(match action {
             ReplyAction::Copy => ResponseAction::Copy(message.markdown.clone()),
+            ReplyAction::Reply => ResponseAction::Reply(message.markdown.clone()),
+            ReplyAction::Forward => ResponseAction::Forward(message.markdown.clone()),
             ReplyAction::Branch => ResponseAction::Branch(id),
             ReplyAction::Store => ResponseAction::Store(id),
             ReplyAction::Link => ResponseAction::Link(message.blocks.first()?.id),

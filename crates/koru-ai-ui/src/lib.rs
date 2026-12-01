@@ -154,6 +154,7 @@ mod pins;
 mod privacy;
 mod questions;
 mod queue;
+mod quote_bar;
 mod quote_pills;
 mod reader;
 mod reconciliation;
@@ -435,6 +436,8 @@ enum DestructiveAction {
 
 enum ResponseAction {
     Copy(String),
+    Reply(String),
+    Forward(String),
     Branch(MessageId),
     Store(MessageId),
     Link(MessageBlockId),
@@ -630,6 +633,11 @@ pub struct ChatSurface {
     /// A terminal the Bot opened, or a terminal link clicked, for the host
     /// to open (2026-11-30).
     open_terminal_request: Option<OpenTerminal>,
+    /// The message being replied to or forwarded, in the bar above the
+    /// input, and the chat it is for.
+    quoted: Option<Quoted>,
+    /// A message the person asked to forward, for the host to ask where.
+    forward_request: Option<String>,
     settings: Option<ProviderSettingsResponse>,
     chats: Vec<Chat>,
     /// A chat was created, renamed, deleted, re-pointed or answered since the
@@ -1145,6 +1153,25 @@ impl ChatSurface {
         std::mem::take(&mut self.routines_changed)
     }
 
+    /// **A message to forward** (2026-11-30): the person pressed Forward on
+    /// it; the host asks where to, then hands it to the chat chosen
+    /// ([`Self::forward_here`]). Taken once.
+    pub fn take_forward_request(&mut self) -> Option<String> {
+        self.forward_request.take()
+    }
+
+    /// **Forward `markdown` into this chat**: the bar above the input shows
+    /// it, and the person's next message sends it, quoted, with their note.
+    /// `chat` is the chat it is for; `None` takes the one on screen.
+    pub fn forward_here(&mut self, chat: Option<ChatId>, markdown: String) {
+        self.quoted = Some(Quoted {
+            kind: QuoteKind::Forward,
+            chat: chat.or_else(|| self.current_chat_id()),
+            text: markdown,
+        });
+        self.focus = Focus::Composer;
+    }
+
     /// **A terminal to open in a folder**: the Bot's `open_terminal` call
     /// finished in this conversation while it was on screen, or the person
     /// clicked a terminal link a Bot wrote. Taken once. The host checks the
@@ -1297,6 +1324,8 @@ impl ChatSurface {
             waiting: false,
             routines_changed: false,
             open_terminal_request: None,
+            quoted: None,
+            forward_request: None,
             settings: None,
             chats: Vec::new(),
             chat_list_changed: false,
@@ -3843,7 +3872,7 @@ impl ChatSurface {
         let (px, py) = self.pointer;
         let chips = self.chip_band.band_rect(
             self.composer_hit_rect.x + COMPOSER_PAD_X,
-            self.composer_hit_rect.y + COMPOSER_PAD_TOP,
+            self.composer_hit_rect.y + self.quote_band() + COMPOSER_PAD_TOP,
             (self.composer_hit_rect.w - COMPOSER_PAD_X * 2.0).max(1.0),
         );
         if !self.showing_setup() && chips.contains(px, py) && self.chip_band.max_scroll() > 0.0 {
@@ -6161,6 +6190,8 @@ impl ChatSurface {
         if self.composer.composing() {
             return true;
         }
+        // A reply's or a forward's bar goes into the message as its quote.
+        self.fold_quoted_into_composer();
         let message = self.composer.message();
         let typed = message.markdown;
         if typed.trim().is_empty() && !self.has_strip() {
@@ -10319,6 +10350,16 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
+            // The person's own card, and its actions to its left.
+            if message.role == ChatRole::User && message.id.is_some() {
+                let on_actions = self
+                    .reply_actions(message)
+                    .enumerate()
+                    .any(|(slot, _)| self.reply_action_rect(message, card, slot).contains(x, y));
+                if on_actions || card.contains(x, y) {
+                    return Some(index);
+                }
+            }
             if message.role == ChatRole::Assistant && message.id.is_some() {
                 let actions = message
                     .state
@@ -11100,6 +11141,19 @@ impl ChatSurface {
             ResponseAction::Copy(markdown) => {
                 koru_ui::clipboard::put_plain(&markdown);
                 self.show_copy_feedback("Copied");
+                true
+            }
+            ResponseAction::Reply(markdown) => {
+                self.quoted = Some(Quoted {
+                    kind: QuoteKind::Reply,
+                    chat: Some(chat.id),
+                    text: markdown,
+                });
+                self.focus = Focus::Composer;
+                true
+            }
+            ResponseAction::Forward(markdown) => {
+                self.forward_request = Some(markdown);
                 true
             }
             ResponseAction::Branch(message) => {
@@ -12414,6 +12468,56 @@ fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rec
             height as f64 / loaded.height.max(1) as f64,
         );
     canvas.draw_image(&loaded.brush, transform);
+}
+
+/// **What the bar above the input quotes**: a message replied to or
+/// forwarded (2026-11-30), and the chat it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Quoted {
+    pub(crate) kind: QuoteKind,
+    pub(crate) chat: Option<ChatId>,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuoteKind {
+    Reply,
+    Forward,
+}
+
+/// The most of a message a reply quotes: enough to say which message is
+/// meant, not the whole of a long answer again (approved 2026-11-30: "sent
+/// as a short quote").
+const REPLY_EXCERPT_CHARS: usize = 280;
+
+impl Quoted {
+    /// What is sent: a reply's opening words, cut at a word; a forward's
+    /// whole message.
+    pub(crate) fn passage(&self) -> String {
+        let text = self.text.trim();
+        match self.kind {
+            QuoteKind::Forward => text.to_owned(),
+            QuoteKind::Reply => {
+                if text.chars().count() <= REPLY_EXCERPT_CHARS {
+                    return text.to_owned();
+                }
+                let cut: String = text.chars().take(REPLY_EXCERPT_CHARS).collect();
+                let at = cut.rfind(char::is_whitespace).unwrap_or(cut.len());
+                format!("{}\u{2026}", cut[..at].trim_end())
+            }
+        }
+    }
+
+    /// The bar's one line: the message's words, its line breaks and
+    /// Markdown marks flattened.
+    pub(crate) fn line(&self) -> String {
+        self.text
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c| matches!(c, '#' | '*' | '_' | '`' | '>')))
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 /// **A terminal to open in a folder**, as a Bot asked for it: the folder

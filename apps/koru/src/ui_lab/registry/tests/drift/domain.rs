@@ -1705,6 +1705,7 @@ pub(super) const CRATES: &[Crate] = &[
             ("privacy", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("questions", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("queue", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            ("quote_bar", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("quote_pills", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "reader",

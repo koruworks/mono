@@ -552,6 +552,16 @@ impl AiChatView {
         self.surface.take_open_document_request()
     }
 
+    /// A message the person asked to forward, taken once.
+    pub fn take_forward_request(&mut self) -> Option<String> {
+        self.surface.take_forward_request()
+    }
+
+    /// Hand a forwarded message to this chat's bar.
+    pub fn forward_here(&mut self, chat: Option<koru_ai_ui::ChatId>, markdown: String) {
+        self.surface.forward_here(chat, markdown);
+    }
+
     /// A terminal the Bot opened, or a terminal link clicked, taken once.
     pub fn take_open_terminal_request(&mut self) -> Option<koru_ai_ui::OpenTerminal> {
         self.surface.take_open_terminal_request()

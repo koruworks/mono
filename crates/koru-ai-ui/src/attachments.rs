@@ -1340,8 +1340,12 @@ impl ChatSurface {
     /// How much taller the composer's box is for its strip: the strip's row
     /// above the text, at the box's own top padding.
     pub(super) fn strip_band(&self) -> f32 {
+        // A reply's or a forward's bar first, then the chips under it.
+        let quote = self.quote_band();
         if self.chip_band.shown_height > 0.0 {
-            COMPOSER_PAD_TOP + self.chip_band.shown_height + crate::composer_band::GAP
+            quote + COMPOSER_PAD_TOP + self.chip_band.shown_height + crate::composer_band::GAP
+        } else if quote > 0.0 {
+            quote + crate::composer_band::GAP
         } else {
             0.0
         }
@@ -1539,7 +1543,7 @@ impl ChatSurface {
     fn strip_chip_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
         let composer = self.composer_hit_rect;
         let origin_x = composer.x + COMPOSER_PAD_X;
-        let origin_y = composer.y + COMPOSER_PAD_TOP;
+        let origin_y = composer.y + self.quote_band() + COMPOSER_PAD_TOP;
         let available = (composer.w - COMPOSER_PAD_X * 2.0).max(1.0);
         let index = self.chip_band.hit(x, y, origin_x, origin_y, available)?;
         let rect = self.chip_band.chip_rect(index, origin_x, origin_y)?;
@@ -1551,6 +1555,9 @@ impl ChatSurface {
     /// been stored; a red draft the service could not take for a passing
     /// reason is tried again with the same id.
     pub(super) fn strip_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
+        if let Some(handled) = self.quote_bar_mouse_down(x, y) {
+            return Some(handled);
+        }
         let (index, rect) = self.strip_chip_at(x, y)?;
         if index == 0 && self.context_document.is_some() {
             let (_, title) = self.context_document.as_ref()?;
@@ -2240,6 +2247,7 @@ impl ChatSurface {
 
     /// The strip, inside the composer's box above the text.
     pub(super) fn draw_strip(&mut self, canvas: &mut Scene, root: Affine, band_parent: Rect) {
+        self.draw_quote_bar(canvas, root, band_parent);
         if self.chip_band.rects.is_empty() {
             return;
         }
@@ -2247,7 +2255,7 @@ impl ChatSurface {
             .current_chat_id()
             .map_or_else(Vec::new, |chat| self.strips.get(chat).to_vec());
         let origin_x = band_parent.x + COMPOSER_PAD_X;
-        let origin_y = band_parent.y + COMPOSER_PAD_TOP;
+        let origin_y = band_parent.y + self.quote_band() + COMPOSER_PAD_TOP;
         let available = (band_parent.w - COMPOSER_PAD_X * 2.0).max(1.0);
         let band = self.chip_band.band_rect(origin_x, origin_y, available);
         let _strip = koru_draw::inspect::scope(

@@ -136,6 +136,11 @@ pub enum MenuSubject {
         chat: koru_ai_ui::ChatId,
         tab: u64,
     },
+    /// **A message to forward** (2026-11-30): where to — a Bot or a chat.
+    /// The message is carried whole, fixed when the menu opens.
+    Forward {
+        markdown: String,
+    },
     /// A schedule row or one of its metadata rows, captured by stable id.
     AgentSchedules {
         schedules: Vec<koru_delegate_core::ScheduleId>,
@@ -358,6 +363,10 @@ pub enum MenuAction {
     /// A recent chat under Chats. Title comes from the snapshot
     /// [`set_plus_snapshots`] captures when the menu opens.
     OpenRecentChat(koru_ai_ui::ChatId),
+    /// Forward the message to a Bot's main conversation, by the Bot.
+    ForwardToBot(koru_ai_core::bots::BotId),
+    /// Forward the message to a chat.
+    ForwardToChat(koru_ai_ui::ChatId),
     /// Delete a project from the Agents tree — bookkeeping, never a process
     /// operation in disguise (ADR-264): the record and its folder setting go,
     /// nothing on disk does. Refused while the project has running sessions,
@@ -812,6 +821,27 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The names a *Forward to* menu's rows read, by the Bot's or the
+    /// chat's id: snapshotted as the menu opens, as the `+` menu's are.
+    static FORWARD_NAMES: RefCell<Vec<(uuid::Uuid, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Snapshot the *Forward to* menu's names.
+pub fn set_forward_names(names: Vec<(uuid::Uuid, String)>) {
+    FORWARD_NAMES.with(|cell| *cell.borrow_mut() = names);
+}
+
+fn forward_name(id: uuid::Uuid) -> String {
+    FORWARD_NAMES.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default()
+    })
+}
+
 /// How many recents the Documents and Chats flyouts offer. Matches the
 /// taskbar Jump List, so the same ten documents show in both places.
 pub const PLUS_RECENT_MAX: usize = crate::taskbar::RECENT_MAX;
@@ -1126,6 +1156,8 @@ impl MenuAction {
             | Self::OpenInChat
             | Self::Chats
             | Self::OpenRecentChat(_)
+            | Self::ForwardToBot(_)
+            | Self::ForwardToChat(_)
             | Self::DeleteAiChat
             | Self::RenameAiChat
             | Self::PinAiChat
@@ -1301,6 +1333,12 @@ impl MenuAction {
             }
             MenuAction::OpenRecentChat(id) => {
                 return Cow::Owned(plus_chat_title(id));
+            }
+            MenuAction::ForwardToBot(bot) => {
+                return Cow::Owned(forward_name(bot.as_uuid()));
+            }
+            MenuAction::ForwardToChat(chat) => {
+                return Cow::Owned(forward_name(chat.as_uuid()));
             }
             // The i18n rows Koru Terminal's tree menu already owns; nothing
             // new lands in i18n.

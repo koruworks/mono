@@ -1586,6 +1586,8 @@ pub struct MainView {
     /// registry file's stamp then: the first pass, a reading, a sign-in
     /// checked or a change from another window moves one of them.
     accounts_generation: Option<(u64, Option<std::time::SystemTime>)>,
+    /// A forwarded message waiting for its chat's view, by the chat.
+    pending_forward: Option<(koru_ai_ui::ChatId, String)>,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
     /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
     /// and `MainView::begin_delegation` is the only thing that opens it.
@@ -2349,6 +2351,7 @@ impl MainView {
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
             accounts_generation: None,
+            pending_forward: None,
             provider_readiness: None,
             delegation: None,
             recording_modal: None,
@@ -5060,6 +5063,10 @@ impl MainView {
                 MenuAction::UnarchiveBot => true,
                 _ => false,
             },
+            MenuSubject::Forward { .. } => matches!(
+                action,
+                MenuAction::ForwardToBot(_) | MenuAction::ForwardToChat(_)
+            ),
             MenuSubject::BotConversation { bot, tab, chat } => match action {
                 MenuAction::TrashBotConversation => {
                     self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
@@ -5528,6 +5535,7 @@ impl MainView {
                 ))
             }
             MenuSubject::Bot { bot, tab } => self.choose_bot_lifecycle(bot, tab, action),
+            MenuSubject::Forward { markdown } => self.forward_to(markdown, action),
             MenuSubject::BotConversation { bot, chat, tab } => match action {
                 MenuAction::TrashBotConversation => self.ask_trash_bot_conversation(bot, tab, chat),
                 MenuAction::RenameAiChat => self.start_bot_chat_rename(bot, tab, chat),
@@ -17949,6 +17957,8 @@ impl View for MainView {
         let socials_changed = self.maintain_socials_navigation(now);
         let ai_document_opened = self.open_pending_ai_document()
             | self.open_pending_terminal()
+            | self.open_pending_forward()
+            | self.deliver_pending_forward()
             | self.open_pending_routine_edit()
             | self.open_pending_bot_role()
             | self.drain_bot_lifecycle_asks()
@@ -19573,6 +19583,102 @@ impl MainView {
 
     fn ai_visible(&self) -> bool {
         self.ai_panel.is_open()
+    }
+
+    /// **A message the person asked to forward** (2026-11-30): a menu of
+    /// where to — the Bots on the roster, then the recent chats — at the
+    /// pointer. Nothing is sent: the chosen conversation opens with the
+    /// message in its bar, for a note and a send.
+    fn open_pending_forward(&mut self) -> bool {
+        let mut request = self.ai_chat.take_forward_request();
+        if request.is_none() {
+            self.each_tab_mut(|tab| {
+                if request.is_none()
+                    && let Some(view) = tab.view.chat_view_mut()
+                {
+                    request = view.take_forward_request();
+                }
+                false
+            });
+        }
+        let Some(markdown) = request else {
+            return false;
+        };
+        let mut names = Vec::new();
+        let mut items = Vec::new();
+        if crate::bots::shown() {
+            for bot in self.explore.bots().bots() {
+                names.push((bot.id.as_uuid(), bot.name.clone()));
+                items.push(MenuAction::ForwardToBot(bot.id));
+            }
+        }
+        let bots: std::collections::HashSet<_> = self
+            .explore
+            .bots()
+            .bots()
+            .iter()
+            .map(|bot| bot.main_chat)
+            .collect();
+        let chats: Vec<_> = self
+            .plus_recent_chats()
+            .into_iter()
+            .filter(|(chat, _)| !bots.contains(chat))
+            .collect();
+        if !items.is_empty() && !chats.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        for (chat, title) in chats {
+            names.push((chat.as_uuid(), title));
+            items.push(MenuAction::ForwardToChat(chat));
+        }
+        if items.is_empty() {
+            return false;
+        }
+        context_menu::set_forward_names(names);
+        self.open_subject_menu(MenuSubject::Forward { markdown }, items, self.pointer)
+    }
+
+    /// **Forward to a Bot or a chat, chosen**: it opens, and once its chat
+    /// is on screen the message is in its bar ([`Self::deliver_pending_forward`]).
+    fn forward_to(&mut self, markdown: String, action: MenuAction) -> bool {
+        let (opened, chat) = match action {
+            MenuAction::ForwardToBot(bot) => {
+                let Some(row) = self.explore.bots().menu_row(bot) else {
+                    return false;
+                };
+                let chat = row.main_chat;
+                (self.open_bot_tab(row), chat)
+            }
+            MenuAction::ForwardToChat(chat) => (self.open_ai_chat_tab_for(chat), chat),
+            _ => return false,
+        };
+        if opened {
+            self.pending_forward = Some((chat, markdown));
+        }
+        opened
+    }
+
+    /// The forwarded message reaches its chat's bar as soon as that chat's
+    /// view is there — a Bot's conversation is built when its tab shows.
+    fn deliver_pending_forward(&mut self) -> bool {
+        let Some((chat, markdown)) = self.pending_forward.take() else {
+            return false;
+        };
+        let mut delivered = false;
+        self.each_tab_mut(|tab| {
+            if !delivered
+                && tab.view.chat_id() == Some(chat)
+                && let Some(view) = tab.view.chat_view_mut()
+            {
+                view.forward_here(Some(chat), markdown.clone());
+                delivered = true;
+            }
+            delivered
+        });
+        if !delivered {
+            self.pending_forward = Some((chat, markdown));
+        }
+        delivered
     }
 
     /// **A terminal a Bot opened in a folder** (2026-11-30), or a terminal
