@@ -146,12 +146,28 @@ pub(crate) fn rows(
     cfg::rows(lang, agent.as_str(), &offers(listed))
 }
 
-/// How long after an agent's listing came without modes it is asked again.
+/// How long after an agent's listing came without modes it is asked again,
+/// for the first [`MODES_QUICK_ASKS`] asks.
 const MODES_ASK_AGAIN: Duration = Duration::from_secs(2);
-/// How many times, at most, per agent: the probe that reads them takes
-/// seconds, up to about fifteen for the slowest agent, and an agent that
-/// offers none is not asked forever.
-const MODES_ASKS: u8 = 8;
+/// **Then more slowly** (2026-12-01: "I keep getting asked for approval and
+/// I don't see the approved mode?"): Claude's probe with many MCP servers
+/// outlasts the quick asks, and the chip never came in that window.
+const MODES_ASK_LATER: Duration = Duration::from_secs(15);
+/// The quick asks: the probe that reads the modes takes seconds, up to
+/// about fifteen for the slowest agent.
+const MODES_QUICK_ASKS: u8 = 8;
+/// How many times, at most, per agent — about four minutes in all — so an
+/// agent that offers none is not asked forever.
+const MODES_ASKS: u8 = 24;
+
+/// How long after its `asked`th ask an agent is asked again.
+fn modes_interval(asked: u8) -> Duration {
+    if asked < MODES_QUICK_ASKS {
+        MODES_ASK_AGAIN
+    } else {
+        MODES_ASK_LATER
+    }
+}
 
 impl crate::ChatSurface {
     /// The agent of the chat on screen, for an agent chat.
@@ -167,8 +183,9 @@ impl crate::ChatSurface {
     /// opens, against a host that has just started — carries no modes, and
     /// the chip was missing until the model picker happened to ask again.
     /// So while an agent chat is shown and its agent's modes are not known,
-    /// its listing is asked again every [`MODES_ASK_AGAIN`], at most
-    /// [`MODES_ASKS`] times; the host answers from memory.
+    /// its listing is asked again every [`MODES_ASK_AGAIN`], then every
+    /// [`MODES_ASK_LATER`], at most [`MODES_ASKS`] times; the host answers
+    /// from memory.
     pub(crate) fn follow_agent_modes(&mut self, now: Instant) {
         let Some(agent) = self.modes_owed() else {
             return;
@@ -176,7 +193,7 @@ impl crate::ChatSurface {
         if self
             .modes_asked
             .get(&agent)
-            .is_some_and(|(_, last)| now.duration_since(*last) < MODES_ASK_AGAIN)
+            .is_some_and(|(count, last)| now.duration_since(*last) < modes_interval(*count))
         {
             return;
         }
@@ -191,7 +208,7 @@ impl crate::ChatSurface {
         Some(
             self.modes_asked
                 .get(&agent)
-                .map_or_else(Instant::now, |(_, last)| *last + MODES_ASK_AGAIN),
+                .map_or_else(Instant::now, |(count, last)| *last + modes_interval(*count)),
         )
     }
 

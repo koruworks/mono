@@ -747,15 +747,16 @@ fn the_chip_comes_when_the_modes_come_after_the_models() {
     assert!(surface.agent_modes.contains_key(&claude));
 }
 
-/// An agent that offers no modes is asked a few times, then left alone; and
-/// a chat that is not an agent's owes nothing.
+/// **An agent slower than the quick asks is still asked** (2026-12-01): its
+/// modes come and the chip with them, minutes after the chat opened.
 #[test]
-fn an_agent_with_no_modes_is_not_asked_forever() {
+fn a_slow_agent_is_asked_again_after_the_quick_asks() {
     let (mut surface, commands) = surface();
     surface.agent_modes.clear();
     let start = std::time::Instant::now();
-    for ask in 0..u32::from(MODES_ASKS) + 3 {
-        surface.follow_agent_modes(start + MODES_ASK_AGAIN * ask);
+    let mut at = start;
+    for ask in 0..MODES_QUICK_ASKS {
+        surface.follow_agent_modes(at);
         surface.apply_update(crate::reader::Update::AgentModels(
             koru_ai_wire::AgentModelsResponse {
                 provider: agent("agent-claude"),
@@ -766,12 +767,48 @@ fn an_agent_with_no_modes_is_not_asked_forever() {
                 models_per_turn: false,
             },
         ));
+        at += modes_interval(ask + 1);
     }
+    while commands.recv_timeout(Duration::from_millis(20)).is_ok() {}
+    let next = surface.modes_deadline().expect("still owed");
+    assert_eq!(next, at, "the slower pace after the quick asks");
+    assert_eq!(modes_interval(MODES_QUICK_ASKS), MODES_ASK_LATER);
+    surface.follow_agent_modes(next);
+    assert!(
+        std::iter::from_fn(|| commands.recv_timeout(Duration::from_millis(20)).ok())
+            .any(|command| matches!(command, Command::DiscoverModels(_))),
+        "asked again, later"
+    );
+}
+
+/// An agent that offers no modes is asked a few times, then left alone; and
+/// a chat that is not an agent's owes nothing.
+#[test]
+fn an_agent_with_no_modes_is_not_asked_forever() {
+    let (mut surface, commands) = surface();
+    surface.agent_modes.clear();
+    let start = std::time::Instant::now();
+    let mut at = start;
     let mut asked = 0;
-    while let Ok(command) = commands.recv_timeout(Duration::from_millis(20)) {
-        if matches!(command, Command::DiscoverModels(_)) {
-            asked += 1;
+    for ask in 0..MODES_ASKS + 3 {
+        surface.follow_agent_modes(at);
+        // The reader's queue is short: count each ask as it goes.
+        while let Ok(command) = commands.recv_timeout(Duration::from_millis(5)) {
+            if matches!(command, Command::DiscoverModels(_)) {
+                asked += 1;
+            }
         }
+        at += modes_interval(ask + 1);
+        surface.apply_update(crate::reader::Update::AgentModels(
+            koru_ai_wire::AgentModelsResponse {
+                provider: agent("agent-claude"),
+                models: Vec::new(),
+                modes: Vec::new(),
+                default_mode: None,
+                levels_per_turn: false,
+                models_per_turn: false,
+            },
+        ));
     }
     assert_eq!(asked, usize::from(MODES_ASKS));
     assert!(surface.modes_deadline().is_none());
