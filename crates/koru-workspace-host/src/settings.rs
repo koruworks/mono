@@ -979,6 +979,9 @@ pub struct Settings {
     /// The document body size the person chose, in px, or `None` while it
     /// follows the default. Documents only; the app's own text has density.
     pub doc_text_size: Option<u8>,
+    /// The app's own text size the person chose, in px, or `None` while it
+    /// follows the default (14). Every chrome text step is set from it.
+    pub app_text_size: Option<u8>,
     /// The window's base color — the frame around the panes — chosen for the
     /// light theme, as `0xRRGGBB`, or `None` while it follows the theme.
     pub base_color_light: Option<u32>,
@@ -1283,6 +1286,7 @@ pub(crate) struct PreIdentityPreferences {
     pub(crate) text_rendering: koru_settings::TextRenderingPreferences,
     pub(crate) heading_weight: u16,
     pub(crate) doc_text_size: Option<u8>,
+    pub(crate) app_text_size: Option<u8>,
     pub(crate) base_color_light: Option<u32>,
     pub(crate) base_color_dark: Option<u32>,
     pub(crate) accent_color_light: Option<u32>,
@@ -1336,6 +1340,7 @@ impl PreIdentitySettings {
             text_rendering: self.values.text_rendering,
             heading_weight: self.values.heading_weight,
             doc_text_size: self.values.doc_text_size,
+            app_text_size: self.values.app_text_size,
             base_color_light: self.values.base_color_light,
             base_color_dark: self.values.base_color_dark,
             accent_color_light: self.values.accent_color_light,
@@ -1522,6 +1527,7 @@ impl Default for Settings {
             text_rendering: koru_settings::TextRenderingPreferences::default(),
             heading_weight: koru_settings::text_rendering::DEFAULT_HEADING_WEIGHT,
             doc_text_size: None,
+            app_text_size: None,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,

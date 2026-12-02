@@ -29,7 +29,9 @@ const PAD_X: f32 = 24.0;
 
 /// The label tier. The same `SM`/`Medium` the dialogs' body text uses, so a
 /// button reads as part of the sentence above it rather than as chrome.
-pub const LABEL: theme::TextStyle = theme::role::row();
+pub fn label_style() -> theme::TextStyle {
+    theme::role::row()
+}
 
 /// What a button is *for*, which decides how it looks.
 ///
@@ -576,7 +578,7 @@ fn darkened(colour: vello::peniko::Color, amount: f32) -> vello::peniko::Color {
 /// A button wide enough for its label, never narrower than [`MIN_W`].
 pub fn button_width(engine: &mut TextEngine, label: &str) -> f32 {
     engine
-        .simple_layout(label, LABEL)
+        .simple_layout(label, label_style())
         .width()
         .max(MIN_W - PAD_X)
         + PAD_X
@@ -621,7 +623,7 @@ pub fn draw_button_enabled(
 ) {
     let _inspection = inspect_dialog(root, r, role, hot, focused, enabled);
     let fg = draw_button_surface(scene, root, r, role, hot, focused, enabled);
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     crate::typography::line(
         "Button label",
         scene,
@@ -629,7 +631,7 @@ pub fn draw_button_enabled(
         &text,
         r.x + (r.w - text.width()) * 0.5,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -666,7 +668,7 @@ pub fn draw_google_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, true);
     const MARK: f32 = 18.0;
     const GAP: f32 = 10.0;
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
     draw_google_mark(
@@ -681,7 +683,7 @@ pub fn draw_google_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -704,7 +706,7 @@ pub fn draw_apple_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, enabled);
     const MARK: f32 = 18.0;
     const GAP: f32 = 10.0;
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
     draw_apple_mark(
@@ -720,7 +722,7 @@ pub fn draw_apple_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -743,7 +745,7 @@ pub fn draw_help_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, true);
     const MARK: f32 = 16.0;
     const GAP: f32 = 7.0;
-    let text = engine.simple_layout("Help", LABEL);
+    let text = engine.simple_layout("Help", label_style());
     let question = engine.icon_layout(koru_draw::icons::QUESTION, MARK);
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
@@ -762,7 +764,7 @@ pub fn draw_help_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -927,7 +929,7 @@ fn inspect_dialog(
                 },
                 "shared palette; hover tint may composite",
             );
-            inspect_label(r, LABEL, "button::LABEL = theme::role::row()");
+            inspect_label(r, label_style(), "button::LABEL = theme::role::row()");
         },
     )
 }

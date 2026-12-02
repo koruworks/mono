@@ -224,6 +224,17 @@ fn app_font_rows(b: &mut Builder<'_>, lang: Lang) {
         FontRole::App,
         Some(koru_i18n::t(lang, Key::SettingsMenusSidebarAndControls)),
     );
+    // **The app's text size, beside its font** (Steven, 2026-12-01: "let the
+    // user change the font base size from 14px to 16px so 110% doesn't get
+    // fractionalized … Same as the editor").
+    size_row(
+        b,
+        lang,
+        &koru_settings::AppTextSize::ALL,
+        koru_settings::AppTextSize::DEFAULT.px(),
+        theme::chosen_app_text_size(),
+        Action::AppTextSize,
+    );
     let zoom = theme::zoom();
     let zoom_hint = crate::shortcuts::zoom_hint(lang);
     b.row_stepper(
@@ -366,17 +377,34 @@ fn accent_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
 }
 
 /// The document body size in *Document fonts*, labelled in px.
-///
-/// Ticks the size in force — the choice, or the default while there is none —
-/// never the one being previewed.
 fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
-    let default = koru_settings::DocTextSize::DEFAULT.px();
-    let current = theme::chosen_doc_text_size().unwrap_or(default);
+    size_row(
+        b,
+        lang,
+        &koru_settings::DocTextSize::ALL,
+        koru_settings::DocTextSize::DEFAULT.px(),
+        theme::chosen_doc_text_size(),
+        Action::DocTextSize,
+    );
+}
+
+/// A text size row: every size in `all`, labelled in px, the default named.
+///
+/// Ticks the size in force — `chosen`, or the default while there is none —
+/// never the one being previewed.
+fn size_row(
+    b: &mut Builder<'_>,
+    lang: Lang,
+    all: &[u8],
+    default: u8,
+    chosen: Option<u8>,
+    action: fn(u8) -> Action,
+) {
+    let current = chosen.unwrap_or(default);
     b.row_dropdown(
         koru_i18n::t(lang, Key::SettingsDocumentTextSize),
         None,
-        koru_settings::DocTextSize::ALL
-            .iter()
+        all.iter()
             .map(|&px| {
                 let size = koru_i18n::t(lang, Key::SettingsSizePx).replace("{}", &px.to_string());
                 let label = if px == default {
@@ -384,10 +412,7 @@ fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
                 } else {
                     size
                 };
-                (
-                    Action::DocTextSize(px),
-                    DropdownOption::new(label, px == current),
-                )
+                (action(px), DropdownOption::new(label, px == current))
             })
             .collect(),
     );

@@ -13,12 +13,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::values::{
-    AgentPermission, AiProvider, CanvasBackground, CaretColorChoice, CaretHeightChoice,
-    CaretWidthChoice, CloseBehaviorChoice, DensityChoice, DictationGesture, DictationInput,
-    DictationLanguage, DictationShortcut, DictationTier, DocTextSizeSetting, Field, FontSetting,
-    GlobalShortcut, IconPackChoice, LanguageChoice, PopoutCloseChoice, ReasoningChoice, RgbColor,
-    ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight, TerminalCursorWidth, ThemeChoice,
-    ViewModeChoice, Zoom, validate_endpoint, validate_model, validate_skin_tone,
+    AgentPermission, AiProvider, AppTextSizeSetting, CanvasBackground, CaretColorChoice,
+    CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice, DictationGesture,
+    DictationInput, DictationLanguage, DictationShortcut, DictationTier, DocTextSizeSetting, Field,
+    FontSetting, GlobalShortcut, IconPackChoice, LanguageChoice, PopoutCloseChoice,
+    ReasoningChoice, RgbColor, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
+    TerminalCursorWidth, ThemeChoice, ViewModeChoice, Zoom, validate_endpoint, validate_model,
+    validate_skin_tone,
 };
 
 #[cfg(test)]
@@ -187,6 +188,9 @@ pub struct GlobalSettings {
     /// The document body size. Follows the build's default until chosen.
     #[serde(default)]
     pub document_text_size: DocTextSizeSetting,
+    /// The app's own text size. Follows the build's default until chosen.
+    #[serde(default)]
+    pub app_text_size: AppTextSizeSetting,
     /// The window's base color — the frame around the panes — for the light
     /// theme, as `#rrggbb`. `null` follows the theme, now and later, and is
     /// persisted as no key, like a font role that follows the app.
@@ -341,6 +345,7 @@ impl Default for GlobalSettings {
             text_gamma_dark: crate::TextRendering::DARK_DEFAULT.gamma,
             text_cutoff_dark: crate::TextRendering::DARK_DEFAULT.cutoff,
             document_text_size: DocTextSizeSetting::FollowDefault,
+            app_text_size: AppTextSizeSetting::FollowDefault,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -448,6 +453,8 @@ pub struct GlobalPatch {
     pub text_cutoff_dark: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_text_size: Option<DocTextSizeSetting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_text_size: Option<AppTextSizeSetting>,
     /// `#rrggbb` sets the light theme's base color; `null` puts the theme's
     /// own back. Settings offers that as its first swatch, so unlike the text
     /// size this choice can be taken back — which is why this is a [`Field`]
@@ -576,6 +583,7 @@ impl GlobalPatch {
             || self.text_gamma_dark.is_some()
             || self.text_cutoff_dark.is_some()
             || self.document_text_size.is_some()
+            || self.app_text_size.is_some()
             || !self.base_color_light.is_unchanged()
             || !self.base_color_dark.is_unchanged()
             || !self.accent_color_light.is_unchanged()
@@ -816,6 +824,7 @@ impl GlobalPatch {
             text_gamma_dark,
             text_cutoff_dark,
             document_text_size,
+            app_text_size,
             density,
             scroll_speed,
             default_view_mode,

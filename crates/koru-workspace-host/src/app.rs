@@ -316,6 +316,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -387,6 +388,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -15962,6 +15964,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.runtime.settings.heading_weight = theme::chosen_heading_weight();
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
+        self.runtime.settings.app_text_size = theme::chosen_app_text_size();
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -22165,16 +22168,19 @@ mod tests {
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
-    /// to save. While the chat follows the App font, an App font change
-    /// moves the chat's face with it. The only test in this crate that moves
+    /// to save. While the chat follows the documents' body font (since
+    /// 2026-12-01), a body font change moves the chat's face with it, and
+    /// an App font change does not. The only test in this crate that moves
     /// the font globals, so it needs no lock of its own.
     #[test]
     fn a_chat_font_change_lays_every_window_out_again() {
         use koru_settings::FontSetting;
         let was_ui = theme::font_setting(theme::FontSlot::Ui);
+        let was_body = theme::font_setting(theme::FontSlot::Body);
         let was_chat = theme::font_setting(theme::FontSlot::Chat);
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         theme::set_ui_font(theme::FontChoice::Inter);
+        theme::set_body_font(theme::FontChoice::Inter);
 
         let before = AppearanceShown::now();
         theme::set_chat_font(theme::FontChoice::Lora);
@@ -22190,13 +22196,19 @@ mod tests {
 
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         let following = AppearanceShown::now();
-        theme::set_ui_font(theme::FontChoice::Nunito);
+        theme::set_body_font(theme::FontChoice::Nunito);
         let moved = AppearanceShown::now();
         assert!(moved.typography_moved(&following));
         assert_eq!(
             moved.faces[4],
             theme::FontChoice::Nunito,
-            "the chat followed"
+            "the chat followed the body font"
+        );
+        theme::set_ui_font(theme::FontChoice::Lora);
+        assert_eq!(
+            AppearanceShown::now().faces[4],
+            theme::FontChoice::Nunito,
+            "and not the app's"
         );
         assert_eq!(
             theme::font_setting(theme::FontSlot::Chat),
@@ -22205,6 +22217,7 @@ mod tests {
         );
 
         theme::set_font_setting(theme::FontSlot::Ui, was_ui);
+        theme::set_font_setting(theme::FontSlot::Body, was_body);
         theme::set_font_setting(theme::FontSlot::Chat, was_chat);
     }
 
@@ -23402,6 +23415,7 @@ struct AppearanceShown {
     /// an App font change moves it too while it follows.
     faces: [theme::FontChoice; 5],
     doc_text_size: f32,
+    app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
     /// The base color per theme: paint only, like the icons' artwork, and
@@ -23412,7 +23426,7 @@ struct AppearanceShown {
     accent: [Option<u32>; 2],
     choices: (
         [koru_settings::FontSetting; 5],
-        Option<u8>,
+        (Option<u8>, Option<u8>),
         Option<koru_draw::icons::IconPack>,
     ),
 }
@@ -23435,6 +23449,7 @@ impl AppearanceShown {
                 theme::chat_font(),
             ],
             doc_text_size: theme::doc_text_size(),
+            app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
             base: [theme::base_color(false), theme::base_color(true)],
@@ -23447,7 +23462,7 @@ impl AppearanceShown {
                     theme::font_setting(FontSlot::Code),
                     theme::font_setting(FontSlot::Chat),
                 ],
-                theme::chosen_doc_text_size(),
+                (theme::chosen_doc_text_size(), theme::chosen_app_text_size()),
                 koru_draw::icons::chosen_pack(),
             ),
         }
@@ -23458,6 +23473,7 @@ impl AppearanceShown {
         self.faces != before.faces
             || self.heading_weight != before.heading_weight
             || self.doc_text_size != before.doc_text_size
+            || self.app_text_size != before.app_text_size
             || self.density != before.density
             || self.accent != before.accent
     }

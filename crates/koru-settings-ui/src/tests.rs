@@ -1472,6 +1472,50 @@ fn the_size_row_previews_the_lit_size_and_only_a_choice_keeps_it() {
     theme::set_doc_text_size(None);
 }
 
+/// **The app's text size is a list beside the app font** (Steven,
+/// 2026-12-01): 14 to 18 px, 14 named the default and ticked until a size is
+/// chosen. Lighting a size does not preview it — the list itself would grow
+/// under the pointer — and choosing one keeps it.
+#[test]
+fn the_app_size_row_keeps_a_chosen_size_and_does_not_preview() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    theme::set_app_text_size(None);
+    let mut surface = koru();
+    assert!(goto(&mut surface, "14 px (default)"));
+    let dropdown = surface
+        .laid
+        .dropdowns
+        .iter()
+        .position(|dropdown| matches!(dropdown.options.first(), Some((Action::AppTextSize(_), _))))
+        .expect("the app text size list");
+    let sizes: Vec<u8> = surface.laid.dropdowns[dropdown]
+        .options
+        .iter()
+        .map(|(action, _)| match action {
+            Action::AppTextSize(px) => *px,
+            _ => panic!("only sizes"),
+        })
+        .collect();
+    assert_eq!(sizes, koru_settings::AppTextSize::ALL);
+    assert!(surface.laid.dropdowns[dropdown].options[0].1.selected);
+    let item = sizes.iter().position(|&px| px == 16).unwrap();
+    let field = surface.laid.dropdowns[dropdown].field;
+    assert!(press_rect(&mut surface, field));
+    let (x, y) = surface
+        .open
+        .as_ref()
+        .expect("the list is open")
+        .menu
+        .item_rect(surface.viewport, item)
+        .centre();
+    surface.mouse_move(x, y);
+    assert_eq!(theme::app_text_size(), 14.0, "no preview");
+    assert!(surface.mouse_down(x, y));
+    assert_eq!(theme::chosen_app_text_size(), Some(16));
+    assert_eq!(theme::role::ui().metrics.size, 16.0);
+    theme::set_app_text_size(None);
+}
+
 /// *More fonts…* ends a font list and asks the host for the picker; a role
 /// set to an installed family missing here lists it, ticked, as not
 /// installed rather than ticking the default it draws.

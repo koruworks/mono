@@ -52,8 +52,12 @@ const RADIUS: f32 = 10.0;
 const BADGE: f32 = 34.0;
 const EDGE: f32 = 16.0;
 
-const TITLE: theme::TextStyle = theme::role::section_heading();
-const BODY: theme::TextStyle = theme::role::row();
+fn title_style() -> theme::TextStyle {
+    theme::role::section_heading()
+}
+fn body_style() -> theme::TextStyle {
+    theme::role::row()
+}
 
 /// What the dialog wants done.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -227,9 +231,11 @@ impl Confirm {
         let panel = self.panel(engine, viewport);
         let tw = self.text_w(panel.w);
         let title = engine
-            .simple_layout_wrapped(&self.title, TITLE, tw)
+            .simple_layout_wrapped(&self.title, title_style(), tw)
             .height();
-        let body = engine.simple_layout_wrapped(&self.body, BODY, tw).height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), tw)
+            .height();
         Rect::new(
             panel.x + self.text_inset(),
             panel.y + PAD + title + 8.0,
@@ -310,8 +316,12 @@ impl Confirm {
 
     fn height(&self, engine: &mut TextEngine, panel_w: f32) -> f32 {
         let w = self.text_w(panel_w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, w).height();
-        let body = engine.simple_layout_wrapped(&self.body, BODY, w).height();
+        let title = engine
+            .simple_layout_wrapped(&self.title, title_style(), w)
+            .height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), w)
+            .height();
         PAD + title + 8.0 + body + 18.0 + button::H + PAD
     }
 
@@ -473,7 +483,7 @@ impl Confirm {
                     (BADGE * 0.5) as f64,
                 ),
             );
-            let bang = engine.simple_layout("!", TITLE);
+            let bang = engine.simple_layout("!", title_style());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -486,24 +496,24 @@ impl Confirm {
 
         let tx = panel.x + self.text_inset();
         let tw = self.text_w(panel.w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, tw);
+        let title = engine.simple_layout_wrapped(&self.title, title_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog title",
                 root,
                 Rect::new(tx, by, tw, title.height()),
-                TITLE,
+                title_style(),
                 "theme::role::section_heading()",
             );
             scene::draw_layout(scene, root, &title, tx, by, Some(p.text));
         }
-        let body = engine.simple_layout_wrapped(&self.body, BODY, tw);
+        let body = engine.simple_layout_wrapped(&self.body, body_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog description",
                 root,
                 Rect::new(tx, by + title.height() + 8.0, tw, body.height()),
-                BODY,
+                body_style(),
                 "theme::role::row()",
             );
             scene::draw_layout(

@@ -1988,6 +1988,41 @@
           }
         ]
       },
+      "AppTextSize": {
+        "enum": [
+          14,
+          15,
+          16,
+          17,
+          18
+        ],
+        "type": "integer"
+      },
+      "AppTextSizeSetting": {
+        "description": "What the app text size is set to: the shape of [`DocTextSizeSetting`].",
+        "oneOf": [
+          {
+            "description": "This build's default size, now and later.",
+            "enum": [
+              "follow_default"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This size, whatever the build's default becomes.",
+            "properties": {
+              "chosen": {
+                "$ref": "#/components/schemas/AppTextSize"
+              }
+            },
+            "required": [
+              "chosen"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "AppendReceipt": {
         "description": "What `POST /v1/events` answers. Duplicates are success — that is what\nmakes retrying under the same `event_id` idempotent.",
         "properties": {
@@ -16718,6 +16753,19 @@
             "nullable": true,
             "type": "array"
           },
+          "app_text_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppTextSizeSetting"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "automatic_update_checks": {
             "nullable": true,
             "type": "boolean"
@@ -17292,6 +17340,15 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "app_text_size": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppTextSizeSetting"
+              }
+            ],
+            "default": "follow_default",
+            "description": "The app's own text size. Follows the build's default until chosen."
           },
           "automatic_update_checks": {
             "type": "boolean"

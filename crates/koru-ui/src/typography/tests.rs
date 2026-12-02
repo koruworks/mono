@@ -189,7 +189,7 @@ fn migrated_roles_preserve_multilingual_measurement_and_wrapping() {
                         ),
                     ),
                     (
-                        button::LABEL,
+                        button::label_style(),
                         theme::TextStyle::new(theme::text_metrics::SM, theme::FontWeight::Medium),
                     ),
                 ] {

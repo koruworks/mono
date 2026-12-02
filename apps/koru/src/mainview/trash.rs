@@ -1316,7 +1316,7 @@ impl MainView {
                 // answer, and keeping your own fork is the other one — so it is
                 // a text button rather than a second box competing with it.
                 NoticeHit::SaveCopy => {
-                    let l = self.engine.simple_layout(SAVE_COPY, button::LABEL);
+                    let l = self.engine.simple_layout(SAVE_COPY, button::label_style());
                     scene::draw_layout_first_line(
                         scene,
                         root_t,

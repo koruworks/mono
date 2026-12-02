@@ -287,6 +287,17 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the finger and is not scaled.",
     },
     SettingSpec {
+        field: "app_text_size",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Token,
+        doc: "The app's own text size in px: 14, 15, 16, 17 or 18, written as \
+              `app_text_size=`. Menus, the sidebar, controls and chats are set from it, \
+              each at a whole pixel size; documents keep their own size. Absent until \
+              chosen, which follows the build's default (14).",
+    },
+    SettingSpec {
         field: "document_text_size",
         section: Section::Global,
         storage: StorageClass::Roaming,

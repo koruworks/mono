@@ -243,7 +243,7 @@ fn a_line_break_in_the_body_starts_a_new_line() {
     let mut e = engine();
     let one = Confirm::new("Set up?", "one two three", "Download");
     let three = Confirm::new("Set up?", "one\ntwo\nthree", "Download");
-    let line = BODY.metrics.line_height;
+    let line = body_style().metrics.line_height;
     let grew = three.panel(&mut e, VIEWPORT).h - one.panel(&mut e, VIEWPORT).h;
     assert!(
         (grew - 2.0 * line).abs() < 1.0,

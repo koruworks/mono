@@ -50,6 +50,7 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.text_rendering = koru_settings::TextRenderingPreferences::from_section(section);
     into.heading_weight = section.heading_weight;
     into.doc_text_size = section.document_text_size.chosen().map(|size| size.px());
+    into.app_text_size = section.app_text_size.chosen().map(|size| size.px());
     into.base_color_light = section.base_color_light.map(RgbColor::rgb);
     into.base_color_dark = section.base_color_dark.map(RgbColor::rgb);
     into.accent_color_light = section.accent_color_light.map(RgbColor::rgb);
@@ -173,6 +174,12 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
         .and_then(koru_settings::DocTextSize::new);
     if size.is_some() && size != authoritative.document_text_size.chosen() {
         patch.document_text_size = size.map(koru_settings::DocTextSizeSetting::Chosen);
+    }
+    let size = settings
+        .app_text_size
+        .and_then(koru_settings::AppTextSize::new);
+    if size.is_some() && size != authoritative.app_text_size.chosen() {
+        patch.app_text_size = size.map(koru_settings::AppTextSizeSetting::Chosen);
     }
     // **Unlike the size, a base color can be taken back**: the theme's own
     // swatch comes first in the row, so going back to the theme is a change
@@ -317,7 +324,7 @@ type Preferences = (
         FontSetting,
         FontSetting,
         FontSetting,
-        Option<u8>,
+        (Option<u8>, Option<u8>),
     ),
     (Density, String, ViewMode, Option<[u8; 4]>),
     (
@@ -355,7 +362,7 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.headings_font.clone(),
             settings.code_font.clone(),
             settings.chat_font.clone(),
-            settings.doc_text_size,
+            (settings.doc_text_size, settings.app_text_size),
         ),
         (
             settings.density,

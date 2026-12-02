@@ -2809,6 +2809,7 @@ impl SettingsSurface {
             }
             Action::Font(role, family) => role.set(family),
             Action::DocTextSize(px) => theme::set_doc_text_size(Some(px)),
+            Action::AppTextSize(px) => theme::set_app_text_size(Some(px)),
             Action::BaseColor(dark, rgb) => theme::set_base_color(dark, rgb),
             Action::AccentColor(dark, rgb) => theme::set_accent_color(dark, rgb),
             Action::FontSetting(role, setting) => theme::set_font_setting(role.slot(), setting),
@@ -3167,6 +3168,7 @@ fn clone_action(action: &Action) -> Action {
         Action::WorkspaceTabs(v) => Action::WorkspaceTabs(*v),
         Action::Font(role, family) => Action::Font(*role, *family),
         Action::DocTextSize(px) => Action::DocTextSize(*px),
+        Action::AppTextSize(px) => Action::AppTextSize(*px),
         Action::BaseColor(dark, rgb) => Action::BaseColor(*dark, *rgb),
         Action::AccentColor(dark, rgb) => Action::AccentColor(*dark, *rgb),
         Action::FontSetting(role, setting) => Action::FontSetting(*role, setting.clone()),

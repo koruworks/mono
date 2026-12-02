@@ -99,6 +99,7 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "text_cutoff_dark",
     "heading_weight",
     "doc_text_size",
+    "app_text_size",
     "base_color_light",
     "base_color_dark",
     "accent_color_light",
@@ -168,6 +169,12 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
                 into.document_text_size = crate::DocTextSize::parse(value)
                     .map_or(crate::DocTextSizeSetting::FollowDefault, |size| {
                         crate::DocTextSizeSetting::Chosen(size)
+                    });
+            }
+            "app_text_size" => {
+                into.app_text_size = crate::AppTextSize::parse(value)
+                    .map_or(crate::AppTextSizeSetting::FollowDefault, |size| {
+                        crate::AppTextSizeSetting::Chosen(size)
                     });
             }
             // Any `#rrggbb` is a choice, not only a swatch offered today.
@@ -314,6 +321,9 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
     }
     if let Some(size) = settings.document_text_size.chosen() {
         line("doc_text_size", &size.px().to_string());
+    }
+    if let Some(size) = settings.app_text_size.chosen() {
+        line("app_text_size", &size.px().to_string());
     }
     // A base color is written only once chosen: following the theme is no
     // key, so a file that never chose one is byte-identical to before.

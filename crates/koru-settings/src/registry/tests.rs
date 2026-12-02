@@ -116,7 +116,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
     };
     assert_eq!(
         count(Section::Global, StorageClass::Roaming),
-        44,
+        45,
         "Global roaming: theme, icon pack, four caret values, four fonts and \
          the chat font (koru-ai D79, the user's call 2026-11-04), the \
          document text size (DOCFONTSIZE, 2026-10-30), the base color per \
@@ -127,7 +127,8 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
          skin tone, four dictation values, two spelling values \
          (spell-check plan P5, D7), the model picker's favorites (D46), \
          five text-rendering controls per theme and heading weight (user approval, 2026-11-21), \
-         and link previews in chat replies (2026-11-27)"
+         link previews in chat replies (2026-11-27), and the app text size \
+         (Steven, 2026-12-01)"
     );
     assert_eq!(
         count(Section::Global, StorageClass::DeviceLocal),
@@ -161,7 +162,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
         "every AI row is delegated: the authority faces `ai.db` and the vault, \
          it does not own them"
     );
-    assert_eq!(REGISTRY.len(), 74);
+    assert_eq!(REGISTRY.len(), 75);
 }
 
 #[test]

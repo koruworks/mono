@@ -2489,6 +2489,57 @@ pub fn doc_scale() -> f32 {
     doc_text_size() / FONT_SIZE
 }
 
+// -------------------------------------------------------- the app text size
+//
+// The person's size for the app's own text — menus, the sidebar, controls,
+// chats — a process global for the reason the document's is. Every chrome
+// role steps from it, each to a whole pixel size, so larger text stays on the
+// pixel grid where zooming to 110 % set every size between pixels (Steven,
+// 2026-12-01). Documents keep their own size; the window's layout does not
+// move. It is not previewed: a list that grows its own rows under the
+// pointer as the light moves cannot be read.
+
+/// The size the person chose, in px; `0` while it follows the default.
+static APP_TEXT_SIZE: AtomicU8 = AtomicU8::new(0);
+
+/// Set the chosen size, or `None` to follow the default.
+pub fn set_app_text_size(px: Option<u8>) {
+    APP_TEXT_SIZE.store(px.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The person's choice, or `None` while the default applies.
+pub fn chosen_app_text_size() -> Option<u8> {
+    match APP_TEXT_SIZE.load(Ordering::Relaxed) {
+        0 => None,
+        px => Some(px),
+    }
+}
+
+/// The app's text size now: the choice, or the default.
+pub fn app_text_size() -> f32 {
+    chosen_app_text_size().map_or(koru_settings::AppTextSize::DEFAULT.px() as f32, f32::from)
+}
+
+/// `metrics`, a chrome step drawn for the default 14 px, at the app's text
+/// size: size and leading grow by the same factor, each rounded to a whole
+/// pixel. At the default it is `metrics` exactly.
+pub fn app_metrics(metrics: TextMetrics) -> TextMetrics {
+    app_metrics_at(metrics, app_text_size())
+}
+
+/// [`app_metrics`] at an app text size of `px`.
+pub fn app_metrics_at(metrics: TextMetrics, px: f32) -> TextMetrics {
+    let base = koru_settings::AppTextSize::DEFAULT.px() as f32;
+    if px == base {
+        return metrics;
+    }
+    let factor = px / base;
+    TextMetrics::new(
+        (metrics.size * factor).round(),
+        (metrics.line_height * factor).round(),
+    )
+}
+
 /// The document measurements that grow with its text.
 ///
 /// Whose font an editor's text is set in.
@@ -2581,7 +2632,8 @@ impl DocMetrics {
 // receives a bare `f32` size or a `weight_bold: bool`.
 //
 // `role::ui()` and `role::body()` are density-aware (they read `density()`);
-// the rest are stable. See `docs/features/design/TYPOGRAPHY.md` for the full reference.
+// every chrome role — all but `body`, `terminal` and `page_title` — is set
+// from the app text size ([`app_metrics`]); the rest are stable. See `docs/features/design/TYPOGRAPHY.md` for the full reference.
 
 /// A size and an absolute line height, the way Tailwind pairs `text-sm` with
 /// `leading`. A tier is a value of this type, not a bare `f32`.
@@ -2683,15 +2735,15 @@ pub mod role {
 
     /// Keyboard hints, counts, timestamps, status indicators. 11/14.
     pub fn hint() -> TextStyle {
-        TextStyle::new(text_metrics::MICRO, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::MICRO), MEDIUM)
     }
     /// Metadata, breadcrumbs, secondary labels. 12/16.
     pub fn meta() -> TextStyle {
-        TextStyle::new(text_metrics::XS, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::XS), MEDIUM)
     }
     /// Sidebar rows, menus, buttons, tabs, compact inputs. 13/18.
-    pub const fn row() -> TextStyle {
-        TextStyle::new(text_metrics::SM, MEDIUM)
+    pub fn row() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::SM), MEDIUM)
     }
     /// **A row of somebody's own words, shown in a list**: a task's title on
     /// the Tasks page. The row's size (13/18) at the *document body's*
@@ -2707,11 +2759,11 @@ pub mod role {
             Appearance::Light => FontWeight::Regular,
             Appearance::Dark => FontWeight::Medium,
         };
-        TextStyle::new(text_metrics::SM, weight)
+        TextStyle::new(app_metrics(text_metrics::SM), weight)
     }
     /// Large body, document subtitle. 18/26.
     pub fn subtitle() -> TextStyle {
-        TextStyle::new(text_metrics::LG, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::LG), MEDIUM)
     }
     /// **A page's own name, at the size a document's title is**: 24/31, bold
     /// — the type ramp's second step ([`TITLE_LEVEL`]), which is what a
@@ -2724,27 +2776,27 @@ pub mod role {
     /// A screen's title — *Welcome to Koru*. 24/32. Drawn through
     /// `koru_ui::KoruTextTitle`, so every title is this one size.
     pub fn title() -> TextStyle {
-        TextStyle::new(text_metrics::_2XL, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::_2XL), MEDIUM)
     }
     /// A section heading: 14/20 at [`FontWeight::SemiBold`]. Defined so the
     /// hierarchy is explicit (meta → row → section heading → subtitle); the
     /// welcome-tab headers are pointed at it in a follow-up, not by the
     /// migration.
-    pub const fn section_heading() -> TextStyle {
-        TextStyle::new(text_metrics::UI_BODY, FontWeight::SemiBold)
+    pub fn section_heading() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_BODY), FontWeight::SemiBold)
     }
     /// The explore pane's title — the app's name over its nav, level with
     /// the rail's Home square: `UI_TITLE` 18/24, Medium (the review's notes,
     /// E72, E74 and E77, after ChatGPT's sidebar title). Drawn in the rows'
     /// ink, `text_dim`, so the name and its rows read as one column.
-    pub const fn pane_title() -> TextStyle {
-        TextStyle::new(text_metrics::UI_TITLE, MEDIUM)
+    pub fn pane_title() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_TITLE), MEDIUM)
     }
     /// A popover page's heading — *WORKSPACES · n*, *SWITCH TO · n*:
     /// `UI_HEADING` 16/22, Medium (the review's notes, E73 and E74; it was
     /// `hint`, 11 px).
-    pub const fn popover_heading() -> TextStyle {
-        TextStyle::new(text_metrics::UI_HEADING, MEDIUM)
+    pub fn popover_heading() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_HEADING), MEDIUM)
     }
     /// The default application UI — dialogs, settings, prominent controls.
     /// Compact steps it down to `SM` (13/18); Normal and Comfortable keep
@@ -2754,7 +2806,7 @@ pub mod role {
             Density::Compact => text_metrics::SM,
             Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
         };
-        TextStyle::new(m, MEDIUM)
+        TextStyle::new(app_metrics(m), MEDIUM)
     }
     /// Fixed-grid terminal cells. It follows application density but remains
     /// regular weight; SGR owns the four typed face combinations.

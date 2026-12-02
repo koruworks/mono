@@ -118,6 +118,8 @@ pub(crate) enum Action {
     Font(FontRole, FontChoice),
     /// A document body size, in px, from `DocTextSize::ALL`.
     DocTextSize(u8),
+    /// The app's own text size, in px, from `AppTextSize::ALL`.
+    AppTextSize(u8),
     /// The base colour — the window's frame — for the light (`false`) or
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.

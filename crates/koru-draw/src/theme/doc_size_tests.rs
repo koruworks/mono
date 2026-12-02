@@ -235,3 +235,43 @@ fn each_theme_keeps_its_own_base_colour() {
         );
     }
 }
+
+/// **The app's text steps stay on whole pixels** (Steven, 2026-12-01: "so
+/// 110% doesn't get fractionalized"): at the default every chrome step is
+/// what it was; at 16 each grows by 16/14 and lands on a whole size, its
+/// leading too, and the order of the steps holds.
+#[test]
+fn app_text_steps_grow_to_whole_pixels_from_the_chosen_size() {
+    let steps = [
+        text_metrics::MICRO,
+        text_metrics::XS,
+        text_metrics::SM,
+        text_metrics::UI_BODY,
+        text_metrics::UI_HEADING,
+        text_metrics::UI_TITLE,
+        text_metrics::_2XL,
+    ];
+    for step in steps {
+        assert_eq!(app_metrics_at(step, 14.0), step);
+    }
+    assert_eq!(
+        app_metrics_at(text_metrics::UI_BODY, 16.0),
+        TextMetrics::new(16.0, 23.0)
+    );
+    assert_eq!(app_metrics_at(text_metrics::SM, 16.0).size, 15.0);
+    for px in koru_settings::AppTextSize::ALL {
+        let sized: Vec<TextMetrics> = steps
+            .iter()
+            .map(|&step| app_metrics_at(step, f32::from(px)))
+            .collect();
+        for m in &sized {
+            assert_eq!(m.size, m.size.round(), "{px}: {m:?}");
+            assert_eq!(m.line_height, m.line_height.round(), "{px}: {m:?}");
+            assert!(m.line_height > m.size, "{px}: {m:?}");
+        }
+        assert!(
+            sized.windows(2).all(|pair| pair[0].size < pair[1].size),
+            "{px}: {sized:?}"
+        );
+    }
+}

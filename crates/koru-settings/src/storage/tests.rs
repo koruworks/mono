@@ -285,6 +285,10 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         document_text_size: crate::DocTextSizeSetting::Chosen(
             crate::DocTextSize::new(18).expect("an offered size"),
         ),
+        // And an app text size.
+        app_text_size: crate::AppTextSizeSetting::Chosen(
+            crate::AppTextSize::new(16).expect("an offered size"),
+        ),
         // And the base colors that follow the theme.
         base_color_light: crate::RgbColor::new(0xDDE7F6),
         base_color_dark: crate::RgbColor::new(0x293750),
@@ -1205,4 +1209,37 @@ fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
     }
     .apply(&mut loaded);
     assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
+}
+
+/// **The app text size is saved as the document size is**: a chosen size is
+/// written as `app_text_size=`, following the default writes nothing, and a
+/// size not offered reads as following the default.
+#[test]
+fn an_app_text_size_round_trips_and_only_a_choice_writes_a_key() {
+    use crate::{AppTextSize, AppTextSizeSetting};
+    let written = render_preferences(&GlobalSettings::default(), &PreferencesFile::default());
+    assert!(!written.contains("app_text_size="), "{written}");
+    for px in AppTextSize::ALL {
+        let settings = GlobalSettings {
+            app_text_size: AppTextSizeSetting::Chosen(AppTextSize::new(px).unwrap()),
+            ..GlobalSettings::default()
+        };
+        let written = render_preferences(&settings, &PreferencesFile::default());
+        assert!(
+            written.contains(&format!("app_text_size={px}\n")),
+            "{written}"
+        );
+        let mut loaded = GlobalSettings::default();
+        apply_preferences(&written, &mut loaded);
+        assert_eq!(loaded, settings);
+    }
+    for value in ["13", "20", "big", ""] {
+        let mut loaded = GlobalSettings::default();
+        apply_preferences(&format!("version=2\napp_text_size={value}\n"), &mut loaded);
+        assert_eq!(
+            loaded.app_text_size,
+            AppTextSizeSetting::FollowDefault,
+            "{value:?}"
+        );
+    }
 }

@@ -678,6 +678,87 @@ impl DocTextSizeSetting {
     }
 }
 
+/// The app's own text size, in px: menus, the sidebar, controls and chats.
+/// The base the app's other text steps are set from, so a person who wants
+/// larger text picks a whole size here rather than zooming to 110 %, where
+/// every size lands between pixels (Steven, 2026-12-01).
+///
+/// A closed set, like [`DocTextSize`], for the same reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct AppTextSize(u8);
+
+impl AppTextSize {
+    /// Every size offered, smallest first. Chrome's rows are built around
+    /// 14; above 18 is what zoom is for.
+    pub const ALL: [u8; 5] = [14, 15, 16, 17, 18];
+    /// The default: the app's 14 px text.
+    pub const DEFAULT: Self = Self(14);
+
+    pub fn new(px: u8) -> Option<Self> {
+        Self::ALL.contains(&px).then_some(Self(px))
+    }
+
+    pub fn px(self) -> u8 {
+        self.0
+    }
+
+    /// Read an `app_text_size=` value, or `None` for anything not offered.
+    pub fn parse(text: &str) -> Option<Self> {
+        text.trim().parse::<u8>().ok().and_then(Self::new)
+    }
+}
+
+impl TryFrom<u8> for AppTextSize {
+    type Error = String;
+
+    fn try_from(px: u8) -> Result<Self, Self::Error> {
+        Self::new(px).ok_or_else(|| format!("an app text size is one of {:?}", Self::ALL))
+    }
+}
+
+impl From<AppTextSize> for u8 {
+    fn from(size: AppTextSize) -> Self {
+        size.0
+    }
+}
+
+impl schemars::JsonSchema for AppTextSize {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("AppTextSize")
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "integer",
+            "enum": Self::ALL,
+        })
+    }
+}
+
+/// What the app text size is set to: the shape of [`DocTextSizeSetting`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTextSizeSetting {
+    /// This build's default size, now and later.
+    #[default]
+    FollowDefault,
+    /// This size, whatever the build's default becomes.
+    Chosen(AppTextSize),
+}
+
+impl AppTextSizeSetting {
+    /// The chosen size, or `None` while the default applies.
+    pub fn chosen(self) -> Option<AppTextSize> {
+        match self {
+            Self::FollowDefault => None,
+            Self::Chosen(size) => Some(size),
+        }
+    }
+}
+
 /// A zoom factor, valid only within the range the app has always accepted.
 ///
 /// Out of range is *ignored* rather than clamped — the guarded-geometry
