@@ -1902,6 +1902,21 @@ async fn a_missing_object_is_not_asked_for_again_on_every_request() {
         "the reason for the wait is still owed",
     );
 
+    // Nor after a document pass. The desktop and the phone raise a mapping
+    // change after every pass, an idle session's once a minute included; seen
+    // on the server as one missing object asked for 812 times in fourteen
+    // hours, because that reset the wait to its first step each time.
+    for _ in 0..3 {
+        harness
+            .plane
+            .refuse_once("read_capability", BlobCode::ObjectMissing);
+        let pass = harness
+            .engine
+            .reconcile(harness.workspace, Trigger::MappingChanged)
+            .await;
+        assert_eq!(harness.calls.total(), asked_once, "{pass:?}");
+    }
+
     // Enablement is a change of answer, and it asks again.
     harness
         .plane

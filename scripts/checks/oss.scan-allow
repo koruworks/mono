@@ -63,3 +63,4 @@ crates/koru-ai-ui/src/tool_output/picture.rs home-path /home/a.png # file-URL sa
 
 # Linux launcher quoting samples: a stand-in home path that is nobody's.
 crates/koru-autostart/src/tests.rs home-path * # exec-argument quoting samples use a stand-in home path
+apps/android/app/src/test/java/app/koru/mobile/services/BrowserSignInTest.kt email user@www.koru.do # URL userinfo in a refused sign-in address, not a mailbox

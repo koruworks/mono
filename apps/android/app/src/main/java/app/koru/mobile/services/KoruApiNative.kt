@@ -82,6 +82,18 @@ internal class KoruApiNative(
     fun blobArrivals(workspace: String, afterSequence: Long) = call("store.blob_arrivals", BlobArrivalsRequest.newBuilder().setHost(host).setWorkspaceId(workspace).setAfterSequence(afterSequence).build(), BlobArrivals::parseFrom)
     fun run(id: String) = call("store.run", RunRequest.newBuilder().setHost(host).setDocumentId(id).build(), RunView::parseFrom)
     fun runTimeline(id: String, newestFirstFrom: Int, len: Int) = call("store.run_timeline", RunTimelineRequest.newBuilder().setHost(host).setDocumentId(id).setNewestFirstFrom(newestFirstFrom).setLen(len).build(), RunTimelineWindow::parseFrom)
+    /** One workspace's task counts, lists and, when [bucket] or [listId] names
+     *  a page, its rows. Both blank asks for the counts alone. */
+    fun tasks(workspace: String, windows: TaskWindows, bucket: String, listId: String, after: String?, sort: String, recentlyCompletedSince: String?) =
+        call("store.tasks", TasksRequest.newBuilder().setHost(host).setWorkspaceId(workspace)
+            .setWindows(windows).setBucket(bucket).setListId(listId)
+            .setSort(sort)
+            .apply { after?.let(::setAfter) }
+            .apply { recentlyCompletedSince?.let(::setRecentlyCompletedSince) }.build(), TasksView::parseFrom)
+    /** Complete or reopen one task. [on] is the reader's day, `YYYY-MM-DD`. */
+    fun mutateTask(document: String, node: String, completed: Boolean, on: String) =
+        call("store.mutate_task", TaskMutation.newBuilder().setHost(host).setDocumentId(document)
+            .setNodeId(node).setCompleted(completed).setOn(on).build(), MutationResult::parseFrom)
     fun mutateWorkspace(id: String, action: String, title: String) = call("store.mutate_workspace", WorkspaceMutation.newBuilder().setHost(host).setWorkspaceId(id).setAction(action).setTitle(title).build(), MutationResult::parseFrom)
     fun mutateProfile(id: String, action: String, value: String) = call("store.mutate_profile", ProfileMutation.newBuilder().setHost(host).setProfileId(id).setAction(action).setValue(value).build(), MutationResult::parseFrom)
     fun mutateDocument(id: String, action: String, title: String, expectedVersion: ByteString = ByteString.EMPTY) = call("store.mutate_document", DocumentMutation.newBuilder().setHost(host).setDocumentId(id).setAction(action).setTitle(title).setExpectedVersion(expectedVersion).build(), MutationResult::parseFrom)

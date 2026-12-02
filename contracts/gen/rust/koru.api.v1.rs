@@ -1142,6 +1142,167 @@ pub struct RunTimelineWindow {
     #[prost(string, optional, tag="6")]
     pub error_code: ::core::option::Option<::prost::alloc::string::String>,
 }
+/// Complete or reopen one task, by the row a TasksView named it with. The same
+/// command the desktop's check mark runs, so a completion cascades to what the
+/// task contains and a reopen reopens the completed tasks above it.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskMutation {
+    #[prost(message, optional, tag="1")]
+    pub host: ::core::option::Option<HostContext>,
+    #[prost(string, tag="2")]
+    pub document_id: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub node_id: ::prost::alloc::string::String,
+    #[prost(bool, tag="4")]
+    pub completed: bool,
+    /// The reader's calendar day, strict YYYY-MM-DD: the day a completion is
+    /// recorded on. Unused by a reopen.
+    #[prost(string, tag="5")]
+    pub on: ::prost::alloc::string::String,
+}
+/// The reader's days, resolved on the phone. The store carries no timezone
+/// database and never guesses a day, so the platform that knows the zone states
+/// the edges: days as strict YYYY-MM-DD, and the instant each one ends at.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskWindows {
+    #[prost(string, tag="1")]
+    pub today: ::prost::alloc::string::String,
+    /// The last day of Next (today + 7) and of Upcoming (today + 30).
+    #[prost(string, tag="2")]
+    pub horizon: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub upcoming_horizon: ::prost::alloc::string::String,
+    #[prost(int64, tag="4")]
+    pub today_ends_millis: i64,
+    #[prost(int64, tag="5")]
+    pub horizon_ends_millis: i64,
+    #[prost(int64, tag="6")]
+    pub upcoming_ends_millis: i64,
+    #[prost(int64, tag="7")]
+    pub now_millis: i64,
+    /// The first day the Completed queue still lists (today - 30).
+    #[prost(string, tag="8")]
+    pub completed_on_or_after: ::prost::alloc::string::String,
+}
+/// One workspace's tasks: the five queues' counts, the lists with theirs, and
+/// one page of rows when a queue or a list is named. Read-only.
+///
+/// `sort` and `recently_completed_since` shape the page of rows and nothing
+/// else: the counts are how much open work there is, whatever the order.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TasksRequest {
+    #[prost(message, optional, tag="1")]
+    pub host: ::core::option::Option<HostContext>,
+    #[prost(string, tag="2")]
+    pub workspace_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="3")]
+    pub windows: ::core::option::Option<TaskWindows>,
+    /// today | next | upcoming | later | completed. At most one of `bucket` and
+    /// `list_id` is set; neither asks for the counts alone.
+    #[prost(string, tag="4")]
+    pub bucket: ::prost::alloc::string::String,
+    #[prost(string, tag="5")]
+    pub list_id: ::prost::alloc::string::String,
+    /// The `task` the previous page ended on. A later page carries rows only.
+    #[prost(string, optional, tag="6")]
+    pub after: ::core::option::Option<::prost::alloc::string::String>,
+    /// due | priority | modified | manual. Empty is `due`.
+    #[prost(string, tag="7")]
+    pub sort: ::prost::alloc::string::String,
+    /// Set for *show recently completed*: the first day (strict YYYY-MM-DD)
+    /// whose completions stay on the page they were ticked on, struck through.
+    #[prost(string, optional, tag="8")]
+    pub recently_completed_since: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskBucketCount {
+    #[prost(string, tag="1")]
+    pub bucket: ::prost::alloc::string::String,
+    #[prost(uint32, tag="2")]
+    pub count: u32,
+    #[prost(uint32, tag="3")]
+    pub overdue: u32,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskListSummary {
+    #[prost(string, tag="1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(string, tag="2")]
+    pub name: ::prost::alloc::string::String,
+    /// The live list this one is drawn under, after repair; absent at the top.
+    #[prost(string, optional, tag="3")]
+    pub parent_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint32, tag="4")]
+    pub depth: u32,
+    /// Open tasks in the list itself, not in the lists inside it.
+    #[prost(uint32, tag="5")]
+    pub count: u32,
+    #[prost(uint32, tag="6")]
+    pub overdue: u32,
+    #[prost(string, optional, tag="7")]
+    pub color: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TaskItem {
+    /// task:<workspace>:<document>:<node> — the row's identity and page cursor.
+    #[prost(string, tag="1")]
+    pub task: ::prost::alloc::string::String,
+    #[prost(string, tag="2")]
+    pub document_id: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub node_id: ::prost::alloc::string::String,
+    #[prost(string, tag="4")]
+    pub title: ::prost::alloc::string::String,
+    #[prost(string, tag="5")]
+    pub breadcrumb: ::prost::alloc::string::String,
+    #[prost(bool, tag="6")]
+    pub completed: bool,
+    /// The document sits in the trash. Flagged, never hidden.
+    #[prost(bool, tag="7")]
+    pub document_trashed: bool,
+    /// date | datetime_floating | datetime_zoned, with the canonical value:
+    /// YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS, or decimal epoch milliseconds.
+    #[prost(string, optional, tag="8")]
+    pub due_kind: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="9")]
+    pub due_value: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="10")]
+    pub due_zone: ::core::option::Option<::prost::alloc::string::String>,
+    /// low | medium | high | urgent.
+    #[prost(string, optional, tag="11")]
+    pub priority: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="12")]
+    pub list_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, tag="13")]
+    pub overdue: bool,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TasksView {
+    #[prost(string, tag="1")]
+    pub workspace_id: ::prost::alloc::string::String,
+    /// Five rows in agenda order on a first page; empty on a later one.
+    #[prost(message, repeated, tag="2")]
+    pub buckets: ::prost::alloc::vec::Vec<TaskBucketCount>,
+    /// Rail order, parents before their children; empty on a later page.
+    #[prost(message, repeated, tag="3")]
+    pub lists: ::prost::alloc::vec::Vec<TaskListSummary>,
+    #[prost(message, repeated, tag="4")]
+    pub rows: ::prost::alloc::vec::Vec<TaskItem>,
+    /// False while the read model has not reached this workspace yet.
+    #[prost(bool, tag="5")]
+    pub projected: bool,
+    #[prost(string, optional, tag="6")]
+    pub next_after: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="7")]
+    pub error_code: ::core::option::Option<::prost::alloc::string::String>,
+}
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct StateEvent {

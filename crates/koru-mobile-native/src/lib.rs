@@ -100,6 +100,9 @@ fn dispatch(operation: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
             bytes,
             koru_mobile_host::protobuf::run_timeline,
         ),
+        "store.tasks" => {
+            protobuf::<pb::TasksRequest, pb::TasksView>(bytes, koru_mobile_host::protobuf::tasks)
+        }
         "store.mutate_workspace" => protobuf::<pb::WorkspaceMutation, pb::MutationResult>(
             bytes,
             koru_mobile_host::protobuf::mutate_workspace,
@@ -111,6 +114,10 @@ fn dispatch(operation: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
         "store.mutate_document" => protobuf::<pb::DocumentMutation, pb::MutationResult>(
             bytes,
             koru_mobile_host::protobuf::mutate_document,
+        ),
+        "store.mutate_task" => protobuf::<pb::TaskMutation, pb::MutationResult>(
+            bytes,
+            koru_mobile_host::protobuf::mutate_task,
         ),
         "store.import_file" => protobuf::<pb::ImportFileRequest, pb::DocumentIdResult>(
             bytes,

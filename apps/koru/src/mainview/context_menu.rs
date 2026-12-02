@@ -493,6 +493,8 @@ pub enum MenuAction {
     MoveWorkspaceTo(koru_core::ProfileId),
     /// Put the workspace's id on the clipboard.
     CopyWorkspaceId,
+    /// Copy the document's canonical `koru://doc/<id>` URL to the clipboard.
+    CopyUrl,
 
     // ------------------------------------------------------------ attributes
     /// Parent of the attributes submenu on a library document (roadmap A2).
@@ -1628,6 +1630,7 @@ impl MenuAction {
             MenuAction::MoveWorkspaceDown => "Move Down",
             MenuAction::MoveToProfile => "Move to Profile",
             MenuAction::CopyWorkspaceId => "Copy ID",
+            MenuAction::CopyUrl => "Copy URL",
             MenuAction::Attributes => "Attributes",
             MenuAction::AttributeTags => "Tags\u{2026}",
             MenuAction::AttributeColor => "Color\u{2026}",
@@ -1929,7 +1932,7 @@ impl MenuAction {
             MenuAction::ListMoveToTop => Some(koru_draw::icons::ARROW_UP),
             MenuAction::PageDescription { .. } => Some(koru_draw::icons::NOTE),
             MenuAction::PageAttach => Some(koru_draw::icons::PAPERCLIP),
-            MenuAction::PageAddExisting => Some(koru_draw::icons::LINK),
+            MenuAction::PageAddExisting | MenuAction::CopyUrl => Some(koru_draw::icons::LINK),
             MenuAction::ListDelete
             | MenuAction::DeleteAiChat
             | MenuAction::TrashBot
@@ -2324,6 +2327,7 @@ pub fn tab_items_for(
     if document {
         let pop = items.pop();
         items.push(MenuAction::RevealInExplore);
+        items.push(MenuAction::CopyUrl);
         items.push(MenuAction::Rename);
         items.push(MenuAction::MoveToTrash);
         items.push(MenuAction::NewSocialPost);
@@ -2339,8 +2343,8 @@ pub fn tab_items_for(
 ///
 /// **Multi-select** leads with a non-selectable count header so every row can
 /// stay short ("Move to…", not "Move 4 nodes to…"), then: move, open tabs,
-/// open window, export, trash. Rename is single-only — one prompt cannot name
-/// several documents.
+/// open window, copy URL, export, trash. Rename is single-only — one prompt
+/// cannot name several documents.
 pub fn node_items(count: usize) -> Vec<MenuAction> {
     if count > 1 {
         vec![
@@ -2349,6 +2353,7 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
             MenuAction::MoveNodesTo(count),
             MenuAction::OpenInNewTab,
             MenuAction::OpenDocumentInNewWindow,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveNodesToTrash(count),
@@ -2360,6 +2365,7 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
             MenuAction::Rename,
             MenuAction::Attributes,
             MenuAction::MoveTo,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveToTrash,
@@ -2936,6 +2942,7 @@ pub fn page_link_items() -> Vec<MenuAction> {
     vec![
         MenuAction::OpenInNewTab,
         MenuAction::OpenDocumentInNewWindow,
+        MenuAction::CopyUrl,
         MenuAction::Rename,
         MenuAction::Divider,
         MenuAction::DetachFromPage,

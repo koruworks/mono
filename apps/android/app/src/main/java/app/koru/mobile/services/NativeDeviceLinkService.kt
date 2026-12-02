@@ -290,6 +290,26 @@ class NativeDeviceLinkService(
         api.run(id.value).toSnapshot()
     }
 
+    internal suspend fun tasks(workspace: WorkspaceId, days: TaskDays, page: TaskPage?, after: String?, view: TaskViewOptions): TaskBoard =
+        withContext(Dispatchers.IO) {
+            check(loaded) { "native_library_missing" }
+            api.tasks(
+                workspace = workspace.value,
+                windows = days.toWire(),
+                bucket = (page as? TaskPage.Queue)?.bucket?.token.orEmpty(),
+                listId = (page as? TaskPage.InList)?.listId.orEmpty(),
+                after = after,
+                sort = view.sort.token,
+                recentlyCompletedSince = days.recentlyCompletedSince.toString().takeIf { view.recentlyCompleted },
+            ).toBoard()
+        }
+
+    internal suspend fun mutateTask(document: DocumentId, node: String, completed: Boolean, on: java.time.LocalDate) =
+        withContext(Dispatchers.IO) {
+            check(loaded) { "native_library_missing" }
+            api.mutateTask(document.value, node, completed, on.toString()).requireOk()
+        }
+
     internal suspend fun runTimeline(id: DocumentId, newestFirstFrom: Int, len: Int): RunTimelinePage =
         withContext(Dispatchers.IO) {
             check(loaded) { "native_library_missing" }

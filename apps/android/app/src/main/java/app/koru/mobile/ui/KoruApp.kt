@@ -3,7 +3,6 @@
 package app.koru.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -13,32 +12,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
-import androidx.compose.material.icons.automirrored.outlined.NoteAdd
-import androidx.compose.material.icons.automirrored.outlined.StickyNote2
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.RestoreFromTrash
-import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -70,12 +58,8 @@ import app.koru.mobile.services.AccountIntent
 import app.koru.mobile.services.AccountScreenState
 import app.koru.mobile.services.CloudSyncDetail
 import app.koru.mobile.services.BlobTransferSnapshot
-import app.koru.mobile.services.ReleasedFiles
-import app.koru.mobile.services.blobTransferReport
-import app.koru.mobile.services.CloudSyncState
 import app.koru.mobile.services.DeviceStateEvent
 import app.koru.mobile.services.LinkedDevice
-import app.koru.mobile.services.linkingBlocked
 import app.koru.mobile.services.RelayState
 import app.koru.mobile.services.RelayStatus
 import app.koru.mobile.services.UpdateNotice
@@ -88,11 +72,21 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+/**
+ * The app has two halves. First launch is a short line — *Welcome*, then
+ * signing in or linking a computer, then *Ready*. Everything after is [Home]:
+ * one workspace at a time behind four tabs, with the pages that hang off it.
+ */
 private object Routes {
-    const val Devices = "devices"
-    const val Profiles = "profiles"
-    const val Workspaces = "workspaces/{profileId}"
-    const val Documents = "documents/{workspaceId}"
+    const val Welcome = "welcome"
+    const val SignIn = "sign-in?onboarding={onboarding}"
+    const val Link = "link?onboarding={onboarding}"
+    const val Ready = "ready/{path}"
+    const val Home = "home"
+    const val Sync = "sync"
+    fun signIn(onboarding: Boolean) = "sign-in?onboarding=$onboarding"
+    fun link(onboarding: Boolean) = "link?onboarding=$onboarding"
+    fun ready(path: ReadyPath) = "ready/${path.key}"
     const val Document = "document/{documentId}"
     const val Run = "run/{documentId}"
     const val Diagnostics = "diagnostics"
@@ -103,9 +97,7 @@ private object Routes {
     const val Licenses = "licenses"
     const val License = "license/{file}"
     fun license(file: String) = "license/$file"
-    fun workspaces(id: ProfileId) = "workspaces/${id.value}"
     fun cloudProgress(id: ProfileId) = "cloud-progress/${id.value}"
-    fun documents(id: WorkspaceId) = "documents/${id.value}"
     fun document(id: DocumentId) = "document/${id.value}"
     fun run(id: DocumentId) = "run/${id.value}"
 }
@@ -153,11 +145,11 @@ fun KoruApp(
     documentRemovals.firstOrNull()?.let { prompt ->
         LaunchedEffect(prompt.documentId, prompt.needsQuiescence) {
             model.closeRemovedDocument(prompt.documentId)
+            // Back to wherever the document was opened from. There is no
+            // per-workspace list to send somebody to any more: the tabs are
+            // the list, and they are already underneath.
             if (nav.currentBackStackEntry?.arguments?.getString("documentId") == prompt.documentId.value) {
-                nav.navigate(Routes.documents(prompt.workspaceId)) {
-                    popUpTo(Routes.Document) { inclusive = true }
-                    launchSingleTop = true
-                }
+                nav.popBackStack()
             }
         }
         val unnamedDocument = stringResource(R.string.document_subtitle)
@@ -179,50 +171,127 @@ fun KoruApp(
             },
         )
     }
-    NavHost(navController = nav, startDestination = Routes.Profiles) {
-        composable(Routes.Devices) {
-            val account by model.account.collectAsState()
-            LinkDeviceScreen(
-                model,
-                linkState,
-                account,
-                appearance.language,
-                onBack = nav::popBackStack,
-                onOpenDocument = { nav.navigate(Routes.document(it)) },
-            )
+    // Chosen once and saved with the back stack it belongs to. The first-launch
+    // choice is made at most one time; finishing it must not hand a rotated or
+    // restored Activity a different graph from the one its saved stack names.
+    val start = rememberSaveable { if (model.onboarded) Routes.Home else Routes.Welcome }
+    val goHome: () -> Unit = {
+        if (!nav.popBackStack(Routes.Home, inclusive = false)) {
+            nav.navigate(Routes.Home) {
+                popUpTo(nav.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
         }
-        composable(Routes.Profiles) {
+    }
+    val enterKoru: () -> Unit = {
+        model.finishOnboarding()
+        goHome()
+    }
+    NavHost(navController = nav, startDestination = start) {
+        composable(Routes.Welcome) {
             val visible by model.visibleProfiles.collectAsState()
             val account by model.account.collectAsState()
-            val cloudSync by model.cloudSync.collectAsState()
-            // The nightly's update notice floats over the start screen only:
-            // it is news, not an interruption, so it never covers a document.
-            val updateNotice by model.updateNotice.collectAsState()
-            val context = LocalContext.current
-            Box(Modifier.fillMaxSize()) {
-                ProfilesScreen(
-                    visible.rows,
-                    hiddenCount = visible.hiddenCount,
-                    cloudSync = cloudSync,
-                    activeAccountId = account.activeAccountId,
-                    onOpen = { model.selectProfile(it); nav.navigate(Routes.workspaces(it)) },
-                    onRename = model::renameProfile,
-                    onSetCloudSync = { profile, enabled ->
-                        model.setProfileCloudSync(profile, enabled, account.activeScope)
-                    },
-                    onSyncStatus = { nav.navigate(Routes.cloudProgress(it)) },
-                    onDevices = { nav.navigate(Routes.Devices) },
-                    onSettings = { nav.navigate(Routes.Settings) },
-                    onAccount = { nav.navigate(Routes.Account) },
-                )
-                UpdateBanner(
-                    notice = updateNotice,
-                    onDownload = model::downloadUpdate,
-                    onInstall = { model.installUpdate(context) },
-                    onDismiss = model::dismissUpdate,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+            // Somebody with content, an account or a linked device on this
+            // phone already made this choice — on an earlier build, or through
+            // a link that opened Koru. The question is not put to them again.
+            val settled = visible.rows.isNotEmpty() || account.signedIn || linkState is DeviceLinkState.Linked
+            LaunchedEffect(settled) { if (settled) enterKoru() }
+            WelcomeScreen(
+                accountAvailable = account.capable,
+                onCloud = { nav.navigate(Routes.signIn(onboarding = true)) },
+                onOffline = { nav.navigate(Routes.link(onboarding = true)) },
+            )
+        }
+        composable(Routes.SignIn, arguments = listOf(navArgument("onboarding") { type = NavType.BoolType; defaultValue = false })) { entry ->
+            val onboarding = entry.arguments?.getBoolean("onboarding") == true
+            val account by model.account.collectAsState()
+            val renderedScope = account.activeScope
+            LaunchedEffect(account.signedIn) {
+                if (!account.signedIn) return@LaunchedEffect
+                if (onboarding) {
+                    nav.navigate(Routes.ready(ReadyPath.Cloud)) { popUpTo(Routes.SignIn) { inclusive = true } }
+                } else {
+                    nav.popBackStack()
+                }
             }
+            SignInScreen(
+                state = account,
+                onAction = { intent -> model.accountAction(intent, appearance.language, renderedScope) },
+                onBack = nav::popBackStack,
+            )
+        }
+        composable(Routes.Link, arguments = listOf(navArgument("onboarding") { type = NavType.BoolType; defaultValue = false })) { entry ->
+            val onboarding = entry.arguments?.getBoolean("onboarding") == true
+            val startedLinked = remember { linkState is DeviceLinkState.Linked }
+            // A phone that was already linked is linked before and after
+            // adding another device, so for it the page leaves once an
+            // attempt it watched begin has ended in a link.
+            var sawLinking by remember { mutableStateOf(false) }
+            LaunchedEffect(linkState) {
+                if (linkState is DeviceLinkState.Linking) sawLinking = true
+                if (linkState !is DeviceLinkState.Linked || (startedLinked && !sawLinking)) return@LaunchedEffect
+                if (onboarding) {
+                    nav.navigate(Routes.ready(ReadyPath.Linked)) { popUpTo(Routes.Link) { inclusive = true } }
+                } else {
+                    nav.popBackStack()
+                }
+            }
+            LinkScreen(
+                state = linkState,
+                onBack = nav::popBackStack,
+                onLink = model::linkDevice,
+                startPairing = model::startPairing,
+                cancelPairing = model::cancelPairing,
+                onResetIdentity = model::resetDeviceIdentity,
+                onSkip = if (onboarding) enterKoru else null,
+            )
+        }
+        composable(Routes.Ready, arguments = listOf(navArgument("path") { type = NavType.StringType })) { entry ->
+            val path = ReadyPath.fromKey(entry.arguments?.getString("path"))
+            val account by model.account.collectAsState()
+            val visible by model.visibleProfiles.collectAsState()
+            val renderedScope = account.activeScope
+            ReadyScreen(
+                path = path,
+                account = account,
+                localProfiles = visible.rows,
+                peerName = (linkState as? DeviceLinkState.Linked)?.peerName,
+                // Every authorized Profile, which is what *All current
+                // Profiles* submits on the Account screen: nothing is left
+                // out, so nothing is removed.
+                onSyncAll = {
+                    model.accountAction(
+                        AccountIntent.SelectProfiles,
+                        appearance.language,
+                        renderedScope,
+                        profiles = account.profiles.map { it.id }.sortedBy { it.value },
+                    )
+                },
+                onRefresh = { model.accountAction(AccountIntent.RefreshProfiles, appearance.language, renderedScope) },
+                onChoose = { nav.navigate(Routes.Account) },
+                onOpen = enterKoru,
+            )
+        }
+        composable(Routes.Home) {
+            HomeScreen(
+                model = model,
+                onOpenDocument = { nav.navigate(Routes.document(it)) },
+                onSync = { nav.navigate(Routes.Sync) },
+                onSettings = { nav.navigate(Routes.Settings) },
+                onCloudProgress = { nav.navigate(Routes.cloudProgress(it)) },
+            )
+        }
+        composable(Routes.Sync) {
+            SyncScreen(
+                model = model,
+                locale = appearance.language,
+                onBack = nav::popBackStack,
+                onAccount = { nav.navigate(Routes.Account) },
+                onSignIn = { nav.navigate(Routes.signIn(onboarding = false)) },
+                onLinkDevice = { nav.navigate(Routes.link(onboarding = false)) },
+                onCloudProgress = { nav.navigate(Routes.cloudProgress(it)) },
+                onOpenDocument = { nav.navigate(Routes.document(it)) },
+            )
         }
         composable(Routes.CloudProgress, arguments = listOf(navArgument("profileId") { type = NavType.StringType })) { entry ->
             val id = ProfileId(entry.arguments?.getString("profileId").orEmpty())
@@ -252,65 +321,6 @@ fun KoruApp(
                 state = progress,
                 onToggle = presenter::toggle,
                 onBack = nav::popBackStack,
-            )
-        }
-        composable(Routes.Workspaces, arguments = listOf(navArgument("profileId") { type = NavType.StringType })) { entry ->
-            val id = ProfileId(entry.arguments?.getString("profileId").orEmpty())
-            LaunchedEffect(id) { model.selectProfile(id) }
-            val rows by model.workspaces.collectAsState()
-            val account by model.account.collectAsState()
-            WorkspacesScreen(
-                rows = rows,
-                throttled = account.signedIn && account.enrollments.any { it.id == id && it.failure == "enrollment_rate_limited" },
-                onBack = nav::popBackStack,
-                onOpen = { model.selectWorkspace(it); nav.navigate(Routes.documents(it)) },
-                onRename = model::renameWorkspace,
-                onArchive = model::setWorkspaceArchived,
-                onDelete = model::deleteWorkspace,
-                onRestore = model::restoreWorkspace,
-            )
-        }
-        composable(Routes.Documents, arguments = listOf(navArgument("workspaceId") { type = NavType.StringType })) { entry ->
-            val id = WorkspaceId(entry.arguments?.getString("workspaceId").orEmpty())
-            LaunchedEffect(id) { model.selectWorkspace(id) }
-            val rows by model.documents.collectAsState()
-            // Collected with the lifecycle, so the read stops when the app
-            // stops: D244 says a phone holds no timer of its own while
-            // backgrounded, and a `while (true)` on a ViewModel scope would be
-            // exactly that.
-            val transfers by model.observeTransfers(id)
-                .collectAsStateWithLifecycle(initialValue = null)
-            val lastRelease by model.lastRelease.collectAsState()
-            val context = LocalContext.current
-            DocumentsScreen(
-                rows,
-                transfers = transfers,
-                onAllowOnCellular = { model.setPicturesOnCellular(true) },
-                onClearLocal = { model.clearLocalFiles(id) },
-                lastRelease = lastRelease,
-                onDismissRelease = model::dismissRelease,
-                onBack = nav::popBackStack,
-                onOpen = { nav.navigate(Routes.document(it)) },
-                onOpenNote = { file -> model.openFileNote(file) { nav.navigate(Routes.document(it)) } },
-                onRename = model::renameDocument,
-                onTrash = model::moveDocumentToTrash,
-                onDeletePermanently = model::deleteDocumentPermanently,
-                fileDetails = model::fileBlob,
-                // The export waits for the bytes, then Android chooses the
-                // handler. A phone with nothing that plays this MIME is a
-                // sentence, not a crash.
-                onOpenFile = { file ->
-                    model.exportFile(file) { exported, mime ->
-                        if (!openExportedFile(context, exported, mime, share = false)) {
-                            model.reportNoHandler()
-                        }
-                    }
-                },
-                onShareFile = { file ->
-                    model.exportFile(file) { exported, mime ->
-                        openExportedFile(context, exported, mime, share = true)
-                    }
-                },
             )
         }
         composable(Routes.Document, arguments = listOf(navArgument("documentId") { type = NavType.StringType })) { entry ->
@@ -346,10 +356,13 @@ fun KoruApp(
             val localProfiles by model.visibleProfiles.collectAsState()
             AccountScreen(account, localProfiles.rows,
                 onAction = { intent, profile -> model.accountAction(intent, appearance.language, renderedScope, profile) },
-                onOffline = { nav.popBackStack(Routes.Profiles, false) },
+                onOffline = enterKoru,
                 onBack = { nav.popBackStack() },
                 onOpenLocal = { id ->
-                    if (localProfiles.rows.any { it.id == id }) { model.selectProfile(id); nav.navigate(Routes.workspaces(id)) }
+                    if (localProfiles.rows.any { it.id == id }) {
+                        model.openHome(id, model.lastWorkspace(id))
+                        enterKoru()
+                    }
                 },
                 onSwitchAccount = { model.accountAction(AccountIntent.SwitchAccount, appearance.language, renderedScope, accountId = it) },
                 hiddenProfileCount = localProfiles.hiddenCount,
@@ -404,7 +417,8 @@ fun KoruApp(
             OpenSourceLicensesScreen(onBack = nav::popBackStack, onOpen = { nav.navigate(Routes.license(it)) })
         }
         composable(Routes.License, arguments = listOf(navArgument("file") { type = NavType.StringType })) { entry ->
-            OpenSourceLicenseDocumentScreen(entry.arguments?.getString("file").orEmpty(), nav::popBackStack)
+            val file = entry.arguments?.getString("file").orEmpty()
+            OpenSourceLicenseDocumentScreen(file, nav::popBackStack)
         }
     }
 
@@ -418,160 +432,13 @@ fun KoruApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LinkDeviceScreen(
-    model: AppViewModel,
-    state: DeviceLinkState,
-    account: AccountScreenState,
-    locale: String,
-    onBack: (() -> Unit)?,
-    onOpenDocument: (DocumentId) -> Unit,
-) {
-    val context = LocalContext.current
-    val devices by model.linkedDevices.collectAsState()
-    val thisDevice by model.thisDevice.collectAsState()
-    val relinkAvailable by model.relinkAvailable.collectAsState()
-    val startedLinked = remember { state is DeviceLinkState.Linked }
-    var tab by remember { mutableIntStateOf(if (state is DeviceLinkState.Linked) 2 else 1) }
-    var code by remember { mutableStateOf("") }
-    var offer by remember { mutableStateOf<app.koru.mobile.services.PairingOffer?>(null) }
-    var offerError by remember { mutableStateOf<String?>(null) }
-    var offerAttempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(state) {
-        if (!startedLinked && state is DeviceLinkState.Linked) onBack?.invoke()
-    }
-    LaunchedEffect(tab, offerAttempt) {
-        if (tab == 0) runCatching { model.startPairing() }
-            .onSuccess { offer = it; offerError = null }
-            .onFailure { offerError = it.message ?: "unknown_error" }
-    }
-    DisposableEffect(tab) { onDispose { if (tab == 0) model.cancelPairing() } }
-    Scaffold(topBar = { TopAppBar(
-        title = { Text(stringResource(R.string.link_title)) },
-        navigationIcon = { if (onBack != null) TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
-    ) }) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // Above the tabs rather than inside one: the mismatch is a fact
-            // about the whole screen — none of the three tabs can do its job
-            // while it holds — where iOS, whose devices screen is one flat
-            // list, puts the same block in its state row.
-            if (state is DeviceLinkState.IdentityMismatch) {
-                IdentityMismatchBanner(model::resetDeviceIdentity)
-            }
-            PrimaryTabRow(selectedTabIndex = tab) {
-                listOf(R.string.new_device, R.string.enter_link_code, R.string.linked_devices)
-                    .forEachIndexed { index, label ->
-                        Tab(selected = tab == index, onClick = { tab = index }, text = { Text(stringResource(label)) })
-                    }
-            }
-            when (tab) {
-                0 -> Column(Modifier.fillMaxWidth().padding(KoruSpacing.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.scan_this_code))
-                    Spacer(Modifier.height(KoruSpacing.lg))
-                    offer?.let { current ->
-                        Image(
-                            qrBitmap(current.payload).asImageBitmap(),
-                            stringResource(R.string.device_link_qr),
-                            Modifier.size(260.dp),
-                        )
-                        Spacer(Modifier.height(KoruSpacing.md))
-                        Button(onClick = {
-                            // The clip's *label* is a debugging aid the system
-                            // shows in the clipboard editor, not a sentence
-                            // anybody reads in Koru — it stays English on
-                            // purpose, like a log line. The QR keeps the
-                            // https://koru.do/link-device# link so a camera
-                            // opens Koru; the clipboard gets the code alone.
-                            (context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Koru device link", current.payload.substringAfter('#')))
-                            Toast.makeText(context, R.string.code_copied, Toast.LENGTH_SHORT).show()
-                        }) { Text(stringResource(R.string.copy_link_code)) }
-                        // The count goes through the resource rather than a
-                        // Kotlin template, so the digits are the language's:
-                        // `Resources.getString` formats against the
-                        // configuration's locale and `"$n"` never does.
-                        Text(
-                            pluralStringResource(
-                                R.plurals.code_expires_in,
-                                current.expiresInSeconds,
-                                current.expiresInSeconds,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    } ?: offerError?.let { error ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                stringResource(R.string.link_code_failed, error),
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            TextButton(onClick = {
-                                offerError = null
-                                offerAttempt += 1
-                            }) { Text(stringResource(R.string.try_again)) }
-                        }
-                    } ?: CircularProgressIndicator()
-                }
-                1 -> Column(Modifier.fillMaxWidth().padding(KoruSpacing.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.link_explainer))
-                    Spacer(Modifier.height(KoruSpacing.lg))
-                    if (state is DeviceLinkState.Linking) CircularProgressIndicator()
-                    QrScanButton(
-                        // `linkingBlocked` covers Linking and Unavailable as well as
-                        // the identity mismatch (ADR-413's guard), so it is the one
-                        // condition rather than a second spelling of part of it.
-                        enabled = !state.linkingBlocked,
-                        onScanned = model::linkDevice,
-                    )
-                    Spacer(Modifier.height(KoruSpacing.md))
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text(stringResource(R.string.enter_link_code)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(KoruSpacing.sm))
-                Button(
-                    onClick = { model.linkDevice(code) },
-                    enabled = code.isNotBlank() && !state.linkingBlocked,
-                ) { Text(stringResource(R.string.link_device)) }
-                }
-                else -> LinkedDevicesList(
-                    thisDevice,
-                    devices,
-                    model.relayEnabled.collectAsState().value,
-                    model.relayStatus.collectAsState().value,
-                    model::setRelayEnabled,
-                    model::renameThisDevice,
-                    model::unlinkDevice,
-                    model::deviceHistory,
-                    onOpenDocument,
-                    account,
-                    relinkAvailable,
-                    {
-                        model.accountAction(
-                            AccountIntent.RelinkDevices,
-                            locale,
-                            account.activeScope,
-                            profiles = account.profiles.map { it.id },
-                        )
-                    },
-                )
-            }
-        }
-    }
-}
-
 /**
  * **The nightly's update notice** (TECHNICAL.final §5.5): a card at the foot
- * of the start screen. Download fetches and verifies the APK; Install hands it
+ * of the tabs. Download fetches and verifies the APK; Install hands it
  * to the system installer, which asks; Not now hides this build until a newer
  * one. Nothing at all in a build without updates, where the notice stays None.
  */
-@Composable private fun UpdateBanner(
+@Composable internal fun UpdateBanner(
     notice: UpdateNotice,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
@@ -645,7 +512,7 @@ private fun LinkDeviceScreen(
  * merely awkward: it destroys nothing (the old identity is moved aside on
  * disk) and the native host refuses it outright on a healthy device.
  */
-@Composable private fun IdentityMismatchBanner(onStartOver: () -> Unit) {
+@Composable internal fun IdentityMismatchBanner(onStartOver: () -> Unit) {
     var confirming by remember { mutableStateOf(false) }
     Column(
         Modifier
@@ -702,20 +569,88 @@ private fun LinkDeviceScreen(
     RelayState.Disconnected -> "${status.host} — " + stringResource(R.string.relay_state_disconnected)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun LinkedDevicesList(
-    thisDevice: LinkedDevice?,
-    devices: List<LinkedDevice>,
+/**
+ * The device-local relay switch (iroh-relay roadmap, decision №6), and the
+ * relink row beneath it when the account can offer one.
+ *
+ * The switch applies to the live host immediately, persists in
+ * SharedPreferences and never syncs. Off leaves same-network and direct sync
+ * working.
+ */
+@Composable internal fun RelayRows(
     relayEnabled: Boolean,
     relayStatus: RelayStatus?,
     setRelayEnabled: (Boolean) -> Unit,
+    account: AccountScreenState,
+    relinkAvailable: Boolean?,
+    relinkDevices: () -> Unit,
+) {
+    val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    ListItem(
+        colors = rowColors,
+        headlineContent = { Text(stringResource(R.string.use_relay)) },
+        supportingContent = {
+            Column {
+                Text(stringResource(R.string.use_relay_explainer))
+                // The connection as the host reads it now, refreshed by the
+                // same 1 s devices poll as the device rows — `<host> —
+                // <state>`, the desktop tray's rendering; Off carries no host
+                // worth naming, so the localized whole-row text stands alone.
+                // Absent (an old host, or none yet) shows nothing rather than
+                // a guess.
+                relayStatus?.let { status -> Text(relayStatusLine(status)) }
+            }
+        },
+        trailingContent = {
+            Switch(checked = relayEnabled, onCheckedChange = setRelayEnabled)
+        },
+    )
+    if (account.showRelinkDevices(relinkAvailable)) {
+        Hairline()
+        ListItem(
+            colors = rowColors,
+            headlineContent = { Text(stringResource(
+                if (account.relinkWaiting) R.string.relink_devices_waiting_state
+                else R.string.relink_devices,
+            )) },
+            supportingContent = {
+                Text(stringResource(
+                    when {
+                        account.relinkWaiting -> R.string.relink_devices_waiting
+                        account.relinkLoading(relinkAvailable) -> R.string.relink_devices_loading
+                        else -> R.string.relink_devices_explainer
+                    },
+                ))
+            },
+            trailingContent = {
+                if (account.relinkWaiting) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                } else {
+                    TextButton(
+                        enabled = account.canRelinkDevices(relinkAvailable),
+                        onClick = relinkDevices,
+                    ) { Text(stringResource(R.string.relink_devices_action)) }
+                }
+            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+/**
+ * This device and the ones it is linked to, as rows for a card.
+ *
+ * A column rather than a lazy list: it sits inside the Sync screen's own
+ * scroll, and a phone is linked to a handful of devices, not hundreds.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun LinkedDevicesContent(
+    thisDevice: LinkedDevice?,
+    devices: List<LinkedDevice>,
     renameThisDevice: (String) -> Unit,
     unlink: (String) -> Unit,
     loadHistory: suspend (String, Long?) -> app.koru.mobile.services.DeviceHistoryPage,
     onOpenDocument: (DocumentId) -> Unit,
-    account: AccountScreenState,
-    relinkAvailable: Boolean?,
-    relinkDevices: () -> Unit,
 ) {
     var renaming by remember { mutableStateOf(false) }
     var selectedDevice by remember { mutableStateOf<LinkedDevice?>(null) }
@@ -723,89 +658,32 @@ private fun LinkDeviceScreen(
     var historyNext by remember { mutableStateOf<Long?>(null) }
     var historyLoading by remember { mutableStateOf(false) }
     var historyError by remember { mutableStateOf<String?>(null) }
-    if (thisDevice == null && devices.isEmpty()) {
-        return EmptyState(Modifier, stringResource(R.string.no_linked_devices))
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
+    val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    Column(Modifier.fillMaxWidth()) {
         thisDevice?.let { device ->
-            item("this_device") {
-                ListItem(
-                    // Long-press renames this device, the way a long-press
-                    // renames a workspace.
-                    modifier = Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = { renaming = true },
-                    ),
-                    headlineContent = { Text(device.displayName) },
-                    supportingContent = {
-                        Text(
-                            listOfNotNull(
-                                stringResource(R.string.this_device),
-                                device.buildLabel,
-                                stringResource(R.string.long_press_to_rename),
-                            ).joinToString(" · "),
-                        )
-                    },
-                )
-                HorizontalDivider()
-            }
-        }
-        // The device-local relay switch (iroh-relay roadmap, decision №6):
-        // applies to the live host immediately, persists in SharedPreferences,
-        // never syncs. Off leaves same-network and direct sync working.
-        item("use_relay") {
             ListItem(
-                headlineContent = { Text(stringResource(R.string.use_relay)) },
+                colors = rowColors,
+                // Long-press renames this device, the way a long-press
+                // renames a workspace.
+                modifier = Modifier.combinedClickable(
+                    onClick = {},
+                    onLongClick = { renaming = true },
+                ),
+                leadingContent = { EntityTile(device.displayName, icon = Icons.Outlined.PhoneAndroid, size = 32.dp) },
+                headlineContent = { Text(device.displayName) },
                 supportingContent = {
-                    Column {
-                        Text(stringResource(R.string.use_relay_explainer))
-                        // The connection as the host reads it now, refreshed
-                        // by the same 1 s devices poll as the rows below —
-                        // `<host> — <state>`, the desktop tray's rendering;
-                        // Off carries no host worth naming, so the localized
-                        // whole-row text stands alone. Absent (an old host,
-                        // or none yet) shows nothing rather than a guess.
-                        relayStatus?.let { status -> Text(relayStatusLine(status)) }
-                    }
-                },
-                trailingContent = {
-                    Switch(checked = relayEnabled, onCheckedChange = setRelayEnabled)
+                    Text(
+                        listOfNotNull(
+                            stringResource(R.string.this_device),
+                            device.buildLabel,
+                            stringResource(R.string.long_press_to_rename),
+                        ).joinToString(" · "),
+                    )
                 },
             )
-            HorizontalDivider()
+            Hairline()
         }
-        if (account.showRelinkDevices(relinkAvailable)) {
-            item("relink_devices") {
-                ListItem(
-                    headlineContent = { Text(stringResource(
-                        if (account.relinkWaiting) R.string.relink_devices_waiting_state
-                        else R.string.relink_devices,
-                    )) },
-                    supportingContent = {
-                        Text(stringResource(
-                            when {
-                                account.relinkWaiting -> R.string.relink_devices_waiting
-                                account.relinkLoading(relinkAvailable) -> R.string.relink_devices_loading
-                                else -> R.string.relink_devices_explainer
-                            },
-                        ))
-                    },
-                    trailingContent = {
-                        if (account.relinkWaiting) {
-                            CircularProgressIndicator(Modifier.size(24.dp))
-                        } else {
-                            TextButton(
-                                enabled = account.canRelinkDevices(relinkAvailable),
-                                onClick = relinkDevices,
-                            ) { Text(stringResource(R.string.relink_devices_action)) }
-                        }
-                    },
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                HorizontalDivider()
-            }
-        }
-        items(devices) { device ->
+        devices.forEach { device ->
             // `getRelativeTimeSpanString` reads `Locale.getDefault()`, which
             // `AppearanceStore.applyLanguage` sets — so "3 minutes ago"
             // follows the language chosen *in Koru*, not the phone's. The
@@ -853,7 +731,9 @@ private fun LinkDeviceScreen(
                 )
             } ?: stringResource(R.string.no_state_changes)
             ListItem(
+                colors = rowColors,
                 modifier = Modifier.clickable { selectedDevice = device },
+                leadingContent = { EntityTile(device.displayName, icon = Icons.Outlined.Devices, size = 32.dp) },
                 headlineContent = {
                     Text(if (anotherInstallation) {
                         stringResource(R.string.device_another_installation, device.displayName)
@@ -877,7 +757,7 @@ private fun LinkDeviceScreen(
                     { TextButton(onClick = { unlink(device.deviceId) }) { Text(stringResource(R.string.unlink_device)) } }
                 } else null,
             )
-            HorizontalDivider()
+            Hairline()
         }
     }
     if (renaming && thisDevice != null) {
@@ -1062,302 +942,15 @@ private fun RenameDeviceDialog(current: String, dismiss: () -> Unit, rename: (St
     )
 }
 
-private fun qrBitmap(payload: String): Bitmap {
+internal fun qrBitmap(payload: String): Bitmap {
     val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 720, 720)
     return Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888).also { bitmap ->
         for (y in 0 until matrix.height) for (x in 0 until matrix.width) bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ProfilesScreen(
-    rows: List<Profile>,
-    hiddenCount: Int = 0,
-    cloudSync: CloudSyncState = CloudSyncState(),
-    activeAccountId: String? = null,
-    onOpen: (ProfileId) -> Unit,
-    onRename: (ProfileId, String) -> Unit,
-    onSetCloudSync: (ProfileId, Boolean) -> Unit = { _, _ -> },
-    onSyncStatus: (ProfileId) -> Unit = {},
-    onDevices: () -> Unit,
-    onSettings: () -> Unit,
-    onAccount: () -> Unit,
-) {
-    val attribution = rows.associate { it.id to localProfileAccountLabel(it) }
-    var actionProfile by remember { mutableStateOf<Profile?>(null) }
-    var profileForRename by remember { mutableStateOf<Profile?>(null) }
-    Box(Modifier.fillMaxSize()) {
-        EntityListScreen(
-            stringResource(R.string.profiles), rows, { it.displayLabel }, { attribution[it.id] },
-            { onOpen(it.id) }, onCreate = null, onBack = null, trailing = onDevices,
-            trailingLabel = stringResource(R.string.devices),
-            secondaryTrailing = onSettings,
-            secondaryTrailingLabel = stringResource(R.string.settings),
-            contentHeader = {
-                TextButton(onClick = onAccount, modifier = Modifier.padding(horizontal = KoruSpacing.md)) {
-                    Text(stringResource(R.string.account_title))
-                }
-                if (hiddenCount > 0) Text(stringResource(R.string.account_switcher_hidden, hiddenCount), Modifier.padding(horizontal = KoruSpacing.md))
-            },
-            onLongPress = { actionProfile = it },
-            leadingContent = { profile ->
-                val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                val colors = profileTileColors(
-                    profile.color,
-                    profile.id.value,
-                    dark,
-                    MaterialTheme.colorScheme.onSurface,
-                )
-                BoxedEntityIcon(
-                    emoji = profile.icon ?: profile.leadingEmoji,
-                    label = profile.displayName,
-                    containerColor = colors.background,
-                    contentColor = colors.foreground,
-                )
-            },
-        )
-        // The release version on the first screen, quiet and out of the way —
-        // the one answer "which build is on this phone?" should never need
-        // Developer → Diagnostics for. The branch is what tells two installs
-        // apart when they share a version; it is empty only when git was
-        // unavailable at build time, and then the label just ends.
-        val versionBranch = BuildConfig.GIT_BRANCH.takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
-        Text(
-            "v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE}$versionBranch",
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(KoruSpacing.md),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    actionProfile?.let { profile ->
-        ModalBottomSheet(onDismissRequest = { actionProfile = null }) {
-            Text(
-                profile.displayLabel,
-                modifier = Modifier.padding(horizontal = KoruSpacing.lg, vertical = KoruSpacing.sm),
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            WorkspaceActionRow(
-                label = stringResource(R.string.rename_profile),
-                icon = Icons.Outlined.Edit,
-                destructive = false,
-                onClick = {
-                    actionProfile = null
-                    profileForRename = profile
-                },
-            )
-            // Flipping the switch leaves the sheet open: the answer belongs to
-            // this row, and the other rows stay usable while it is in flight.
-            cloudSync.row(profile.id, profile.boundAccountId(), activeAccountId)?.let { row ->
-                CloudSyncActionRow(
-                    row = row,
-                    onChange = { enabled -> onSetCloudSync(profile.id, enabled) },
-                )
-            }
-            // For every Profile, not only a synced one: the screen is where a
-            // person learns that this Profile has no Cloud sync, too.
-            WorkspaceActionRow(
-                label = stringResource(R.string.cloud_progress_row),
-                icon = Icons.Outlined.Sync,
-                destructive = false,
-                onClick = {
-                    actionProfile = null
-                    onSyncStatus(profile.id)
-                },
-            )
-            Spacer(Modifier.height(KoruSpacing.lg))
-        }
-    }
-    profileForRename?.let { profile ->
-        RenameProfileDialog(
-            profile = profile,
-            dismiss = { profileForRename = null },
-            rename = { displayName ->
-                profileForRename = null
-                onRename(profile.id, displayName)
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun WorkspacesScreen(
-    rows: List<Workspace>,
-    throttled: Boolean,
-    onBack: () -> Unit,
-    onOpen: (WorkspaceId) -> Unit,
-    onRename: (WorkspaceId, String) -> Unit,
-    onArchive: (WorkspaceId, Boolean) -> Unit,
-    onDelete: (WorkspaceId) -> Unit,
-    onRestore: (WorkspaceId) -> Unit,
-) {
-    var showArchived by remember { mutableStateOf(false) }
-    var showDeleted by remember { mutableStateOf(false) }
-    var showOptions by remember { mutableStateOf(false) }
-    var sort by remember { mutableStateOf(WorkspaceSort.LastModified) }
-    var actionWorkspace by remember { mutableStateOf<Workspace?>(null) }
-    var debugWorkspace by remember { mutableStateOf<Workspace?>(null) }
-    var workspaceForRename by remember { mutableStateOf<Workspace?>(null) }
-    var workspaceForDelete by remember { mutableStateOf<Workspace?>(null) }
-    val visible = sortWorkspaces(
-        rows.filter { workspaceVisible(it, showArchived, showDeleted) },
-        sort,
-    )
-    val banner = if (rows.isEmpty()) stringResource(if (throttled) R.string.account_enrollment_throttled else R.string.workspaces_sync_empty) else null
-    EntityListScreen(
-        stringResource(R.string.workspaces),
-        visible,
-        { it.displayTitle },
-        { workspace ->
-            when {
-                workspace.deletedAtMillis != null -> stringResource(R.string.deleted)
-                workspace.archived -> stringResource(R.string.archived)
-                else -> null
-            }
-        },
-        { workspace -> onOpen(workspace.id) },
-        null,
-        onBack,
-        banner = banner,
-        bannerProgress = false,
-        headerActions = {
-            IconButton(onClick = { showOptions = true }) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = stringResource(R.string.workspace_options),
-                )
-            }
-        },
-        onLongPress = { actionWorkspace = it },
-        canOpen = { workspace -> workspace.deletedAtMillis == null },
-        leadingContent = { workspace ->
-            val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-            BoxedEntityIcon(
-                emoji = workspace.icon ?: workspace.leadingEmoji,
-                label = workspace.title,
-                containerColor = workspaceTileColor(workspace.color, dark)
-                    ?: MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            )
-        },
-    )
-    if (showOptions) {
-        ModalBottomSheet(onDismissRequest = { showOptions = false }) {
-            Text(
-                stringResource(R.string.workspace_options),
-                modifier = Modifier.padding(horizontal = KoruSpacing.lg, vertical = KoruSpacing.sm),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            WorkspaceFilterRow(
-                label = stringResource(R.string.show_archived),
-                checked = showArchived,
-                onCheckedChange = { showArchived = it },
-            )
-            WorkspaceFilterRow(
-                label = stringResource(R.string.show_deleted),
-                checked = showDeleted,
-                onCheckedChange = { showDeleted = it },
-            )
-            HorizontalDivider(Modifier.padding(vertical = KoruSpacing.sm))
-            Text(
-                stringResource(R.string.sort_by),
-                modifier = Modifier.padding(horizontal = KoruSpacing.lg, vertical = KoruSpacing.sm),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            WorkspaceSortRow(
-                label = stringResource(R.string.last_modified),
-                selected = sort == WorkspaceSort.LastModified,
-                onSelect = { sort = WorkspaceSort.LastModified },
-            )
-            WorkspaceSortRow(
-                label = stringResource(R.string.sort_az),
-                selected = sort == WorkspaceSort.TitleAscending,
-                onSelect = { sort = WorkspaceSort.TitleAscending },
-            )
-            WorkspaceSortRow(
-                label = stringResource(R.string.sort_za),
-                selected = sort == WorkspaceSort.TitleDescending,
-                onSelect = { sort = WorkspaceSort.TitleDescending },
-            )
-            Spacer(Modifier.height(KoruSpacing.lg))
-        }
-    }
-    actionWorkspace?.let { workspace ->
-        ModalBottomSheet(onDismissRequest = { actionWorkspace = null }) {
-            Text(
-                workspace.title,
-                modifier = Modifier.padding(horizontal = KoruSpacing.lg, vertical = KoruSpacing.sm),
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            workspaceActions(workspace).forEach { action ->
-                val label = when (action) {
-                    WorkspaceAction.Rename -> stringResource(R.string.rename_workspace)
-                    WorkspaceAction.Archive -> stringResource(R.string.archive_workspace)
-                    WorkspaceAction.Unarchive -> stringResource(R.string.unarchive_workspace)
-                    WorkspaceAction.Delete -> stringResource(R.string.delete_workspace)
-                    WorkspaceAction.Restore -> stringResource(R.string.restore_workspace)
-                    WorkspaceAction.DebugInfo -> stringResource(R.string.debug_info)
-                }
-                val icon = when (action) {
-                    WorkspaceAction.Rename -> Icons.Outlined.Edit
-                    WorkspaceAction.Archive -> Icons.Outlined.Archive
-                    WorkspaceAction.Unarchive -> Icons.Outlined.Unarchive
-                    WorkspaceAction.Delete -> Icons.Outlined.Delete
-                    WorkspaceAction.Restore -> Icons.Outlined.RestoreFromTrash
-                    WorkspaceAction.DebugInfo -> Icons.Outlined.BugReport
-                }
-                WorkspaceActionRow(
-                    label = label,
-                    icon = icon,
-                    destructive = action == WorkspaceAction.Delete,
-                    onClick = {
-                        actionWorkspace = null
-                        when (action) {
-                            WorkspaceAction.Rename -> workspaceForRename = workspace
-                            WorkspaceAction.Archive -> onArchive(workspace.id, true)
-                            WorkspaceAction.Unarchive -> onArchive(workspace.id, false)
-                            WorkspaceAction.Delete -> workspaceForDelete = workspace
-                            WorkspaceAction.Restore -> onRestore(workspace.id)
-                            WorkspaceAction.DebugInfo -> debugWorkspace = workspace
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.height(KoruSpacing.lg))
-        }
-    }
-    debugWorkspace?.let { workspace ->
-        WorkspaceDebugDialog(workspace = workspace, dismiss = { debugWorkspace = null })
-    }
-    workspaceForRename?.let { workspace ->
-        RenameWorkspaceDialog(
-            workspace = workspace,
-            dismiss = { workspaceForRename = null },
-            rename = { title ->
-                workspaceForRename = null
-                onRename(workspace.id, title)
-            },
-        )
-    }
-    workspaceForDelete?.let { workspace ->
-        DeleteWorkspaceDialog(
-            workspace = workspace,
-            dismiss = { workspaceForDelete = null },
-            delete = {
-                workspaceForDelete = null
-                onDelete(workspace.id)
-            },
-        )
-    }
-}
-
 @Composable
-private fun WorkspaceActionRow(
+internal fun WorkspaceActionRow(
     label: String,
     icon: ImageVector,
     destructive: Boolean,
@@ -1377,25 +970,30 @@ private fun WorkspaceActionRow(
  *  Cloud is actually doing for this Profile underneath it. A refusal shows its
  *  stable code verbatim — it is what a person reads back to us, so translating
  *  or prettifying it would lose the only thing it is for. */
+/** The one line under a Profile's Cloud sync switch, wherever that switch is
+ *  drawn. Null when there is nothing further to say than off. */
 @Composable
-private fun CloudSyncActionRow(
+internal fun cloudSyncDetailText(detail: CloudSyncDetail): String? = when (detail) {
+    is CloudSyncDetail.Idle -> null
+    is CloudSyncDetail.Working -> stringResource(R.string.account_cloud_sync_working)
+    is CloudSyncDetail.Complete -> stringResource(R.string.account_cloud_sync_complete)
+    is CloudSyncDetail.Partial ->
+        stringResource(R.string.account_cloud_sync_partial, detail.synced, detail.total)
+    is CloudSyncDetail.Failed ->
+        if (detail.code == "cloud_free_capacity_full") {
+            stringResource(R.string.account_cloud_sync_free_full)
+        } else {
+            detail.code
+        }
+    is CloudSyncDetail.Unattached -> stringResource(R.string.account_cloud_sync_unattached)
+}
+
+@Composable
+internal fun CloudSyncActionRow(
     row: app.koru.mobile.services.CloudSyncRow,
     onChange: (Boolean) -> Unit,
 ) {
-    val detail = when (val value = row.detail) {
-        is CloudSyncDetail.Idle -> null
-        is CloudSyncDetail.Working -> stringResource(R.string.account_cloud_sync_working)
-        is CloudSyncDetail.Complete -> stringResource(R.string.account_cloud_sync_complete)
-        is CloudSyncDetail.Partial ->
-            stringResource(R.string.account_cloud_sync_partial, value.synced, value.total)
-        is CloudSyncDetail.Failed ->
-            if (value.code == "cloud_free_capacity_full") {
-                stringResource(R.string.account_cloud_sync_free_full)
-            } else {
-                value.code
-            }
-        is CloudSyncDetail.Unattached -> stringResource(R.string.account_cloud_sync_unattached)
-    }
+    val detail = cloudSyncDetailText(row.detail)
     val color = if (row.interactive) {
         MaterialTheme.colorScheme.onSurface
     } else {
@@ -1425,7 +1023,7 @@ private fun CloudSyncActionRow(
 }
 
 @Composable
-private fun WorkspaceDebugDialog(workspace: Workspace, dismiss: () -> Unit) {
+internal fun WorkspaceDebugDialog(workspace: Workspace, dismiss: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = dismiss,
@@ -1477,7 +1075,7 @@ private fun DebugRow(label: String, value: String) {
 }
 
 @Composable
-private fun RenameProfileDialog(profile: Profile, dismiss: () -> Unit, rename: (String) -> Unit) {
+internal fun RenameProfileDialog(profile: Profile, dismiss: () -> Unit, rename: (String) -> Unit) {
     // Seeded with the raw name, not the display label, so a leading emoji is
     // part of what the person edits rather than something the rename drops.
     var value by remember(profile.id) { mutableStateOf(profile.displayName) }
@@ -1503,7 +1101,7 @@ private fun RenameProfileDialog(profile: Profile, dismiss: () -> Unit, rename: (
 }
 
 @Composable
-private fun RenameWorkspaceDialog(workspace: Workspace, dismiss: () -> Unit, rename: (String) -> Unit) {
+internal fun RenameWorkspaceDialog(workspace: Workspace, dismiss: () -> Unit, rename: (String) -> Unit) {
     var value by remember(workspace.id) { mutableStateOf(workspace.title) }
     AlertDialog(
         onDismissRequest = dismiss,
@@ -1527,7 +1125,7 @@ private fun RenameWorkspaceDialog(workspace: Workspace, dismiss: () -> Unit, ren
 }
 
 @Composable
-private fun DeleteWorkspaceDialog(workspace: Workspace, dismiss: () -> Unit, delete: () -> Unit) {
+internal fun DeleteWorkspaceDialog(workspace: Workspace, dismiss: () -> Unit, delete: () -> Unit) {
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.delete_workspace_named, workspace.title)) },
@@ -1558,7 +1156,7 @@ internal fun workspaceActions(workspace: Workspace): List<WorkspaceAction> = whe
 }
 
 @Composable
-private fun WorkspaceFilterRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+internal fun WorkspaceFilterRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(label) },
         trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
@@ -1569,7 +1167,7 @@ private fun WorkspaceFilterRow(label: String, checked: Boolean, onCheckedChange:
 }
 
 @Composable
-private fun WorkspaceSortRow(label: String, selected: Boolean, onSelect: () -> Unit) {
+internal fun WorkspaceSortRow(label: String, selected: Boolean, onSelect: () -> Unit) {
     ListItem(
         headlineContent = { Text(label) },
         leadingContent = { RadioButton(selected = selected, onClick = null) },
@@ -1617,178 +1215,6 @@ internal enum class DocumentProjection { Documents, Files }
 internal fun documentVisible(row: DocumentSummary, projection: DocumentProjection): Boolean =
     (projection == DocumentProjection.Files) == (row.kind == "file")
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun DocumentsScreen(
-    rows: List<DocumentSummary>,
-    transfers: BlobTransferSnapshot?,
-    onAllowOnCellular: () -> Unit,
-    onClearLocal: () -> Unit = {},
-    lastRelease: ReleasedFiles? = null,
-    onDismissRelease: () -> Unit = {},
-    onBack: () -> Unit,
-    onOpen: (DocumentId) -> Unit,
-    onOpenNote: (DocumentSummary) -> Unit,
-    onRename: (DocumentId, String) -> Unit,
-    onTrash: (DocumentId) -> Unit,
-    onDeletePermanently: (DocumentId) -> Unit,
-    /** The file's details, read once the sheet is open. Null while it loads. */
-    fileDetails: suspend (DocumentSummary) -> BlobReference?,
-    onOpenFile: (DocumentSummary) -> Unit,
-    onShareFile: (DocumentSummary) -> Unit,
-) {
-    var projection by remember { mutableStateOf(DocumentProjection.Documents) }
-    var actionDocument by remember { mutableStateOf<DocumentSummary?>(null) }
-    var documentForRename by remember { mutableStateOf<DocumentSummary?>(null) }
-    var documentForPermanentDelete by remember { mutableStateOf<DocumentSummary?>(null) }
-    // **Files are newest first; Documents keep the order they arrive in.**
-    // A file list is a record of what somebody saved, so the thing they just
-    // added is the thing they are looking for. Documents are navigated by name
-    // and reordering them under a person would move what they were reaching
-    // for. Ties fall back to the title so the order is stable rather than
-    // whatever the inventory happened to emit.
-    val visible = rows.filter { row -> documentVisible(row, projection) }
-        .let { filtered ->
-            if (projection == DocumentProjection.Files) {
-                filtered.sortedWith(
-                    compareByDescending<DocumentSummary> { it.updatedAtMillis }
-                        .thenBy { it.displayTitle.ifBlank { it.title } },
-                )
-            } else {
-                filtered
-            }
-        }
-    EntityListScreen(
-        stringResource(R.string.documents),
-        visible,
-        { it.displayTitle.ifBlank { stringResource(R.string.untitled) } },
-        { null },
-        onOpen = { onOpen(it.id) },
-        onCreate = null,
-        onBack = onBack,
-        contentHeader = {
-            PrimaryTabRow(selectedTabIndex = projection.ordinal) {
-                Tab(
-                    selected = projection == DocumentProjection.Documents,
-                    onClick = { projection = DocumentProjection.Documents },
-                    text = { Text(stringResource(R.string.documents)) },
-                )
-                Tab(
-                    selected = projection == DocumentProjection.Files,
-                    onClick = { projection = DocumentProjection.Files },
-                    text = { Text(stringResource(R.string.files)) },
-                )
-            }
-            // **Under the tabs, and only on Files.** It counts files and
-            // pictures, so above them it read as a statement about the
-            // Workspace and sat over a Documents tab it says nothing about.
-            if (projection == DocumentProjection.Files) {
-                transfers?.let {
-                    BlobTransferPanel(
-                        report = blobTransferReport(it),
-                        onAllowOnCellular = onAllowOnCellular,
-                        onClearLocal = onClearLocal,
-                        lastRelease = lastRelease,
-                        onDismissRelease = onDismissRelease,
-                    )
-                }
-            }
-        },
-        leadingContent = { document ->
-            BoxedEntityIcon(
-                emoji = document.leadingEmoji.takeIf { document.kind != "file" },
-                label = document.title,
-                fallbackIcon = if (document.kind == "file") {
-                    Icons.AutoMirrored.Outlined.InsertDriveFile
-                } else {
-                    Icons.Outlined.Description
-                },
-            )
-        },
-        onLongPress = { actionDocument = it },
-        canOpen = { it.kind != "file" },
-        rowTrailing = { document ->
-            // A file's note opens like any other document; back returns here.
-            document.noteId?.let {
-                IconButton(onClick = { onOpenNote(document) }) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.StickyNote2,
-                        contentDescription = stringResource(R.string.open_note),
-                    )
-                }
-            }
-        },
-    )
-    actionDocument?.let { document ->
-        ModalBottomSheet(onDismissRequest = { actionDocument = null }) {
-            Text(
-                document.title,
-                modifier = Modifier.padding(horizontal = KoruSpacing.lg, vertical = KoruSpacing.sm),
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (document.kind == "file") {
-                FileSheetDetails(document, transfers, fileDetails, onOpenFile, onShareFile)
-            }
-            WorkspaceActionRow(
-                label = stringResource(R.string.rename_document),
-                icon = Icons.Outlined.Edit,
-                destructive = false,
-                onClick = {
-                    actionDocument = null
-                    documentForRename = document
-                },
-            )
-            if (document.kind == "file" && document.noteId == null) {
-                WorkspaceActionRow(
-                    label = stringResource(R.string.add_note),
-                    icon = Icons.AutoMirrored.Outlined.NoteAdd,
-                    destructive = false,
-                    onClick = {
-                        actionDocument = null
-                        onOpenNote(document)
-                    },
-                )
-            }
-            WorkspaceActionRow(
-                label = stringResource(R.string.move_to_trash),
-                icon = Icons.Outlined.Delete,
-                destructive = true,
-                onClick = {
-                    actionDocument = null
-                    onTrash(document.id)
-                },
-            )
-            WorkspaceActionRow(
-                label = stringResource(R.string.document_delete_forever_confirm),
-                icon = Icons.Outlined.Delete,
-                destructive = true,
-                onClick = { actionDocument = null; documentForPermanentDelete = document },
-            )
-            Spacer(Modifier.height(KoruSpacing.lg))
-        }
-    }
-    documentForPermanentDelete?.let { document ->
-        AlertDialog(
-            onDismissRequest = { documentForPermanentDelete = null },
-            title = { Text(stringResource(R.string.document_delete_forever_title)) },
-            text = { Text(stringResource(R.string.document_delete_forever_body, document.title)) },
-            confirmButton = { TextButton(onClick = { documentForPermanentDelete = null; onDeletePermanently(document.id) }) { Text(stringResource(R.string.document_delete_forever_confirm)) } },
-            dismissButton = { TextButton(onClick = { documentForPermanentDelete = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
-    documentForRename?.let { document ->
-        RenameDocumentDialog(
-            document = document,
-            dismiss = { documentForRename = null },
-            rename = { title ->
-                documentForRename = null
-                onRename(document.id, title)
-            },
-        )
-    }
-}
-
 /**
  * Hand an exported file to whatever app the person has for it.
  *
@@ -1800,7 +1226,7 @@ internal fun documentVisible(row: DocumentSummary, projection: DocumentProjectio
  * @return false when nothing on the phone handles the type, which is a
  * sentence worth saying rather than an exception worth throwing.
  */
-private fun openExportedFile(
+internal fun openExportedFile(
     context: android.content.Context,
     file: java.io.File,
     mimeType: String,
@@ -1838,7 +1264,7 @@ private fun openExportedFile(
  * should not pay for a detail one sheet shows.
  */
 @Composable
-private fun FileSheetDetails(
+internal fun FileSheetDetails(
     document: DocumentSummary,
     transfers: BlobTransferSnapshot?,
     fileDetails: suspend (DocumentSummary) -> BlobReference?,
@@ -1910,7 +1336,7 @@ private fun FileWhereabouts(transfers: BlobTransferSnapshot?) {
 }
 
 @Composable
-private fun RenameDocumentDialog(
+internal fun RenameDocumentDialog(
     document: DocumentSummary,
     dismiss: () -> Unit,
     rename: (String) -> Unit,
@@ -1935,127 +1361,6 @@ private fun RenameDocumentDialog(
             ) { Text(stringResource(R.string.rename)) }
         },
     )
-}
-
-@Composable
-private fun BoxedEntityIcon(
-    emoji: String?,
-    label: String,
-    fallbackIcon: ImageVector? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    contentColor: Color = MaterialTheme.colorScheme.onSurface,
-) {
-    Surface(
-        modifier = Modifier.size(40.dp),
-        shape = MaterialTheme.shapes.small,
-        color = containerColor,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            when {
-                emoji != null -> Text(emoji, style = MaterialTheme.typography.titleLarge)
-                fallbackIcon != null -> Icon(
-                    fallbackIcon,
-                    contentDescription = null,
-                    tint = contentColor,
-                )
-                else -> Text(
-                    label.trim().firstOrNull()?.uppercase() ?: "?",
-                    color = contentColor,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun <T> EntityListScreen(
-    title: String,
-    rows: List<T>,
-    primary: @Composable (T) -> String,
-    secondary: @Composable (T) -> String?,
-    onOpen: ((T) -> Unit)?,
-    onCreate: ((String) -> Unit)?,
-    onBack: (() -> Unit)?,
-    trailing: (() -> Unit)? = null,
-    trailingLabel: String = stringResource(R.string.developer),
-    secondaryTrailing: (() -> Unit)? = null,
-    secondaryTrailingLabel: String = "",
-    banner: String? = null,
-    bannerProgress: Boolean = banner != null,
-    headerActions: (@Composable RowScope.() -> Unit)? = null,
-    leadingContent: (@Composable (T) -> Unit)? = null,
-    rowTrailing: (@Composable (T) -> Unit)? = null,
-    onLongPress: ((T) -> Unit)? = null,
-    canOpen: (T) -> Boolean = { true },
-    contentHeader: (@Composable () -> Unit)? = null,
-) {
-    var creating by remember { mutableStateOf(false) }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = { if (onBack != null) TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
-                actions = {
-                    if (trailing != null) TextButton(onClick = trailing) { Text(trailingLabel) }
-                    if (secondaryTrailing != null) TextButton(onClick = secondaryTrailing) { Text(secondaryTrailingLabel) }
-                    if (onCreate != null) TextButton(onClick = { creating = true }) { Text(stringResource(R.string.create)) }
-                    headerActions?.invoke(this)
-                },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.padding(padding)) {
-        contentHeader?.invoke()
-        if (banner != null) {
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(KoruSpacing.md)) {
-                    Text(banner)
-                    if (bannerProgress) {
-                        Spacer(Modifier.height(KoruSpacing.sm))
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        }
-        if (rows.isEmpty() && banner == null) {
-            EmptyState(Modifier, stringResource(R.string.empty_state))
-        } else {
-            LazyColumn(contentPadding = PaddingValues(vertical = KoruSpacing.sm)) {
-                items(rows) { row ->
-                    val supportingText = secondary(row)
-                    // The row itself opens — every row, not only ones with a
-                    // long-press action. There is no separate "Open" affordance.
-                    val rowModifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = { if (canOpen(row)) onOpen?.invoke(row) },
-                            onLongClick = if (onLongPress != null) {
-                                { onLongPress(row) }
-                            } else {
-                                null
-                            },
-                        )
-                    ListItem(
-                        headlineContent = { Text(primary(row), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = supportingText?.let { text ->
-                            { Text(text, maxLines = 1) }
-                        },
-                        leadingContent = leadingContent?.let { content ->
-                            { content(row) }
-                        },
-                        trailingContent = rowTrailing?.let { content ->
-                            { content(row) }
-                        },
-                        modifier = rowModifier,
-                    )
-                    HorizontalDivider()
-                }
-            }
-        }
-        }
-    }
-    if (creating && onCreate != null) CreateDialog(title, { creating = false }) { creating = false; onCreate(it) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2209,27 +1514,10 @@ private fun BoxedEntityIcon(
     }
 }
 
-@Composable private fun EmptyState(modifier: Modifier, message: String) {
-    Column(modifier.fillMaxSize().padding(KoruSpacing.xl), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(message, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-@Composable private fun CreateDialog(title: String, dismiss: () -> Unit, create: (String) -> Unit) {
-    var value by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(stringResource(R.string.create_named, title)) },
-        text = { OutlinedTextField(value, { value = it }, label = { Text(stringResource(R.string.name_or_title)) }, singleLine = true) },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } },
-        confirmButton = { Button(onClick = { create(value) }, enabled = value.isNotBlank()) { Text(stringResource(R.string.create)) } },
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun DiagnosticsScreen(state: AppUiState, implementation: String, account: app.koru.mobile.services.AccountDiagnostics, onBack: () -> Unit) {
     val configuration = LocalConfiguration.current
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.developer)) }, navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } }) }) { padding ->
+    Scaffold(topBar = { KoruTopBar(stringResource(R.string.developer), onBack) }) { padding ->
         val values = listOf(
             stringResource(R.string.platform) to "Android ${android.os.Build.VERSION.RELEASE}",
             stringResource(R.string.app_version) to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",

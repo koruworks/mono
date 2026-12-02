@@ -58,6 +58,7 @@ pub mod native_effect;
 pub use native_effect::{
     NativeEffectBinding, NativeEffectDrainReceipt, NativeEffectFence, NativeEffectKind,
 };
+pub mod peer_lease;
 pub mod personal_attributes;
 pub mod ports;
 pub mod profile_account;

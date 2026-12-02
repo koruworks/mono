@@ -39,7 +39,7 @@ fun SettingsScreen(
 ) {
     Scaffold(topBar = { TopAppBar(
         title = { Text(stringResource(R.string.settings)) },
-        navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+        navigationIcon = { BackButton(onBack) },
     ) }) { padding ->
         LazyColumn(
             Modifier.padding(padding),

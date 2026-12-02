@@ -90,6 +90,20 @@ class BrowserSignInTest {
         )) assertFalse(refused, BrowserSignIn.isProviderPage(refused))
     }
 
+    @Test fun koruOwnLoginPageIsTheOnlyKoruPageOpened() {
+        assertTrue(BrowserSignIn.isProviderPage("https://www.koru.do/en/login?flow=abc"))
+        assertTrue(BrowserSignIn.isProviderPage("https://koru.do/pt-BR/login?flow=abc"))
+        for (refused in listOf(
+            "http://www.koru.do/en/login?flow=abc",
+            "https://www.koru.do/en/subscribe?flow=abc",
+            "https://www.koru.do/en/login/extra?flow=abc",
+            "https://www.koru.do:8443/en/login?flow=abc",
+            "https://www.koru.do.evil.example/en/login",
+            "https://evil.example/en/login",
+            "https://user@www.koru.do/en/login",
+        )) assertFalse(refused, BrowserSignIn.isProviderPage(refused))
+    }
+
     @Test fun onlyTheKoruCallbackPathIsAcceptedAsTheReturn() {
         assertTrue(BrowserSignIn.isCallback(callback))
         for (refused in listOf(

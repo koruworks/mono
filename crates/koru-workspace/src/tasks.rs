@@ -592,6 +592,12 @@ impl Workspace {
                     format!("the tasks document {id:?}: {e}"),
                 )
             })?;
+            let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+            crate::window_peer::pin(
+                doc.doc(),
+                self.peer
+                    .first_open(store_root.as_deref(), format!("document:{id:?}")),
+            );
             self.replay_trouble
                 .extend(session.replay_buffered(&mut doc));
             // Before undo, and for the reason `open_document_in` states at

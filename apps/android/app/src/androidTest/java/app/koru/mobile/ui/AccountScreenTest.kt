@@ -117,7 +117,8 @@ class AccountScreenTest {
         text(R.string.account_unavailable).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.account_google)).assertDoesNotExist()
         text(R.string.account_offline).performClick()
-        compose.onNodeWithText(label(R.string.back)).performClick()
+        // Back is an arrow now; its name is still the word.
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
         compose.runOnIdle {
             assertEquals(1, offline)
             assertEquals(1, back)
@@ -130,11 +131,15 @@ class AccountScreenTest {
         show(AccountScreenState(phase = AccountPhase.SignedOut, capable = true))
         text(R.string.account_google).performClick()
         text(R.string.account_apple).performClick()
-        compose.onNodeWithText(label(R.string.account_email)).assertDoesNotExist()
+        text(R.string.account_email).performClick()
         text(R.string.account_offline).performClick()
         compose.runOnIdle {
             assertEquals(
-                listOf(AccountIntent.SignIn to null, AccountIntent.SignInWithApple to null),
+                listOf(
+                    AccountIntent.SignIn to null,
+                    AccountIntent.SignInWithApple to null,
+                    AccountIntent.SignInWithEmail to null,
+                ),
                 actions,
             )
             assertEquals(1, offline)

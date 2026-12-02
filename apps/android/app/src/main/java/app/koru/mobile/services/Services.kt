@@ -168,6 +168,33 @@ interface DocumentService {
  * its activity at a time, and an observer that reports a new version at the
  * document observer's own rhythm.
  */
+/**
+ * A workspace's tasks, read from the same query the desktop's Tasks view
+ * asks. Read-only: a task is ticked inside its page.
+ */
+interface TaskService {
+    /**
+     * The five queues' counts and the lists with theirs, plus the rows of
+     * [page] when one is named. [after] continues a page from the row it
+     * ended on, and such an answer carries rows only. [view] orders the rows
+     * and decides whether just-ticked ones stay; it never changes a count.
+     */
+    suspend fun board(
+        workspaceId: WorkspaceId,
+        days: TaskDays,
+        page: TaskPage?,
+        after: String? = null,
+        view: TaskViewOptions = TaskViewOptions(),
+    ): TaskBoard
+
+    /**
+     * Complete or reopen one task. [on] is the reader's day, recorded as the
+     * day a completion happened. Completing a task completes what it
+     * contains; that is the Store's rule, not this caller's.
+     */
+    suspend fun setCompleted(documentId: DocumentId, nodeId: String, completed: Boolean, on: java.time.LocalDate)
+}
+
 interface RunService {
     suspend fun view(id: DocumentId): RunSnapshot
     suspend fun timeline(id: DocumentId, newestFirstFrom: Int, len: Int = WINDOW): RunTimelinePage
@@ -304,7 +331,7 @@ data class IncomingShare(val files: List<IncomingSharedFile>)
  * Ingest for externally shared content.
  *
  * A saved item becomes an ordinary `kind == "file"` document in the Store, so
- * it lists in the Documents screen's Files tab and replicates like anything
+ * it lists under Files in the Docs tab and replicates like anything
  * else. There is no second projection to observe.
  */
 interface WorkspaceFileService {

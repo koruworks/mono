@@ -279,8 +279,9 @@ does not retry anything or ask Koru Cloud again sooner. Click the row again to
 close it. A Workspace held for another reason — a metered connection, your own
 pause — opens onto *No document is waiting for another device.*
 
-**The same, on an Android phone.** Long-press a Profile on the Profiles screen
-and choose **Sync status**. The screen shows the same summary line, the same
+**The same, on an Android phone.** Tap the workspace name at the top, open
+**Sync & devices** under the profiles and tap a Profile; or long-press a
+Profile in that sheet and choose **Sync status**. The screen shows the same summary line, the same
 row per Workspace and the same counts as the desktop pane, in the same words; a
 held reason reads as it does on that Workspace's *Files and pictures* card. Tap
 a held row — or one with files parked — to open it onto the documents it is
@@ -338,9 +339,10 @@ The first version
 covers shared buttons, icon buttons and selected drawing/layout seams, with
 incomplete coverage clearly reported.
 
-On Android, **Devices → Enter link code → Scan QR code** prepares Google's QR
+On Android, **Sync & devices → Link a device** opens on **Scan QR code**: tap
+the dark frame and Koru prepares Google's QR
 scanner before opening its camera. The first use may need an internet connection
-to download the scanner component. **Cancel** stops preparation; leaving the tab
+to download the scanner component. **Cancel** stops preparation; leaving the page
 or backgrounding Koru also prevents a delayed scanner from opening. If it cannot
 start, retry after checking Google Play services or paste the link code instead.
 Koru itself does not request camera access for this Google-hosted scanner.
@@ -404,14 +406,52 @@ outline", read "a task list".
 
 ## Mobile foundation
 
-You can open a Profile's **Workspaces** screen while its connection and sync
-continue. If no workspaces have arrived on Android, the screen explains that
-workspaces from your other devices will appear as they sync. Keep a device with
-that Profile online; you can go back or use content already on this device.
-The message clears when workspaces arrive. Workspace creation on mobile is not
-available yet.
+**The first time Android opens, it asks one thing: how you want to start.**
+**Sign in with Koru Cloud** signs you in with Google, Apple or email — Apple
+and email finish in your browser and bring you back to Koru — and then lists
+the Profiles in your account; **Sync all profiles** brings every one of them
+to the phone, and **Choose Profiles** opens the Account page if you want only
+some. **Use offline** needs no account: scan the code your computer shows, type
+it, or show this phone's own code to the other device. **Not now** opens Koru
+with nothing linked, and both ways stay available afterwards under **Sync &
+devices**. A phone that already holds your work, an account or a linked device
+is never asked.
 
-On Android, open **Account** from Profiles or Settings to sign in with Google
+**After that Android shows one workspace at a time, behind four tabs.**
+**Today** lists what is due today, overdue work included, and then the pages
+you changed most recently. **Docs** holds the workspace's **Pages** and
+**Files**, with a search field that narrows the list to the titles matching
+what you type. **Tasks** shows the same five queues as the computer (Today,
+Next, Upcoming, Later and Completed) and the workspace's lists, each with how
+many open tasks it holds; tap one to see its tasks. Tap the circle beside a
+task to tick it off, and tap it again to undo that; ticking a task also ticks
+everything inside it, as on the computer. Tap the task itself to open the page
+it is written in. A task you added straight to a list is not written in a page,
+so tapping it does nothing. The **…** beside a queue's or a list's name opens
+the same two choices as the computer's: **Show recently completed**, which
+keeps what you ticked since yesterday on the page, struck through, and the
+order, by **Due date**, **Priority**, **Modified** or **Manual**. The phone
+keeps that choice until the app is closed. You cannot add a task from these
+lists yet: do that inside a page, or on your computer. A checkbox in a page that
+was never made a task is not counted, on the phone or the computer. **Chat**
+is in the bar and says that it is not on the phone yet: Koru's AI chat stays
+on your computer for now.
+
+**Tap the workspace's name at the top to switch.** The sheet shows every
+Profile on the phone across the top and the current Profile's workspaces
+beneath; tap one to go there. Koru reopens on the workspace you left, and each
+Profile remembers its own. Long-press a Profile to rename it, turn its Cloud
+sync on or off, or open its **Sync status**; long-press a workspace to rename,
+archive, delete or restore it. The **⋯** beside *Workspaces* shows archived
+and deleted workspaces and changes the order.
+
+If no workspaces have arrived on Android, the tabs explain that
+workspaces from your other devices will appear as they sync. Keep a device with
+that Profile online; you can switch Profile or use content already on this
+device. The message clears when workspaces arrive. Workspace creation on mobile
+is not available yet.
+
+On Android, tap the workspace name at the top to reach **Sync & devices** and **Settings**; open **Account** from either to sign in with Google
 or **Sign in with Apple** and choose authorized Profiles to sync. Apple opens
 in your browser; after you approve, Koru comes back by itself. If the browser
 instead shows *Finish signing in to Koru*, press **Open Koru** there. The account name is separate from
@@ -445,8 +485,9 @@ require another Google sign-in. These account screens are translated into the
 eight supported Android languages; live provider and two-device acceptance
 remain unverified.
 
-Android opens Profiles, then Workspaces, then Documents from its embedded,
-replicated Koru Store. Tap a document row or **Open** to read the complete page.
+Android reads its Profiles, workspaces and pages from its embedded,
+replicated Koru Store. Tap a page in **Today** or **Docs** to read it complete;
+tap a file to see what it is and open or share it.
 An outlined cloud beside the pencil means this document's Cloud transport is
 currently active. If Koru cannot positively establish that state, the icon is
 hidden; it does not use peer activity or account sign-in as a substitute.
@@ -517,8 +558,9 @@ healthy app. The Developer screen shows the platform/build, contract
 version, active IDs, locale and active service implementation. Light and dark
 appearance follow the device; see [the mobile guide](../../apps/android/README.md).
 
-**Both phones name their build on the profiles screen** — `v0.1.0 #7 - branch`,
-small and grey in the bottom corner — so answering "which build is this?" for a
+**Both phones name their build where you choose a Profile** — `v0.1.0 #7 - branch`,
+small and grey: on Android at the foot of the switcher sheet and of **Sync &
+devices**, on iOS in the bottom corner of the profiles screen — so answering "which build is this?" for a
 bug report never means opening the Developer screen. The branch is there only
 when the build was made from a git checkout.
 
@@ -548,7 +590,7 @@ list re-checks who is online every second, but only while the page is in
 front. The nav's **Linked devices** row shows how many devices are linked.
 
 **Every linked device says what it runs.** The linked-devices list — **Manage
-› Linked devices** on the desktop, the Devices tab on Android — shows
+› Linked devices** on the desktop, **Sync & devices** on Android — shows
 under each name the version, channel, branch (development builds only) and
 operating system that device last reported, and whether it is reached
 *directly* or *through a relay* while online. The tone says how far apart two
@@ -604,8 +646,8 @@ Profiles already connected and local content remain available.
 If connection requests are temporarily limited, Koru explains that it will retry
 automatically. Your selected Profiles stay queued, and local content remains
 available. Retry cannot shorten that server wait; there is no need to sign out
-or restart. Android's empty Workspaces screen shows the same explanation while
-that Profile is waiting for the limit to clear.
+or restart. Android shows the same explanation in place of that Profile's
+workspaces while it is waiting for the limit to clear.
 
 On desktop, the existing-Profile chooser in **Manage
 Profiles → Create Profile** offers **One**, **Selected**, and **All current**.
@@ -671,7 +713,7 @@ the revocation through an available trusted path. Unlink does not erase content
 already stored on either device.
 
 On Android, a signed-in account can reconnect without a QR code. Open
-**Devices → Linked devices** and choose **Relink** in the **Relink devices**
+**Sync & devices** and choose **Relink** in the **Relink devices**
 row. Koru submits all Profiles currently authorized for that account through
 the normal Profile connection ceremony. The row immediately says **Waiting to
 relink** and disables repeat taps. If no authorized device is online, it keeps
@@ -700,8 +742,8 @@ devices cannot reach each other directly, they meet through Koru's own relay
 server — run by Koru, not a third party. Every device has a **Use relay**
 switch, on by default: on the desktop it is both in the menu of the Koru icon
 in the notification area and in **Manage › Linked devices**; on a
-phone it is the switch on the Devices screen (the *Linked devices* tab on
-Android). Beneath each desktop switch Koru names the relay this device uses and
+phone it is the switch on the Devices screen (on Android, **Sync &
+devices**). Beneath each desktop switch Koru names the relay this device uses and
 whether it is currently *connecting*, *connected* or *disconnected*. Turning it off stops relayed
 connections for **that device only**, and immediately — no restart. Devices
 on the same network, or with a working direct connection, keep syncing, and
@@ -722,7 +764,7 @@ the full profile-and-workspace picker below it. Each item's name is editable
 before saving, and each can carry an optional note that lands as the saved
 file's note (on iOS the name and note fields are on the destination sheet the
 app shows when a share still needs one). Each item is saved into the chosen
-workspace and appears under **Files** on the Documents screen, beside anything
+workspace and appears under **Files** in the **Docs** tab, beside anything
 filed there from the desktop. Saved items are Store content, so they reach a
 linked desktop the way everything else does. If one item of a multi-item share
 cannot be read, the whole share is undone rather than partly saved.
