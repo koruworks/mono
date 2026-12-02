@@ -82,6 +82,9 @@ pub struct CodexControl {
     /// that streamed none has its `text` read instead, so a message never
     /// vanishes and one that streamed is never said twice.
     streamed_messages: BTreeSet<(AgentTurnId, String)>,
+    /// The message whose words the turn said last, by its item id: a
+    /// different one starts a new paragraph.
+    speaking: BTreeMap<AgentTurnId, String>,
     attachment_paths: BTreeMap<(AgentTurnId, String), AttachmentId>,
     events: VecDeque<AgentEvent>,
     diagnostics: ProviderDiagnostics,
@@ -181,6 +184,7 @@ impl CodexControl {
             approvals: BTreeMap::new(),
             questions: BTreeMap::new(),
             streamed_messages: BTreeSet::new(),
+            speaking: BTreeMap::new(),
             attachment_paths: BTreeMap::new(),
             events: VecDeque::new(),
             diagnostics: ProviderDiagnostics::default(),

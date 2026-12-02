@@ -153,10 +153,7 @@ impl CodexControl {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 self.streamed_messages.insert((turn_id, item_id.to_owned()));
-                self.queue(AgentEvent::MessageDelta {
-                    turn_id,
-                    text: text.to_owned(),
-                })
+                self.say(turn_id, item_id, text)
             }
             "item/started" => self.handle_item(params, false),
             "item/completed" => self.handle_item(params, true),
@@ -266,12 +263,40 @@ impl CodexControl {
             return Ok(());
         }
         match item.get("text").and_then(Value::as_str) {
-            Some(text) if !text.is_empty() => self.queue(AgentEvent::MessageDelta {
-                turn_id,
-                text: text.to_owned(),
-            }),
+            Some(text) if !text.is_empty() => self.say(turn_id, item_id, text),
             _ => Ok(()),
         }
+    }
+
+    /// **Words of message `item_id`**, as the reply's. Codex says a turn in
+    /// separate messages — *"I'll link the footer and check the page."*,
+    /// then, after work it may report as no tool at all, *"The footer now
+    /// links …"* — and the reply's stream has nothing between them, so the
+    /// second ran on from the first's full stop (Steven, 2026-12-01: "No
+    /// space after dot?"). A message that follows another starts a new
+    /// paragraph; the worker's reply seam then adds no second one.
+    fn say(
+        &mut self,
+        turn_id: AgentTurnId,
+        item_id: &str,
+        text: &str,
+    ) -> Result<(), ProviderFailure> {
+        if text.is_empty() {
+            return self.queue(AgentEvent::MessageDelta {
+                turn_id,
+                text: String::new(),
+            });
+        }
+        let follows = self
+            .speaking
+            .insert(turn_id, item_id.to_owned())
+            .is_some_and(|last| last != item_id);
+        let text = if follows && !text.starts_with('\n') {
+            format!("\n\n{text}")
+        } else {
+            text.to_owned()
+        };
+        self.queue(AgentEvent::MessageDelta { turn_id, text })
     }
 
     /// **A picture the agent chose to look at** (koru-ai D38): a step,
@@ -472,6 +497,7 @@ impl CodexControl {
             .retain(|(attachment_turn_id, _), _| *attachment_turn_id != turn_id);
         self.streamed_messages
             .retain(|(message_turn_id, _)| *message_turn_id != turn_id);
+        self.speaking.remove(&turn_id);
         let status = turn
             .get("status")
             .and_then(Value::as_str)
