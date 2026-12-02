@@ -77,6 +77,11 @@ pub(crate) mod cloud_sync;
 pub(crate) mod context_menu;
 mod delegate;
 pub(crate) mod dictation;
+mod directory_file_close;
+mod directory_files;
+mod directory_mutations;
+mod directory_removal;
+mod directory_roots;
 mod document_appearance;
 pub(crate) mod draw;
 mod error_dialog;
@@ -120,6 +125,7 @@ pub(crate) mod routing;
 mod run_trash;
 mod runs;
 mod schedules;
+mod search_accessibility;
 mod session;
 mod session_backend;
 mod session_lanes;
@@ -991,6 +997,11 @@ pub struct MainView {
     move_undo: Option<Vec<MoveUndo>>,
     /// The centred **Move to…** picker, when open.
     move_to: Option<move_to::MoveToSurface>,
+    directory_ui: directory_roots::DirectoryUi,
+    directory_files: directory_files::DirectoryFiles,
+    directory_removal: directory_removal::State,
+    directory_mutations: directory_mutations::State,
+    directory_file_close: directory_file_close::DirectoryFileClose,
     /// The terminal font picker, and whose font it is choosing.
     font_picker: Option<font_picker::Open>,
     /// Who this window says it is, written into documents it bins so the *other*
@@ -2114,6 +2125,11 @@ impl MainView {
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
+            directory_ui: directory_roots::DirectoryUi::default(),
+            directory_files: directory_files::DirectoryFiles::default(),
+            directory_removal: directory_removal::State::default(),
+            directory_mutations: directory_mutations::State::default(),
+            directory_file_close: directory_file_close::DirectoryFileClose::default(),
             font_picker: None,
             actor: None,
             welcome_owner: None,
@@ -2795,6 +2811,7 @@ impl MainView {
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
         search.configure_modal(Self::command_bar_chips());
+        search.set_directory_warning(self.directory_ui.index_warning.clone());
         if koru_features::tasks()
             && let Some(workspace) = self.current_workspace()
         {
@@ -2905,6 +2922,14 @@ impl MainView {
     /// "the selected row" would be an obscure way of spelling "the tab you are
     /// looking at". Pointing at a row is how you say which one you mean.
     fn rename_here(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        // A local file is not the native document still active behind its tab.
+        // Filesystem rename has its own future action, never a NodeId fallback.
+        if self.explore.directory_tree.has_focus()
+            || (matches!(self.tabs().active_tab().view, TabView::Notepad(_))
+                && !self.explore.has_focus())
+        {
+            return false;
+        }
         let (px, py) = self.pointer;
         // A Profile page first when it is the tab showing: `F2` there means
         // the workspace row you have selected, which is the only thing it
@@ -3868,7 +3893,26 @@ impl MainView {
         match action {
             NewDocumentAction::Keep => true,
             NewDocumentAction::Cancel => {
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) {
+                    self.cancel_directory_entry_prompt();
+                }
                 self.new_document = None;
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) =>
+            {
+                self.submit_directory_entry_name(name);
                 true
             }
             // The Agents tree's asks: the committed name becomes a typed
@@ -4408,6 +4452,9 @@ impl MainView {
         if self.socials_close_veto(|index| index == i) {
             return true;
         }
+        if self.file_close_tabs_veto(|index| index == i, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close(i) {
             return false;
@@ -4443,6 +4490,9 @@ impl MainView {
             return false;
         }
         if self.socials_close_veto(|index| index == i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index == i, true) {
             return true;
         }
         self.remember_closed_tab(i);
@@ -4641,6 +4691,9 @@ impl MainView {
         if self.socials_close_veto(|index| index != i) {
             return true;
         }
+        if self.file_close_tabs_veto(|index| index != i, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close_others(i) {
             return false;
@@ -4667,6 +4720,9 @@ impl MainView {
         if self.socials_close_veto(|_| true) {
             return true;
         }
+        if self.file_close_tabs_veto(|_| true, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close_all_unpinned() {
             return false;
@@ -4684,6 +4740,9 @@ impl MainView {
             return true;
         }
         if self.socials_close_veto(|index| index < i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index < i, false) {
             return true;
         }
         let before = self.shown_documents();
@@ -4705,6 +4764,9 @@ impl MainView {
             return true;
         }
         if self.socials_close_veto(|index| index > i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index > i, false) {
             return true;
         }
         let before = self.shown_documents();
@@ -4768,6 +4830,7 @@ impl MainView {
                         | MenuAction::NewDocument
                         | MenuAction::MiniApp
                         | MenuAction::OpenRecentDocument(_)
+                        | MenuAction::OpenRecentFile(_)
                         | MenuAction::Canvases
                         | MenuAction::NewCanvas
                         | MenuAction::NewShell
@@ -5189,6 +5252,8 @@ impl MainView {
                 MenuAction::Delegate => self.begin_delegation(delegate::DelegationOrigin::Blank),
                 MenuAction::NewCanvas => self.new_canvas(),
                 MenuAction::OpenRecentDocument(id) => self.open_recent_document(id),
+                MenuAction::OpenRecentFile(id) => context_menu::plus_file(id)
+                    .is_some_and(|target| self.open_directory_file(target)),
                 MenuAction::Documents
                 | MenuAction::Canvases
                 | MenuAction::NewShell
@@ -8323,6 +8388,21 @@ impl MainView {
         let agents = live(true);
         let chats = self.plus_recent_chats();
         context_menu::set_plus_snapshots(recents, shells, agents, chats);
+        context_menu::set_plus_files(
+            self.directory_files
+                .recents
+                .as_slice()
+                .iter()
+                .map(|file| {
+                    let target = koru_api_client::directory_roots::DirectoryTarget {
+                        root: file.root(),
+                        relative: file.relative_path().clone(),
+                    };
+                    let name = directory_files::file_name(&target);
+                    (target, name)
+                })
+                .collect(),
+        );
         context_menu::set_plus_canvases(canvases);
         context_menu::set_task_lists(
             self.list_table
@@ -8625,6 +8705,7 @@ impl MainView {
     /// happens, so the container's invariants stay in one file.
     fn apply(&mut self, ws: &WorkspaceDoc, out: Outcome) -> bool {
         match out {
+            Outcome::Directory(action) => self.directory_action(action),
             Outcome::Ignored => false,
             Outcome::Consumed => true,
             Outcome::SelectTab(i) => self.select(i),
@@ -10284,8 +10365,10 @@ impl MainView {
     /// list (`Settings::recents`), so the wipe happens here, and the Jump List
     /// follows on its next sync.
     fn clear_recents(&mut self) -> bool {
+        let files_changed = !self.directory_files.recents.as_slice().is_empty();
+        self.directory_files.recents = Default::default();
         if self.recents.is_empty() {
-            return false;
+            return files_changed;
         }
         self.recents.clear();
         self.recents_stale = true;
@@ -11581,6 +11664,10 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Canvas(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::Leaf(l) => Leaf::mouse_down(l, doc, lx, ly, ctrl),
+            TabView::Notepad(view) => {
+                View::set_mods(view, mods);
+                View::mouse_down(view, doc, lx, ly, ctrl)
+            }
         };
         let handled = handled || dismissed;
         if matches!(hit, Hit::Content) {
@@ -11625,6 +11712,9 @@ impl MainView {
     }
 
     fn mouse_up_inner(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         // A chat's lifted picture viewer takes the release of its own press.
         match self.lifted_viewer() {
             Some(LiftedViewer::AiPane) => return self.ai_chat.mouse_up(),
@@ -11841,6 +11931,7 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_up(r, doc),
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
+            TabView::Notepad(view) => View::mouse_up(view, doc),
         };
         handled || was_dragging_tab
     }
@@ -11951,7 +12042,9 @@ impl View for MainView {
             return None;
         }
         let pane = self.focused_view_rect();
-        let mut target = if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
+        let mut target = if self.tabs().active_tab().notepad_view().is_some() {
+            self.directory_ime_target()?
+        } else if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
             View::ime_target(app.as_ref())?
         } else {
             let leaf = self.active_editing_leaf_ref()?;
@@ -11975,6 +12068,9 @@ impl View for MainView {
         target: koru_workspace_host::ImeTargetId,
         event: &winit::event::Ime,
     ) -> bool {
+        if Self::is_directory_ime_target(target) {
+            return self.directory_ime(target, event);
+        }
         if matches!(event, winit::event::Ime::Disabled) {
             for (_, group) in self.panes.iter_groups_mut() {
                 for tab in group.iter_tabs_mut() {
@@ -12215,6 +12311,9 @@ impl View for MainView {
         if self.file_preview.is_some() {
             return self.file_preview_key(key);
         }
+        if self.directory_modal_open() {
+            return self.directory_modal_key(key);
+        }
         if let Some(support) = self.support.as_mut()
             && support.key(key)
         {
@@ -12254,6 +12353,9 @@ impl View for MainView {
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         if self.file_preview.is_some() {
             return self.file_preview_press(x, y);
+        }
+        if self.directory_modal_open() {
+            return self.directory_modal_press(x, y);
         }
         // The recorder sees every press, with its position — a no-op unless a
         // capture is live. A press that reaches the document's content is
@@ -12309,6 +12411,9 @@ impl View for MainView {
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -12363,6 +12468,18 @@ impl View for MainView {
             || self.recording_modal.is_some()
         {
             return true;
+        }
+        if self.directory_modal_open() {
+            return true;
+        }
+        if self.sidebar.is_open() {
+            let band = self.explore.directory_band(self.explore_area());
+            if band.contains(x, y) {
+                if let Some(action) = self.explore.directory_tree.context(band, x, y) {
+                    self.directory_action(action);
+                }
+                return true;
+            }
         }
         // **A right-click on a running session in the + menu's *Active* list**
         // is that session's own menu — Terminate among its rows, behind the
@@ -12519,6 +12636,7 @@ impl View for MainView {
                     TabView::MiniApp(app) => View::context_menu(app.as_mut(), doc, lx, ly),
                     TabView::Reminders(r) => View::context_menu(r, doc, lx, ly),
                     TabView::Leaf(l) => View::context_menu(l, doc, lx, ly),
+                    TabView::Notepad(view) => View::context_menu(view, doc, lx, ly),
                 };
                 // **A right-click is a tail too.** The Tasks and Trash tabs
                 // answer a context menu by *asking* for one — the row is theirs,
@@ -12568,6 +12686,9 @@ impl View for MainView {
     /// is what makes a hover menu usable at all.
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if self.directory_modal_open() {
+            return self.directory_modal_move(x, y);
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -12678,6 +12799,9 @@ impl View for MainView {
     }
 
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -12809,12 +12933,17 @@ impl View for MainView {
             TabView::Ocr(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Canvas(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
+            TabView::Notepad(view) => View::mouse_double_click(view, doc, lx, ly),
         };
         // A Profile page's double-clicked workspace opens through the window.
         handled | self.drain_manage_requests()
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.directory_modal_open() {
+            self.directory_modal_scroll(delta);
+            return;
+        }
         if let Some(preview) = self.file_preview.as_mut() {
             preview.scroll_by(delta, self.viewport);
             return;
@@ -13038,6 +13167,7 @@ impl View for MainView {
             TabView::Ocr(r) => View::scroll_by(r, delta),
             TabView::Canvas(c) => c.wheel(delta, local.0, local.1),
             TabView::Leaf(l) => Leaf::scroll_by(l, delta),
+            TabView::Notepad(view) => View::scroll_by(view, delta),
         }
     }
 
@@ -13353,6 +13483,7 @@ impl View for MainView {
                 TabView::Ocr(r) => View::cursor_icon(r),
                 TabView::Canvas(c) => View::cursor_icon(c),
                 TabView::Leaf(l) => View::cursor_icon(l),
+                TabView::Notepad(view) => View::cursor_icon(view),
             },
             Some(Hit::Sidebar) => self.explore.cursor_icon(),
             Some(Hit::Context) => self.context_view.cursor_icon(),
@@ -13615,6 +13746,7 @@ impl View for MainView {
                     TabView::Ocr(r) => View::invalidate(r),
                     TabView::Canvas(c) => View::invalidate(c),
                     TabView::Leaf(l) => View::invalidate(l),
+                    TabView::Notepad(view) => View::invalidate(view),
                 }
             }
         }
@@ -13725,6 +13857,7 @@ impl View for MainView {
             search.draw_modal(scene, root, self.viewport, caret_on, pointer);
         }
         self.draw_font_picker(scene, root);
+        self.draw_directory_modal(scene, root);
         if self.move_to.is_some() {
             let bounds = self.move_to_bounds();
             draw_scene::fill(
@@ -13804,6 +13937,93 @@ impl View for MainView {
                 }
             }
         }
+    }
+
+    fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_directory_launch(path)
+    }
+
+    fn open_directory_target(
+        &mut self,
+        workspace: WorkspaceId,
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        kind: koru_api_client::directory_roots::DirectoryEntryKind,
+    ) -> bool {
+        self.open_directory_search_target(workspace, target, kind)
+    }
+
+    fn prepare_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+    ) {
+        self.prepare_root_removal(operation, root);
+    }
+
+    fn finish_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>,
+    ) {
+        self.finish_root_removal(operation, root, snapshot);
+    }
+
+    fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_directory_launch(path)
+    }
+
+    fn prepare_directory_rename(
+        &mut self,
+        operation: u64,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+        capture: bool,
+    ) -> bool {
+        self.prepare_entry_rename(operation, source, subtree, capture)
+    }
+    fn directory_mutation_finished(
+        &mut self,
+        operation: u64,
+        request: &koru_workspace_host::directory_roots::rename::MutationRequest,
+        result: &Result<
+            koru_workspace_host::directory_roots::rename::MutationResult,
+            koru_workspace_host::directory_roots::rename::MutationFailure,
+        >,
+    ) {
+        self.finish_entry_mutation(operation, request, result);
+    }
+
+    fn directory_copy_chosen(
+        &mut self,
+        tab: u64,
+        request: u64,
+        path: Option<std::path::PathBuf>,
+    ) -> bool {
+        self.directory_copy_destination(tab, request, path)
+    }
+
+    fn directory_workspace_created(
+        &mut self,
+        intent: u64,
+        workspace: Result<WorkspaceId, String>,
+        path: std::path::PathBuf,
+    ) -> bool {
+        self.directory_created(intent, workspace, path)
+    }
+
+    fn directory_navigation_finished(
+        &mut self,
+        origin: uuid::Uuid,
+        intent: u64,
+        path: std::path::PathBuf,
+        result: Result<(), String>,
+    ) -> bool {
+        self.directory_navigation_done(origin, intent, path, result)
+    }
+
+    fn directory_navigation_cancelled(&mut self, origin: uuid::Uuid, intent: u64) -> bool {
+        self.directory_navigation_cancel(origin, intent)
     }
 
     fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
@@ -13915,9 +14135,14 @@ impl View for MainView {
 
     fn set_window_focused(&mut self, focused: bool) {
         if focused {
+            self.directory_files.reactivated.set(true);
+            self.directory_ui.refresh_requested.set(true);
             self.refresh_mini_app_pins();
         }
         self.each_tab_mut(|tab| {
+            if let Some(view) = tab.notepad_view_mut() {
+                View::set_window_focused(view, focused);
+            }
             if let TabView::MiniApp(app) = &mut tab.view {
                 View::set_window_focused(app.as_mut(), focused);
             }
@@ -14131,6 +14356,9 @@ impl View for MainView {
         if self.socials_window_close_veto() {
             return true;
         }
+        if self.file_window_close_veto() {
+            return true;
+        }
         if self.fab_only {
             // The icon's ✕ does not exist; a close from the OS just hides it.
             self.background_intents.push_back(
@@ -14153,6 +14381,17 @@ impl View for MainView {
 
     fn is_global_search(&self) -> bool {
         self.search_only
+    }
+
+    fn request_runtime_transition(
+        &mut self,
+        target: koru_workspace_host::RuntimeTransition,
+    ) -> bool {
+        self.file_runtime_transition_veto(target)
+    }
+
+    fn cancel_runtime_transition(&mut self) {
+        self.cancel_file_runtime_transition();
     }
 
     fn is_feedback_window(&self) -> bool {
@@ -16459,6 +16698,9 @@ impl View for MainView {
         let (view, doc) = self.tabs_mut().active_mut().doc(ws);
         let before = doc.version();
         match view {
+            TabView::Notepad(view) => {
+                view.paste_text(text);
+            }
             TabView::MiniApp(app) if app.owns(doc) => {
                 if let Some(leaf) = app.focused_leaf() {
                     View::paste_text(leaf, doc, text);
@@ -16790,6 +17032,9 @@ impl View for MainView {
 
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
+            self.directory_ui.deadline(),
+            self.directory_files.deadline(),
+            self.directory_mutations.deadline(),
             self.files_reader
                 .pending
                 .then(|| Instant::now() + Duration::from_millis(50)),
@@ -16871,6 +17116,9 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let directories_changed = self.maintain_directories()
+            | self.maintain_directory_files()
+            | self.maintain_directory_file_close();
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
         self.refresh_help();
@@ -17346,6 +17594,7 @@ impl View for MainView {
         ) && self.drain_manage_requests();
         files_reader_changed
             || view_changed
+            || directories_changed
             || manage_asked
             || session_changed
             || runs_changed
@@ -17727,6 +17976,9 @@ impl MainView {
         if self.chrome_focus.is_some() && self.chrome_focus_key(ws, key, text, mods) {
             return true;
         }
+        if self.directory_context_key(key, text, mods) {
+            return true;
+        }
         // An open popover takes Esc, the arrows and Enter — and **lets
         // everything else through**. A panel hanging off a column is not a
         // modal over the document, so Ctrl+E must still shut the pane under it
@@ -17882,7 +18134,10 @@ impl MainView {
                 Chord::NextContextSection => self.next_context_section(),
                 Chord::CopyCloudDetails => self.copy_cloud_details(),
                 Chord::SaveSnapshot => {
-                    if let TabView::Socials(view) = self.tabs_mut().active_view() {
+                    if let TabView::Notepad(view) = self.tabs_mut().active_view() {
+                        view.request_save();
+                        true
+                    } else if let TabView::Socials(view) = self.tabs_mut().active_view() {
                         view.save_draft()
                     } else {
                         self.prompt_save_snapshot()
@@ -17949,6 +18204,7 @@ impl MainView {
             TabView::Ocr(r) => View::key(r, doc, key, text, mods),
             TabView::Canvas(c) => View::key(c, doc, key, text, mods),
             TabView::Leaf(l) => Leaf::key(l, doc, key, text, mods),
+            TabView::Notepad(view) => View::key(view, doc, key, text, mods),
         };
         inputdebug::write(format_args!("[Koru][input] view key tab handled={handled}"));
         if handled {
@@ -20444,6 +20700,7 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_move(r, lx, ly),
             TabView::Canvas(c) => View::mouse_move(c, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_move(l, lx, ly),
+            TabView::Notepad(view) => View::mouse_move(view, lx, ly),
         };
         reminder_moved
             || moved

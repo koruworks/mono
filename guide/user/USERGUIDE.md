@@ -2063,6 +2063,11 @@ second
 notification-area icon. The plain ✕ still quits. Your work is saved on the
 way in, so a machine shut down overnight loses nothing.
 
+Store backups contain Koru documents and imported files. Attached local folders
+and their original files stay outside the backup. After restoring a full Store
+backup, add those folders again on this device; the previous Store is preserved
+by the restore operation.
+
 **Which build is this?** *About Koru* holds one row naming it — *Koru 0.4.0 ·
 build 214* — and clicking it opens that exact version's release-notes page.
 A build nobody published has no page, so its row is greyed and does nothing;
@@ -5911,10 +5916,33 @@ than bringing back something they removed.
 
 ## Installing Koru
 
-**A release is one zip file, and there is nothing to install.** Download it,
-extract it wherever you like — a folder in your documents, a second drive, a
-memory stick — and run **`koru.bat`**, or `koru.exe` directly. No installer, no
-administrator, no registry.
+**On Windows, use Setup or the portable zip.** Setup installs for your user
+without administrator rights. The zip can be extracted wherever you like;
+run **`koru.bat`** or `koru.exe` directly.
+
+Setup offers **Add Koru to PATH and the right-click menu**, checked on the
+first installation. It remembers the last choice for that channel on upgrades
+and reinstalls; uninstall removes owned integration without changing that choice.
+With integration enabled, open a new terminal and use `koru .`, or right-click
+one folder (or its background) and choose **Open in Koru**. For an individual
+file, choose **Open with Koru**. This does not change default file associations
+or offer multiple-selection opening.
+
+You can enable or disable it later in the Agent tray's **Links → Terminal and
+right-click menus** section. The tray shows whether this installation is in PATH and
+which installation owns the file and folder menus. Existing PATH entries keep their order,
+so an earlier entry can still decide which `koru` a terminal runs. Enabling a
+different installation changes the menu owner; disabling or uninstalling
+one removes only the entries it still owns, preserving other channels and PATH
+entries you added yourself. An isolated development `--root` cannot change this
+integration. If cleanup cannot complete safely, uninstall keeps the installed
+programs and reports the failure so you can resolve it and retry.
+
+Before installing, upgrading or uninstalling, save your edits and close all Koru
+windows, including other copies or channels. Setup checks this before stopping
+background services, so an unsaved window keeps the service it needs to save.
+If a process remains in the installation folder, Setup stops and preserves the
+programs instead of forcing it to quit.
 
 Inside the zip are six programs and everything they need: `koru.exe`, which is
 the workspace window; `koru-agent.exe`, which owns the notification-area icon, global shortcuts,
@@ -6136,6 +6164,103 @@ A **profile** is you — personal, work, or school. A **workspace** is a place t
 put things, and a profile has as many as you like. Both are held by the Koru
 Store, not by a folder you chose — see
 [Where your work is kept](#where-your-work-is-kept).
+
+On Windows, **Local folders** in Explore can show an existing folder alongside
+your Koru documents. Run `koru .` in the folder, using the full executable path
+if Koru is not on PATH, or choose **Add folder**. Choose an existing workspace
+or create one named after the folder. A folder already attached to a workspace
+opens that workspace; a subfolder reveals its place in the same tree.
+
+These are the original files on this device. Adding a folder does not import
+copies or sync its contents. The local tree stays below native content in every
+Explore view, with its own scrolling. It respects the folder's `.gitignore`
+rules and hides dot-prefixed files and folders. Linked folders are shown as
+links and open in their app instead of being expanded.
+
+Right-click a root folder, or focus it and press **Shift+F10**, to choose
+**Remove from workspace**. This leaves the folder and its files on disk. Koru
+asks about unsaved edits from that folder across open windows, then removes
+its file tabs and recent-file entries. Other attached folders stay in place.
+If you edit a file while removal finishes, Koru keeps that newer buffer visible
+with **Save a copy**; it does not reopen that detached file on the next launch.
+Empty split panes return to Welcome while preserving your split layout.
+
+On Windows, a local folder's menu offers **New file** and **New folder**.
+**Rename** changes an item's name within its current folder. Koru refuses an
+existing destination, including a change of letter case on a typical Windows
+volume; choose an unused intermediate name if needed. These operations change
+the original files on disk. Recycling and deletion are not available yet.
+
+Renaming keeps text you are editing. If an affected tab is already saving,
+finish that save and retry. You can keep typing during a rename; an explicit
+Save waits for the confirmed new path and saves the text captured when you
+requested it. Later typing remains unsaved. If Koru cannot confirm the rename,
+it keeps the buffer with **Save a copy** and **Reload** available, without
+automatically writing to the old path. A confirmed folder rename also updates
+its descendants in local search; a previously incomplete scan still needs
+**Refresh** to finish discovering the tree.
+
+Workspace search shows a separate **Local files** group with each result's
+folder and relative path. It searches included file and folder names, plus
+already-local UTF-8 text up to 5 MiB per file. Binary and larger files are found
+by name. Searching does not request downloads of cloud-only contents. These
+results stay on this device and are not added to AI mentions, MCP search or
+native document search history. Global search and native-only filters such as
+tags or Trash do not include this group.
+
+On Windows, supported Cloud Files folders are browsable when their folder
+contents are already available locally. If the folder itself still needs
+downloading or population, make it available in Explorer or your provider's
+app first. Koru can refuse both Open and Open in app until it can validate the
+containing folders. Opening an individual cloud-only file can request its
+download once those folders are available. Saving files with special cloud
+attributes currently requires their own app.
+
+Koru indexes a folder when it is opened and checks visible folders and open
+files on return. Use **Refresh** in Local files to rescan changes elsewhere in
+the tree. Indexing and incomplete-scan messages explain when results may be
+behind. An unavailable subfolder does not mean its unseen files were deleted;
+available observations can still appear. Removing a folder from the workspace
+removes its local search results without deleting its files. The local index is
+a disposable cache, separate from your documents.
+
+If another app changes or replaces a file, old content matches are hidden when
+Koru detects the changed file metadata. Its name can still be found; Refresh
+updates the indexed contents.
+
+UTF-8 text opens in a simple text editor, up to 64 KiB and 2,000 lines. Koru
+preserves the file's existing line endings and UTF-8 byte-order mark. Binary
+files, other encodings and larger files offer **Open in app**. Editing a local
+file does not convert it into a Koru document.
+
+Local text files use **Save** explicitly. Closing a tab, leaving its workspace
+or closing the window asks **Save**, **Discard** or **Cancel** when edits are
+unsaved. A failed save keeps those edits. When another app changes the file,
+a clean tab refreshes when Koru checks it; a dirty tab keeps your text and shows
+**Changed on disk**. Choose **Reload** to read the disk version, confirming
+before discarding edits, or **Save a copy** to create a new file under an attached
+folder. Save a copy never overwrites an existing file or changes the original
+tab's saved state. Save retains the previous file beside it as
+`.koru-original-<id>.tmp` and shows that recovery path. Koru omits these files
+from its local tree and search. These
+copies use disk space and are not automatically removed. This preserves
+alternate file streams that another app could change during a save. The pane
+lists recovery locations for the most recent Save or Save a copy operation;
+earlier recovery files remain on disk. If
+replacement cannot finish, Koru keeps recovery candidates and shows their
+possible paths with the error; the original name may be temporarily absent
+after an interrupted replacement. Files with attributes Koru cannot preserve
+safely, such as compression or encryption, require Open in app or Save a copy.
+
+File tabs and eight recent files are remembered on this device. A known folder
+that is disconnected appears unavailable; it is not treated as an empty file.
+Restoring tabs and checking on return do not request downloads of cloud-only
+file contents. Explicit opening may ask the provider to download the file.
+
+If you open a file outside attached folders, Koru offers to add its containing
+folder and explains that its included siblings become browsable. Cancel leaves
+the folder unattached. A trashed workspace's binding offers **Restore** or
+**Use elsewhere**; neither action deletes files from the folder.
 
 **The top of the pane is two buttons onto one switcher.** Your avatar answers
 for *who*; the workspace name beside it answers for *where*. The switcher has
@@ -6531,6 +6656,9 @@ Document edits and task changes save continuously. A
 [task/document mini app](TASK-DOCUMENT.md) has a separate **Save mini app**
 action for its arrangement and linked choices; source content keeps saving
 normally whether or not that arrangement is saved or pinned.
+
+Text files opened from **Local folders** use **Save** explicitly and remain in
+their original filesystem locations.
 
 ## Usage data
 

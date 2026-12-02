@@ -200,8 +200,38 @@ pub fn draw_layout(
     oy: f32,
     color: Option<Color>,
 ) {
+    draw_layout_visible(
+        scene,
+        root,
+        layout,
+        ox,
+        oy,
+        color,
+        f32::NEG_INFINITY..f32::INFINITY,
+    );
+}
+
+/// Encode only lines intersecting this vertical range in local scene coordinates.
+/// The caller's scene clip still owns exact clipping.
+#[track_caller]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_layout_visible(
+    scene: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    ox: f32,
+    oy: f32,
+    color: Option<Color>,
+    visible_y: core::ops::Range<f32>,
+) {
     for line in layout.lines() {
         let lm = line.metrics();
+        // One line of overscan preserves glyph overhang at the clip edge.
+        let top = oy + lm.baseline - lm.ascent - lm.leading * 0.5;
+        let bottom = top + lm.line_height;
+        if bottom + lm.line_height < visible_y.start || top - lm.line_height > visible_y.end {
+            continue;
+        }
         let _inspection_line = crate::inspect::scope(
             "text line",
             "part",

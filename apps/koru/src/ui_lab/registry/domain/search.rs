@@ -123,6 +123,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_search_ui::SearchSurface::set_availability_warning"),
             support("koru_search_ui::SearchSurface::set_host_warning"),
             support("koru_search_ui::SearchSurface::dictation_field"),
+            support("koru_search_ui::SearchSurface::take_directory_target"),
             support("koru_search_ui::SearchSurface::take_target"),
             support("koru_search_ui::SearchSurface::take_window_request"),
             support_with(

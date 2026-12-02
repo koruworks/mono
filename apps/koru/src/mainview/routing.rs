@@ -196,6 +196,7 @@ impl MainView {
                 TabView::Ocr(_) => "ocr",
                 TabView::Canvas(_) => "canvas",
                 TabView::Reminders(_) => "reminders",
+                TabView::Notepad(_) => "directory_file",
                 TabView::MiniApp(_) => "mini-app",
             },
             self.tabs().active_tab().is_pinned(),
@@ -216,7 +217,8 @@ impl MainView {
             Layer::Updates => self.updates_modal,
             Layer::UpdateNewer => self.update_newer_modal_open(),
             Layer::Confirm => {
-                self.file_paste.is_some()
+                self.directory_modal_open()
+                    || self.file_paste.is_some()
                     || self.confirm.is_some()
                     || self.workspace_controller.borrow().is_confirming()
             }
@@ -284,6 +286,9 @@ impl MainView {
         if self.profile_wait_visible() {
             return EditableTarget::None;
         }
+        if self.explore.directory_tree.has_focus() {
+            return EditableTarget::None;
+        }
         // The AI composer, which sits below every chord and above the tab — the
         // same place `MainView::key` routes it.
         if self.ai_visible() && self.ai_focused {
@@ -316,7 +321,7 @@ impl MainView {
             | TabView::Result(_) | TabView::Ocr(_)
             // The placeholder's one field is its name prompt, which is not a
             // dictation surface; the canvas surface decides for its cards.
-            | TabView::Canvas(_) => EditableTarget::None,
+            | TabView::Canvas(_) | TabView::Notepad(_) => EditableTarget::None,
         }
     }
 }

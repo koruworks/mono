@@ -5,6 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod directory_roots;
+
 use koru_ai_core::AiSearchHit;
 use koru_store_wire::search::{RecentQuery, SearchFacets, SearchHit, SearchQuery};
 

@@ -42,6 +42,9 @@ pub(super) enum Action {
 /// same contract `MenuAction` keeps.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(super) enum Purpose {
+    DirectoryFile,
+    DirectoryFolder,
+    DirectoryRename,
     /// Ask for a workspace name before creating any durable catalog row.
     Workspace,
     /// The taskbar's ask: create and open a document under this title.
@@ -61,9 +64,33 @@ pub(super) struct NewDocument {
     prompt: NamePrompt,
     dragging: bool,
     purpose: Purpose,
+    hint: Option<String>,
 }
 
 impl NewDocument {
+    pub(super) fn directory(engine: &mut TextEngine, purpose: Purpose, seed: &str) -> Self {
+        Self::with_purpose(engine, purpose, seed)
+    }
+    pub(super) fn set_hint(&mut self, hint: Option<String>) {
+        self.hint = hint;
+    }
+    pub(super) fn directory_name_access(
+        &self,
+        viewport: (f32, f32),
+    ) -> Option<(&str, &str, Rect, Option<&str>)> {
+        let key = match self.purpose {
+            Purpose::DirectoryFile => koru_i18n::Key::DirectoryNewFile,
+            Purpose::DirectoryFolder => koru_i18n::Key::DirectoryNewFolder,
+            Purpose::DirectoryRename => koru_i18n::Key::DirectoryRenameEntry,
+            _ => return None,
+        };
+        Some((
+            koru_i18n::t(crate::format::lang(), key),
+            self.prompt.input.raw_text(),
+            self.field(viewport),
+            self.hint.as_deref(),
+        ))
+    }
     /// The name box, for a dictation the container is routing.
     pub(super) fn dictation_field(&mut self) -> &mut koru_ui::TextField {
         &mut self.prompt.input
@@ -123,6 +150,7 @@ impl NewDocument {
             },
             dragging: false,
             purpose,
+            hint: None,
         }
     }
 
@@ -150,6 +178,7 @@ impl NewDocument {
         if matches!(key, Key::Named(NamedKey::Escape)) {
             return Action::Cancel;
         }
+        self.hint = None;
         match self.prompt.key(engine, key, text, mods) {
             // NamePrompt currently keeps every empty/whitespace-only Enter
             // open before returning a Commit. Keep this project validation
@@ -166,6 +195,16 @@ impl NewDocument {
             }
             Outcome::Commit(spec) if self.purpose == Purpose::Workspace => {
                 Action::CreateWorkspace(spec.label)
+            }
+            Outcome::Commit(_)
+                if matches!(
+                    self.purpose,
+                    Purpose::DirectoryFile | Purpose::DirectoryFolder | Purpose::DirectoryRename
+                ) =>
+            {
+                // Native basenames are not document titles. Preserve literal
+                // whitespace; the filesystem adapter validates the new name.
+                Action::CreateDocument(self.prompt.input.raw_text().to_owned())
             }
             Outcome::Commit(spec) => Action::CreateDocument(spec.label),
             _ => Action::Keep,
@@ -239,6 +278,9 @@ impl NewDocument {
                 koru_draw::inspect::current(|r| {
                     let purpose = match self.purpose {
                         Purpose::Document => "document",
+                        Purpose::DirectoryFile => "local file",
+                        Purpose::DirectoryFolder => "local folder",
+                        Purpose::DirectoryRename => "rename local entry",
                         Purpose::Workspace => "workspace",
                         Purpose::NewAgentProject => "new project",
                         Purpose::RenameAgentProject(_) => "rename project",
@@ -272,6 +314,22 @@ impl NewDocument {
                 // already owns; nothing new lands in i18n.
                 let lang = crate::format::lang();
                 let (title, placeholder, hint_text) = match self.purpose {
+                    Purpose::DirectoryFile
+                    | Purpose::DirectoryFolder
+                    | Purpose::DirectoryRename => (
+                        koru_i18n::t(
+                            lang,
+                            match self.purpose {
+                                Purpose::DirectoryFile => koru_i18n::Key::DirectoryNewFile,
+                                Purpose::DirectoryFolder => koru_i18n::Key::DirectoryNewFolder,
+                                _ => koru_i18n::Key::DirectoryRenameEntry,
+                            },
+                        ),
+                        koru_i18n::t(lang, koru_i18n::Key::DirectoryEntryName),
+                        self.hint.as_deref().unwrap_or_else(|| {
+                            koru_i18n::t(lang, koru_i18n::Key::DirectoryEntryHint)
+                        }),
+                    ),
                     Purpose::Document => (
                         "New document",
                         "Document name",

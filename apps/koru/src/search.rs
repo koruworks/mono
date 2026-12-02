@@ -35,6 +35,19 @@ use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 pub(crate) struct SearchSurface(koru_search_ui::SearchSurface);
 
 impl SearchSurface {
+    pub(crate) fn directory_semantics(&self) -> Option<koru_search_ui::DirectorySemantics> {
+        self.0.directory_semantics()
+    }
+    pub(crate) fn directory_accessibility_action(
+        &mut self,
+        id: u64,
+        action: koru_search_ui::DirectoryAction,
+    ) -> bool {
+        self.0.directory_accessibility_action(id, action)
+    }
+    pub(crate) fn set_directory_warning(&mut self, warning: Option<String>) {
+        self.0.set_directory_warning(warning);
+    }
     /// The query box and its engine — see
     /// [`koru_search_ui::SearchSurface::dictation_field`]. Forwarded rather
     /// than inherited, because this newtype inherits nothing.
@@ -69,12 +82,14 @@ impl SearchSurface {
     }
 
     pub(crate) fn for_workspace(profile: ProfileId, workspace: WorkspaceId, name: String) -> Self {
-        Self(koru_search_ui::SearchSurface::for_workspace_at(
+        let mut surface = koru_search_ui::SearchSurface::for_workspace_at(
             store_profile(profile),
             store_workspace(workspace),
             name,
             gateway_root(),
-        ))
+        );
+        surface.enable_directory_results();
+        Self(surface)
     }
 
     pub(crate) fn resume(&mut self) {
@@ -134,6 +149,7 @@ impl SearchSurface {
     ) {
         self.0
             .resume_in_workspace(store_profile(profile), store_workspace(workspace), name);
+        self.0.enable_directory_results();
     }
 
     /// Which workspace this surface is scoped to, in *this app's* ids.
@@ -415,6 +431,13 @@ impl View for SearchSurface {
     }
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
+        if let Some(selection) = self.0.take_directory_target() {
+            return Some(PaneRequest::OpenDirectoryTarget {
+                workspace: WorkspaceId::from_uuid(selection.workspace.as_uuid()),
+                target: selection.target,
+                kind: selection.kind,
+            });
+        }
         self.0.take_target().and_then(pane_request)
     }
 

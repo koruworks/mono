@@ -24,6 +24,8 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod directory_fs;
+mod directory_search;
 mod settings;
 
 use std::path::Path;
@@ -230,6 +232,22 @@ pub(crate) fn open(
     report_settings_fault(settings_fault);
 
     settings::install_authority(&config.channel_root, &state);
+    let directory_fs = Arc::new(directory_fs::NativeDirectoryFs);
+    state.set_directory_fs(directory_fs.clone());
+    // Background no-hydration/path-safety policy is implemented for Windows.
+    // Other hosts keep the shared API vocabulary but do not advertise search.
+    #[cfg(windows)]
+    match directory_search::DirectorySearchService::open(
+        &config.channel_root.join("directory-search.db"),
+        directory_fs,
+    ) {
+        Ok(search) => {
+            state.set_directory_search(Arc::new(search));
+        }
+        Err(_) => tracing::error!(
+            "local directory index could not open; local file search is unavailable"
+        ),
+    }
 
     Ok(Composition {
         state,

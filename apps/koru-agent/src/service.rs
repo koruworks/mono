@@ -1528,7 +1528,7 @@ pub fn open_gateway_docs(paths: Paths) {
 }
 
 #[cfg(windows)]
-fn show_error(title: &str, error: &str) {
+pub(crate) fn show_error(title: &str, error: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(title)
@@ -1538,7 +1538,7 @@ fn show_error(title: &str, error: &str) {
 }
 
 #[cfg(not(windows))]
-fn show_error(title: &str, error: &str) {
+pub(crate) fn show_error(title: &str, error: &str) {
     eprintln!("{title}: {error}");
 }
 

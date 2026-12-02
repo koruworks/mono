@@ -2084,6 +2084,23 @@ impl View for ManagerView {
         }
     }
 
+    fn request_runtime_transition(
+        &mut self,
+        target: koru_workspace_host::RuntimeTransition,
+    ) -> bool {
+        match self {
+            Self::Container(view) => view.request_runtime_transition(target),
+            Self::Document(view) => view.request_runtime_transition(target),
+        }
+    }
+
+    fn cancel_runtime_transition(&mut self) {
+        match self {
+            Self::Container(view) => view.cancel_runtime_transition(),
+            Self::Document(view) => view.cancel_runtime_transition(),
+        }
+    }
+
     fn take_wants_sharing_toggle(&mut self) -> bool {
         match self {
             Self::Container(v) => v.take_wants_sharing_toggle(),
@@ -2641,6 +2658,17 @@ impl View for ManagerView {
         fn recording_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
+        fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool;
+        fn open_directory_target(&mut self, workspace: koru_core::WorkspaceId, target: koru_api_client::directory_roots::DirectoryTarget, kind: koru_api_client::directory_roots::DirectoryEntryKind) -> bool;
+        fn prepare_directory_removal(&mut self, operation: u64, root: koru_api_client::directory_roots::DirectoryRootId);
+        fn prepare_directory_rename(&mut self, operation:u64, source:&koru_api_client::directory_roots::DirectoryTarget, subtree:bool, capture:bool) -> bool;
+        fn directory_mutation_finished(&mut self, operation:u64, request:&koru_workspace_host::directory_roots::rename::MutationRequest, result:&Result<koru_workspace_host::directory_roots::rename::MutationResult,koru_workspace_host::directory_roots::rename::MutationFailure>);
+        fn finish_directory_removal(&mut self, operation: u64, root: koru_api_client::directory_roots::DirectoryRootId, snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>);
+        fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool;
+        fn directory_copy_chosen(&mut self, tab:u64, request:u64, path:Option<std::path::PathBuf>) -> bool;
+        fn directory_workspace_created(&mut self, intent:u64, workspace: Result<koru_core::WorkspaceId, String>, path: std::path::PathBuf) -> bool;
+        fn directory_navigation_finished(&mut self, origin:uuid::Uuid, intent:u64, path:std::path::PathBuf, result:Result<(),String>) -> bool;
+        fn directory_navigation_cancelled(&mut self, origin:uuid::Uuid, intent:u64) -> bool;
         fn ai_workspace_file_imported(
             &mut self,
             op: uuid::Uuid,

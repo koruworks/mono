@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::mainview::harness::container;
+use crate::notepad_view::{FileStatus, ReadIntent};
+use koru_workspace_host::settings::TabRef;
+
+fn target() -> DirectoryTarget {
+    DirectoryTarget {
+        root: DirectoryRootId::new(),
+        relative: DirectoryPath::from_path(std::path::Path::new("notes.txt")),
+    }
+}
+fn loaded(target: DirectoryTarget, text: &str) -> Tab {
+    Tab::notepad(
+        NotepadView::new(
+            target,
+            DirectoryFile {
+                bytes: text.as_bytes().to_vec(),
+                fingerprint: "initial".into(),
+            },
+            "notes.txt".into(),
+        )
+        .unwrap(),
+    )
+}
+fn snapshot(target: &DirectoryTarget, status: DirectoryRootStatus) -> DirectoryRootsSnapshot {
+    use koru_store_core::directory_roots::{DirectoryRoot, DirectoryRootIdentity};
+    DirectoryRootsSnapshot {
+        revision: 1,
+        roots: vec![DirectoryRootState {
+            status,
+            root: DirectoryRoot {
+                id: target.root,
+                workspace: koru_store_core::ids::WorkspaceId::new(),
+                path: DirectoryPath::from_path(std::path::Path::new("C:/fixture")),
+                identity: DirectoryRootIdentity {
+                    object_key: "fixture".into(),
+                    ancestor_keys: vec![],
+                },
+                position: 0,
+                blocked_by: None,
+            },
+        }],
+    }
+}
+
+#[test]
+fn restored_unknown_root_waits_for_authoritative_catalog_before_dropping() {
+    let (mut view, _) = container();
+    let target = target();
+    let tab = view.restored_directory_file(target.root, target.relative.clone());
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    view.maintain_directory_files();
+    assert!(
+        view.file_view_mut(id).is_some(),
+        "missing catalog is not absence"
+    );
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 0,
+        roots: vec![],
+    });
+    view.maintain_directory_files();
+    assert!(view.file_view_mut(id).is_none());
+}
+
+#[test]
+fn known_unavailable_root_keeps_typed_placeholder_and_session_token() {
+    let (mut view, _) = container();
+    let target = target();
+    let tab = view.restored_directory_file(target.root, target.relative.clone());
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    view.directory_ui.snapshot = Some(snapshot(&target, DirectoryRootStatus::Unavailable));
+    view.maintain_directory_files();
+    assert_eq!(
+        view.file_view_mut(id).unwrap().status(),
+        FileStatus::Unavailable
+    );
+    let mut saved = koru_workspace_host::settings::Settings::default();
+    view.capture_session(&mut saved);
+    assert!(saved.tabs.iter().any(|(tab, _)| matches!(tab, TabRef::DirectoryFile { root, relative_path } if *root == target.root && relative_path == &target.relative)));
+}
+
+#[test]
+fn late_read_reply_cannot_repopulate_a_closed_tab_or_replace_successor() {
+    let (mut view, _) = container();
+    let tab = loaded(target(), "old");
+    let retired = tab.id;
+    view.tabs_mut().push(tab);
+    let mut replacement = loaded(target(), "keep");
+    let replacement_id = replacement.id;
+    replacement.notepad_view_mut().unwrap().request_check();
+    view.tabs_mut().close_all_unpinned();
+    view.tabs_mut().push(replacement);
+    let (sender, receiver) = mpsc::channel();
+    let ticket = ReadTicket {
+        request_id: 1,
+        baseline: None,
+        intent: ReadIntent::Check,
+    };
+    assert!(
+        sender
+            .send(Reply::Read(
+                ticket,
+                Ok(DirectoryFile {
+                    bytes: b"stale".to_vec(),
+                    fingerprint: "late".into(),
+                }),
+            ))
+            .is_ok()
+    );
+    view.directory_files.jobs.push(Job {
+        tab: retired,
+        operation: Operation::Read(ticket),
+        receiver,
+    });
+    view.maintain_directory_files();
+    assert_eq!(
+        view.file_view_mut(replacement_id).unwrap().raw_text(),
+        Some("keep")
+    );
+}
+
+#[test]
+fn disconnected_read_worker_finishes_as_unavailable_not_an_endless_spinner() {
+    let (mut view, _) = container();
+    let mut tab = Tab::notepad(NotepadView::loading(target(), "notes.txt".into()));
+    let id = tab.id;
+    let request = tab
+        .notepad_view_mut()
+        .unwrap()
+        .take_requests()
+        .pop()
+        .unwrap();
+    let NotepadRequest::Read { ticket, .. } = request else {
+        unreachable!()
+    };
+    view.tabs_mut().push(tab);
+    let (sender, receiver) = mpsc::channel();
+    drop(sender);
+    view.directory_files.jobs.push(Job {
+        tab: id,
+        operation: Operation::Read(ticket),
+        receiver,
+    });
+    view.maintain_directory_files();
+    assert_eq!(
+        view.file_view_mut(id).unwrap().status(),
+        FileStatus::Unavailable
+    );
+    assert!(view.directory_files.jobs.is_empty());
+}
+
+#[test]
+fn directory_recents_do_not_enter_native_recent_ids_and_stale_menu_ids_are_inert() {
+    let (mut view, _) = container();
+    let native_before = view.recents.clone();
+    let target = target();
+    view.open_directory_file(target.clone());
+    assert_eq!(view.recents, native_before);
+    assert_eq!(view.directory_files.recents.as_slice().len(), 1);
+    view.snapshot_plus_menu();
+    let items = context_menu::document_plus_items();
+    assert_eq!(items.last(), Some(&context_menu::MenuAction::ClearRecents));
+    let id = items
+        .into_iter()
+        .find_map(|action| match action {
+            context_menu::MenuAction::OpenRecentFile(id) => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(context_menu::plus_file(id), Some(target));
+    assert!(view.clear_recents());
+    assert!(view.directory_files.recents.as_slice().is_empty());
+    view.snapshot_plus_menu();
+    assert_eq!(context_menu::plus_file(id), None);
+    assert!(!context_menu::document_plus_items().contains(&context_menu::MenuAction::ClearRecents));
+}
+
+#[test]
+fn focus_signals_coalesce_without_rechecking_during_typing() {
+    let (mut view, _) = container();
+    let mut tab = loaded(target(), "text");
+    let id = tab.id;
+    tab.notepad_view_mut().unwrap().request_check();
+    let initial = tab.notepad_view_mut().unwrap().take_requests();
+    assert_eq!(initial.len(), 1);
+    view.tabs_mut().push(tab);
+    for _ in 0..5 {
+        View::set_window_focused(&mut view, true);
+    }
+    view.maintain_directory_files();
+    assert!(
+        view.file_view_mut(id).unwrap().take_requests().is_empty(),
+        "the outstanding ticket coalesces return checks"
+    );
+    assert!(!view.directory_files.reactivated.get());
+}
+
+#[test]
+fn native_ime_commits_only_to_its_original_file_owner() {
+    use winit::event::Ime;
+    let (mut view, mut workspace) = container();
+    let original = loaded(target(), "original");
+    let original_id = original.id;
+    view.tabs_mut().push(original);
+    View::set_window_focused(&mut view, true);
+    let original_target = View::ime_target(&view).unwrap().id;
+    assert_eq!(original_target.owner, original_id);
+    assert!(View::ime(
+        &mut view,
+        &mut workspace.ws,
+        original_target,
+        &Ime::Preedit("漢".into(), Some((3, 3))),
+    ));
+    assert_eq!(
+        view.file_view_mut(original_id).unwrap().raw_text(),
+        Some("original")
+    );
+    assert!(!view.file_view_mut(original_id).unwrap().is_dirty());
+    let next = loaded(target(), "keep");
+    let next_id = next.id;
+    view.tabs_mut().push(next);
+    assert!(
+        !View::ime(
+            &mut view,
+            &mut workspace.ws,
+            original_target,
+            &Ime::Commit("漢".into()),
+        ),
+        "old composition cannot follow tab focus"
+    );
+    assert_eq!(
+        view.file_view_mut(next_id).unwrap().raw_text(),
+        Some("keep")
+    );
+    View::ime(
+        &mut view,
+        &mut workspace.ws,
+        original_target,
+        &Ime::Disabled,
+    );
+    assert!(!view.file_view_mut(original_id).unwrap().is_composing());
+    let next_target = View::ime_target(&view).unwrap().id;
+    assert_eq!(next_target.owner, next_id);
+    assert!(View::ime(
+        &mut view,
+        &mut workspace.ws,
+        next_target,
+        &Ime::Commit("字".into()),
+    ));
+    assert!(
+        view.file_view_mut(next_id)
+            .unwrap()
+            .raw_text()
+            .unwrap()
+            .contains('字')
+    );
+}
+
+#[test]
+fn native_ime_is_disabled_by_toolbar_focus_and_close_confirmation() {
+    let (mut view, mut workspace) = container();
+    let tab = loaded(target(), "text");
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    View::set_window_focused(&mut view, true);
+    assert_eq!(View::ime_target(&view).unwrap().id.owner, id);
+    let file = view.file_view_mut(id).unwrap();
+    View::key(
+        file,
+        &mut workspace.ws,
+        &Key::Named(winit::keyboard::NamedKey::Tab),
+        None,
+        winit::keyboard::ModifiersState::SHIFT,
+    );
+    assert_eq!(View::ime_target(&view), None);
+    view.file_view_mut(id).unwrap().focus_editor();
+    view.confirm_directory_reload(id);
+    assert_eq!(View::ime_target(&view), None);
+}
+
+#[test]
+fn plain_paste_fallback_edits_file_and_large_paste_is_rejected_without_native_mutation() {
+    let (mut view, mut workspace) = container();
+    let tab = loaded(target(), "text");
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    View::paste_text(&mut view, &mut workspace.ws, "inserted");
+    let before = view
+        .file_view_mut(id)
+        .unwrap()
+        .raw_text()
+        .unwrap()
+        .to_owned();
+    assert!(before.contains("inserted"));
+    View::paste_text(&mut view, &mut workspace.ws, &"x".repeat(65_537));
+    assert_eq!(
+        view.file_view_mut(id).unwrap().raw_text(),
+        Some(before.as_str())
+    );
+    assert_eq!(view.tabs().active_tab().document, None);
+    assert!(!view.tabs().active_tab().view.pops_out());
+    assert!(!view.rename_here(&mut workspace.ws));
+}
+
+#[test]
+fn clear_recents_reports_change_when_only_local_files_are_present() {
+    let (mut view, _) = container();
+    view.open_directory_file(target());
+    view.recents.clear();
+    assert!(view.clear_recents());
+    assert!(view.directory_files.recents.as_slice().is_empty());
+    assert!(!view.clear_recents());
+}

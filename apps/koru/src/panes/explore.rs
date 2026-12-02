@@ -725,6 +725,7 @@ pub struct RowParts {
 
 #[derive(Default)]
 pub struct ExploreView {
+    pub directory_tree: super::directory_tree::Tree,
     floating: bool,
     mode: NavigatorMode,
     /// Which rail control the pointer is on, if any.
@@ -1673,12 +1674,19 @@ impl ExploreView {
 
     /// Which node the keyboard is on, if the tree has it.
     pub fn focused(&self) -> Option<NodeId> {
-        self.focus
+        if self.directory_tree.has_focus() {
+            None
+        } else {
+            self.focus
+        }
     }
 
     /// Whether the tree holds the keyboard — and therefore whether the arrows
     /// and Enter belong to it rather than to the document.
     pub fn has_focus(&self) -> bool {
+        if self.directory_tree.has_focus() {
+            return true;
+        }
         // A filter with nothing under it still holds the keyboard, so Escape
         // reaches it. Cleared with the filter and with every other give-back.
         if self.quick_holds_keyboard && self.quick.is_some() {
@@ -1729,6 +1737,7 @@ impl ExploreView {
     /// Give the keyboard back. Returns whether the tree had it, so a caller can
     /// decide whether the press that did it was worth a repaint.
     pub fn clear_focus(&mut self) -> bool {
+        let local = self.directory_tree.clear_focus();
         self.focus_parked = None;
         let filter_had = self.quick_holds_keyboard;
         self.quick_holds_keyboard = false;
@@ -1747,7 +1756,7 @@ impl ExploreView {
         });
         let rail_had_focus = self.rail.clear_queue_focus();
         let tree_had_focus = self.focus.take().is_some();
-        tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
+        local || tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
     }
 
     /// Take the keyboard, landing on the row that is already open if one is —
@@ -1755,6 +1764,7 @@ impl ExploreView {
     /// top of a list you would have to walk back down. Scrolled to, because a
     /// focus ring below the fold is a focus you cannot see.
     pub fn focus_tree(&mut self, area: Rect) -> bool {
+        self.directory_tree.clear_focus();
         // Coming in on the keyboard: letters filter.
         self.quick_armed = true;
         if self.showing_socials() {
@@ -1855,6 +1865,26 @@ impl ExploreView {
         key: &winit::keyboard::Key,
         mods: winit::keyboard::ModifiersState,
     ) -> Option<Outcome> {
+        let band = self.directory_band(area);
+        if *key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab)
+            && !mods.control_key()
+            && !mods.alt_key()
+            && !mods.super_key()
+            && self.directory_tree.enabled
+        {
+            if self.directory_tree.has_focus() {
+                self.directory_tree.clear_focus();
+                self.focus_tree(area);
+            } else {
+                self.clear_focus();
+                self.directory_tree.focus(band);
+            }
+            return Some(Outcome::Consumed);
+        }
+        if let Some(action) = self.directory_tree.key(band, key) {
+            return Some(action.map(Outcome::Directory).unwrap_or(Outcome::Consumed));
+        }
+        let area = self.special_content_area(area);
         use winit::keyboard::{Key, NamedKey};
         // Moving by keyboard is being in the sidebar: letters filter from
         // here. Enter opens what the keyboard is on, and in the views whose
@@ -5286,10 +5316,41 @@ impl ExploreView {
     /// Where the library rows end. Four places used to say `area.y + area.h`;
     /// the pinned rows come out of the band once, here.
     fn rows_bottom(&self, area: Rect) -> f32 {
-        self.footer_rects(area)
+        self.directory_band(area).y
+    }
+
+    pub(crate) fn directory_band(&self, area: Rect) -> Rect {
+        let bottom = self
+            .footer_rects(area)
             .first()
             .map(|(_, r)| r.y)
-            .unwrap_or(area.y + area.h)
+            .unwrap_or(area.y + area.h);
+        let height = self
+            .directory_tree
+            .height((bottom - self.rows_top(area)).max(0.));
+        Rect::new(area.x, bottom - height, area.w, height)
+    }
+
+    /// These projections own their scrolling instead of using native rows.
+    /// Give each the same shortened band so its final row remains reachable.
+    fn special_content_area(&self, area: Rect) -> Rect {
+        if matches!(
+            self.mode,
+            NavigatorMode::Tasks
+                | NavigatorMode::Home
+                | NavigatorMode::Artifacts
+                | NavigatorMode::Chats
+        ) || self.showing_socials()
+        {
+            Rect::new(
+                area.x,
+                area.y,
+                area.w,
+                (self.directory_band(area).y - area.y).max(0.),
+            )
+        } else {
+            area
+        }
     }
 
     /// What a pinned row shows: its glyph and its label.
@@ -5440,9 +5501,15 @@ impl ExploreView {
             self.close_popover();
             return Outcome::Consumed;
         }
+        let band = self.directory_band(area);
+        let action = self.directory_tree.press(band, x, y);
+        if band.contains(x, y) {
+            return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
+        }
         if let Some(out) = self.quick_press(area, x, y) {
             return out;
         }
+        let area = self.special_content_area(area);
         // Match the document scrollbar: the wider invisible gutter claims the
         // press before any row beneath it. The thumb drags from the exact grab
         // point; the track above and below pages by one visible band.
@@ -5946,6 +6013,10 @@ impl ExploreView {
     /// Opening a menu is the container's job; this updates the pane's selection
     /// and reports the nodes the menu is about.
     pub fn context_menu(&mut self, area: Rect, x: f32, y: f32) -> Outcome {
+        if self.directory_band(area).contains(x, y) {
+            return Outcome::Consumed;
+        }
+        let area = self.special_content_area(area);
         if let Some(apps_rail::Hit::Workspace(workspace)) = self.rail_hit(self.rail_of(area), x, y)
         {
             return Outcome::WorkspaceMenu {
@@ -6216,6 +6287,8 @@ impl ExploreView {
         if returned_to_parent {
             self.popover_part = None;
         }
+        let directory_band = self.directory_band(area);
+        let area = self.special_content_area(area);
         // A grabbed thumb follows the pointer outside its narrow lane, exactly
         // like the document scrollbar and the row drag below.
         if let Some(grab) = self.scroll_drag {
@@ -6254,6 +6327,11 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
+        let local_changed = if popover.is_some() {
+            self.directory_tree.hover(directory_band, -1.0, -1.0)
+        } else {
+            self.directory_tree.hover(directory_band, x, y)
+        };
         let actions = popover.is_none() && self.actions_at(area, x, y);
         let on_footer = if popover.is_some() {
             None
@@ -6327,6 +6405,7 @@ impl ExploreView {
                 )
             });
         let mut moved = returned_to_parent
+            || local_changed
             || socials_moved
             || rail_moved
             || artifacts_moved
@@ -7212,6 +7291,12 @@ impl ExploreView {
     }
 
     pub fn scroll_by(&mut self, area: Rect, dy: f32) {
+        if self.directory_tree.pointer_inside {
+            let band = self.directory_band(area);
+            self.directory_tree.scroll(band, dy);
+            return;
+        }
+        let area = self.special_content_area(area);
         if self.showing_socials() {
             if let Some(surface) = &self.socials {
                 surface.borrow_mut().navigation_scroll(
@@ -7512,6 +7597,8 @@ impl ExploreView {
         }
 
         let footer = self.draw_nodes(scene, root, engine, area, p);
+        let band = self.directory_band(area);
+        self.directory_tree.draw(scene, root, engine, band);
         if footer {
             self.draw_footer_rows(scene, root, engine, area, p);
         }
@@ -7530,6 +7617,7 @@ impl ExploreView {
         area: Rect,
         p: &theme::Palette,
     ) -> bool {
+        let area = self.special_content_area(area);
         let top = self.rows_top(area);
         let _section = koru_draw::inspect::scope(
             "ExploreNodes",

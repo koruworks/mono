@@ -299,6 +299,33 @@ fn main() {
                 Err(e) => fatal(&e.to_string()),
             }
         }
+        cli::Command::RegisterDirectoryIntegration
+        | cli::Command::UnregisterDirectoryIntegration
+        | cli::Command::CleanupDirectoryIntegration => {
+            if !paths.owns_the_machine() {
+                fatal("an agent with an explicit --root does not change PATH or folder menus");
+            }
+            let exe = std::env::current_exe()
+                .map(|path| path.with_file_name("koru.exe"))
+                .unwrap_or_else(|error| fatal(&format!("this executable has no path: {error}")));
+            let enabled = invocation.command == cli::Command::RegisterDirectoryIntegration;
+            let result = if invocation.command == cli::Command::CleanupDirectoryIntegration {
+                koru_url_scheme::directory_integration::cleanup(&exe, koru_channel::segment(), true)
+            } else {
+                koru_url_scheme::directory_integration::set_enabled(
+                    &exe,
+                    koru_channel::segment(),
+                    enabled,
+                    true,
+                )
+            };
+            match result {
+                Ok(_) => println!(
+                    "This installation's PATH and folder integration was updated. Open a new terminal to use PATH changes."
+                ),
+                Err(error) => fatal(&error.to_string()),
+            }
+        }
         // **Clients of a running agent**, and none starts
         // one: "not running" is a legitimate answer to `status`, and a question
         // that had to start an agent to answer it would be changing the thing

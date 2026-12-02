@@ -68,6 +68,7 @@ enum Stop {
     Bell,
     Lane,
     Apps,
+    FileContent,
     MiniApp,
 }
 
@@ -87,6 +88,9 @@ impl MainView {
         if self.sidebar.is_open() {
             out.push(Stop::Apps);
         }
+        if self.tabs().active_tab().notepad_view().is_some() {
+            out.push(Stop::FileContent);
+        }
         if matches!(self.tabs().active_tab().view, super::TabView::MiniApp(_)) {
             out.push(Stop::MiniApp);
         }
@@ -105,11 +109,21 @@ impl MainView {
         if self.reminder_shell.bell_is_focused() {
             return Some(Stop::Bell);
         }
-        self.chrome_focus.map(|stop| match stop {
-            ChromeStop::Lane(_) => Stop::Lane,
-            ChromeStop::Apps(_) => Stop::Apps,
-            ChromeStop::Toast(_) => Stop::Toast,
-        })
+        self.chrome_focus
+            .map(|stop| match stop {
+                ChromeStop::Lane(_) => Stop::Lane,
+                ChromeStop::Apps(_) => Stop::Apps,
+                ChromeStop::Toast(_) => Stop::Toast,
+            })
+            .or_else(|| {
+                self.tabs()
+                    .active_tab()
+                    .notepad_view()
+                    .filter(|file| {
+                        file.editor_input_active() && !self.ai_focused && !self.explore.has_focus()
+                    })
+                    .map(|_| Stop::FileContent)
+            })
     }
 
     /// `F6`: move the keyboard to the next standing stop. Returns whether
@@ -133,6 +147,14 @@ impl MainView {
             app.blur_header();
         }
         match next {
+            Stop::FileContent => {
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                if let Some(file) = self.tabs_mut().active_mut().notepad_view_mut() {
+                    file.focus_editor();
+                }
+                moved = true;
+            }
             Stop::MiniApp => {
                 if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
                     app.focus_header();
@@ -239,6 +261,18 @@ impl MainView {
             return true;
         }
         match key {
+            Key::Named(NamedKey::Tab)
+                if self.sidebar.is_open()
+                    && !mods.control_key()
+                    && !mods.alt_key()
+                    && !mods.super_key()
+                    && self.explore.directory_tree.enabled =>
+            {
+                self.chrome_focus = None;
+                self.explore.clear_focus();
+                let band = self.explore.directory_band(self.explore_area());
+                self.explore.directory_tree.focus(band)
+            }
             Key::Named(NamedKey::Escape) => {
                 self.chrome_focus = None;
                 true

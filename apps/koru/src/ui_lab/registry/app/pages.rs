@@ -562,6 +562,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru::result_view::ResultView"),
             support("koru::result_document::ResultDocument"),
             support("koru::session_tab::SessionView"),
+            painter("koru::notepad_view::NotepadView"),
             painter("koru::session_tab::draw_label"),
         ],
     ),
@@ -610,6 +611,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     TASKBAR,
                     Declared::Enum,
                     &[
+                        literal("OpenPath"),
                         literal("NewDocument"),
                         literal("OpenDocument"),
                         literal("Open"),

@@ -136,6 +136,8 @@ fn the_linux_menu_offers_everything_offered_except_links_and_backup() {
     let left_out = [
         TrayAsk::RegisterUrlScheme,
         TrayAsk::UnregisterUrlScheme,
+        TrayAsk::RegisterDirectoryIntegration,
+        TrayAsk::UnregisterDirectoryIntegration,
         TrayAsk::BackupStore,
     ];
     let expected: std::collections::BTreeSet<String> = OFFERED
@@ -165,6 +167,8 @@ fn links_and_backup_are_absent_on_linux() {
     for absent in [
         TrayAsk::RegisterUrlScheme,
         TrayAsk::UnregisterUrlScheme,
+        TrayAsk::RegisterDirectoryIntegration,
+        TrayAsk::UnregisterDirectoryIntegration,
         TrayAsk::BackupStore,
     ] {
         assert!(!asks.iter().any(|(ask, _)| *ask == absent), "{absent:?}");
@@ -172,6 +176,34 @@ fn links_and_backup_are_absent_on_linux() {
     let rows = linux_menu(&full());
     assert!(find(&rows, "Links").is_none());
     assert!(find(&rows, "Backup Store…").is_none());
+}
+
+#[test]
+fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
+    use koru_url_scheme::directory_integration::{Handler, State};
+    let state = Ok(State {
+        path_present: true,
+        path_owned: false,
+        folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
+    });
+    let isolated = directory_integration_rows(koru_i18n::Lang::En, false, &state);
+    assert!(!isolated.enable && !isolated.disable);
+    let external_path = directory_integration_rows(koru_i18n::Lang::En, true, &state);
+    assert!(external_path.enable && !external_path.disable);
+    assert!(external_path.path.contains("included"));
+    let failed =
+        directory_integration_rows(koru_i18n::Lang::En, true, &Err("access denied".into()));
+    assert!(failed.path.contains("access denied"));
+    assert!(failed.enable && !failed.disable);
+    let owned = Ok(State {
+        path_present: true,
+        path_owned: true,
+        folders: [Handler::ThisBuild, Handler::ThisBuild],
+        file: Handler::ThisBuild,
+    });
+    let owned = directory_integration_rows(koru_i18n::Lang::En, true, &owned);
+    assert!(!owned.enable && owned.disable);
 }
 
 /// The same order `imp::Tray::show` appends in.

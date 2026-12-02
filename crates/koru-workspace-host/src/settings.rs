@@ -20,7 +20,11 @@
 //! none of the new keys still opens. The worst case is one clean first run,
 //! never a failure to start.
 
+use crate::directory_roots::session::{FileTabRef, RecentFiles};
+mod directory_cleanup;
+mod directory_rename;
 use koru_settings::FontSetting;
+use koru_store_core::directory_roots::{DirectoryPath, DirectoryRootId};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -48,6 +52,11 @@ use koru_voice_models::ModelTier;
 // a handful of tabs on a save path can well afford.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabRef {
+    /// A device-local file binding. Never a native document or an absolute path.
+    DirectoryFile {
+        root: DirectoryRootId,
+        relative_path: DirectoryPath,
+    },
     /// The welcome screen — recents, and the ways in.
     Welcome,
     /// A node, opened by whatever view its kind calls for.
@@ -354,6 +363,12 @@ impl TasksTabRef {
 impl TabRef {
     fn to_storage(&self) -> String {
         match self {
+            Self::DirectoryFile {
+                root,
+                relative_path,
+            } => FileTabRef::new(*root, relative_path.clone())
+                .map(|file| file.to_storage())
+                .unwrap_or_default(),
             Self::Welcome => "welcome".to_string(),
             Self::Workspaces => "workspaces".to_string(),
             Self::ManageProfiles => "profiles".to_string(),
@@ -403,6 +418,13 @@ impl TabRef {
 
     fn parse(s: &str) -> Option<Self> {
         match s {
+            token if token.starts_with("dirfile:") => FileTabRef::parse(token).map(|file| {
+                let (root, relative_path) = file.into_parts();
+                Self::DirectoryFile {
+                    root,
+                    relative_path,
+                }
+            }),
             "welcome" => Some(Self::Welcome),
             "workspaces" => Some(Self::Workspaces),
             "profiles" => Some(Self::ManageProfiles),
@@ -1089,6 +1111,8 @@ pub struct Settings {
     /// switch and is resolved through the store rather than against whichever
     /// document happens to be under the caret.
     pub recents: Vec<DocumentId>,
+    /// Independent local file recents, bounded independently of native documents.
+    pub directory_recents: RecentFiles,
     /// Pinned document tabs in this window, in strip order.
     pub pinned_tabs: Vec<PinnedTabRef>,
     /// Which pin is showing, when the active tab is a pin.
@@ -1500,6 +1524,7 @@ impl Default for Settings {
             pane_tree: None,
             sessions: Vec::new(),
             recents: Vec::new(),
+            directory_recents: RecentFiles::default(),
             pinned_tabs: Vec::new(),
             pinned_tab: None,
             pinned_show_title: false,
@@ -2415,6 +2440,7 @@ impl Settings {
                         .take(MAX_RECENTS)
                         .collect();
                 }
+                "directory_recents" => s.directory_recents = RecentFiles::parse(value),
                 // `collapsed.<workspace id>`, one line per workspace. A line
                 // whose key does not parse is dropped rather than folded into
                 // somebody else's set: the ids in it are meaningless anywhere
@@ -2692,6 +2718,10 @@ impl Settings {
         }
         let recents: Vec<String> = self.recents.iter().map(DocumentId::to_storage).collect();
         out.push_str(&format!("recents={}\n", recents.join(",")));
+        out.push_str(&format!(
+            "directory_recents={}\n",
+            self.directory_recents.to_storage()
+        ));
         // The two that came *in* from `preferences.conf` (ADR-266). Written
         // only when they hold something, so a fresh session file does not grow
         // two empty keys that mean nothing.
@@ -2793,6 +2823,10 @@ impl Settings {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "settings/directory_tests.rs"]
+mod directory_tests;
 
 #[cfg(test)]
 mod tests {

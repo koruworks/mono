@@ -339,6 +339,11 @@ mod imp {
         /// after the menu exists, and changes when an action lands.
         scheme_status: MenuItem,
         scheme_action: MenuItem,
+        directory_path_status: MenuItem,
+        directory_owner_status: MenuItem,
+        directory_enable: MenuItem,
+        directory_disable: MenuItem,
+        directory_available: bool,
         /// The relay switch (iroh-relay decision №6). The label never moves;
         /// what moves is the tick, and [`Tray::set_relay`] pushes it because
         /// there is no "menu is about to open" hook to read it lazily from.
@@ -522,6 +527,52 @@ mod imp {
             links.append(&scheme_status).ok()?;
             links.append(&scheme_action).ok()?;
             let scheme_action_id = scheme_action.id().0.clone();
+            let directory_available = cfg!(windows) && root.is_none();
+            links.append(&PredefinedMenuItem::separator()).ok()?;
+            links
+                .append(&MenuItem::new(
+                    koru_i18n::t(lang, koru_i18n::Key::DirectoryIntegrationTitle),
+                    false,
+                    None,
+                ))
+                .ok()?;
+            let directory_path_status = MenuItem::new(
+                koru_i18n::t(
+                    lang,
+                    if directory_available {
+                        koru_i18n::Key::DirectoryLoading
+                    } else {
+                        koru_i18n::Key::DirectoryIntegrationIsolated
+                    },
+                ),
+                false,
+                None,
+            );
+            let directory_owner_status = MenuItem::new("", false, None);
+            let directory_enable = MenuItem::new(
+                koru_i18n::t(lang, koru_i18n::Key::DirectoryIntegrationEnable),
+                false,
+                None,
+            );
+            let directory_disable = MenuItem::new(
+                koru_i18n::t(lang, koru_i18n::Key::DirectoryIntegrationDisable),
+                false,
+                None,
+            );
+            links.append(&directory_path_status).ok()?;
+            links.append(&directory_owner_status).ok()?;
+            links.append(&directory_enable).ok()?;
+            links.append(&directory_disable).ok()?;
+            let directory_enable_id = directory_enable.id().0.clone();
+            let directory_disable_id = directory_disable.id().0.clone();
+            if directory_available && !cfg!(test) {
+                let read_waker = waker.clone();
+                std::thread::spawn(move || {
+                    read_waker.wake(AgentEvent::DirectoryIntegrationChanged(
+                        super::directory_integration_state(),
+                    ))
+                });
+            }
 
             // **The relay switch** (iroh-relay decision №6): one checkable
             // row, device-local, on/off only — the relay list is never
@@ -765,6 +816,10 @@ mod imp {
                             }
                             _ => TrayAsk::RegisterUrlScheme,
                         }
+                    } else if *id == directory_enable_id {
+                        TrayAsk::RegisterDirectoryIntegration
+                    } else if *id == directory_disable_id {
+                        TrayAsk::UnregisterDirectoryIntegration
                     } else if *id == relay_id {
                         // **Only a wake, carrying no boolean.** The loop
                         // reads `AgentNetwork::relay_enabled` fresh and
@@ -843,6 +898,11 @@ mod imp {
                 _links: links,
                 scheme_status,
                 scheme_action,
+                directory_path_status,
+                directory_owner_status,
+                directory_enable,
+                directory_disable,
+                directory_available,
                 relay,
                 relay_state,
                 relay_status,
@@ -1038,6 +1098,23 @@ mod imp {
                 koru_url_scheme::Registration::Unsupported
                     | koru_url_scheme::Registration::Foreign { .. }
             ));
+        }
+
+        pub fn set_directory_integration(
+            &mut self,
+            state: &Result<koru_url_scheme::directory_integration::State, String>,
+        ) {
+            let rows =
+                super::directory_integration_rows(self.lang, self.directory_available, state);
+            self.directory_path_status.set_text(rows.path);
+            self.directory_owner_status.set_text(rows.owner);
+            self.directory_enable.set_enabled(rows.enable);
+            self.directory_disable.set_enabled(rows.disable);
+        }
+
+        pub fn directory_integration_pending(&mut self) {
+            self.directory_enable.set_enabled(false);
+            self.directory_disable.set_enabled(false);
         }
 
         /// Say what the relay switch is now — the network's cached answer,
@@ -1457,6 +1534,12 @@ mod linux {
         /// A no-op: Linux has no Links submenu (see [`super::linux_menu`]).
         /// Kept so the loop calls every platform's tray the same way.
         pub fn set_url_scheme(&mut self, _state: &koru_url_scheme::Registration) {}
+        pub fn set_directory_integration(
+            &mut self,
+            _state: &Result<koru_url_scheme::directory_integration::State, String>,
+        ) {
+        }
+        pub fn directory_integration_pending(&mut self) {}
     }
 
     impl Drop for Tray {
@@ -1499,6 +1582,12 @@ mod stub {
         pub fn set_shortcut(&mut self, _shortcut: &super::Shortcut) {}
         pub fn set_dictation_shortcut(&mut self, _shortcut: &super::Shortcut) {}
         pub fn set_url_scheme(&mut self, _state: &koru_url_scheme::Registration) {}
+        pub fn set_directory_integration(
+            &mut self,
+            _state: &Result<koru_url_scheme::directory_integration::State, String>,
+        ) {
+        }
+        pub fn directory_integration_pending(&mut self) {}
     }
 }
 
@@ -1658,6 +1747,10 @@ pub(crate) const OFFERED: &[TrayAsk] = &[
     TrayAsk::RegisterUrlScheme,
     #[cfg(windows)]
     TrayAsk::UnregisterUrlScheme,
+    #[cfg(windows)]
+    TrayAsk::RegisterDirectoryIntegration,
+    #[cfg(windows)]
+    TrayAsk::UnregisterDirectoryIntegration,
     TrayAsk::Restore,
     TrayAsk::OpenLocation,
     TrayAsk::OpenLocalDataLocation,
@@ -1689,6 +1782,89 @@ pub(crate) fn url_scheme_state() -> koru_url_scheme::Registration {
         // Nothing can be said about a registration without knowing which
         // executable is asking, and guessing would name the wrong build.
         Err(_) => koru_url_scheme::Registration::Unsupported,
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn directory_integration_state() -> Result<koru_url_scheme::directory_integration::State, String> {
+    std::env::current_exe()
+        .and_then(|exe| {
+            koru_url_scheme::directory_integration::state(
+                &exe.with_file_name("koru.exe"),
+                koru_channel::segment(),
+            )
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+struct DirectoryIntegrationRows {
+    path: String,
+    owner: String,
+    enable: bool,
+    disable: bool,
+}
+
+/// Pure projection: unavailable is never drawn as an absent registration.
+#[cfg(any(windows, target_os = "macos", test))]
+fn directory_integration_rows(
+    lang: koru_i18n::Lang,
+    available: bool,
+    state: &Result<koru_url_scheme::directory_integration::State, String>,
+) -> DirectoryIntegrationRows {
+    use koru_i18n::{Key, t};
+    use koru_url_scheme::directory_integration::Handler;
+    if !available {
+        return DirectoryIntegrationRows {
+            path: t(lang, Key::DirectoryIntegrationIsolated).into(),
+            owner: String::new(),
+            enable: false,
+            disable: false,
+        };
+    }
+    let state = match state {
+        Ok(state) => state,
+        Err(error) => {
+            return DirectoryIntegrationRows {
+                path: t(lang, Key::DirectoryIntegrationUnavailable).replace("{}", error),
+                owner: String::new(),
+                enable: true,
+                disable: false,
+            };
+        }
+    };
+    let owner = |handler: &Handler| match handler {
+        Handler::Absent => t(lang, Key::DirectoryIntegrationAbsent).into(),
+        Handler::ThisBuild => t(lang, Key::DirectoryIntegrationThisBuild).into(),
+        Handler::Other {
+            channel,
+            executable,
+        } => t(lang, Key::DirectoryIntegrationOther)
+            .replace("{}", &format!("{channel} ({executable})")),
+        Handler::Foreign => t(lang, Key::DirectoryIntegrationForeign).into(),
+    };
+    DirectoryIntegrationRows {
+        path: t(
+            lang,
+            if state.path_present {
+                Key::DirectoryIntegrationPathPresent
+            } else {
+                Key::DirectoryIntegrationPathAbsent
+            },
+        )
+        .into(),
+        owner: if state.handlers().iter().all(|h| **h == state.folders[0]) {
+            owner(&state.folders[0])
+        } else {
+            format!(
+                "{} / {} / {}",
+                owner(&state.folders[0]),
+                owner(&state.folders[1]),
+                owner(&state.file)
+            )
+        },
+        enable: !state.enabled() && !state.handlers().contains(&&Handler::Foreign),
+        disable: state.owns_anything(),
     }
 }
 

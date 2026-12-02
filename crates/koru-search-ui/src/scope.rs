@@ -23,6 +23,7 @@ impl SearchSurface {
         workspace: WorkspaceId,
         name: String,
     ) {
+        self.renew_directory_semantics();
         let selection = self.selection_snapshot();
         self.selected_profile = Some(profile);
         remember_session_profile(Some(profile));

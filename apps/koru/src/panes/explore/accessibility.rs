@@ -148,7 +148,7 @@ impl ExploreView {
         }
         if cx.area.w > 0.0 {
             let inner_cx = Context {
-                area: self.content_area(cx.area),
+                area: self.content_area(self.special_content_area(cx.area)),
                 ..*cx
             };
             children.extend(self.heading_semantics(cx));
@@ -167,6 +167,12 @@ impl ExploreView {
                 ));
             } else if !self.showing_socials() {
                 children.push(self.tree_semantics(cx));
+            }
+            if self.directory_tree.enabled {
+                children.push(
+                    self.directory_tree
+                        .semantics(cx, self.directory_band(cx.area)),
+                );
             }
             children.extend(self.footer_semantics(cx));
         }
@@ -188,6 +194,7 @@ impl ExploreView {
     /// reader asks for a rectangle when it wants one rather than being told;
     /// rebuilding the tree for it is the per-frame cost §7.3 forbids.
     pub(crate) fn revise(&self, rev: &mut Revision) {
+        self.directory_tree.revise(rev);
         rev.bool(self.pins_menu_needed);
         let rail = self.rail_model();
         for item in rail
@@ -320,6 +327,9 @@ impl ExploreView {
                 None => cx.surface(POPOVER, parts::POPOVER),
             });
         }
+        if let Some(focus) = self.directory_tree.accessible_focus(cx) {
+            return Some(focus);
+        }
         if self.showing_tasks() {
             return self.rail.queue_focus_occurrence(cx);
         }
@@ -349,6 +359,12 @@ impl ExploreView {
         }
         if area.w <= 0.0 {
             return None;
+        }
+        if let Some(action) =
+            self.directory_tree
+                .accessibility_action(target, action, self.directory_band(area))
+        {
+            return Some(action.map(Outcome::Directory).unwrap_or(Outcome::Consumed));
         }
         if let Some(outcome) = self.chrome_accessibility_action(target, action, area) {
             return Some(outcome);

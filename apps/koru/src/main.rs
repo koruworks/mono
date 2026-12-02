@@ -43,6 +43,7 @@ pub(crate) mod mainview;
 mod manage;
 mod manager_view;
 mod mini_app;
+mod notepad_view;
 mod ocr_view;
 pub(crate) mod panes;
 mod reminder_settings;
@@ -371,6 +372,14 @@ impl Host for Manager {
     /// its own window; the taskbar module only signals that one is owed.
     fn take_activation_focus(&self) -> bool {
         crate::taskbar::take_foreground()
+    }
+
+    fn take_directory_paths(&self) -> Vec<std::path::PathBuf> {
+        crate::taskbar::take_directory_paths()
+    }
+
+    fn supports_directory_paths(&self) -> bool {
+        true
     }
 
     /// A Jump List *Search* click. The overlay is the agent's, so the host
@@ -711,7 +720,7 @@ fn main() {
     //   log, the taskbar hand-off, the Jump List, the app-menu repair, the
     //   Agent link, the Store, persisted search and the workspace host below.
     //   `ui_lab/tests.rs` reads this function to keep it first.
-    let command = match koru_workspace_host::cli::parse(std::env::args()) {
+    let command = match koru_workspace_host::cli::parse(std::env::args_os()) {
         Ok(koru_workspace_host::cli::Command::Ui(ui)) => {
             ui_lab::run(ui);
             return;
@@ -740,7 +749,24 @@ fn main() {
     // Only a real application run touches the Windows activation channel, the
     // log and the Agent. `--help`, `--version` and the other one-shot commands
     // skip all of it and are answered by `koru_workspace_host::run` below.
-    let run = command == koru_workspace_host::cli::Command::Run;
+    let run = matches!(
+        &command,
+        koru_workspace_host::cli::Command::Run | koru_workspace_host::cli::Command::OpenPath(_)
+    );
+    let directory_path = match &command {
+        koru_workspace_host::cli::Command::OpenPath(path) => {
+            match koru_workspace_host::cli::absolute_launch_path(path) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    koru_workspace_host::startup::fatal(&format!(
+                        "Koru could not resolve the requested path: {error}"
+                    ));
+                    return;
+                }
+            }
+        }
+        _ => None,
+    };
     // A replayed update launch carries one durable claim. Claim it before any
     // activation or Store work: two post-crash replays may race, and exactly
     // one is allowed to continue far enough to open a window.
@@ -801,11 +827,13 @@ fn main() {
     // not anybody is looking. What is left is the half a person actually wants
     // it for: a Koru that does not offer search, and does not open a store
     // session for one.
-    let no_search = run && std::env::args().any(|arg| arg == "--no-search");
-    let test_upgrade = run && std::env::args().any(|arg| arg == "--test-upgrade");
-    let new_document = run && std::env::args().any(|arg| arg == "--new-document");
+    let no_search = run && koru_workspace_host::cli::option_args().any(|arg| arg == "--no-search");
+    let test_upgrade =
+        run && koru_workspace_host::cli::option_args().any(|arg| arg == "--test-upgrade");
+    let new_document =
+        run && koru_workspace_host::cli::option_args().any(|arg| arg == "--new-document");
     // `--search` is how the taskbar's *Search* task asks for the global overlay.
-    let search = run && std::env::args().any(|arg| arg == "--search");
+    let search = run && koru_workspace_host::cli::option_args().any(|arg| arg == "--search");
     // `--open <id>` is how a Recent entry names its document. Read here rather
     // than in the shell because it is the taskbar's business, and the shell's
     // parser has already accepted or rejected the whole line above.
@@ -820,7 +848,8 @@ fn main() {
     } else {
         None
     };
-    let force_new_window = run && std::env::args().any(|arg| arg == "--new-window");
+    let force_new_window =
+        run && koru_workspace_host::cli::option_args().any(|arg| arg == "--new-window");
     let match_text = run
         .then(|| std::env::var(koru_workspace_host::startup::SEARCH_MATCH_ENV).ok())
         .flatten();
@@ -843,12 +872,16 @@ fn main() {
         force_new_window,
         "taskbar launch parsed"
     );
-    let request = match (search, new_document, open_document, open) {
-        (true, _, _, _) => Some(taskbar::Activation::Search),
-        (_, true, _, _) => Some(taskbar::Activation::NewDocument),
-        (_, _, Some(id), _) => Some(taskbar::Activation::OpenDocument(id)),
-        (_, _, _, Some(id)) => Some(taskbar::Activation::Open(id)),
-        _ => None,
+    let request = if let Some(path) = directory_path {
+        Some(taskbar::Activation::OpenPath(path))
+    } else {
+        match (search, new_document, open_document, open) {
+            (true, _, _, _) => Some(taskbar::Activation::Search),
+            (_, true, _, _) => Some(taskbar::Activation::NewDocument),
+            (_, _, Some(id), _) => Some(taskbar::Activation::OpenDocument(id)),
+            (_, _, _, Some(id)) => Some(taskbar::Activation::Open(id)),
+            _ => None,
+        }
     };
     let span = koru_core::timing::Span::start("taskbar");
     let handed_off = run && !force_new_window && taskbar::prepare(request);
@@ -979,7 +1012,7 @@ fn document_argument(name: &str) -> Option<DocumentId> {
 }
 
 fn string_argument(name: &str) -> Option<String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = koru_workspace_host::cli::option_args().skip(1);
     while let Some(arg) = args.next() {
         let equals = format!("{name}=");
         let value = match arg.strip_prefix(&equals) {

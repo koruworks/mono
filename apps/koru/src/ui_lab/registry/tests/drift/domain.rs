@@ -449,6 +449,28 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/debug.rs"),
     ),
     (
+        "crates/koru-search-ui/src/directory_rows.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/directory_rows.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/directory_search.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/directory_search.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/directory_search/accessibility.rs",
+        include_str!(
+            "../../../../../../../crates/koru-search-ui/src/directory_search/accessibility.rs"
+        ),
+    ),
+    (
+        "crates/koru-search-ui/src/directory_search/draw.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/directory_search/draw.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/directory_search/reader.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/directory_search/reader.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/due_picker.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/due_picker.rs"),
     ),
@@ -1228,6 +1250,24 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/delegate_folder.rs"),
     ),
     (
+        "crates/koru-workspace-host/src/app/directory_mutations.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/app/directory_mutations.rs"
+        ),
+    ),
+    (
+        "crates/koru-workspace-host/src/app/directory_navigation.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/app/directory_navigation.rs"
+        ),
+    ),
+    (
+        "crates/koru-workspace-host/src/app/directory_removal.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/app/directory_removal.rs"
+        ),
+    ),
+    (
         "crates/koru-workspace-host/src/app/inspector_window.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/inspector_window.rs"),
     ),
@@ -1242,6 +1282,12 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-workspace-host/src/app/native_input.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/native_input.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/app/native_navigation.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/app/native_navigation.rs"
+        ),
     ),
     (
         "crates/koru-workspace-host/src/app/profile_creation.rs",
@@ -1312,6 +1358,26 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-workspace-host/src/dialogs.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/dialogs.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/directory_roots/mod.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/directory_roots/mod.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/directory_roots/rename.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/directory_roots/rename.rs"
+        ),
+    ),
+    (
+        "crates/koru-workspace-host/src/directory_roots/session.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/directory_roots/session.rs"
+        ),
+    ),
+    (
+        "crates/koru-workspace-host/src/directory_roots/text.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/directory_roots/text.rs"),
     ),
     (
         "crates/koru-workspace-host/src/environment.rs",
@@ -1484,6 +1550,18 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-workspace-host/src/settings.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/settings.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/settings/directory_cleanup.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/settings/directory_cleanup.rs"
+        ),
+    ),
+    (
+        "crates/koru-workspace-host/src/settings/directory_rename.rs",
+        include_str!(
+            "../../../../../../../crates/koru-workspace-host/src/settings/directory_rename.rs"
+        ),
     ),
     (
         "crates/koru-workspace-host/src/spelling.rs",
@@ -1759,6 +1837,8 @@ pub(super) const CRATES: &[Crate] = &[
                     "data: the workspace and profile catalog the surface reads from the store (GET /v1/workspaces and /v1/profiles) to scope queries by profile and lifecycle; every item is pub(super)",
                 ),
             ),
+            ("directory_rows", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("directory_search", Module::Records(&["C-SEARCH-SURFACE"])),
             ("due_picker", Module::Records(&["C-SEARCH-SURFACE"])),
             ("entity_search", Module::Records(&["H-ENTITY-SEARCH"])),
             (
@@ -2207,6 +2287,12 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             ("dialogs", Module::Records(&["C-FILE-DIALOGS"])),
+            (
+                "directory_roots",
+                Module::Excluded(
+                    "orchestration: local directory sessions, text I/O and rename boundaries used by workspace views; paints nothing",
+                ),
+            ),
             (
                 "environment",
                 Module::Excluded("io: the machine and window facts collected once per run"),

@@ -65,6 +65,13 @@ The text input's story drives three of `InputStyle`'s four constructors;
 aliases have no story yet: the element layer has no setter that paints an
 accent, and the others are L4b's.
 
+Directory workspaces extend the existing tab-host, Explore and search
+records. The tab hosts include the native file editor and file-close
+coordination. Explore owns the directory tree and its workspace chooser,
+and Search owns the directory results interleaved with workspace results.
+The host's directory sessions, rename I/O and detachment receipts are
+classified as supporting code.
+
 ## State of the inventory
 
 Closed at the end of batch 4 (16 November 2026, branch `ui-lab/l1b`): the
@@ -245,15 +252,15 @@ batch's counts.
 | koru-draw public modules | 20 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 372 |
-| domain crate lib.rs modules | 260 |
-| domain crate lib.rs public modules | 125 |
-| domain crate modules excluded | 78 |
+| domain crate source files | 387 |
+| domain crate lib.rs modules | 263 |
+| domain crate lib.rs public modules | 126 |
+| domain crate modules excluded | 79 |
 | app crates baselined | 5 |
-| app source files | 370 |
-| app files baselined | 24 |
-| app modules classified | 281 |
-| app modules excluded | 145 |
+| app source files | 390 |
+| app files baselined | 31 |
+| app modules classified | 301 |
+| app modules excluded | 153 |
 | records: app crates | 65 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -275,7 +282,7 @@ batch's counts.
 | kind: app-local | 60 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2465 |
+| symbols | 2468 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
@@ -285,15 +292,15 @@ batch's counts.
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 433 |
-| symbol story: nonvisual | 1713 |
+| symbol story: no story yet | 435 |
+| symbol story: nonvisual | 1714 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2413 |
+| A2UI: not supported | 2416 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing

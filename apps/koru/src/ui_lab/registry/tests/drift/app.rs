@@ -254,6 +254,60 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/dictation/chat.rs"),
     ),
     (
+        "apps/koru/src/mainview/directory_file_close.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_file_close.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_file_close/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/directory_file_close/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/directory_file_close/state.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_file_close/state.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_files.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_files.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_files/ime.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_files/ime.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_mutations.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_mutations.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_mutations/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/directory_mutations/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/directory_removal.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_removal.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_removal/receipt.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_removal/receipt.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_roots.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_roots.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/directory_roots/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/directory_roots/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/directory_roots/generation.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_roots/generation.rs"),
+    ),
+    (
         "apps/koru/src/mainview/document_appearance.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/document_appearance.rs"),
     ),
@@ -440,6 +494,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/schedules.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/schedules.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/search_accessibility.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/search_accessibility.rs"),
     ),
     (
         "apps/koru/src/mainview/session.rs",
@@ -662,6 +720,26 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mini_app.rs"),
     ),
     (
+        "apps/koru/src/notepad_view.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view.rs"),
+    ),
+    (
+        "apps/koru/src/notepad_view/accessibility.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/accessibility.rs"),
+    ),
+    (
+        "apps/koru/src/notepad_view/rename.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/rename.rs"),
+    ),
+    (
+        "apps/koru/src/notepad_view/state.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/state.rs"),
+    ),
+    (
+        "apps/koru/src/notepad_view/text_access.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/text_access.rs"),
+    ),
+    (
         "apps/koru/src/ocr_view.rs",
         include_str!("../../../../../../../apps/koru/src/ocr_view.rs"),
     ),
@@ -692,6 +770,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/panes/context.rs",
         include_str!("../../../../../../../apps/koru/src/panes/context.rs"),
+    ),
+    (
+        "apps/koru/src/panes/directory_tree.rs",
+        include_str!("../../../../../../../apps/koru/src/panes/directory_tree.rs"),
+    ),
+    (
+        "apps/koru/src/panes/directory_tree/accessibility.rs",
+        include_str!("../../../../../../../apps/koru/src/panes/directory_tree/accessibility.rs"),
     ),
     (
         "apps/koru/src/panes/explore.rs",
@@ -1733,6 +1819,7 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Records(&["H-MANAGER-VIEW", "C-POPOUT-CLOSE-DIALOG"]),
             ),
             ("mini_app", Module::Records(&["C-MINI-APP"])),
+            ("notepad_view", Module::Records(&["H-APP-TAB-HOSTS"])),
             ("ocr_view", Module::Records(&["C-OCR-TAB"])),
             ("panes", Module::Records(&["C-EXPLORE"])),
             (
@@ -1943,10 +2030,88 @@ pub(super) const ROOTS: &[Root] = &[
     },
     Root {
         owner: "koru",
+        file: "apps/koru/src/notepad_view.rs",
+        own: &["H-APP-TAB-HOSTS"],
+        modules: &[
+            ("accessibility", Module::Records(&["H-APP-TAB-HOSTS"])),
+            ("rename", Module::Records(&["H-APP-TAB-HOSTS"])),
+            (
+                "state",
+                Module::Excluded("data: retained file editor and save state"),
+            ),
+            (
+                "text_access",
+                Module::Excluded(
+                    "data: converts selections between editor and accessibility coordinates",
+                ),
+            ),
+        ],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/panes/directory_tree.rs",
+        own: &["C-EXPLORE"],
+        modules: &[("accessibility", Module::Records(&["C-EXPLORE"]))],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/mainview/directory_file_close.rs",
+        own: &["H-MAIN-VIEW"],
+        modules: &[
+            (
+                "state",
+                Module::Excluded("data: the save, discard and cancel sequence for file close"),
+            ),
+            ("accessibility", Module::Records(&["H-MAIN-VIEW"])),
+        ],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/mainview/directory_files.rs",
+        own: &["H-APP-TAB-HOSTS"],
+        modules: &[(
+            "ime",
+            Module::Excluded("orchestration: routes native composition to the active file pane"),
+        )],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/mainview/directory_mutations.rs",
+        own: &["H-MAIN-VIEW"],
+        modules: &[("accessibility", Module::Records(&["H-MAIN-VIEW"]))],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/mainview/directory_removal.rs",
+        own: &[],
+        modules: &[(
+            "receipt",
+            Module::Excluded(
+                "data: validates post-detachment receipts before retiring visible occurrences",
+            ),
+        )],
+    },
+    Root {
+        owner: "koru",
+        file: "apps/koru/src/mainview/directory_roots.rs",
+        own: &["C-EXPLORE-POPOVERS"],
+        modules: &[
+            ("accessibility", Module::Records(&["C-EXPLORE-POPOVERS"])),
+            (
+                "generation",
+                Module::Excluded(
+                    "data: compares directory query generations before adopting worker replies",
+                ),
+            ),
+        ],
+    },
+    Root {
+        owner: "koru",
         file: "apps/koru/src/panes/mod.rs",
         own: &[],
         modules: &[
             ("context", Module::Records(&["C-CONTEXT-COLUMN"])),
+            ("directory_tree", Module::Records(&["C-EXPLORE"])),
             ("explore", Module::Records(&["C-EXPLORE"])),
             (
                 "fold",
@@ -2090,6 +2255,24 @@ pub(super) const ROOTS: &[Root] = &[
             ("context_menu", Module::Records(&["C-APP-MENUS"])),
             ("delegate", Module::Records(&["C-DELEGATE-FORM"])),
             ("dictation", Module::Records(&["C-DICTATION-STRIP"])),
+            ("directory_file_close", Module::Records(&["H-MAIN-VIEW"])),
+            ("directory_files", Module::Records(&["H-APP-TAB-HOSTS"])),
+            (
+                "directory_mutations",
+                Module::Excluded(
+                    "orchestration: requests native entry mutations and invokes the shared inline rename field",
+                ),
+            ),
+            (
+                "directory_removal",
+                Module::Excluded(
+                    "orchestration: applies directory detachment receipts to the current view",
+                ),
+            ),
+            (
+                "directory_roots",
+                Module::Records(&["C-EXPLORE-POPOVERS", "H-MAIN-VIEW"]),
+            ),
             (
                 "document_appearance",
                 Module::Excluded(
@@ -2234,6 +2417,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "schedules",
                 Module::Excluded("orchestration: scheduled delegations"),
             ),
+            ("search_accessibility", Module::Records(&["H-MAIN-VIEW"])),
             ("session", Module::Excluded("data: what survives a restart")),
             (
                 "session_backend",
