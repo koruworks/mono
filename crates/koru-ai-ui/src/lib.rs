@@ -11996,7 +11996,8 @@ fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
 
 /// **A web link's site icon**, over the room its text keeps for it
 /// (2026-11-27): the page's icon once it has loaded, a globe until then
-/// or when the site has none that can be drawn.
+/// or when the site has none that can be drawn. It sits at the room's
+/// start; the rest of the room is the gap before the title.
 fn draw_link_icons(
     canvas: &mut Scene,
     root: Affine,
@@ -12024,7 +12025,7 @@ fn draw_link_icons(
         };
         let side = 14.0_f32.min((bb.y1 - bb.y0) as f32 - 2.0).max(1.0);
         let rect = Rect::new(
-            ox + bb.x0 as f32 + ((bb.x1 - bb.x0) as f32 - side) * 0.5 - 1.0,
+            ox + bb.x0 as f32 + 1.0,
             oy + (bb.y0 + bb.y1) as f32 * 0.5 - side * 0.5,
             side,
             side,

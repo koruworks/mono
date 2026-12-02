@@ -32,9 +32,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-/// Nonbreaking spaces that hold a link's icon's room in its text, as a
-/// document chip's do.
-pub(crate) const LEAD: &str = crate::doc_links::CHIP_LEAD;
+/// Nonbreaking spaces that hold a link's icon's room in its text: the icon
+/// at its start, then a gap before the title (Steven, 2026-12-01: "Add
+/// spacing between the icon and the title").
+pub(crate) const LEAD: &str = "\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}";
 
 /// The most of a page read for its preview: its head is near the top.
 const MAX_PAGE_BYTES: u64 = 512 * 1024;
