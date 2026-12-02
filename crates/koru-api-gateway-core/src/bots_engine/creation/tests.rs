@@ -920,18 +920,53 @@ fn a_bot_moves_to_another_folder_with_its_files_and_never_overwrites() {
         std::fs::read_dir(&old_path).unwrap().next().is_none(),
         "empty"
     );
-    // Into a folder inside its own is no move.
-    std::fs::create_dir(new_path.join("inner")).unwrap();
+    // **One folder holding the other is a switch, not a move** (Steven,
+    // 2026-12-02): into a folder inside its own, the Bot narrows to it and
+    // nothing of the person's moves; its handoff notes follow it.
     let inner = new_path.join("inner");
+    std::fs::create_dir(&inner).unwrap();
     f.fs.entries.lock().unwrap().insert(inner.clone(), true);
+    std::fs::create_dir_all(new_path.join(".koru/handoffs")).unwrap();
+    std::fs::write(new_path.join(".koru/handoffs/a.md"), "# Handoff").unwrap();
+    let to = |folder: &std::path::Path, revision: u64| BotCommand::MoveFolder {
+        request_id: BotRequestId::from_uuid(Uuid::new_v4()),
+        bot_id: bot.id,
+        expected_revision: revision,
+        folder: folder.to_str().unwrap().to_owned(),
+    };
+    let BotResponse::Bot { bot: narrowed } = f
+        .gateway
+        .window_command(to(&inner, moved.revision))
+        .unwrap()
+    else {
+        panic!("the Bot in the subfolder")
+    };
+    assert_eq!(narrowed.config.working_folder, inner.to_str().unwrap());
+    assert!(
+        new_path.join("notes.md").exists(),
+        "the person's files stay"
+    );
+    assert!(new_path.join("site/index.html").exists());
+    assert!(
+        inner.join(".koru/handoffs/a.md").exists(),
+        "the notes follow"
+    );
+    assert!(!new_path.join(".koru").exists(), "and leave no empty .koru");
+    // And back up to the folder that holds it: nothing moves but the notes.
+    let BotResponse::Bot { bot: widened } = f
+        .gateway
+        .window_command(to(&new_path, narrowed.revision))
+        .unwrap()
+    else {
+        panic!("the Bot in the parent folder")
+    };
+    assert_eq!(widened.config.working_folder, new_path.to_str().unwrap());
+    assert!(inner.exists(), "the subfolder stays");
+    assert!(new_path.join(".koru/handoffs/a.md").exists());
+    // Its own folder again is no change.
     assert_eq!(
         f.gateway
-            .window_command(BotCommand::MoveFolder {
-                request_id: BotRequestId::from_uuid(Uuid::new_v4()),
-                bot_id: bot.id,
-                expected_revision: moved.revision,
-                folder: inner.to_str().unwrap().to_owned(),
-            })
+            .window_command(to(&new_path, widened.revision))
             .err(),
         Some(Error::InvalidRequest)
     );

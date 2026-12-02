@@ -110,6 +110,39 @@ pub fn move_back(names: &[OsString], from: &Path, to: &Path) -> io::Result<()> {
     first
 }
 
+/// **Koru's own files, when one folder holds the other** (Steven,
+/// 2026-12-02: a Bot in `D:\projects\169\169.video` moved to
+/// `D:\projects\169`). The person's files are already where the Bot will
+/// work, or stay outside it on purpose, so none of them move: only the
+/// handoff notes in `from`'s [`crate::handoff::FOLDER`] go to `to`'s, when
+/// `from` has them and `to` has none. Returns whether they moved, which
+/// [`move_handoffs_back`] takes to undo it.
+pub fn move_handoffs(from: &Path, to: &Path) -> io::Result<bool> {
+    let source = from.join(crate::handoff::FOLDER);
+    let target = to.join(crate::handoff::FOLDER);
+    if !source.is_dir() || occupied(&target)? {
+        return Ok(false);
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    move_one(&source, &target)?;
+    // The `.koru` the notes leave behind goes too, once nothing else is in it.
+    if let Some(parent) = source.parent() {
+        let _ = remove_if_empty(parent);
+    }
+    Ok(true)
+}
+
+/// Put handoff notes [`move_handoffs`] moved back where they were.
+pub fn move_handoffs_back(from: &Path, to: &Path) -> io::Result<()> {
+    let source = from.join(crate::handoff::FOLDER);
+    if let Some(parent) = source.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    move_one(&to.join(crate::handoff::FOLDER), &source)
+}
+
 /// Remove `dir` if nothing is left in it; an occupied folder stays.
 pub fn remove_if_empty(dir: &Path) -> io::Result<bool> {
     if fs::read_dir(dir)?.next().is_some() {

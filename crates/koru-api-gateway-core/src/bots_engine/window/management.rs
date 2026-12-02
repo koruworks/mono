@@ -46,7 +46,9 @@ impl Gateway {
     /// **Move a Bot to `folder`** (2026-12-01), off the engine's actor:
     ///
     /// 1. `folder` must be a folder that exists, not one of Koru's own, and
-    ///    neither inside the Bot's folder nor holding it.
+    ///    not the Bot's folder itself. One inside the Bot's folder, or one
+    ///    holding it, is switched to without moving the person's files: only
+    ///    the handoff notes follow (2026-12-02).
     /// 2. If it already holds any name of the Bot's, nothing moves and the
     ///    clashing names are the answer.
     /// 3. Every entry of the Bot's folder moves into it, all or none.
@@ -88,10 +90,40 @@ impl Gateway {
             folders::Failure::Reserved => Error::NotAllowed,
             _ => Error::InvalidRequest,
         })?;
-        if to.starts_with(&from) || from.starts_with(&to) {
+        if to == from {
             return Err(Error::InvalidRequest);
         }
         let target = to.to_str().ok_or(Error::InvalidRequest)?.to_owned();
+        // **One folder holds the other** (Steven, 2026-12-02: "Is not
+        // letting me switch the folder to the parent folder"): the Bot
+        // switches without moving the person's files — in the parent they
+        // are already where it will work, from a subfolder the rest stays
+        // out of its view on purpose. Only its handoff notes follow.
+        if to.starts_with(&from) || from.starts_with(&to) {
+            let handoffs = relocate::move_handoffs(&from, &to).unwrap_or_else(|error| {
+                tracing::warn!(target: "koru::bots", event = "folder.handoffs_not_moved", %error);
+                false
+            });
+            let action = Change::MoveFolder {
+                bot: bot_id.as_uuid(),
+                revision: expected_revision,
+                folder: Some(target),
+            };
+            return match self.window_change::<person::Bot>(owner, request_id, action) {
+                Ok(bot) => {
+                    tracing::info!(target: "koru::bots", event = "folder.switched", bot = %bot_id.as_uuid(), handoffs);
+                    Ok(BotResponse::Bot {
+                        bot: self.bot_view(owner, bot)?,
+                    })
+                }
+                Err(error) => {
+                    if handoffs && let Err(undo) = relocate::move_handoffs_back(&from, &to) {
+                        tracing::error!(target: "koru::bots", event = "folder.move_back_failed", %undo);
+                    }
+                    Err(error)
+                }
+            };
+        }
         let present = from.is_dir();
         if present {
             let clashes = relocate::clashes(&from, &to).map_err(|_| Error::StorageUnavailable)?;
