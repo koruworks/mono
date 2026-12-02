@@ -799,10 +799,40 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         }
     }
 
+    /// **The context page, while the popover is turned to it.**
+    pub(crate) fn context_page(&self) -> Option<&super::report::Report> {
+        self.inputs
+            .report
+            .as_ref()
+            .filter(|_| self.state.context_open)
+    }
+
     /// The picker follows its anchor and flips to the side with room.
     pub fn geometry(&self) -> Option<Geometry> {
         if !self.open {
             return None;
+        }
+        // The context page: the board's popover, as tall as it says.
+        if let Some(report) = self.context_page() {
+            let place = self.inputs.place;
+            let w = super::report::PAGE_W.min(place.viewport.w);
+            let panel = PopoverShell::anchored(
+                place.anchor,
+                place.viewport,
+                w,
+                report.page_height(w),
+                PopoverAlign::End,
+            )
+            .rect;
+            let spec = Spec {
+                context_page: Some(report.clone()),
+                ..Spec::default()
+            };
+            let tree = elements::tree(&spec, Painted::default());
+            return Some(elements::geometry_of(
+                &elements::layout(&tree, panel, FrameCx::root()),
+                panel,
+            ));
         }
         let hide_rail = self.rail_hidden();
         let rail = self.visible_rail();
@@ -958,6 +988,12 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
     /// selected one marked — the **+**, ↻, the list's rows and the rows
     /// under the list. With the rail hidden: no marks and no **+**.
     pub fn spec(&self) -> Spec {
+        if let Some(report) = self.context_page() {
+            return Spec {
+                context_page: Some(report.clone()),
+                ..Spec::default()
+            };
+        }
         let hide_rail = self.rail_hidden();
         let rail = self.visible_rail();
         let dividers = rail_dividers(&rail);
@@ -972,6 +1008,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             report: self.inputs.report.clone(),
             accounts: self.accounts_spec(),
             sign_in: self.sign_in_spec(),
+            context_page: None,
             switch: self.switch_spec(),
             hide_rail,
             marks: rail
@@ -1311,6 +1348,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
     /// **Close the picker**: its drag let go and its tooltip gone.
     pub fn close(&mut self) {
         *self.open = false;
+        self.state.context_open = false;
         self.state.scroll_drag = None;
         self.tooltip.clear();
     }
@@ -1423,6 +1461,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             .is_some_and(|entry| read.current_is_legacy(entry));
         self.state.query.set_text(self.engine, "");
         self.state.focus = PickerFocus::Search;
+        self.state.context_open = false;
         self.state.scroll_drag = None;
         self.state.offset = 0;
         self.highlight_current_row();
@@ -1604,6 +1643,20 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             return Some(true);
         }
         let hit = frame.hit_at(x, y);
+        // The *Context* row turns the popover to its page; the page's
+        // *Compact now* asks the host to compact, and closes it.
+        if hit == Some(super::report::ROW_KEY) && self.inputs.report.is_some() {
+            self.state.context_open = true;
+            self.tooltip.clear();
+            return Some(true);
+        }
+        if self.state.context_open {
+            if hit == Some(super::report::COMPACT_KEY) {
+                self.close();
+                self.emit(Outcome::Compact);
+            }
+            return Some(true);
+        }
         if hit == Some(elements::RAIL_PREVIOUS_KEY) {
             self.page_rail(false);
             return Some(true);
@@ -1899,6 +1952,14 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
     ) -> Option<bool> {
         if !*self.open {
             return None;
+        }
+        // **The context page**: Escape turns back to the models; nothing
+        // else here takes the keyboard.
+        if self.state.context_open {
+            if matches!(key, WinitKey::Named(NamedKey::Escape)) {
+                self.state.context_open = false;
+            }
+            return Some(true);
         }
         let hide_rail = self.read().rail_hidden();
         // The conversation began with the keyboard on the rail: it is on

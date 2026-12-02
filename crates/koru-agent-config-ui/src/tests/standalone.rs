@@ -82,6 +82,8 @@ struct Host {
     switched: bool,
     /// Kimi, signed out, on the rail.
     signed_out: bool,
+    /// The chat's context use, for the *Context* row.
+    report: Option<crate::picker::report::Report>,
 }
 
 impl Host {
@@ -101,6 +103,7 @@ impl Host {
             switch: None,
             switched: false,
             signed_out: false,
+            report: None,
         }
     }
 
@@ -149,7 +152,7 @@ impl Host {
             });
         }
         Inputs {
-            report: None,
+            report: self.report.clone(),
             accounts: self.accounts.clone(),
             lang: Lang::En,
             agents,
@@ -211,7 +214,8 @@ impl Host {
             | Outcome::Setup
             | Outcome::Account { .. }
             | Outcome::AddAccount(_)
-            | Outcome::SignIn(_) => {}
+            | Outcome::SignIn(_)
+            | Outcome::Compact => {}
         }
     }
 }
@@ -1179,4 +1183,56 @@ fn a_signed_out_agent_offers_its_sign_in_in_the_lists_place() {
         }],
     }];
     assert!(read(&host, &lent, |picker| picker.sign_in_spec()).is_none());
+}
+
+/// **The *Context* row opens the context page** (Steven, 2026-12-02; the
+/// board *koru-bots-model-picker*): the row at the popover's foot turns it
+/// to the page — narrower, the window's use and *Compact now* — Escape
+/// turns back to the models, and *Compact now* asks the host and closes.
+#[test]
+fn the_context_row_turns_to_its_page_and_compacts() {
+    use crate::picker::report::{COMPACT_KEY, PAGE, PAGE_W, ROW, ROW_KEY, Report, ReportRow};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.report = Some(Report {
+        heading: "Context".into(),
+        summary: "38% · 76k of 200k".into(),
+        fraction: Some(0.38),
+        counts: "76k of 200k tokens".into(),
+        rows: vec![ReportRow {
+            label: "Used".into(),
+            value: "76k".into(),
+            used: true,
+        }],
+        attached: Some("3 items attached".into()),
+        compact: Some("Compact now".into()),
+        open_name: "Context details".into(),
+    });
+    open(&mut host, &mut lent);
+    let picker_w = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().unwrap();
+        assert!(frame.rect_of(ROW).is_some(), "the row at the foot");
+        geometry.panel.w
+    });
+    press(&mut host, &mut lent, ROW_KEY);
+    let (w, page) = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().unwrap();
+        (geometry.panel.w, frame.rect_of(PAGE).is_some())
+    });
+    assert!(page, "the page");
+    assert_eq!(w, PAGE_W);
+    assert_ne!(w, picker_w);
+    // Escape: back to the models.
+    key(&mut host, &mut lent, Key::Named(NamedKey::Escape));
+    assert!(read(&host, &lent, |picker| picker
+        .frame()
+        .unwrap()
+        .2
+        .rect_of(ROW)
+        .is_some()));
+    assert!(lent.open);
+    // Compact now: asked for, and the popover closes.
+    press(&mut host, &mut lent, ROW_KEY);
+    let (_, outcomes) = press(&mut host, &mut lent, COMPACT_KEY);
+    assert_eq!(outcomes, [Outcome::Compact]);
+    assert!(!lent.open);
 }

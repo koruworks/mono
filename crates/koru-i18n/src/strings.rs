@@ -304,6 +304,20 @@ pub enum Key {
     AiContextWindowLastInput,
     AiContextWindowTotal,
     AiContextWindowAttached,
+    /// The model picker's *Context* row and the page it opens (2026-12-02). Non-English columns machine-written, awaiting a native read.
+    AiContextHeading,
+    /// The row's words: {} the share used, then used and the window — *38% · 76k of 200k*.
+    AiContextShort,
+    /// The page's header: *76k of 200k tokens*.
+    AiContextTokens,
+    /// A page row: the part of the window used.
+    AiContextUsed,
+    /// A page row: the part still free.
+    AiContextFree,
+    /// The page's button: the agent compacts the conversation.
+    AiContextCompactNow,
+    /// What a screen reader calls the row that opens the page.
+    AiContextDetails,
     AiModelSwitchedTo,
     AiModelNextTurn,
     AiAgentModeAskFirst,
@@ -5907,7 +5921,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4261] = [
+    pub const ALL: [Key; 4268] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6097,6 +6111,13 @@ impl Key {
         Key::AiContextWindowLastInput,
         Key::AiContextWindowTotal,
         Key::AiContextWindowAttached,
+        Key::AiContextHeading,
+        Key::AiContextShort,
+        Key::AiContextTokens,
+        Key::AiContextUsed,
+        Key::AiContextFree,
+        Key::AiContextCompactNow,
+        Key::AiContextDetails,
         Key::AiModelSwitchedTo,
         Key::AiModelNextTurn,
         Key::AiAgentModeAskFirst,
@@ -12329,6 +12350,13 @@ pub const ROWS: &[Row] = &[
         zh_hans: "已附加 {} 项",
         ja: "{} 件の添付",
     },
+    Row { key: Key::AiContextHeading, en: "Context", es: "Contexto", pt_br: "Contexto", de: "Kontext", fr: "Contexte", ar: "السياق", zh_hans: "上下文", ja: "コンテキスト" },
+    Row { key: Key::AiContextShort, en: "{}% · {} of {}", es: "{} % · {} de {}", pt_br: "{}% · {} de {}", de: "{} % · {} von {}", fr: "{} % · {} sur {}", ar: "{}% · {} من {}", zh_hans: "{}% · {} / {}", ja: "{}% · {} / {}" },
+    Row { key: Key::AiContextTokens, en: "{} of {} tokens", es: "{} de {} tokens", pt_br: "{} de {} tokens", de: "{} von {} Tokens", fr: "{} sur {} jetons", ar: "{} من {} رمز", zh_hans: "{} / {} 个令牌", ja: "{} / {} トークン" },
+    Row { key: Key::AiContextUsed, en: "Used", es: "Usado", pt_br: "Usado", de: "Belegt", fr: "Utilisé", ar: "مستخدم", zh_hans: "已用", ja: "使用中" },
+    Row { key: Key::AiContextFree, en: "Free", es: "Libre", pt_br: "Livre", de: "Frei", fr: "Libre", ar: "متاح", zh_hans: "可用", ja: "空き" },
+    Row { key: Key::AiContextCompactNow, en: "Compact now", es: "Compactar ahora", pt_br: "Compactar agora", de: "Jetzt komprimieren", fr: "Compacter maintenant", ar: "ضغط الآن", zh_hans: "立即压缩", ja: "今すぐ圧縮" },
+    Row { key: Key::AiContextDetails, en: "Context details", es: "Detalles del contexto", pt_br: "Detalhes do contexto", de: "Kontextdetails", fr: "Détails du contexte", ar: "تفاصيل السياق", zh_hans: "上下文详情", ja: "コンテキストの詳細" },
     // A grey line in an agent chat's transcript, in front of the first reply on another
     // of the agent's models: {} is the model's name, e.g. "Sonnet 4.6".
     Row {

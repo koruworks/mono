@@ -1,4 +1,4 @@
-grid over [480.00 8.00 360.00 420.00] margin 12.00 step 6.00
+grid over [480.00 8.00 360.00 356.00] margin 12.00 step 6.00
 0: outside | hit None | cursor None | tooltip None
 1: panel | hit None | cursor Some(Default) | tooltip None
 2: search | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Text) | tooltip None
@@ -6,6 +6,8 @@ grid over [480.00 8.00 360.00 420.00] margin 12.00 step 6.00
 4: list | hit Some(Key { object: Model(1271542186074627869), part: "row" }) | cursor Some(Default) | tooltip None
 5: list | hit Some(Key { object: Model(12502645077002192241), part: "row" }) | cursor Some(Default) | tooltip None
 6: list | hit None | cursor Some(Default) | tooltip None
+7: panel | hit Some(Key { object: Surface("model-picker"), part: "context-row" }) | cursor Some(Default) | tooltip None
+8: chip | hit None | cursor None | tooltip None
 y-4.00 0x65
 y2.00 0x65
 y8.00 0x2 1x61 0x2
@@ -62,22 +64,11 @@ y308.00 0x2 1x61 0x2
 y314.00 0x2 1x61 0x2
 y320.00 0x2 1x61 0x2
 y326.00 0x2 1x61 0x2
-y332.00 0x2 1x61 0x2
-y338.00 0x2 1x61 0x2
-y344.00 0x2 1x61 0x2
-y350.00 0x2 1x61 0x2
-y356.00 0x2 1x61 0x2
+y332.00 0x2 1x2 7x57 1x2 0x2
+y338.00 0x2 1x2 7x57 1x2 0x2
+y344.00 0x2 1x2 7x57 1x2 0x2
+y350.00 0x2 1x2 7x57 1x2 0x2
+y356.00 0x2 1x2 7x57 1x2 0x2
 y362.00 0x2 1x61 0x2
-y368.00 0x2 1x61 0x2
-y374.00 0x2 1x61 0x2
-y380.00 0x2 1x61 0x2
-y386.00 0x2 1x61 0x2
-y392.00 0x2 1x61 0x2
-y398.00 0x2 1x61 0x2
-y404.00 0x2 1x61 0x2
-y410.00 0x2 1x61 0x2
-y416.00 0x2 1x61 0x2
-y422.00 0x2 1x61 0x2
-y428.00 0x2 1x61 0x2
-y434.00 0x65
-y440.00 0x65
+y368.00 0x58 8x5 0x2
+y374.00 0x58 8x5 0x2

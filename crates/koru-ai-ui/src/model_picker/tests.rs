@@ -2928,12 +2928,12 @@ fn a_begun_chats_picker_tree_has_no_rail() {
             f64::from(panel.x),
             f64::from(panel.y),
             f64::from(panel.x + panel.w),
-            records[one("Model usage report")].bounds[1],
+            records[one(koru_agent_config_ui::picker::report::BAND)].bounds[1],
         ],
         "model controls fill the panel above its context report"
     );
     let combined = one("Model picker and usage");
-    let report = one("Model usage report");
+    let report = one(koru_agent_config_ui::picker::report::BAND);
     assert_eq!(records[picker].parent, Some(combined));
     assert_eq!(records[report].parent, Some(combined));
     assert_eq!(records[report].bounds[3], f64::from(panel.y + panel.h));
@@ -2961,8 +2961,9 @@ fn a_begun_chats_picker_tree_has_no_rail() {
         .into_iter()
         .filter(|node| node.role == Role::Button)
         .collect();
-    // ↻; Low and High; Fast and 1M context. No mark, no +.
-    assert_eq!(buttons.len(), 5, "{buttons:?}");
+    // ↻; Low and High; Fast and 1M context; the *Context* row (2026-12-02).
+    // No mark, no +.
+    assert_eq!(buttons.len(), 6, "{buttons:?}");
     assert_eq!(
         buttons[0].name,
         Some(Name::Key(koru_i18n::Key::AiModelsRefresh))

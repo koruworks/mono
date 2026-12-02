@@ -13,4 +13,5 @@ Group Some(Key(AiEffortGroup)) key=Some(Key { object: Surface("model-picker"), p
   Button Some(Key(AiEffortHigh)) key=Some(Key { object: Surface("model-picker"), part: "effort-high" }) b[744.50 245.00 81.50 28.00] selected=Some(false) disabled=true focusable=false actions=[Click]
 Button Some(Key(AiModelFast)) key=Some(Key { object: Surface("model-picker"), part: "fast" }) b[492.00 283.00 60.17 28.00] selected=Some(false) disabled=false focusable=false actions=[Click]
 Button Some(Text("1M context")) key=Some(Key { object: Surface("model-picker"), part: "context" }) b[558.17 283.00 82.26 28.00] selected=Some(false) disabled=true focusable=false actions=[Click]
+Button Some(Text("Context details, Current context usage not reported")) key=Some(Key { object: Surface("model-picker"), part: "context-row" }) b[488.00 328.00 344.00 32.00] selected=None disabled=false focusable=false actions=[Click]
 focus Some(Key { object: Surface("model-picker"), part: "effort-medium" }) search ""

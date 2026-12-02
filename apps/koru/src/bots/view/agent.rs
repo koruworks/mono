@@ -483,7 +483,9 @@ impl BotView {
             | Outcome::EffortLocked
             | Outcome::Setup
             | Outcome::Switch
-            | Outcome::SwitchNote(_) => return,
+            | Outcome::SwitchNote(_)
+            // No conversation in the card: no context page to compact.
+            | Outcome::Compact => return,
         }
         self.edit_agent_draft(draft);
     }

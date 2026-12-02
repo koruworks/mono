@@ -3,4 +3,5 @@ TextInput Some(Key(AiModelSearch)) key=Some(Key { object: Surface("model-picker"
 List Some(Text("Ollama")) key=Some(Key { object: Surface("model-picker"), part: "list" }) b[484.00 52.00 352.00 267.00] selected=None disabled=false focusable=false actions=[]
   ListItem Some(Text("qwen3")) key=Some(Key { object: Model(1271542186074627869), part: "row" }) b[484.00 52.00 352.00 30.00] selected=Some(false) disabled=false focusable=false actions=[Click]
   ListItem Some(Text("llama3")) key=Some(Key { object: Model(12502645077002192241), part: "row" }) b[484.00 82.00 352.00 30.00] selected=Some(true) disabled=false focusable=false actions=[Click]
+Button Some(Text("Context details, Current context usage not reported")) key=Some(Key { object: Surface("model-picker"), part: "context-row" }) b[488.00 328.00 344.00 32.00] selected=None disabled=false focusable=false actions=[Click]
 focus Some(Key { object: Surface("model-picker"), part: "search" }) search ""

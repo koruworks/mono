@@ -240,7 +240,8 @@ pub struct Inputs<'a, P> {
     /// *Manage agent providers* under an agent that cannot run.
     pub manage: bool,
     pub footer: FooterOffer,
-    /// Optional read-only report, inside the same panel below model controls.
+    /// **The chat's context use** (2026-12-02): a *Context* row at the
+    /// popover's foot whose **>** turns it to the context page.
     pub report: Option<super::report::Report>,
     /// **Each agent's accounts** (docs/features/agent-accounts): listed at
     /// the top of the popover, each with its tightest limit, the one this
@@ -361,6 +362,9 @@ pub enum Outcome<P> {
     /// *Sign in to …* on an agent with no account: the host signs in the
     /// way the agent does (2026-12-02).
     SignIn(P),
+    /// *Compact now* on the context page: the host asks the agent to
+    /// compact the conversation (2026-12-02).
+    Compact,
     /// **Switch**: the conversation moves to the chosen agent's model.
     Switch,
     /// The switch's note toggle, to on or off.

@@ -524,6 +524,8 @@ impl crate::ChatSurface {
                 }
                 true
             }
+            // **Compact now**, from the context page (2026-12-02).
+            Outcome::Compact => self.compact_now(),
             Outcome::SignIn(provider) => {
                 if let Some(key) = agent_key(&provider) {
                     self.account_request = Some(AccountRequest::SignIn(key.to_owned()));

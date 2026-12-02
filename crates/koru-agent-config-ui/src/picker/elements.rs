@@ -247,6 +247,8 @@ pub struct Spec {
     pub accounts: Option<super::accounts::AccountsSpec>,
     /// An agent with no account: its sign-in, in the list's place.
     pub sign_in: Option<super::sign_in::SignInSpec>,
+    /// The popover turned to the context page: it is all there is.
+    pub context_page: Option<super::report::Report>,
     /// **No rail**: the chat has begun and keeps its provider, so the
     /// content takes the rail's room, inset at its start as at its end.
     pub hide_rail: bool,
@@ -941,6 +943,9 @@ fn list(spec: &Spec) -> El {
 /// **The picker as one tree.** `painted` is what its adapters draw; a tree
 /// laid out only for its geometry hands them nothing.
 pub fn tree(spec: &Spec, painted: Painted) -> El {
+    if let Some(report) = &spec.context_page {
+        return report.page();
+    }
     let mut slots = Vec::with_capacity(spec.marks.len() + 3);
     if spec.rail_previous {
         slots.push((
