@@ -185,9 +185,6 @@ macro_rules! picker_state {
             /// follow it in the list (QUESTIONS M4, the user's design,
             /// 2026-11-03).
             $vis legacy_open: bool,
-            /// The account tab under the pointer, whose limits the strip
-            /// previews: `Some(None)` is the person's own login.
-            pub(crate) account_hover: Option<Option<String>>,
             /// What the person chose, for the host to carry out.
             pub(crate) outcomes: Vec<inputs::Outcome<P>>,
             /// What the picker owes once the host has.
@@ -213,7 +210,6 @@ impl<P> PickerState<P> {
             focus: PickerFocus::Search,
             refreshing: HashSet::new(),
             legacy_open: false,
-            account_hover: None,
             outcomes: Vec::new(),
             pending: None,
         }

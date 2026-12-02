@@ -1008,31 +1008,37 @@ fn a_rail_mark_names_an_agent_that_is_not_ready() {
     );
 }
 
-/// **The account strip at the popover's foot** (agent-accounts; the user's
-/// design *4 · A3 in A2's place*): the agent's accounts side by side, the
-/// one in use raised and its limits shown; pointing at another previews its
-/// limits; a click on it switches the chat, a click on the one in use does
-/// nothing, and the **+** adds one. The strip makes the panel taller.
+/// **The accounts, listed above the models** (Steven, 2026-12-02; the
+/// board *koru-bots-model-picker*): a row an account in the order given,
+/// the one in use ticked, each with its tightest limit — the window with
+/// the least left — and when that resets under its plan. A click on
+/// another switches the chat, a click on the one in use does nothing, and
+/// *Add account* adds one. The list sits above the search field and makes
+/// the panel taller.
 #[test]
-fn the_account_strip_switches_the_chat_and_previews_limits() {
-    use crate::picker::accounts::{ADD_KEY, tab_key};
+fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
+    use crate::picker::accounts::{ADD_KEY, SECTION, row_key};
     use crate::picker::{AccountChoice, AccountLimit, AgentAccounts};
     let (mut host, mut lent) = (Host::new(), Lent::new());
-    let limit = |label: &str, left: f32| AccountLimit {
+    let limit = |label: &str, left: f32, resets: &str| AccountLimit {
         label: label.into(),
         left,
-        words: format!("{:.0}% left", left * 100.0),
+        amount: format!("{:.0}% left", left * 100.0),
+        resets: Some(resets.into()),
         low: left < 0.2,
     };
-    let choice = |id: Option<&str>, label: &str, active: bool, left: f32| AccountChoice {
+    let choice = |id: Option<&str>, label: &str, active: bool, session: f32| AccountChoice {
         id: id.map(str::to_owned),
         label: label.into(),
         letter: label[..1].to_uppercase(),
         color: None,
-        detail: None,
+        detail: Some("Max".into()),
         active,
         usable: true,
-        limits: vec![limit("5 hours", left), limit("Week", 0.17)],
+        limits: vec![
+            limit("5 hours", session, "resets in 2h"),
+            limit("Week", 0.46, "resets in 4d"),
+        ],
         note: None,
     };
     open(&mut host, &mut lent);
@@ -1040,49 +1046,78 @@ fn the_account_strip_switches_the_chat_and_previews_limits() {
     host.accounts = vec![AgentAccounts {
         agent: "claude".to_owned(),
         choices: vec![
-            choice(Some("work"), "Work", true, 0.4),
-            choice(Some("personal"), "Personal", false, 1.0),
-            choice(None, "Own login", false, 0.9),
+            choice(Some("work"), "Work", true, 0.9),
+            choice(Some("personal"), "Personal", false, 0.1),
+            AccountChoice {
+                limits: vec![],
+                note: Some("Reading usage…".into()),
+                ..choice(None, "Own login", false, 1.0)
+            },
         ],
     }];
-    let (with, strip) = read(&host, &lent, |picker| {
+    let (with, list) = read(&host, &lent, |picker| {
         (
             picker.frame().unwrap().0.panel.h,
             picker.accounts_spec().unwrap(),
         )
     });
     assert!(with > without, "{with} > {without}");
-    assert_eq!(
-        strip
-            .tabs
-            .iter()
-            .map(|tab| (tab.name.as_str(), tab.selected))
-            .collect::<Vec<_>>(),
-        [("Work", true), ("Personal", false), ("Own login", false)]
-    );
-    assert_eq!(strip.limits[0].words, "40% left");
-    assert!(strip.limits[1].low, "17% left warns");
-    assert!(!strip.preview);
-
-    // Pointing at *Personal* previews its limits, dimmed.
-    let at = |host: &Host, lent: &Lent, key| {
-        read(host, lent, |picker| {
-            let rect = picker.frame().unwrap().2.node(key).expect("drawn").rect;
-            (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+    let rows: Vec<_> = list
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.name.as_str(),
+                row.selected,
+                row.detail.as_deref(),
+                row.limit.as_ref().map(|(_, amount)| amount.as_str()),
+                row.low,
+            )
         })
-    };
-    let (x, y) = at(&host, &lent, tab_key(Some("personal")));
-    run(&mut host, &mut lent, |view| {
-        view.mouse_move(x, y, std::time::Instant::now())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            // The week is tighter than the 5 hours: it is the one shown.
+            (
+                "Work",
+                true,
+                Some("Max · resets in 4d"),
+                Some("46% left"),
+                false
+            ),
+            // Here the 5 hours is, and it warns.
+            (
+                "Personal",
+                false,
+                Some("Max · resets in 2h"),
+                Some("10% left"),
+                true
+            ),
+            // No reading: why, in its place, and no bar.
+            (
+                "Own login",
+                false,
+                Some("Max · Reading usage…"),
+                None,
+                false
+            ),
+        ]
+    );
+    // Above the search field.
+    let (section, field) = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().unwrap();
+        (frame.rect_of(SECTION).expect("drawn"), geometry.field)
     });
-    let strip = read(&host, &lent, |picker| picker.accounts_spec().unwrap());
-    assert!(strip.preview);
-    assert_eq!(strip.limits[0].words, "100% left");
+    assert!(
+        section.y + section.h <= field.y,
+        "{section:?} above {field:?}"
+    );
 
     // The one in use: nothing. Another: this chat switches to it.
-    let (_, outcomes) = press(&mut host, &mut lent, tab_key(Some("work")));
+    let (_, outcomes) = press(&mut host, &mut lent, row_key(Some("work")));
     assert!(outcomes.is_empty());
-    let (_, outcomes) = press(&mut host, &mut lent, tab_key(Some("personal")));
+    let (_, outcomes) = press(&mut host, &mut lent, row_key(Some("personal")));
     assert_eq!(
         outcomes,
         [Outcome::Account {

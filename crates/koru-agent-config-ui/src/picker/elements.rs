@@ -242,7 +242,8 @@ pub struct ListRow {
 #[derive(Default)]
 pub struct Spec {
     pub report: Option<super::report::Report>,
-    /// The agent's accounts at the popover's foot (agent-accounts).
+    /// The agent's accounts, listed above the models (agent-accounts;
+    /// 2026-12-02).
     pub accounts: Option<super::accounts::AccountsSpec>,
     /// **No rail**: the chat has begun and keeps its provider, so the
     /// content takes the rail's room, inset at its start as at its end.
@@ -1031,6 +1032,13 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
         .pad_top(PANEL_INSET)
         .pad_end(PANEL_INSET)
         .pad_bottom(PANEL_INSET)
+        // The accounts first: which account a chat runs on comes before
+        // which of its models (the board *koru-bots-model-picker*).
+        .children(
+            spec.accounts
+                .iter()
+                .map(super::accounts::AccountsSpec::tree),
+        )
         .child(search)
         .child(list(spec));
     // Under the list: the strip and the pills (D76).
@@ -1046,19 +1054,14 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
             .gap(CONTENT_GAP)
             .child(rail_column_over(
                 slots,
-                spec.report.is_some() || spec.accounts.is_some() || spec.switch.is_some(),
+                spec.report.is_some() || spec.switch.is_some(),
             ))
             .child(content)
     };
-    if spec.report.is_some() || spec.accounts.is_some() || spec.switch.is_some() {
+    if spec.report.is_some() || spec.switch.is_some() {
         col("Model picker and usage")
             .child(picker.fill())
             .children(spec.report.iter().map(super::report::Report::tree))
-            .children(
-                spec.accounts
-                    .iter()
-                    .map(super::accounts::AccountsSpec::tree),
-            )
             .children(spec.switch.iter().map(switch_bar))
     } else {
         picker

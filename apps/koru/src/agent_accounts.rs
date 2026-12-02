@@ -622,6 +622,10 @@ pub(crate) struct Limit {
     pub(crate) left: f32,
     /// *40% left · resets in 29 min*, *Limit reached · resets in …*.
     pub(crate) words: String,
+    /// *40% left*, *Limit reached*: the first half of `words`.
+    pub(crate) amount: String,
+    /// *resets in 29 min*: the second, when the window says.
+    pub(crate) resets: Option<String>,
     /// Under a fifth left: it warns.
     pub(crate) low: bool,
 }
@@ -650,21 +654,25 @@ pub(crate) fn limits(who: &Who) -> (Vec<Limit>, Option<String>) {
                         }
                         WindowKind::WeeklyModel(model) => model.clone(),
                     };
-                    let mut words = vec![if left <= 0.0 {
+                    let amount = if left <= 0.0 {
                         koru_i18n::t(lang, koru_i18n::Key::AgentAccountLimitReached).to_owned()
                     } else {
                         koru_i18n::fill(
                             koru_i18n::t(lang, koru_i18n::Key::AgentAccountSessionLeft),
                             &[&format!("{:.0}", window.left_percent())],
                         )
-                    }];
-                    if let Some(at) = window.resets_at_ms {
-                        words.push(resets_text(at));
-                    }
+                    };
+                    let resets = window.resets_at_ms.map(resets_text);
+                    let words = match &resets {
+                        Some(resets) => format!("{amount} \u{b7} {resets}"),
+                        None => amount.clone(),
+                    };
                     Limit {
                         label,
                         left,
-                        words: words.join(" \u{b7} "),
+                        words,
+                        amount,
+                        resets,
                         low: left < 0.2,
                     }
                 })
@@ -695,7 +703,8 @@ pub(crate) fn picker_choices(
     let limit = |limit: Limit| AccountLimit {
         label: limit.label,
         left: limit.left,
-        words: limit.words,
+        amount: limit.amount,
+        resets: limit.resets,
         low: limit.low,
     };
     let own = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();

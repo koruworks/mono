@@ -1,108 +1,99 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **The account strip at the popover's foot** (docs/features/agent-accounts;
-//! the user's design *4 · A3 in A2's place*, 2026-11-30): the agent's
-//! accounts side by side, each a tile with its initials in its own colour —
-//! never its whole email, which overflowed the popover and pushed the **+**
-//! out of it (2026-11-30: "Fix the overflow. Don't use the full email, show
-//! one or two initials") — the one this chat runs on raised, a **+** that
-//! adds one; under them the account's name, and its limits — a bar and *N%
-//! left · resets in …* a window. Pointing at another account previews its
-//! name and limits, dimmed, before a click switches.
+//! **The agent's accounts, listed at the top of the popover** (Steven,
+//! 2026-12-02: "The account selection should mimic the settings approach and
+//! list the account inside the model picker"; the board
+//! *koru-bots-model-picker*). Under *Account*, a row each: its tile — one or
+//! two initials in its own colour — its name, and under it its plan and when
+//! its tightest limit resets; at the row's end that limit's bar and *N%
+//! left*, and a ✓ on the one this chat runs on. *Add account* ends the list.
+//! It replaced the strip of tiles at the popover's foot (2026-11-30), which
+//! showed one account's limits at a time.
 //!
 //! ```text
-//! col  Account strip                    divider, then 8 10 12 inset
-//!   row  Account tabs                   radio group: [tile] name …, + at end
-//!   col  Account limits                 a row a window: label · bar · words
-//!   text Account note                   no reading: why
+//! col  Account section            heading, rows, Add account
+//!   text Account heading          Account
+//!   row  Account row              [tile] name / plan · resets   bar  N% left  ✓
+//!   row  Add account              +  Add account
 //! ```
 
 use koru_draw::el::{
-    Action, El, ElState, FrameCx, Key, Leaf, Look, Ring, Role, StateRecipe, boxed, col, divider,
-    icon, leaf, row, text,
+    Action, El, ElState, FrameCx, Key, Leaf, Look, Ring, Role, StateRecipe, boxed, col, icon, leaf,
+    row, text,
 };
 use koru_draw::geometry::Rect;
 use koru_draw::icons;
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{self, Accent, IconSize, Ink, Line, Metric, Radius, Space, Surface, roles};
+use koru_draw::theme::{self, Accent, IconSize, Ink, Metric, Radius, Space, Surface, roles};
 use vello::Scene;
 use vello::kurbo::Affine;
 use vello::peniko::Color;
 
 use super::elements::{SURFACE, stable_id};
 
-pub const STRIP: &str = "Account strip";
-pub const TABS: &str = "Account tabs";
-pub const TAB: &str = "Account tab";
-pub const LIMITS: &str = "Account limits";
+pub const SECTION: &str = "Account section";
+pub const ROW: &str = "Account row";
+pub const ADD: &str = "Add account";
 
-/// The **+** that adds an account, and the tabs' group.
+/// *Add account*, and the rows' group.
 pub const ADD_KEY: Key = Key::surface(SURFACE, "add-account");
 pub const GROUP_KEY: Key = Key::surface(SURFACE, "accounts");
 
-const TAB_H: Metric = Metric::new("ACCOUNT_TAB_H", 32.0);
-const TILE: Metric = Metric::new("ACCOUNT_TILE", 24.0);
+const ROW_H: Metric = Metric::new("ACCOUNT_ROW_H", 44.0);
+const ADD_H: Metric = Metric::new("ACCOUNT_ADD_H", 32.0);
+const HEADING_H: Metric = Metric::new("ACCOUNT_HEADING_H", 24.0);
+const TILE: Metric = Metric::new("ACCOUNT_TILE", 28.0);
+const BAR_W: Metric = Metric::new("ACCOUNT_BAR_W", 40.0);
 const BAR_H: Metric = Metric::new("ACCOUNT_BAR_H", 4.0);
-const LABEL_W: Metric = Metric::new("ACCOUNT_LIMIT_LABEL_W", 52.0);
+const CHECK: Metric = Metric::new("ACCOUNT_CHECK", 16.0);
 
-/// An account's tab, by its id (`None`: the person's own login): the same
+/// An account's row, by its id (`None`: the person's own login): the same
 /// key in every frame.
-pub fn tab_key(id: Option<&str>) -> Key {
+pub fn row_key(id: Option<&str>) -> Key {
     Key::model(
         stable_id(&format!("account\u{1f}{}", id.unwrap_or(""))),
         "account",
     )
 }
 
-/// One account's tab.
+/// One account's row.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TabSpec {
+pub struct RowSpec {
     pub key: Key,
     pub id: Option<String>,
     /// One or two initials.
     pub letter: String,
     /// Its colour; `None` draws the neutral chip (the person's own login).
     pub color: Option<Color>,
-    /// What a screen reader calls it.
     pub name: String,
-    /// The account this chat runs on: raised.
+    /// Under the name: its plan and when its tightest limit resets, or why
+    /// there is no limit to show (*Reading usage…*, *Needs sign-in*).
+    pub detail: Option<String>,
+    /// Its tightest limit: the share left, 0 to 1, and *46% left*.
+    pub limit: Option<(f32, String)>,
+    /// Little left: the bar and its words warn.
+    pub low: bool,
+    /// The account this chat runs on: its plate and ✓.
     pub selected: bool,
     /// Signed in, so a click switches to it.
     pub usable: bool,
+    /// What a screen reader hears.
+    pub spoken: String,
 }
 
-/// One window's limit.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LimitSpec {
-    pub label: String,
-    /// The share left, 0 to 1: the bar's fill.
-    pub left: f32,
-    pub words: String,
-    /// Little left: the bar and its words warn.
-    pub low: bool,
-}
-
-/// What the strip shows.
+/// What the section shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountsSpec {
-    pub tabs: Vec<TabSpec>,
-    /// The shown account's name, and its email when it has a name.
-    pub title: String,
-    /// The limits of the account in use, or of the one pointed at.
-    pub limits: Vec<LimitSpec>,
-    /// Said instead of limits when there are none: *Reading usage…*.
-    pub note: Option<String>,
-    /// The limits are a pointed-at account's, not the one in use: dimmed.
-    pub preview: bool,
-    /// The **+**'s name for a screen reader.
-    pub add_name: String,
-    /// The tabs' group name: *Account*.
-    pub group_name: String,
+    /// *Account*.
+    pub heading: String,
+    pub rows: Vec<RowSpec>,
+    /// *Add account*.
+    pub add_label: String,
 }
 
-/// A tab's plate: the one in use raised, others lit under the pointer.
-static TAB_STATES: StateRecipe = StateRecipe {
-    name: "account tab",
+/// A row's plate: the one in use raised, others lit under the pointer.
+static ROW_STATES: StateRecipe = StateRecipe {
+    name: "account row",
     base: Look::NONE,
     selected: Look::bg(Surface::Selected),
     hover: Look::bg(Surface::Hover),
@@ -113,29 +104,16 @@ static TAB_STATES: StateRecipe = StateRecipe {
     focus: Some(Ring::Accent(Accent::Base)),
 };
 
-static ADD_STATES: StateRecipe = StateRecipe {
-    name: "add account",
-    base: Look::NONE,
-    selected: Look::NONE,
-    hover: Look::bg(Surface::Hover),
-    pressed: Look::NONE,
-    selected_hover: Look::NONE,
-    selected_pressed: Look::NONE,
-    disabled: Look::NONE,
-    focus: Some(Ring::Accent(Accent::Base)),
-};
-
 /// A limit's bar: the track, and what is left filled — the text's ink, or
 /// the warning ink when little is left.
 struct Bar {
     left: f32,
     low: bool,
-    alpha: f32,
 }
 
 impl Leaf for Bar {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
-        (0.0, BAR_H.value)
+        (BAR_W.value, BAR_H.value)
     }
     fn paint(
         &self,
@@ -151,7 +129,7 @@ impl Leaf for Bar {
         koru_draw::scene::fill(
             scene,
             root,
-            p.panel_border.multiply_alpha(self.alpha),
+            p.panel_border,
             &koru_draw::scene::rrect(at.x, at.y, at.w, at.h, radius),
         );
         let w = at.w * self.left.clamp(0.0, 1.0);
@@ -160,7 +138,7 @@ impl Leaf for Bar {
             koru_draw::scene::fill(
                 scene,
                 root,
-                ink.multiply_alpha(self.alpha),
+                ink,
                 &koru_draw::scene::rrect(at.x, at.y, w, at.h, radius),
             );
         }
@@ -198,138 +176,109 @@ impl Leaf for Tile {
             scene,
             root,
             fill.multiply_alpha(alpha),
-            &koru_draw::scene::rrect(at.x, at.y, at.w, at.h, 6.0),
+            &koru_draw::scene::rrect(at.x, at.y, at.w, at.h, 7.0),
         );
-        let layout = engine.simple_layout(&self.letter, roles::META.style());
+        let layout = engine.simple_layout(&self.letter, roles::ROW.style());
         let (x, y) = koru_draw::scene::centre_in(&layout, at);
         koru_draw::scene::draw_layout(scene, root, &layout, x, y, Some(ink.multiply_alpha(alpha)));
     }
 }
 
 impl AccountsSpec {
-    /// The strip as elements.
+    /// The section as elements.
     pub fn tree(&self) -> El {
-        let tabs = row(TABS)
-            .h(TAB_H)
-            .gap(Space::S0_5)
-            .items_center()
-            .id(GROUP_KEY)
-            .semantics(Role::Group)
-            .name_text(self.group_name.clone())
-            .children(self.tabs.iter().map(tab))
-            .child(boxed("Account tabs end").fill())
+        col(SECTION)
+            .pad_bottom(Space::S2)
             .child(
-                boxed("Add account")
-                    .w(TAB_H)
-                    .h(TAB_H)
-                    .radius(Radius::M)
-                    .states(&ADD_STATES)
+                text(self.heading.clone())
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .h(HEADING_H)
+                    .pad_x(Space::S1_5)
+                    .truncate(),
+            )
+            .child(
+                col("Account rows")
+                    .id(GROUP_KEY)
+                    .semantics(Role::Group)
+                    .name_text(self.heading.clone())
+                    .children(self.rows.iter().map(account_row)),
+            )
+            .child(
+                row(ADD)
+                    .h(ADD_H)
+                    .radius(Radius::S)
+                    .pad_x(Space::S1_5)
+                    .gap(Space::S2_5)
+                    .items_center()
+                    .states(&ROW_STATES)
                     .id(ADD_KEY)
                     .hit()
                     .action(Action::Click)
                     .semantics(Role::Button)
-                    .name_text(self.add_name.clone())
+                    .name_text(self.add_label.clone())
                     .child(
                         icon(icons::PLUS, IconSize::S)
                             .decorative()
+                            .ink(Ink::Secondary)
+                            .w(TILE),
+                    )
+                    .child(
+                        text(self.add_label.clone())
+                            .role(roles::ROW)
+                            .ink(Ink::Primary)
                             .fill()
-                            .ink(Ink::Secondary),
+                            .truncate(),
                     ),
-            );
-        let alpha = if self.preview { 0.6 } else { 1.0 };
-        let mut block = col("Account block")
-            .pad_top(Space::S2)
-            .pad_x(Space::S2_5)
-            .pad_bottom(Space::S3)
-            .gap(Space::S2)
-            .child(tabs)
-            .child(
-                text(self.title.clone())
-                    .role(roles::META)
-                    .ink(if self.preview {
-                        Ink::Secondary
-                    } else {
-                        Ink::Primary
-                    })
-                    .pad_x(Space::S1_5)
-                    .truncate(),
-            );
-        if !self.limits.is_empty() {
-            block = block.child(col(LIMITS).pad_x(Space::S1_5).gap(Space::S1_5).children(
-                self.limits.iter().map(|limit| {
-                    let ink = if limit.low {
-                        Ink::Notice
-                    } else {
-                        Ink::Secondary
-                    };
-                    row("Account limit")
-                        .gap(Space::S2_5)
-                        .items_center()
-                        .child(
-                            text(limit.label.clone())
-                                .role(roles::META)
-                                .ink(Ink::Secondary)
-                                .w(LABEL_W)
-                                .truncate(),
-                        )
-                        .child(
-                            leaf(
-                                "Account limit bar",
-                                Bar {
-                                    left: limit.left,
-                                    low: limit.low,
-                                    alpha,
-                                },
-                            )
-                            .decorative()
-                            .fill()
-                            .h(BAR_H),
-                        )
-                        .child(text(limit.words.clone()).role(roles::META).ink(ink))
-                }),
-            ));
-        } else if let Some(note) = &self.note {
-            block = block.child(
-                text(note.clone())
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .pad_x(Space::S1_5)
-                    .wrap(),
-            );
-        }
-        col(STRIP).child(divider(Line::Divider)).child(block)
+            )
     }
 
-    /// The strip's height in a panel `width` wide.
+    /// The section's height in a panel `width` wide.
     pub fn height(&self, width: f32) -> f32 {
-        let tree = col("Account strip measurement").child(self.tree());
+        let tree = col("Account section measurement").child(self.tree());
         super::elements::layout(
             &tree,
             Rect::new(0.0, 0.0, width, u16::MAX as f32),
             FrameCx::root(),
         )
-        .rect_of(STRIP)
+        .rect_of(SECTION)
         .map_or(0.0, |rect| rect.h)
     }
 }
 
-/// One account's tab: its tile alone, a button a screen reader hears by the
-/// account's name, with whether it is the one in use.
-fn tab(spec: &TabSpec) -> El {
-    row(TAB)
-        .w(TAB_H)
-        .h(TAB_H)
-        .radius(Radius::M)
+/// One account's row: a button a screen reader hears by the account's name
+/// and limit, with whether it is the one in use.
+fn account_row(spec: &RowSpec) -> El {
+    let ink = if spec.usable {
+        Ink::Primary
+    } else {
+        Ink::Secondary
+    };
+    let mut words = col("Account words")
+        .fill()
+        .child(text(spec.name.clone()).role(roles::ROW).ink(ink).truncate());
+    if let Some(detail) = &spec.detail {
+        words = words.child(
+            text(detail.clone())
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .truncate(),
+        );
+    }
+    let mut el = row(ROW)
+        .h(ROW_H)
+        .radius(Radius::S)
+        .pad_x(Space::S1_5)
+        .gap(Space::S2_5)
         .items_center()
-        .states(&TAB_STATES)
+        .states(&ROW_STATES)
         .id(spec.key)
         .hit()
         .action(Action::Click)
-        .semantics(Role::Button)
-        .name_text(spec.name.clone())
+        .semantics(Role::ListItem)
+        .name_text(spec.spoken.clone())
         .selected(spec.selected)
         .disabled(!spec.usable)
-        .child(boxed("Tile start").fill())
         .child(
             leaf(
                 "Account tile",
@@ -343,5 +292,34 @@ fn tab(spec: &TabSpec) -> El {
             .w(TILE)
             .h(TILE),
         )
-        .child(boxed("Tile end").fill())
+        .child(words);
+    if let Some((left, amount)) = &spec.limit {
+        el = el
+            .child(
+                leaf(
+                    "Account limit bar",
+                    Bar {
+                        left: *left,
+                        low: spec.low,
+                    },
+                )
+                .decorative()
+                .w(BAR_W)
+                .h(BAR_H),
+            )
+            .child(text(amount.clone()).role(roles::META).ink(if spec.low {
+                Ink::Notice
+            } else {
+                Ink::Secondary
+            }));
+    }
+    // The ✓'s room is kept on every row, so the limits line up.
+    el.child(if spec.selected {
+        icon(icons::CHECK, IconSize::S)
+            .decorative()
+            .ink(Ink::Secondary)
+            .w(CHECK)
+    } else {
+        boxed("Account check room").w(CHECK)
+    })
 }

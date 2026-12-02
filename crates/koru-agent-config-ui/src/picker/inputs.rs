@@ -242,10 +242,10 @@ pub struct Inputs<'a, P> {
     pub footer: FooterOffer,
     /// Optional read-only report, inside the same panel below model controls.
     pub report: Option<super::report::Report>,
-    /// **Each agent's accounts** (docs/features/agent-accounts): side by
-    /// side at the popover's foot, the one this chat runs on raised, with
-    /// its limits under them and a **+**. Empty for an agent accounts are
-    /// not offered for.
+    /// **Each agent's accounts** (docs/features/agent-accounts): listed at
+    /// the top of the popover, each with its tightest limit, the one this
+    /// chat runs on ticked, then *Add account*. Empty for an agent accounts
+    /// are not offered for.
     pub accounts: Vec<AgentAccounts<P>>,
     pub place: Place,
 }
@@ -268,8 +268,8 @@ pub struct AccountChoice {
     pub letter: String,
     /// Its colour; `None` draws the neutral chip.
     pub color: Option<vello::peniko::Color>,
-    /// What follows its name under the tiles: its email when it has a name
-    /// of its own, its plan.
+    /// What follows its name under it: its email when it has a name of its
+    /// own, its plan.
     pub detail: Option<String>,
     /// The account this chat (or Bot) runs on.
     pub active: bool,
@@ -289,8 +289,10 @@ pub struct AccountLimit {
     pub label: String,
     /// The share left, 0 to 1.
     pub left: f32,
-    /// *40% left · resets in 29 min*, *Limit reached · …*.
-    pub words: String,
+    /// *40% left*, *Limit reached*: beside the bar.
+    pub amount: String,
+    /// *resets in 29 min*: under the account's name, when known.
+    pub resets: Option<String>,
     /// Little left: it warns.
     pub low: bool,
 }

@@ -663,7 +663,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         self.rows().len().saturating_sub(self.visible_rows())
     }
 
-    /// **Whose accounts the strip shows**: the agent whose models the list
+    /// **Whose accounts the list shows**: the agent whose models the list
     /// shows; on *Favorites* or a search, the agent the chat is on. `None`
     /// for an agent accounts are not offered for.
     pub(crate) fn account_agent(&self) -> Option<&super::AgentAccounts<P>> {
@@ -674,63 +674,67 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         self.inputs.accounts(&agent)
     }
 
-    /// **The account strip** (agent-accounts): the agent's accounts, the
-    /// one in use raised, and the limits of the one pointed at, else of the
-    /// one in use.
+    /// **The account list** (agent-accounts; Steven, 2026-12-02): a row an
+    /// account, each with its tightest limit — the window with the least
+    /// left, which stops the person first — the one in use ticked.
     pub(crate) fn accounts_spec(&self) -> Option<super::accounts::AccountsSpec> {
         let accounts = self.account_agent()?;
         let lang = self.lang();
-        let hovered = self
-            .state
-            .account_hover
-            .as_ref()
-            .and_then(|id| accounts.choices.iter().find(|choice| &choice.id == id))
-            .filter(|choice| !choice.active);
-        let shown = hovered.or_else(|| accounts.choices.iter().find(|choice| choice.active))?;
-        let title = match &shown.detail {
-            Some(detail) if !detail.is_empty() => format!("{} \u{b7} {detail}", shown.label),
-            _ => shown.label.clone(),
-        };
-        Some(super::accounts::AccountsSpec {
-            tabs: accounts
-                .choices
-                .iter()
-                .map(|choice| super::accounts::TabSpec {
-                    key: super::accounts::tab_key(choice.id.as_deref()),
+        let rows = accounts
+            .choices
+            .iter()
+            .map(|choice| {
+                let tightest = choice
+                    .limits
+                    .iter()
+                    .min_by(|a, b| a.left.total_cmp(&b.left));
+                let mut detail: Vec<String> = choice
+                    .detail
+                    .iter()
+                    .filter(|detail| !detail.is_empty())
+                    .cloned()
+                    .collect();
+                match tightest {
+                    Some(limit) => detail.extend(limit.resets.clone()),
+                    None => detail.extend(choice.note.clone()),
+                }
+                let spoken = match tightest {
+                    Some(limit) => koru_i18n::fill(
+                        t(lang, Key::AiPickerRowWith),
+                        &[choice.label.as_str(), limit.amount.as_str()],
+                    ),
+                    None => choice.label.clone(),
+                };
+                super::accounts::RowSpec {
+                    key: super::accounts::row_key(choice.id.as_deref()),
                     id: choice.id.clone(),
                     letter: choice.letter.clone(),
                     color: choice.color,
                     name: choice.label.clone(),
+                    detail: (!detail.is_empty()).then(|| detail.join(" \u{b7} ")),
+                    limit: tightest.map(|limit| (limit.left, limit.amount.clone())),
+                    low: tightest.is_some_and(|limit| limit.low),
                     selected: choice.active,
                     usable: choice.usable,
-                })
-                .collect(),
-            limits: shown
-                .limits
-                .iter()
-                .map(|limit| super::accounts::LimitSpec {
-                    label: limit.label.clone(),
-                    left: limit.left,
-                    words: limit.words.clone(),
-                    low: limit.low,
-                })
-                .collect(),
-            title,
-            note: shown.note.clone(),
-            preview: hovered.is_some(),
-            add_name: t(lang, Key::AgentAccountAdd).to_owned(),
-            group_name: t(lang, Key::AgentAccountPickerHeading).to_owned(),
+                    spoken,
+                }
+            })
+            .collect();
+        Some(super::accounts::AccountsSpec {
+            heading: t(lang, Key::AgentAccountPickerHeading).to_owned(),
+            rows,
+            add_label: t(lang, Key::AgentAccountAdd).to_owned(),
         })
     }
 
-    /// The account a tab's key names, by its id.
+    /// The account a row's key names, by its id.
     fn account_at(&self, key: Option<ElKey>) -> Option<(P, super::AccountChoice)> {
         let key = key?;
         let accounts = self.account_agent()?;
         accounts
             .choices
             .iter()
-            .find(|choice| super::accounts::tab_key(choice.id.as_deref()) == key)
+            .find(|choice| super::accounts::row_key(choice.id.as_deref()) == key)
             .map(|choice| (accounts.agent.clone(), choice.clone()))
     }
 
@@ -1664,9 +1668,9 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         Some(true)
     }
 
-    /// **A press on the account strip**: a tab switches this chat to its
-    /// account — one in use or not signed in does nothing — and the **+**
-    /// adds one. `None` when `key` is neither.
+    /// **A press on the account list**: a row switches this chat to its
+    /// account — one in use or not signed in does nothing — and *Add
+    /// account* adds one. `None` when `key` is neither.
     fn press_account(&mut self, key: Option<ElKey>) -> Option<bool> {
         if key == Some(super::accounts::ADD_KEY) {
             let agent = self.read().account_agent()?.agent.clone();
@@ -1677,7 +1681,6 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         if choice.active || !choice.usable {
             return Some(true);
         }
-        self.state.account_hover = None;
         self.emit(Outcome::Account {
             provider: agent,
             account: choice.id,
@@ -1811,19 +1814,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             return Some(true);
         }
         let tip = self.read().tooltip_at(&geometry, x, y);
-        let mut changed = self.tooltip.set_hover(tip, now);
-        // Pointing at another account previews its limits.
-        let hover = match self.read().frame() {
-            Some((_, _, frame)) => self
-                .read()
-                .account_at(frame.hit_at(x, y))
-                .map(|(_, choice)| choice.id),
-            None => None,
-        };
-        if hover != self.state.account_hover {
-            self.state.account_hover = hover;
-            changed = true;
-        }
+        let changed = self.tooltip.set_hover(tip, now);
         // Over the panel the picker is all there is; outside it, only a
         // tooltip that went away is news.
         (geometry.panel.contains(x, y) || changed).then_some(true)
