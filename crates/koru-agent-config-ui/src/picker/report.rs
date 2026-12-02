@@ -52,7 +52,6 @@ const ROW_H: Metric = Metric::new("CONTEXT_ROW_H", 32.0);
 const ROW_BAR_H: Metric = Metric::new("CONTEXT_ROW_BAR_H", 4.0);
 const PAGE_BAR_H: Metric = Metric::new("CONTEXT_PAGE_BAR_H", 6.0);
 const DOT: Metric = Metric::new("CONTEXT_DOT", 8.0);
-const BUTTON_H: Metric = Metric::new("CONTEXT_BUTTON_H", 32.0);
 
 /// What the row and its page show.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,39 +163,6 @@ impl Leaf for Dot {
     }
 }
 
-/// *Compact now*: an outlined button across the page.
-struct Button {
-    label: String,
-}
-
-impl Leaf for Button {
-    fn measure(&self, width: Option<f32>) -> (f32, f32) {
-        (width.unwrap_or(0.0), BUTTON_H.value)
-    }
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        cx: &FrameCx,
-        state: ElState,
-    ) {
-        let p = theme::p();
-        let shape = koru_draw::scene::rrect(at.x, at.y, at.w, at.h, 8.0);
-        if state.hovered {
-            koru_draw::scene::fill(scene, root, cx.surface(Surface::Hover), &shape);
-        }
-        koru_draw::scene::stroke(scene, root, p.control_border, theme::BORDER_W, &shape);
-        let words = engine.simple_layout(&self.label, roles::ROW.style());
-        let (x, y) = koru_draw::scene::centre_in(&words, at);
-        koru_draw::scene::draw_layout(scene, root, &words, x, y, Some(p.text));
-        if state.focused {
-            koru_draw::scene::stroke(scene, root, cx.palette().accent, 2.0, &shape);
-        }
-    }
-}
-
 impl Report {
     /// **The row at the picker's foot**: a divider, then *Context*, the
     /// bar, the words and **>**, one button that opens the page.
@@ -303,11 +269,14 @@ impl Report {
             );
         }
         if let Some(compact) = &self.compact {
+            // The app's secondary button, across the page (2026-12-02).
             page = page.child(
                 leaf(
                     COMPACT,
-                    Button {
+                    super::paint::ActionLeaf {
                         label: compact.clone(),
+                        style: koru_ui::button::ActionStyle::Secondary,
+                        width: None,
                     },
                 )
                 .semantic()

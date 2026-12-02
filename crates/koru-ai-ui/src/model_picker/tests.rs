@@ -2922,21 +2922,20 @@ fn a_begun_chats_picker_tree_has_no_rail() {
     let content = one(elements::CONTENT);
     assert_eq!(records[content].parent, Some(picker));
     let panel = geometry.panel;
+    // The content fills the panel, and the context row is its last band
+    // (2026-12-02: "the rail goes all the way").
     assert_eq!(
         records[content].bounds,
         [
             f64::from(panel.x),
             f64::from(panel.y),
             f64::from(panel.x + panel.w),
-            records[one(koru_agent_config_ui::picker::report::BAND)].bounds[1],
+            f64::from(panel.y + panel.h),
         ],
-        "model controls fill the panel above its context report"
+        "model controls fill the panel"
     );
-    let combined = one("Model picker and usage");
     let report = one(koru_agent_config_ui::picker::report::BAND);
-    assert_eq!(records[picker].parent, Some(combined));
-    assert_eq!(records[report].parent, Some(combined));
-    assert_eq!(records[report].bounds[3], f64::from(panel.y + panel.h));
+    assert_eq!(records[report].parent, Some(content));
     for part in [elements::SEARCH_ROW, elements::LIST, elements::FOOTER] {
         assert_eq!(records[one(part)].parent, Some(content), "{part}");
     }

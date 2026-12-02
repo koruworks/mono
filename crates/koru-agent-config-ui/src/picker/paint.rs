@@ -292,56 +292,6 @@ impl Leaf for PillLeaf {
     }
 }
 
-/// **The switch button** (2026-12-01): the footer's one filled control,
-/// in the accent, its words on it.
-pub struct SwitchLeaf {
-    pub label: String,
-    /// Its words and inset: measured as the tree was built.
-    pub width: f32,
-}
-
-impl Leaf for SwitchLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (self.width, PILL_HEIGHT.value)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        cx: &FrameCx,
-        state: ElState,
-    ) {
-        let palette = cx.palette();
-        let radius = at.h * 0.5;
-        let shape = scene::rrect(at.x, at.y, at.w, at.h, radius);
-        scene::fill(scene, root, palette.accent, &shape);
-        if state.hovered {
-            scene::fill(scene, root, cx.surface(Surface::Hover), &shape);
-        }
-        let words = engine.simple_layout(&self.label, roles::META.style());
-        scene::draw_layout_first_line(
-            scene,
-            root,
-            &words,
-            at.x + PILL_PAD.token.px(cx.profile),
-            scene::centre_y_in(&words, at),
-            Some(palette.on_accent),
-        );
-        if state.focused {
-            scene::stroke(
-                scene,
-                root,
-                palette.accent,
-                1.0,
-                &scene::rrect(at.x - 2.0, at.y - 2.0, at.w + 4.0, at.h + 4.0, radius + 2.0),
-            );
-        }
-    }
-}
-
 /// **The readout** (D76, M7): *Effort: High (default)* in the secondary
 /// ink at the end of the pills' row, the design's `margin-left: auto`. Its
 /// longest form that fits the room the pills leave, the shortest whatever.
@@ -379,5 +329,127 @@ impl Leaf for ReadoutLeaf {
                 return;
             }
         }
+    }
+}
+
+/// A checkbox's side.
+pub const CHECK_BOX: koru_draw::theme::Metric =
+    koru_draw::theme::Metric::new("NOTE_CHECK_BOX", 16.0);
+/// The (i)'s side.
+pub const INFO_SIZE: koru_draw::theme::Metric =
+    koru_draw::theme::Metric::new("NOTE_INFO_SIZE", 16.0);
+/// A real button's height: the app's compact action's.
+pub const ACTION_H: koru_draw::theme::Metric =
+    koru_draw::theme::Metric::new("ACTION_BUTTON_H", koru_ui::button::ActionButton::H);
+
+/// **A checkbox** (2026-12-02): a rounded square, outlined when off,
+/// filled in the accent with a check in the accent's ink when on.
+pub struct CheckLeaf {
+    pub on: bool,
+}
+
+impl Leaf for CheckLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (CHECK_BOX.value, CHECK_BOX.value)
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        state: ElState,
+    ) {
+        let palette = cx.palette();
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, 4.0);
+        if self.on {
+            scene::fill(canvas, root, palette.accent, &shape);
+            let check = engine.icon_layout(icons::CHECK, at.w - 4.0);
+            let (x, y) = scene::centre_in(&check, at);
+            scene::draw_layout(canvas, root, &check, x, y, Some(palette.on_accent));
+        } else {
+            let ink = if state.hovered {
+                palette.text_dim
+            } else {
+                palette.control_border
+            };
+            scene::stroke(canvas, root, ink, 1.5, &shape);
+        }
+    }
+}
+
+/// **(i)**: a circle and an *i*, whose tooltip says what the choice beside
+/// it does (2026-12-02).
+pub struct InfoLeaf;
+
+impl Leaf for InfoLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (INFO_SIZE.value, INFO_SIZE.value)
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        state: ElState,
+    ) {
+        let palette = cx.palette();
+        let ink = if state.hovered {
+            palette.text
+        } else {
+            palette.text_dim
+        };
+        let r = at.w.min(at.h) * 0.5 - 0.75;
+        let circle = vello::kurbo::Circle::new(
+            (f64::from(at.x + at.w * 0.5), f64::from(at.y + at.h * 0.5)),
+            f64::from(r),
+        );
+        canvas.stroke(&vello::kurbo::Stroke::new(1.25), root, ink, None, &circle);
+        let letter = engine.simple_layout("i", roles::META.style().with_weight(FontWeight::Bold));
+        let (x, y) = scene::centre_in(&letter, at);
+        scene::draw_layout(canvas, root, &letter, x, y, Some(ink));
+    }
+}
+
+/// **A real button** (Steven, 2026-12-02: "The buttons looks better is real
+/// button like anywhere else in the experience, not a chip"): the app's
+/// compact action ([`koru_ui::button::ActionButton`]) in the rect the frame
+/// gives it. `width` is its words' and its air; `None` fills its room.
+pub struct ActionLeaf {
+    pub label: String,
+    pub style: koru_ui::button::ActionStyle,
+    pub width: Option<f32>,
+}
+
+impl Leaf for ActionLeaf {
+    fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        (
+            self.width.or(width).unwrap_or(0.0),
+            koru_ui::button::ActionButton::H,
+        )
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _cx: &FrameCx,
+        state: ElState,
+    ) {
+        koru_ui::button::ActionButton::new(&self.label, self.style, None).draw_focused(
+            canvas,
+            root,
+            engine,
+            at,
+            state.hovered,
+            state.focused,
+        );
     }
 }

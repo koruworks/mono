@@ -130,6 +130,8 @@ pub const CONTEXT_KEY: Key = Key::surface(SURFACE, "context");
 pub const EFFORT_KEY: Key = Key::surface(SURFACE, "effort");
 pub const SWITCH_KEY: Key = Key::surface(SURFACE, "switch");
 pub const NOTE_KEY: Key = Key::surface(SURFACE, "switch-note");
+/// The note's (i), whose tooltip says what the note is.
+pub const NOTE_INFO_KEY: Key = Key::surface(SURFACE, "switch-note-info");
 
 /// A level's segment in the effort strip, by the level: the same key in
 /// every frame and for every model that offers it.
@@ -309,8 +311,10 @@ pub struct Footer {
 pub struct SwitchSpec {
     /// *Switch to GPT-6.2-Astra*.
     pub label: String,
-    /// *Handoff note from Gemini 4*, on or off.
+    /// *Handoff note*, its checkbox on or off.
     pub note: Option<Pill>,
+    /// What the note does, in the (i)'s tooltip.
+    pub note_hint: Option<String>,
 }
 
 impl Footer {
@@ -367,7 +371,7 @@ thread_local! {
 
 /// A pill's width: its inset at both ends, its icon and the gap after it,
 /// and its words in the pill's role.
-pub(crate) fn pill_width(pill: &Pill) -> f32 {
+fn pill_width(pill: &Pill) -> f32 {
     let profile = Profile::Desktop;
     let words = MEASURE.with_borrow_mut(|slot| {
         let engine = slot.get_or_insert_with(TextEngine::new);
@@ -472,58 +476,80 @@ fn footer(spec: &Footer) -> El {
     col(FOOTER).child(divider(Line::Divider)).child(block)
 }
 
-/// A pill toggle as an element: as wide as its words, pressed by `key`.
-fn pill_el(name: &'static str, key: Key, pill: &Pill) -> El {
-    leaf(
-        name,
-        PillLeaf {
-            label: pill.label.clone(),
-            icon: pill.icon,
-            on: pill.on,
-            width: pill_width(pill),
-        },
-    )
-    .semantic()
-    .id(key)
-    .hit()
-    .action(Action::Click)
-    .semantics(Role::Button)
-    .selected(pill.on)
-    .disabled(pill.disabled)
-}
-
 /// **The switch bar** ([`SwitchSpec`]): a divider across the popover, then
 /// the note toggle at the start and *Switch* at the end.
 pub fn switch_bar(switch: &SwitchSpec) -> El {
-    let mut bar = row(SWITCH_ROW).h(PILL_HEIGHT).gap(PILL_GAP).items_center();
+    let mut bar = row(SWITCH_ROW)
+        .h(super::paint::ACTION_H)
+        .gap(PILL_GAP)
+        .items_center();
+    // **The note is a checkbox, and (i) says what it does** (Steven,
+    // 2026-12-02): the box and its words one button, the (i) beside them
+    // a tooltip's anchor.
     if let Some(note) = &switch.note {
-        bar = bar.child(pill_el(NOTE_PILL, NOTE_KEY, note).name_text(note.label.clone()));
+        bar = bar.child(
+            row(NOTE_PILL)
+                .gap(Space::S2)
+                .items_center()
+                .radius(Radius::S)
+                .id(NOTE_KEY)
+                .hit()
+                .action(Action::Click)
+                .semantics(Role::Button)
+                .name_text(note.label.clone())
+                .selected(note.on)
+                .child(
+                    leaf("Note checkbox", super::paint::CheckLeaf { on: note.on })
+                        .decorative()
+                        .w(super::paint::CHECK_BOX)
+                        .h(super::paint::CHECK_BOX),
+                )
+                .child(text(note.label.clone()).role(roles::ROW).ink(Ink::Primary)),
+        );
+        if let Some(hint) = &switch.note_hint {
+            bar = bar.child(
+                leaf("Note info", super::paint::InfoLeaf)
+                    .semantic()
+                    .id(NOTE_INFO_KEY)
+                    .hit()
+                    .semantics(Role::Image)
+                    .name_text(hint.clone())
+                    .w(super::paint::INFO_SIZE)
+                    .h(super::paint::INFO_SIZE),
+            );
+        }
     }
     bar = bar.child(boxed("Switch gap").fill());
-    let width = pill_width(&Pill {
-        label: switch.label.clone(),
-        icon: None,
-        on: false,
-        disabled: false,
-    });
     bar = bar.child(
-        leaf(
-            SWITCH_BUTTON,
-            super::paint::SwitchLeaf {
-                label: switch.label.clone(),
-                width,
-            },
-        )
-        .semantic()
-        .id(SWITCH_KEY)
-        .hit()
-        .action(Action::Click)
-        .semantics(Role::Button)
-        .name_text(switch.label.clone()),
+        action_button(&switch.label, koru_ui::button::ActionStyle::Primary)
+            .named(SWITCH_BUTTON)
+            .id(SWITCH_KEY)
+            .name_text(switch.label.clone()),
     );
     col("Switch band")
         .child(divider(Line::Divider))
-        .child(col("Switch bar").pad(PANEL_INSET).child(bar))
+        .child(col("Switch bar").pad_top(PANEL_INSET).child(bar))
+}
+
+/// **A real button** — the app's compact action, a rounded rectangle, not
+/// a chip (Steven, 2026-12-02) — as wide as its words, pressed by its key.
+pub(crate) fn action_button(label: &str, style: koru_ui::button::ActionStyle) -> El {
+    let width = MEASURE.with_borrow_mut(|slot| {
+        let engine = slot.get_or_insert_with(TextEngine::new);
+        koru_ui::button::ActionButton::new(label, style, None).width(engine)
+    });
+    leaf(
+        "Action button",
+        super::paint::ActionLeaf {
+            label: label.to_owned(),
+            style,
+            width: Some(width),
+        },
+    )
+    .semantic()
+    .hit()
+    .action(Action::Click)
+    .semantics(Role::Button)
 }
 
 /// The switch bar's height at `width`.
@@ -1055,26 +1081,21 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
     if let Some(spec) = &spec.footer {
         content = content.child(footer(spec));
     }
-    let picker = if spec.hide_rail {
+    // **The context row and the switch bar, beside the rail** (Steven,
+    // 2026-12-02: "Notice the rail goes all the way"): the content
+    // column's last bands, so the rail runs the panel's whole height.
+    content = content
+        .children(spec.report.iter().map(super::report::Report::tree))
+        .children(spec.switch.iter().map(switch_bar));
+    if spec.hide_rail {
         // The content in the rail's room, as far from the panel's start
         // as from its end.
         row(PICKER).child(content.pad_start(PANEL_INSET))
     } else {
         row(PICKER)
             .gap(CONTENT_GAP)
-            .child(rail_column_over(
-                slots,
-                spec.report.is_some() || spec.switch.is_some(),
-            ))
+            .child(rail_column(slots))
             .child(content)
-    };
-    if spec.report.is_some() || spec.switch.is_some() {
-        col("Model picker and usage")
-            .child(picker.fill())
-            .children(spec.report.iter().map(super::report::Report::tree))
-            .children(spec.switch.iter().map(switch_bar))
-    } else {
-        picker
     }
 }
 

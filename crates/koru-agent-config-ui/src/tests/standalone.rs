@@ -598,6 +598,7 @@ fn the_switch_row_turns_its_note_and_switches() {
     host.switch = Some(crate::picker::SwitchOffer {
         label: "Switch to Sonnet".into(),
         note: Some(("Handoff note from Opus".into(), true)),
+        note_hint: Some("Opus writes a note for the next agent.".into()),
     });
     open(&mut host, &mut lent);
     let switch = read(&host, &lent, |picker| picker.switch_spec()).unwrap();
@@ -1235,4 +1236,35 @@ fn the_context_row_turns_to_its_page_and_compacts() {
     let (_, outcomes) = press(&mut host, &mut lent, COMPACT_KEY);
     assert_eq!(outcomes, [Outcome::Compact]);
     assert!(!lent.open);
+}
+
+/// **The note is a checkbox, and its (i) says what it does** (Steven,
+/// 2026-12-02): the box and its words are one button, ticked while on;
+/// pointing at the (i) raises the note's explanation.
+#[test]
+fn the_handoff_notes_info_explains_it() {
+    use crate::picker::elements::{NOTE_INFO_KEY, NOTE_KEY};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.switch = Some(crate::picker::SwitchOffer {
+        label: "Switch to Sonnet".into(),
+        note: Some(("Handoff note".into(), true)),
+        note_hint: Some("Opus writes a note for the next agent.".into()),
+    });
+    open(&mut host, &mut lent);
+    let (tip, ticked) = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().unwrap();
+        let info = frame.node(NOTE_INFO_KEY).expect("the (i)").rect;
+        let tip = picker
+            .tooltip_at(&geometry, info.x + info.w * 0.5, info.y + info.h * 0.5)
+            .expect("its tooltip");
+        let ticked = frame
+            .semantics()
+            .iter()
+            .flat_map(|node| std::iter::once(node).chain(node.children.iter()))
+            .any(|node| node.key == Some(NOTE_KEY) && node.selected == Some(true));
+        (tip, ticked)
+    });
+    assert_eq!(tip.label, "Opus writes a note for the next agent.");
+    assert!(tip.wrap, "a sentence wraps");
+    assert!(ticked, "the box and its words: one ticked button");
 }

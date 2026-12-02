@@ -52,9 +52,9 @@ use super::inputs::{
 use super::paint::SearchPaint;
 use super::{
     FavoriteModel, Geometry, LIST_ROWS, PickerFocus, PickerState, RAIL_PAGE, ROW_H, RailEntry, Row,
-    TOOLTIP_CONTEXT_LOCKED, TOOLTIP_LOCKED, TOOLTIP_RAIL, TOOLTIP_REFRESH, context, matches,
-    rail_dividers, rail_height, rail_rects, readout, row_id, scroll_into_view, size,
-    step_highlight, toggled, words_id,
+    TOOLTIP_CONTEXT_LOCKED, TOOLTIP_LOCKED, TOOLTIP_NOTE_INFO, TOOLTIP_RAIL, TOOLTIP_REFRESH,
+    context, matches, rail_dividers, rail_height, rail_rects, readout, row_id, scroll_into_view,
+    size, step_highlight, toggled, words_id,
 };
 use crate::effort::{self, Effort};
 
@@ -943,6 +943,19 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                 t(lang, Key::AiModelContextLockedAfterStart),
             ));
         }
+        // The note's (i): what the note is (2026-12-02).
+        if let Some(hint) = self
+            .inputs
+            .switch
+            .as_ref()
+            .and_then(|offer| offer.note_hint.as_ref())
+            && let Some((_, _, frame)) = self.frame()
+            && let Some(node) = frame.node(elements::NOTE_INFO_KEY)
+            && node.rect.contains(x, y)
+        {
+            // A sentence or two: it wraps rather than running off.
+            return Some(TooltipContent::new(TOOLTIP_NOTE_INFO, node.rect, hint.clone()).wrapped());
+        }
         if let Some(strip) = geometry.strip
             && strip.contains(x, y)
             && self.inputs.applies.effort_locked()
@@ -1180,10 +1193,11 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             label: offer.label.clone(),
             note: offer.note.as_ref().map(|(label, on)| Pill {
                 label: label.clone(),
-                icon: on.then_some(koru_draw::icons::CHECK),
+                icon: None,
                 on: *on,
                 disabled: false,
             }),
+            note_hint: offer.note.as_ref().and(offer.note_hint.clone()),
         })
     }
 

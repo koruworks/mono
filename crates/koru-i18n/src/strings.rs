@@ -2217,6 +2217,8 @@ pub enum Key {
     BotsHandoffWriting,
     BotsHandoffSwitchTo,
     BotsHandoffNoteToggle,
+    /// The note's (i) tooltip: what the handoff note is (2026-12-02). Non-English columns machine-written, awaiting a native read.
+    BotsHandoffNoteHint,
     BotsHandoffHeading,
     BotsHandoffFileNote,
     BotsHandoffFileConversation,
@@ -5921,7 +5923,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4268] = [
+    pub const ALL: [Key; 4269] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7477,6 +7479,7 @@ impl Key {
         Key::BotsHandoffWriting,
         Key::BotsHandoffSwitchTo,
         Key::BotsHandoffNoteToggle,
+        Key::BotsHandoffNoteHint,
         Key::BotsHandoffHeading,
         Key::BotsHandoffFileNote,
         Key::BotsHandoffFileConversation,
@@ -20993,6 +20996,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsHandoffWriting, en: "{} is writing a handoff note for {}…", es: "{} está escribiendo una nota de traspaso para {}…", pt_br: "{} está escrevendo uma nota de passagem para {}…", de: "{} schreibt eine Übergabenotiz für {}…", fr: "{} rédige une note de passation pour {}…", ar: "يكتب {} ملاحظة تسليم إلى {}…", zh_hans: "{} 正在为 {} 写交接说明…", ja: "{} が {} 向けの引き継ぎメモを書いています…" },
     Row { key: Key::BotsHandoffSwitchTo, en: "Switch to {}", es: "Cambiar a {}", pt_br: "Mudar para {}", de: "Zu {} wechseln", fr: "Passer à {}", ar: "التبديل إلى {}", zh_hans: "切换到 {}", ja: "{} に切り替え" },
     Row { key: Key::BotsHandoffNoteToggle, en: "Handoff note", es: "Nota de traspaso", pt_br: "Nota de passagem", de: "Übergabenotiz", fr: "Note de passation", ar: "ملاحظة التسليم", zh_hans: "交接说明", ja: "引き継ぎメモ" },
+    Row { key: Key::BotsHandoffNoteHint, en: "Before switching, the current agent writes a short note for the next one: what it was doing and what is left. The note and the conversation so far are saved in a file the next agent reads first.", es: "Antes del cambio, el agente actual escribe una nota breve para el siguiente: qué estaba haciendo y qué falta. La nota y la conversación hasta ahora se guardan en un archivo que el siguiente agente lee primero.", pt_br: "Antes da troca, o agente atual escreve uma nota curta para o próximo: o que estava fazendo e o que falta. A nota e a conversa até aqui são salvas em um arquivo que o próximo agente lê primeiro.", de: "Vor dem Wechsel schreibt der aktuelle Agent eine kurze Notiz für den nächsten: woran er gearbeitet hat und was noch offen ist. Die Notiz und die bisherige Unterhaltung werden in einer Datei gespeichert, die der nächste Agent zuerst liest.", fr: "Avant le changement, l'agent actuel écrit une courte note pour le suivant : ce qu'il faisait et ce qu'il reste à faire. La note et la conversation jusqu'ici sont enregistrées dans un fichier que l'agent suivant lit en premier.", ar: "قبل التبديل، يكتب الوكيل الحالي ملاحظة قصيرة للوكيل التالي: ما كان يفعله وما تبقّى. تُحفظ الملاحظة والمحادثة حتى الآن في ملف يقرؤه الوكيل التالي أولًا.", zh_hans: "切换前，当前智能体会为下一个智能体写一段简短说明：它在做什么、还剩什么。说明和到目前为止的对话会保存在一个文件中，下一个智能体会先读取它。", ja: "切り替える前に、現在のエージェントが次のエージェント向けに短いメモを書きます。何をしていたか、何が残っているかです。メモとここまでの会話はファイルに保存され、次のエージェントが最初に読みます。" },
     Row { key: Key::BotsHandoffHeading, en: "Handed over", es: "Traspasado", pt_br: "Passado adiante", de: "Übergeben", fr: "Passé la main", ar: "تم التسليم", zh_hans: "已交接", ja: "引き継ぎ" },
     Row { key: Key::BotsHandoffFileNote, en: "Handoff note and conversation", es: "Nota de traspaso y conversación", pt_br: "Nota de passagem e conversa", de: "Übergabenotiz und Unterhaltung", fr: "Note de passation et conversation", ar: "ملاحظة التسليم والمحادثة", zh_hans: "交接说明和对话", ja: "引き継ぎメモと会話" },
     Row { key: Key::BotsHandoffFileConversation, en: "The conversation so far", es: "La conversación hasta ahora", pt_br: "A conversa até agora", de: "Die bisherige Unterhaltung", fr: "La conversation jusqu’ici", ar: "المحادثة حتى الآن", zh_hans: "目前的对话", ja: "これまでの会話" },

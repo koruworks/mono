@@ -877,6 +877,7 @@ impl crate::ChatSurface {
                 t(self.lang, Key::BotsHandoffNoteToggle).to_owned(),
                 staged.note,
             )),
+            note_hint: Some(t(self.lang, Key::BotsHandoffNoteHint).to_owned()),
         })
     }
 

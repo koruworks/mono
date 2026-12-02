@@ -203,6 +203,8 @@ pub struct SwitchOffer {
     /// The note toggle's words and whether it is on; `None` where no note
     /// can be asked.
     pub note: Option<(String, bool)>,
+    /// What the note does, for its (i)'s tooltip (2026-12-02).
+    pub note_hint: Option<String>,
 }
 
 /// Where the picker opens: the control that opened it, the viewport it

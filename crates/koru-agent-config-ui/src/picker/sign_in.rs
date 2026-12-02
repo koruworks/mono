@@ -17,10 +17,10 @@
 //! ```
 
 use koru_draw::brand::ProfileMark;
-use koru_draw::el::{Action, Align, El, Key, Role, boxed, col, leaf, text};
+use koru_draw::el::{Align, El, Key, boxed, col, leaf, text};
 use koru_draw::theme::{Ink, Metric, Space, roles};
 
-use super::elements::{Pill, SURFACE, pill_width};
+use super::elements::SURFACE;
 
 pub const SIGN_IN: &str = "Sign in";
 pub const BUTTON: &str = "Sign in button";
@@ -78,24 +78,10 @@ impl SignInSpec {
                     .align_self(Align::Stretch),
             )
             .child(
-                leaf(
-                    BUTTON,
-                    super::paint::SwitchLeaf {
-                        label: self.button.clone(),
-                        width: pill_width(&Pill {
-                            label: self.button.clone(),
-                            icon: None,
-                            on: false,
-                            disabled: false,
-                        }),
-                    },
-                )
-                .semantic()
-                .id(SIGN_IN_KEY)
-                .hit()
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name_text(self.button.clone()),
+                super::elements::action_button(&self.button, koru_ui::button::ActionStyle::Primary)
+                    .named(BUTTON)
+                    .id(SIGN_IN_KEY)
+                    .name_text(self.button.clone()),
             )
             .child(boxed("Sign in bottom").fill())
     }
