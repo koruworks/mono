@@ -67,19 +67,20 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-/// One line of the composer's text: a document's body line at the current
+/// One line of the composer's text: the app's text line at the current
 /// density ([`theme::DocMetrics::chat`]), as the messages above it are.
 pub(crate) fn chat_line_height() -> f32 {
     theme::DocMetrics::chat().line
 }
 
 /// A run of the chat's own text — a message, or what stands in for one —
-/// wrapped at `max_w`: a document's body size, in the chat font
-/// ([`theme::chat_stack`], the body font until a person chooses another), so
-/// a message reads as the page it becomes (2026-12-01: "the font rendering
-/// sizes, etc should be consistent across chats and documents").
+/// wrapped at `max_w`: the app's text size, in the chat font
+/// ([`theme::chat_stack`], the body font until a person chooses another).
+/// The face is a document's; the size is the app's (Steven, 2026-12-01:
+/// "the chat and bot are using 16px and it should be 14px like the app
+/// does").
 pub(crate) fn chat_text_layout(engine: &mut TextEngine, text: &str, max_w: f32) -> Layout<Brush> {
-    engine.simple_layout_wrapped_in(text, role::body(), theme::chat_stack(), max_w)
+    engine.simple_layout_wrapped_in(text, role::ui(), theme::chat_stack(), max_w)
 }
 
 /// Paint only the glyph through a transform, so its button and hit area stay still.
@@ -14913,12 +14914,12 @@ mod tests {
     }
 
     /// The width [`WORDS`] takes on one line in `face`, at the chat's size
-    /// — a document's body size — and the weight `weight`.
+    /// — the app's text size — and the weight `weight`.
     fn words_width(face: theme::FontChoice, weight: theme::FontWeight) -> f32 {
         TextEngine::new()
             .simple_layout_wrapped_in(
                 WORDS,
-                role::body().with_weight(weight),
+                role::ui().with_weight(weight),
                 face.stack(),
                 f32::MAX,
             )
@@ -14968,7 +14969,7 @@ mod tests {
         );
         let answer_weight = mono.weight_for(None);
         let in_mono = TextEngine::new()
-            .simple_layout_at_weight(WORDS, role::body().metrics, mono.stack(), answer_weight)
+            .simple_layout_at_weight(WORDS, role::ui().metrics, mono.stack(), answer_weight)
             .width();
         assert_eq!(answer, in_mono);
     }

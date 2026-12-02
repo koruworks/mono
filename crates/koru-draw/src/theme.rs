@@ -2552,13 +2552,14 @@ impl DocMetrics {
     }
 
     /// **The chat's own text**, for the chat composer: the chat font, at
-    /// a document's body size for the current density ([`role::body`];
-    /// the app's text size before 2026-12-01), so what is typed reads like
-    /// the messages above it, and they like the pages they become.
+    /// the app's text size for the current density ([`role::ui`]), so what
+    /// is typed reads like the messages above it. The face follows the
+    /// document body font; the size stays the app's (Steven, 2026-12-01:
+    /// "it should be 14px like the app does").
     pub fn chat() -> Self {
         Self {
             face: TextFace::Chat,
-            ..Self::at(role::body().metrics.size / FONT_SIZE)
+            ..Self::at(role::ui().metrics.size / FONT_SIZE)
         }
     }
 

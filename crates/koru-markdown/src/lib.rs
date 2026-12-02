@@ -62,11 +62,11 @@ impl Styles {
     }
     fn metrics(self) -> theme::TextMetrics {
         match self.role {
-            StyleRole::Ui => theme::role::ui().metrics,
-            // **A chat reads at a document's size** (Steven, 2026-12-01:
-            // "the font rendering sizes, etc should be consistent across
-            // chats and documents").
-            StyleRole::Chat | StyleRole::Document => theme::role::body().metrics,
+            // **A chat is set in the document's face at the app's size**
+            // (Steven, 2026-12-01: "the chat and bot are using 16px and it
+            // should be 14px like the app does").
+            StyleRole::Ui | StyleRole::Chat => theme::role::ui().metrics,
+            StyleRole::Document => theme::role::body().metrics,
         }
     }
     fn stack(self) -> &'static str {
