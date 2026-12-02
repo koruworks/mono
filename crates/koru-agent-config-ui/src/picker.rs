@@ -34,6 +34,7 @@ pub mod inputs;
 pub mod mark;
 pub mod paint;
 pub mod report;
+pub mod sign_in;
 pub mod tokens;
 pub mod view;
 

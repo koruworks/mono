@@ -245,6 +245,8 @@ pub struct Spec {
     /// The agent's accounts, listed above the models (agent-accounts;
     /// 2026-12-02).
     pub accounts: Option<super::accounts::AccountsSpec>,
+    /// An agent with no account: its sign-in, in the list's place.
+    pub sign_in: Option<super::sign_in::SignInSpec>,
     /// **No rail**: the chat has begun and keeps its provider, so the
     /// content takes the rail's room, inset at its start as at its end.
     pub hide_rail: bool,
@@ -363,7 +365,7 @@ thread_local! {
 
 /// A pill's width: its inset at both ends, its icon and the gap after it,
 /// and its words in the pill's role.
-fn pill_width(pill: &Pill) -> f32 {
+pub(crate) fn pill_width(pill: &Pill) -> f32 {
     let profile = Profile::Desktop;
     let words = MEASURE.with_borrow_mut(|slot| {
         let engine = slot.get_or_insert_with(TextEngine::new);
@@ -1040,7 +1042,10 @@ pub fn tree(spec: &Spec, painted: Painted) -> El {
                 .map(super::accounts::AccountsSpec::tree),
         )
         .child(search)
-        .child(list(spec));
+        .child(match &spec.sign_in {
+            Some(sign_in) => sign_in.tree(),
+            None => list(spec),
+        });
     // Under the list: the strip and the pills (D76).
     if let Some(spec) = &spec.footer {
         content = content.child(footer(spec));

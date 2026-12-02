@@ -211,9 +211,6 @@ impl MainView {
     /// the **+** pressed there is carried out. Answers whether anything
     /// changed.
     pub(super) fn maintain_chat_accounts(&mut self) -> bool {
-        if !agent_accounts::available() {
-            return false;
-        }
         let mut open = self.ai_chat.model_picker_open();
         let mut requests = Vec::new();
         if let Some(request) = self.ai_chat.take_account_request() {
@@ -226,12 +223,30 @@ impl MainView {
                     requests.push(request);
                 }
             }
+            // *Sign in to …* in a Bot's *Agent and model* card.
+            if let TabView::Bot(view) = &mut tab.view
+                && let Some(key) = view.take_sign_in_request()
+            {
+                requests.push(koru_ai_ui::AccountRequest::SignIn(key));
+            }
             false
         });
+        // **Signing in needs no accounts service**: an agent without
+        // accounts signs in through its own command.
+        let mut changed = false;
+        requests.retain(|request| match request {
+            koru_ai_ui::AccountRequest::SignIn(key) => {
+                changed |= self.sign_in_agent(key);
+                false
+            }
+            _ => true,
+        });
+        if !agent_accounts::available() {
+            return changed;
+        }
         if open {
             want_every_usage();
         }
-        let mut changed = false;
         for request in requests {
             changed |= match request {
                 // A made chat switches alone; a chat not made yet starts on
@@ -245,6 +260,7 @@ impl MainView {
                     None => agent_accounts::use_account(&key, account.as_deref()),
                 },
                 koru_ai_ui::AccountRequest::Add(key) => self.add_agent_account(&key),
+                koru_ai_ui::AccountRequest::SignIn(_) => false,
             };
         }
         changed
@@ -258,6 +274,17 @@ impl MainView {
     /// *Add account*: its home, then its sign-in in the browser.
     pub(super) fn add_agent_account(&mut self, key: &str) -> bool {
         agent_accounts::add(key)
+    }
+
+    /// ***Sign in to …*** in a model picker, for an agent with no account
+    /// (2026-12-02): an agent Koru keeps accounts for gets one added, as
+    /// *Add account* does; any other runs its own sign-in command in a
+    /// terminal tab, whose end reads the agents' status again.
+    pub(super) fn sign_in_agent(&mut self, key: &str) -> bool {
+        if agent_accounts::available() && agent_accounts::supported(key) {
+            return self.add_agent_account(key);
+        }
+        self.run_agent_sign_in(key)
     }
 
     /// *Sign in again*: in the browser, the account shut out of launches

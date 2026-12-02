@@ -80,6 +80,8 @@ struct Host {
     /// The switch the footer offers, and whether it was pressed.
     switch: Option<crate::picker::SwitchOffer>,
     switched: bool,
+    /// Kimi, signed out, on the rail.
+    signed_out: bool,
 }
 
 impl Host {
@@ -98,6 +100,7 @@ impl Host {
             handoff: false,
             switch: None,
             switched: false,
+            signed_out: false,
         }
     }
 
@@ -132,6 +135,17 @@ impl Host {
                 readiness: Some(Readiness::Ready),
                 hidden: false,
                 listing: Listing::Listed(self.models.clone()),
+            });
+        }
+        if self.signed_out {
+            agents.push(Agent {
+                id: "kimi".to_owned(),
+                key: Some("kimi"),
+                label: "Kimi",
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::SignedOut),
+                hidden: false,
+                listing: Listing::Loading,
             });
         }
         Inputs {
@@ -196,7 +210,8 @@ impl Host {
             | Outcome::EffortLocked
             | Outcome::Setup
             | Outcome::Account { .. }
-            | Outcome::AddAccount(_) => {}
+            | Outcome::AddAccount(_)
+            | Outcome::SignIn(_) => {}
         }
     }
 }
@@ -1127,4 +1142,41 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
     );
     let (_, outcomes) = press(&mut host, &mut lent, ADD_KEY);
     assert_eq!(outcomes, [Outcome::AddAccount("claude".into())]);
+}
+
+/// **An agent with no account shows how to sign in** (Steven, 2026-12-02;
+/// the board *koru-bots-model-picker*): in the list's place, *No Kimi
+/// account connected* and *Sign in to Kimi*, which asks the host to sign
+/// it in. An account added in Koru that can run it takes the panel away.
+#[test]
+fn a_signed_out_agent_offers_its_sign_in_in_the_lists_place() {
+    use crate::picker::sign_in::SIGN_IN_KEY;
+    use crate::picker::{AccountChoice, AgentAccounts, RailEntry};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.signed_out = true;
+    open(&mut host, &mut lent);
+    let kimi = crate::picker::elements::mark_key(&RailEntry::Agent("kimi".to_owned()));
+    press(&mut host, &mut lent, kimi);
+    let panel = read(&host, &lent, |picker| picker.sign_in_spec()).expect("the sign-in panel");
+    assert_eq!(panel.title, "No Kimi account connected");
+    assert_eq!(panel.button, "Sign in to Kimi");
+    let (_, outcomes) = press(&mut host, &mut lent, SIGN_IN_KEY);
+    assert_eq!(outcomes, [Outcome::SignIn("kimi".into())]);
+
+    // An account that can run it: the list as usual.
+    host.accounts = vec![AgentAccounts {
+        agent: "kimi".to_owned(),
+        choices: vec![AccountChoice {
+            id: Some("work".into()),
+            label: "Work".into(),
+            letter: "W".into(),
+            color: None,
+            detail: None,
+            active: true,
+            usable: true,
+            limits: vec![],
+            note: None,
+        }],
+    }];
+    assert!(read(&host, &lent, |picker| picker.sign_in_spec()).is_none());
 }

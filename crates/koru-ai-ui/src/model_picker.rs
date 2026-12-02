@@ -174,6 +174,9 @@ pub enum AccountRequest {
     },
     /// The **+** at the end of the agent's accounts, by its key.
     Add(String),
+    /// *Sign in to …* on an agent with no account, by its key: the host
+    /// signs it in the way the agent does (2026-12-02).
+    SignIn(String),
 }
 
 /// What the chat works out before it lends the picker its fields: where the
@@ -518,6 +521,12 @@ impl crate::ChatSurface {
             Outcome::AddAccount(provider) => {
                 if let Some(key) = agent_key(&provider) {
                     self.account_request = Some(AccountRequest::Add(key.to_owned()));
+                }
+                true
+            }
+            Outcome::SignIn(provider) => {
+                if let Some(key) = agent_key(&provider) {
+                    self.account_request = Some(AccountRequest::SignIn(key.to_owned()));
                 }
                 true
             }

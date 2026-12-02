@@ -727,6 +727,38 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         })
     }
 
+    /// **The agent to sign in**: the one whose list is shown, while it is
+    /// signed out and no account added in Koru can run it.
+    pub(crate) fn sign_in_agent(&self) -> Option<P> {
+        let Some(RailEntry::Agent(agent)) = self.entry() else {
+            return None;
+        };
+        if !self.query().is_empty() || self.inputs.readiness(&agent) != Some(Readiness::SignedOut) {
+            return None;
+        }
+        let covered = self.inputs.accounts(&agent).is_some_and(|accounts| {
+            accounts
+                .choices
+                .iter()
+                .any(|choice| choice.id.is_some() && choice.usable)
+        });
+        (!covered).then_some(agent)
+    }
+
+    /// **The sign-in panel** (2026-12-02), in the list's place.
+    pub(crate) fn sign_in_spec(&self) -> Option<super::sign_in::SignInSpec> {
+        let agent = self.sign_in_agent()?;
+        let lang = self.lang();
+        let entry = RailEntry::Agent(agent);
+        let name = self.entry_name(&entry);
+        Some(super::sign_in::SignInSpec {
+            mark: self.entry_mark(&entry),
+            title: koru_i18n::fill(t(lang, Key::AiPickerSignInTitle), &[&name]),
+            body: koru_i18n::fill(t(lang, Key::AiPickerSignInBody), &[&name]),
+            button: koru_i18n::fill(t(lang, Key::AiPickerSignInButton), &[&name]),
+        })
+    }
+
     /// The account a row's key names, by its id.
     fn account_at(&self, key: Option<ElKey>) -> Option<(P, super::AccountChoice)> {
         let key = key?;
@@ -808,6 +840,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             hide_rail,
             report: self.inputs.report.clone(),
             accounts,
+            sign_in: self.sign_in_spec(),
             switch,
             ..Spec::default()
         };
@@ -938,6 +971,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         Spec {
             report: self.inputs.report.clone(),
             accounts: self.accounts_spec(),
+            sign_in: self.sign_in_spec(),
             switch: self.switch_spec(),
             hide_rail,
             marks: rail
@@ -1594,6 +1628,9 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         if let Some(pressed) = self.press_account(hit) {
             return Some(pressed);
         }
+        if let Some(pressed) = self.press_sign_in(hit) {
+            return Some(pressed);
+        }
         if geometry.refresh.contains(x, y) {
             return Some(self.refresh());
         }
@@ -1688,6 +1725,17 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         Some(true)
     }
 
+    /// ***Sign in to …***: the host signs the agent in. `None` when `key`
+    /// is not the button.
+    fn press_sign_in(&mut self, key: Option<ElKey>) -> Option<bool> {
+        if key != Some(super::sign_in::SIGN_IN_KEY) {
+            return None;
+        }
+        let agent = self.read().sign_in_agent()?;
+        self.emit(Outcome::SignIn(agent));
+        Some(true)
+    }
+
     /// Fast mode the other way, while the model offers it.
     pub fn toggle_fast(&mut self) -> bool {
         match self.inputs.footer.fast {
@@ -1733,6 +1781,9 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             return Some(true);
         }
         if let Some(pressed) = self.press_account(Some(key)) {
+            return Some(pressed);
+        }
+        if let Some(pressed) = self.press_sign_in(Some(key)) {
             return Some(pressed);
         }
         if key == elements::REFRESH_KEY {

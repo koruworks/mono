@@ -470,6 +470,14 @@ impl BotView {
                 }
                 return;
             }
+            // **Sign in**, for the window to carry out: it may open a
+            // terminal (2026-12-02).
+            Outcome::SignIn(chosen) => {
+                if let Some(kind) = koru_ai_ui::agent_key(&chosen) {
+                    self.sign_in_request = Some(kind.to_owned());
+                }
+                return;
+            }
             // No switch row here: the card chooses for new conversations.
             Outcome::BuiltinModel(_)
             | Outcome::EffortLocked
@@ -485,6 +493,12 @@ impl BotView {
     /// once.
     pub(crate) fn take_favorite_models_request(&mut self) -> Option<Vec<FavoriteModel>> {
         self.favorites_request.take()
+    }
+
+    /// ***Sign in to …*** pressed in the card's picker, by the agent's key.
+    /// Taken once.
+    pub(crate) fn take_sign_in_request(&mut self) -> Option<String> {
+        self.sign_in_request.take()
     }
 
     /// The ↻s the catalog answered, for the picker's *Checking…*.

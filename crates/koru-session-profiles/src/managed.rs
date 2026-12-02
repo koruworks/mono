@@ -86,7 +86,8 @@ pub const KIMI_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegist
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
     update_command: None,
-    sign_in_command: None,
+    // A device code to enter in the browser (`kimi login --help`, 2.6.0).
+    sign_in_command: Some("kimi login"),
     desktop_app: None,
 };
 pub const GROK_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {

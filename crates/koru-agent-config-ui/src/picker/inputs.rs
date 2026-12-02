@@ -358,6 +358,9 @@ pub enum Outcome<P> {
     },
     /// The **+** at the end of an agent's accounts.
     AddAccount(P),
+    /// *Sign in to …* on an agent with no account: the host signs in the
+    /// way the agent does (2026-12-02).
+    SignIn(P),
     /// **Switch**: the conversation moves to the chosen agent's model.
     Switch,
     /// The switch's note toggle, to on or off.

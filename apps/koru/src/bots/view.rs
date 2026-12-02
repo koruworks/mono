@@ -451,6 +451,8 @@ pub(crate) struct BotView {
     /// The starred models after a ☆ in the card's picker, for the window
     /// to store.
     favorites_request: Option<Vec<koru_ai_ui::FavoriteModel>>,
+    /// *Sign in to …* pressed in the card's picker, by the agent's key.
+    sign_in_request: Option<String>,
     // ------------------------------------------------ creating one (S8)
     /// **The create form**, while this tab creates a Bot: the draft, its
     /// fields and what the window owes it. `None` on every other Bot tab.
@@ -587,6 +589,7 @@ impl BotView {
             agent_settings: Box::default(),
             agent: None,
             favorites_request: None,
+            sign_in_request: None,
             create: None,
             picker_destination: picker::Destination::Access,
             created: false,
