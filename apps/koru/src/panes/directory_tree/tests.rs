@@ -63,3 +63,61 @@ fn an_attached_folder_always_has_a_menu_and_its_entries_only_when_changeable() {
     gone.available = false;
     assert_eq!(menu_for(&gone, true, (0., 0.)), None);
 }
+
+fn file_row(name: &str) -> Row {
+    Row {
+        target: DirectoryTarget {
+            root: koru_api_client::directory_roots::DirectoryRootId::new(),
+            relative: koru_api_client::directory_roots::DirectoryPath::from_path(
+                std::path::Path::new(name),
+            ),
+        },
+        name: name.into(),
+        depth: 1,
+        kind: DirectoryEntryKind::File,
+        expanded: false,
+        available: true,
+    }
+}
+
+/// **A text file opens in front on a click; anything else on a
+/// double-click, in its own app** (the user's note of 2026-12-03).
+#[test]
+fn a_click_opens_text_here_and_a_double_click_opens_the_rest_in_its_app() {
+    for name in [
+        "README.md",
+        "notes.txt",
+        "main.rs",
+        "Makefile",
+        ".gitignore",
+        "data.JSON",
+    ] {
+        let row = file_row(name);
+        assert!(opens_as_text(name), "{name}");
+        assert_eq!(
+            click_for(&row),
+            Some(Action::OpenHere(row.target.clone())),
+            "{name}"
+        );
+        assert_eq!(double_click_for(&row), click_for(&row), "{name}");
+    }
+    for name in [
+        "photo.PNG",
+        "report.pdf",
+        "archive.zip",
+        "setup.exe",
+        "song.mp3",
+    ] {
+        let row = file_row(name);
+        assert!(!opens_as_text(name), "{name}");
+        assert_eq!(click_for(&row), None, "{name}: only chosen");
+        assert_eq!(
+            double_click_for(&row),
+            Some(Action::OpenInApp(row.target.clone())),
+            "{name}"
+        );
+    }
+    let mut gone = file_row("notes.md");
+    gone.available = false;
+    assert_eq!(click_for(&gone), None, "an unreachable file is not opened");
+}

@@ -35,6 +35,8 @@ enum Operation {
     Read(ReadTicket),
     Save(u64),
     Copy(u64),
+    Page(u64),
+    PageText(u64),
 }
 impl Operation {
     fn failed(self, failure: Failure) -> Reply {
@@ -42,6 +44,8 @@ impl Operation {
             Self::Read(ticket) => Reply::Read(ticket, Err(failure)),
             Self::Save(id) => Reply::Save(id, Err(failure)),
             Self::Copy(id) => Reply::Copy(id, Err(failure)),
+            Self::Page(id) => Reply::Page(id, None),
+            Self::PageText(id) => Reply::PageText(id, None),
         }
     }
 }
@@ -49,6 +53,11 @@ enum Reply {
     Read(ReadTicket, Result<DirectoryFile, Failure>),
     Save(u64, Result<DirectoryWriteResult, Failure>),
     Copy(u64, Result<DirectoryWriteResult, Failure>),
+    /// A Markdown file's page, built: the document's snapshot, or `None`
+    /// when the text is not a document Koru can build.
+    Page(u64, Option<Vec<u8>>),
+    /// An edited page as the file's text, or `None` when it would not export.
+    PageText(u64, Option<String>),
 }
 struct Failure {
     failure: FileFailure,
@@ -79,6 +88,13 @@ impl Failure {
     }
 }
 impl DirectoryFiles {
+    /// Drop everything in flight for tab `id`, whose file was replaced.
+    fn forget_tab(&mut self, id: u64) {
+        self.jobs.retain(|job| job.tab != id);
+        self.copies.retain(|(tab, _, _)| *tab != id);
+        self.restored.retain(|tab| *tab != id);
+        self.explicit_loads.remove(&id);
+    }
     pub(super) fn deadline(&self) -> Option<Instant> {
         (!self.jobs.is_empty()).then(|| Instant::now() + Duration::from_millis(30))
     }
@@ -120,6 +136,46 @@ impl DirectoryFiles {
             receiver,
         });
     }
+
+    /// Work that needs no connection — a Markdown file's page, built or
+    /// written back — on a worker. Pure, so a unit test runs it in place.
+    fn compute(
+        &mut self,
+        tab: u64,
+        operation: Operation,
+        task: impl FnOnce() -> Reply + Send + 'static,
+    ) {
+        let (sender, receiver) = mpsc::channel();
+        if cfg!(test) {
+            let _ = sender.send(task());
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("koru-file-page".into())
+                .spawn(move || {
+                    let _ = sender.send(task());
+                });
+        }
+        self.jobs.push(Job {
+            tab,
+            operation,
+            receiver,
+        });
+    }
+}
+
+/// The page a Markdown file is shown as: the document Koru reads in `text`.
+fn build_page(text: &str) -> Option<Vec<u8>> {
+    koru_markdown_view::MarkdownDocument::of(text)
+        .ok()
+        .map(|document| document.snapshot().to_vec())
+}
+
+/// The edited page as the file's text: `base`, with only the blocks the page
+/// changed rewritten.
+fn write_page(base: &str, snapshot: &[u8]) -> Option<String> {
+    let doc = koru_core::schema::WorkspaceDoc::from_snapshot(snapshot).ok()?;
+    let edited = koru_markdown_view::MarkdownDocument::of_document(&doc).ok()?;
+    Some(koru_markdown_view::splice(base, edited.markdown()))
 }
 pub(super) fn file_name(target: &DirectoryTarget) -> String {
     target
@@ -180,6 +236,48 @@ impl MainView {
         self.slides_mut().clear();
         self.relayout();
         self.select(self.tabs().len() - 1);
+        true
+    }
+    /// **A text file opens where it was clicked**: in the tab in front, as a
+    /// page does, so going through a folder's files does not leave a tab for
+    /// each. A tab that holds something it would lose — unsaved text, a draft,
+    /// a pin — is kept, and the file opens beside it. Back returns to the
+    /// place the tab showed before.
+    pub(super) fn open_directory_file_here(&mut self, target: DirectoryTarget) -> bool {
+        let open_elsewhere = self.panes.iter_groups().any(|(_, group)| {
+            group.tabs().iter().any(|tab| {
+                tab.notepad_view()
+                    .is_some_and(|view| view.target() == &target)
+            })
+        });
+        let active = self.tabs().active_tab();
+        let id = active.id;
+        let replaceable = !active.is_pinned()
+            && (active.is_reusable()
+                || active
+                    .notepad_view()
+                    .is_some_and(|view| !view.requires_close_guard()));
+        if open_elsewhere || !replaceable {
+            return self.open_directory_file(target);
+        }
+        if let Some(file) = FileTabRef::new(target.root, target.relative.clone()) {
+            self.directory_files.recents.record(file);
+        }
+        self.record_jump();
+        // The file this tab showed, if any, is gone: nothing still on its way
+        // for it may reach the one that replaces it.
+        self.directory_files.forget_tab(id);
+        let mut fresh = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        self.join_directory_rename(&mut fresh);
+        self.directory_files.explicit_loads.insert(id);
+        let tab = self.tabs_mut().active_mut();
+        tab.view = fresh.view;
+        tab.label = fresh.label;
+        tab.document = None;
+        tab.invalidate_size();
+        self.mark_tab_widths_stale();
+        self.slides_mut().clear();
+        self.relayout();
         true
     }
     pub(super) fn directory_copy_destination(
@@ -381,6 +479,8 @@ impl MainView {
                     view.apply_copy_result(id, Some(answer), recovery);
                     changed = true;
                 }
+                Reply::Page(id, snapshot) => changed |= view.apply_page(id, snapshot),
+                Reply::PageText(id, text) => changed |= view.apply_page_text(id, text),
             }
         }
         let mut requests = Vec::new();
@@ -484,6 +584,22 @@ impl MainView {
                 // Pressed by a screen reader: the menu a click on the `…`
                 // opens, under the same button — only for the tab in front,
                 // which is the only one that shows it.
+                NotepadRequest::BuildPage { request_id, text } => {
+                    self.directory_files
+                        .compute(tab, Operation::Page(request_id), move || {
+                            Reply::Page(request_id, build_page(&text))
+                        })
+                }
+                NotepadRequest::WritePage {
+                    request_id,
+                    base,
+                    snapshot,
+                } => {
+                    self.directory_files
+                        .compute(tab, Operation::PageText(request_id), move || {
+                            Reply::PageText(request_id, write_page(&base, &snapshot))
+                        })
+                }
                 NotepadRequest::OpenMenu => {
                     if self.tabs().active_tab().id == tab
                         && let Some(button) = self.document_ai_button()

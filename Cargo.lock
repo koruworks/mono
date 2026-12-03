@@ -5243,6 +5243,7 @@ dependencies = [
  "koru-keys",
  "koru-link",
  "koru-log",
+ "koru-markdown-view",
  "koru-native-notifications",
  "koru-oauth-credentials",
  "koru-recording",

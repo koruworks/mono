@@ -1322,6 +1322,8 @@ impl MenuAction {
                         Action::Reload => koru_i18n::Key::DirectoryReload,
                         Action::SaveCopy => koru_i18n::Key::DirectorySaveCopy,
                         Action::OpenInApp => koru_i18n::Key::DirectoryOpenInApp,
+                        Action::ShowPlain => koru_i18n::Key::DirectoryOpenPlainText,
+                        Action::ShowFormatted => koru_i18n::Key::DirectoryOpenFormatted,
                     },
                 )
             }
@@ -1770,6 +1772,8 @@ impl MenuAction {
                 crate::notepad_view::Action::Reload => koru_draw::icons::ARROWS_CLOCKWISE,
                 crate::notepad_view::Action::SaveCopy => koru_draw::icons::COPY,
                 crate::notepad_view::Action::OpenInApp => koru_draw::icons::POP_OUT,
+                crate::notepad_view::Action::ShowPlain => koru_draw::icons::FILE_CODE,
+                crate::notepad_view::Action::ShowFormatted => koru_draw::icons::FILE_MD,
             }),
             MenuAction::Socials | MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::OpenWelcome => Some(koru_draw::icons::HOUSE),
@@ -2782,10 +2786,14 @@ pub fn document_items() -> Vec<MenuAction> {
     vec![MenuAction::OpenInChat]
 }
 
-/// A file's `…`: save, reload, a copy elsewhere, the system's app.
-pub fn open_file_items() -> Vec<MenuAction> {
+/// A file's `…`: save, reload, a copy elsewhere, the system's app — and for
+/// a Markdown file, the other way to show it (`view`).
+pub fn open_file_items(view: Option<crate::notepad_view::Action>) -> Vec<MenuAction> {
     let [save, reload, copy, open] = crate::notepad_view::Action::ALL.map(MenuAction::File);
-    vec![save, reload, MenuAction::Divider, copy, open]
+    let mut items = vec![save, reload, MenuAction::Divider];
+    items.extend(view.map(MenuAction::File));
+    items.extend([copy, open]);
+    items
 }
 
 /// A rail list's menu: the three things you can do to a list.

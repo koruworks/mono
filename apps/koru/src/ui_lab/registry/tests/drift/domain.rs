@@ -878,6 +878,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-markdown-view/src/lib.rs"),
     ),
     (
+        "crates/koru-markdown-view/src/splice.rs",
+        include_str!("../../../../../../../crates/koru-markdown-view/src/splice.rs"),
+    ),
+    (
         "crates/koru-markdown-view/src/text.rs",
         include_str!("../../../../../../../crates/koru-markdown-view/src/text.rs"),
     ),
@@ -2073,6 +2077,7 @@ pub(super) const CRATES: &[Crate] = &[
         root: &["C-MARKDOWN-VIEW", "C-MARKDOWN-DOCUMENT"],
         modules: &[
             ("document", Module::Records(&["C-MARKDOWN-DOCUMENT"])),
+            ("splice", Module::Records(&["C-MARKDOWN-DOCUMENT"])),
             ("text", Module::Records(&["C-MARKDOWN-VIEW"])),
             ("view", Module::Records(&["C-MARKDOWN-VIEW"])),
         ],

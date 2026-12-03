@@ -63,6 +63,12 @@ impl SaveState {
         }
     }
 
+    /// The buffer was edited somewhere other than its text — the formatted
+    /// page — so a read requested before now no longer describes it.
+    pub fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn baseline(&self) -> ReadBaseline {
         ReadBaseline {
             generation: self.generation,

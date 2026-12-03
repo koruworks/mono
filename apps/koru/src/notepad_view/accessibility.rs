@@ -51,7 +51,9 @@ impl NotepadView {
                 .with_bounds(cx.bounds(self.menu_rect()))
                 .with_action(AccessAction::Click),
         ];
-        if let Some(buffer) = &self.buffer {
+        // A page on screen is not the text: the hidden buffer is not offered
+        // to be read or edited behind it.
+        if let Some(buffer) = self.buffer.as_ref().filter(|_| self.formatted.is_none()) {
             let occurrence = cx.occurrence("editor");
             let mut editor = SemanticNode::new(occurrence, Role::MultilineTextInput)
                 .with_label(self.name())
@@ -115,7 +117,10 @@ impl NotepadView {
         if !cx.active || !self.focused {
             return None;
         }
-        self.buffer.as_ref().map(|_| cx.occurrence("editor"))
+        self.buffer
+            .as_ref()
+            .filter(|_| self.formatted.is_none())
+            .map(|_| cx.occurrence("editor"))
     }
 
     pub(crate) fn revise_accessibility(
@@ -154,7 +159,7 @@ impl NotepadView {
         if !cx.active {
             return false;
         }
-        if target == cx.occurrence("editor") && self.buffer.is_some() {
+        if target == cx.occurrence("editor") && self.buffer.is_some() && self.formatted.is_none() {
             match action {
                 AccessAction::Focus => {
                     self.focus_editor();

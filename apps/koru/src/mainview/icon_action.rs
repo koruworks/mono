@@ -159,13 +159,14 @@ impl MainView {
     /// acts on the page it opened over even if the tab changes under it.
     pub(super) fn open_document_menu(&mut self, button: Rect) -> bool {
         let tab = self.tabs().active_tab();
-        if let TabView::Notepad(_) = &tab.view {
+        if let TabView::Notepad(file) = &tab.view {
+            let view = file.view_action();
             let tab = tab.id;
             let mut menu = super::ContextMenu::aligned(
                 &mut self.engine,
                 super::MenuSubject::File { tab },
                 (button.x + button.w, button.y + button.h),
-                super::context_menu::open_file_items(),
+                super::context_menu::open_file_items(view),
                 super::MenuAnchor::ButtonRight,
             );
             let enabled = self.enabled_items(&menu);

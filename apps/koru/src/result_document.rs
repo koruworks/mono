@@ -181,6 +181,32 @@ impl ResultDocument {
         Some(lines.join("\n"))
     }
 
+    /// Where the document stands now. A host that turns it into text on a
+    /// worker keeps this, so that when the text comes back it knows what the
+    /// text was made from ([`Self::rebase`]).
+    pub fn version(&self) -> loro::VersionVector {
+        self.workspace.ws.version()
+    }
+
+    /// The document as bytes a worker can open and export, so the export —
+    /// proportional to the document — is not done on the window thread.
+    pub fn snapshot(&self) -> Option<Vec<u8>> {
+        self.workspace.ws.export_snapshot().ok()
+    }
+
+    /// **The document as it stood at `version` is what is saved now.** An
+    /// edit made since then is still an edit.
+    pub fn rebase(&mut self, version: loro::VersionVector) {
+        self.edited = self.workspace.ws.version() != version;
+        self.opened_at = version;
+    }
+
+    /// Plain text pasted at the caret.
+    pub fn paste_text(&mut self, text: &str) {
+        View::paste_text(&mut self.leaf, &mut self.workspace.ws, text);
+        self.note_change();
+    }
+
     /// Notice whether that last input moved the document. Cheap, and latched.
     fn note_change(&mut self) {
         if !self.edited && self.workspace.ws.version() != self.opened_at {

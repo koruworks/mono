@@ -5855,11 +5855,11 @@ impl ExploreView {
             {
                 super::directory_tree::action_for(&entry)
             } else {
-                // **A file on disk is chosen by a click and opened by a
-                // double-click** (`mouse_double_click`), as a file manager
-                // does: a click that opened a tab for every file the pointer
-                // passed through was the user's note of 2026-12-03.
-                None
+                // **A text file opens in the tab in front on a click**, as a
+                // page does; anything else is only chosen, and its
+                // double-click opens it in its own app (the user's notes of
+                // 2026-12-03).
+                super::directory_tree::click_for(&entry)
             };
             return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
         }
@@ -6471,13 +6471,10 @@ impl ExploreView {
             return Outcome::Consumed;
         };
         let row = &self.rows[i];
-        // A file on disk: the first click chose it, this one opens it. A
-        // folder toggled on each press already.
+        // A file on disk: a text file opened on the first click, anything
+        // else opens in its own app now. A folder toggled on each press.
         if let Some(entry) = self.directory_row(row.node) {
-            if entry.kind == koru_api_client::directory_roots::DirectoryEntryKind::Directory {
-                return Outcome::Consumed;
-            }
-            return super::directory_tree::action_for(entry)
+            return super::directory_tree::double_click_for(entry)
                 .map(Outcome::Directory)
                 .unwrap_or(Outcome::Consumed);
         }

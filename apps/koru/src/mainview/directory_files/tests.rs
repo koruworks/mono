@@ -322,6 +322,97 @@ fn a_files_actions_are_its_menu_at_the_top_right() {
     );
 }
 
+/// **A click on a text file opens it in the tab in front** (the user's note
+/// of 2026-12-03): going through a folder's files leaves one tab, not one
+/// each — unless the tab in front holds unsaved text, which is kept.
+#[test]
+fn a_clicked_text_file_replaces_the_tab_in_front_unless_it_has_unsaved_text() {
+    use crate::panes::directory_tree::Action;
+    let (mut view, mut workspace) = crate::mainview::harness::on_document();
+    let root = DirectoryRootId::new();
+    let at = |name: &str| DirectoryTarget {
+        root,
+        relative: DirectoryPath::from_path(std::path::Path::new(name)),
+    };
+    let count = view.tabs().len();
+    let front = view.tabs().active_tab().id;
+    assert!(view.directory_action(Action::OpenHere(at("one.md"))));
+    assert_eq!(
+        view.tabs().len(),
+        count,
+        "the page in front became the file"
+    );
+    assert_eq!(view.tabs().active_tab().id, front);
+    assert!(view.directory_action(Action::OpenHere(at("two.txt"))));
+    assert_eq!(view.tabs().len(), count, "and the next file replaced it");
+    let file = view.file_view_mut(front).unwrap();
+    assert_eq!(file.target(), &at("two.txt"));
+
+    // Loaded and edited: the edit is kept, the next file opens beside it.
+    let id = view.tabs().active_tab().id;
+    view.tabs_mut().active_mut().view = loaded(at("two.txt"), "text").view;
+    View::paste_text(&mut view, &mut workspace.ws, "unsaved");
+    assert!(view.file_view_mut(id).unwrap().is_dirty());
+    assert!(view.directory_action(Action::OpenHere(at("three.md"))));
+    assert_eq!(view.tabs().len(), count + 1);
+    assert!(view.file_view_mut(id).unwrap().is_dirty());
+}
+
+/// **A Markdown file opens as a page, built off the window thread**, and
+/// its `…` offers the text; *Open as plain text* shows it.
+#[test]
+fn a_markdown_file_is_a_page_and_its_menu_offers_the_text() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::notepad_view::Action;
+    let (mut view, _workspace) = container();
+    let tab = Tab::notepad(
+        NotepadView::new(
+            target(),
+            DirectoryFile {
+                bytes: b"* one\n* two\n".to_vec(),
+                fingerprint: "initial".into(),
+            },
+            "notes.md".into(),
+        )
+        .unwrap(),
+    );
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    view.size_visible_groups();
+    // The page request goes to a worker, and its answer is taken next.
+    view.maintain_directory_files();
+    view.maintain_directory_files();
+    assert!(view.file_view_mut(id).unwrap().is_formatted());
+
+    let button = view
+        .document_ai_button()
+        .expect("a file has its `…`")
+        .rect();
+    assert!(view.open_document_menu(button));
+    let rows: Vec<_> = view
+        .menu
+        .as_ref()
+        .unwrap()
+        .items()
+        .iter()
+        .filter(|a| !matches!(a, MenuAction::Divider))
+        .copied()
+        .collect();
+    assert!(
+        rows.contains(&MenuAction::File(Action::ShowPlain)),
+        "{rows:?}"
+    );
+    assert!(!rows.contains(&MenuAction::File(Action::ShowFormatted)));
+    view.menu = None;
+    assert!(view.run_menu_action_for_test(
+        MenuSubject::File { tab: id },
+        MenuAction::File(Action::ShowPlain)
+    ));
+    let file = view.file_view_mut(id).unwrap();
+    assert!(!file.is_formatted());
+    assert_eq!(file.raw_text(), Some("* one\n* two\n"));
+}
+
 #[test]
 fn plain_paste_fallback_edits_file_and_large_paste_is_rejected_without_native_mutation() {
     let (mut view, mut workspace) = container();

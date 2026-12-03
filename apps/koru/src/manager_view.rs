@@ -892,6 +892,7 @@ impl View for ManagerView {
         fn begin_file_image_open(&mut self, file: koru_core::DocumentId) -> bool;
         fn show_file_reading(&mut self, file: koru_core::DocumentId, details: Result<koru_workspace_host::reading_details::ReadingDetails, String>) -> bool;
         fn show_file_image(&mut self, file: koru_core::DocumentId, name: String, image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>) -> bool;
+        fn take_wanted_images(&mut self) -> Vec<String>;
     }
     fn set_window_focused(&mut self, focused: bool) {
         match self {

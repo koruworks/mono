@@ -658,6 +658,7 @@ impl MainView {
                 true
             }
             Action::Open(target) => self.open_directory_file(target),
+            Action::OpenHere(target) => self.open_directory_file_here(target),
             Action::OpenInApp(target) => {
                 self.directory_ui
                     .work(RequestKind::External, move |client| {

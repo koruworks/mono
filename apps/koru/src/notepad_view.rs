@@ -4,6 +4,7 @@
 //! worker; this view owns only text, selection and explicit-save state.
 
 pub(crate) mod accessibility;
+mod formatted;
 mod rename;
 mod state;
 mod text_access;
@@ -50,6 +51,20 @@ pub enum NotepadRequest {
     /// The `…` was pressed through accessibility: the container opens the
     /// file's menu under it, as a click on the button it draws there does.
     OpenMenu,
+    /// Build the formatted page from `text`, on a worker; the snapshot goes
+    /// to [`NotepadView::apply_page`].
+    BuildPage {
+        request_id: u64,
+        text: String,
+    },
+    /// Turn the edited page back into the file's text, on a worker: `base`
+    /// with only the edited blocks rewritten. The text goes to
+    /// [`NotepadView::apply_page_text`].
+    WritePage {
+        request_id: u64,
+        base: String,
+        snapshot: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +113,8 @@ pub struct NotepadView {
     layout_revision: u64,
     painted_revision: Option<u64>,
     text_access: std::cell::RefCell<text_access::TextAccess>,
+    /// A Markdown file shown as a page; `None` shows the text.
+    formatted: Option<formatted::Formatted>,
 }
 
 /// What the file's `…` menu does. The menu is the container's — the same
@@ -108,6 +125,10 @@ pub enum Action {
     Reload,
     SaveCopy,
     OpenInApp,
+    /// A Markdown file's page, shown as its text.
+    ShowPlain,
+    /// A Markdown file's text, shown as a page.
+    ShowFormatted,
 }
 
 impl Action {
@@ -148,6 +169,8 @@ impl NotepadView {
     }
 
     fn loading_with_engine(target: DirectoryTarget, name: String, engine: TextEngine) -> Self {
+        // A Markdown file opens as a page.
+        let formatted = formatted::is_markdown_name(&name).then(formatted::Formatted::default);
         let mut view = Self {
             target,
             name,
@@ -171,6 +194,7 @@ impl NotepadView {
             layout_revision: 0,
             painted_revision: None,
             text_access: std::cell::RefCell::default(),
+            formatted,
         };
         view.request_check();
         view
@@ -201,12 +225,15 @@ impl NotepadView {
         self.status
     }
     pub fn is_dirty(&self) -> bool {
-        self.buffer
-            .as_ref()
-            .is_some_and(|b| b.saved.dirty(b.editor.raw_text()))
+        self.page_edited()
+            || self
+                .buffer
+                .as_ref()
+                .is_some_and(|b| b.saved.dirty(b.editor.raw_text()))
     }
     pub fn is_saving(&self) -> bool {
-        self.pending_copy.is_some()
+        self.page_writing()
+            || self.pending_copy.is_some()
             || self
                 .buffer
                 .as_ref()
@@ -219,7 +246,7 @@ impl NotepadView {
         !self.root_removed && !self.target_unconfirmed
     }
     pub fn is_dragging(&self) -> bool {
-        self.dragging
+        self.dragging || self.page().is_some_and(|page| page.is_dragging())
     }
     #[cfg(test)]
     pub fn raw_text(&self) -> Option<&str> {
@@ -293,6 +320,13 @@ impl NotepadView {
             Action::Reload => !self.root_removed && !self.is_saving(),
             Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
             Action::OpenInApp => !self.root_removed && !self.target_unconfirmed,
+            Action::ShowPlain => self.page().is_some() && !self.is_saving(),
+            Action::ShowFormatted => {
+                self.is_markdown()
+                    && self.formatted.is_none()
+                    && self.buffer.is_some()
+                    && !self.is_saving()
+            }
         }
     }
 
@@ -305,6 +339,23 @@ impl NotepadView {
     }
 
     pub fn request_save(&mut self) {
+        if self.root_removed
+            || self.target_unconfirmed
+            || self.status != FileStatus::Ready
+            || !self.is_dirty()
+            || self.is_saving()
+        {
+            return;
+        }
+        // A page's edits become the buffer's text first; the save follows.
+        if self.save_formatted() {
+            return;
+        }
+        self.save_buffer();
+    }
+
+    /// Save the buffer's text as it is.
+    fn save_buffer(&mut self) {
         if self.root_removed
             || self.target_unconfirmed
             || self.status != FileStatus::Ready
@@ -339,6 +390,17 @@ impl NotepadView {
     }
 
     pub fn request_save_copy(&mut self) {
+        if self.buffer.is_none() || self.pending_copy.is_some() || self.is_renaming() {
+            return;
+        }
+        if self.copy_formatted() {
+            return;
+        }
+        self.copy_buffer();
+    }
+
+    /// Save a copy of the buffer's text as it is.
+    fn copy_buffer(&mut self) {
         if self.buffer.is_none() || self.pending_copy.is_some() || self.is_renaming() {
             return;
         }
@@ -488,10 +550,17 @@ impl NotepadView {
             None => ReadDecision::Stale,
         };
         if decision == ReadDecision::Replace
-            && self
+            && (self
                 .buffer
                 .as_ref()
                 .is_some_and(|b| b.editor.is_composing())
+                || (self.page_edited()
+                    && !matches!(
+                        ticket.intent,
+                        ReadIntent::Reload {
+                            discard_changes: true
+                        }
+                    )))
         {
             // Provisional IME text is deliberately absent from raw_text and
             // the authored revision; it still must not disappear on a check.
@@ -600,6 +669,10 @@ impl NotepadView {
         }
         self.status = FileStatus::Ready;
         self.notice = None;
+        // The page is rebuilt from the text that was just read.
+        if self.formatted.is_some() {
+            self.build_page();
+        }
     }
 
     pub fn begin_composition(&mut self) -> bool {
@@ -613,10 +686,18 @@ impl NotepadView {
             .is_some_and(|b| b.editor.is_composing())
     }
     pub fn editor_input_active(&self) -> bool {
-        self.focused && self.buffer.is_some()
+        self.focused && self.buffer.is_some() && self.formatted.is_none()
     }
 
     pub fn paste_text(&mut self, text: &str) -> bool {
+        if self.formatted.is_some() {
+            let Some(page) = self.page_mut() else {
+                return false;
+            };
+            page.paste_text(text);
+            self.page_input();
+            return true;
+        }
         let inserted = self
             .buffer
             .as_mut()
@@ -721,6 +802,8 @@ impl NotepadView {
             Action::OpenInApp => self.requests.push(NotepadRequest::OpenInApp {
                 target: self.target.clone(),
             }),
+            Action::ShowPlain => self.show_plain(),
+            Action::ShowFormatted => self.show_formatted(),
         }
     }
 }
@@ -749,6 +832,13 @@ impl View for NotepadView {
             self.request_save();
             return true;
         }
+        if self.formatted.is_some() {
+            let handled = self
+                .page_mut()
+                .is_some_and(|page| page.key(key, text, mods));
+            self.page_input();
+            return handled;
+        }
         let handled = self
             .buffer
             .as_mut()
@@ -756,7 +846,16 @@ impl View for NotepadView {
         self.changed();
         handled
     }
-    fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
+    fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.formatted.is_some() {
+            let top = self.content_top;
+            let handled = y >= top
+                && self
+                    .page_mut()
+                    .is_some_and(|page| page.mouse_down(x, y - top, ctrl));
+            self.page_input();
+            return handled;
+        }
         let rect = self.text_rect();
         self.dragging = self
             .buffer
@@ -767,6 +866,12 @@ impl View for NotepadView {
     }
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if self.formatted.is_some() {
+            let top = self.content_top;
+            return self
+                .page_mut()
+                .is_some_and(|page| page.mouse_move(x, y - top));
+        }
         let rect = self.text_rect();
         if self.dragging
             && let Some(b) = &mut self.buffer
@@ -776,12 +881,24 @@ impl View for NotepadView {
         true
     }
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if self.formatted.is_some() {
+            let released = self.page_mut().is_some_and(|page| page.mouse_up());
+            self.page_input();
+            return released;
+        }
         if let Some(b) = &mut self.buffer {
             b.editor.release();
         }
         std::mem::take(&mut self.dragging)
     }
     fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.formatted.is_some() {
+            let top = self.content_top;
+            return y >= top
+                && self
+                    .page_mut()
+                    .is_some_and(|page| page.mouse_double_click(x, y - top));
+        }
         let rect = self.text_rect();
         let handled = self
             .buffer
@@ -791,6 +908,10 @@ impl View for NotepadView {
         handled
     }
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if let Some(page) = self.page_mut() {
+            page.scroll_by(delta);
+            return;
+        }
         let dy = match delta {
             MouseScrollDelta::LineDelta(_, y) => y * theme::role::body().metrics.line_height * 3.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -806,6 +927,13 @@ impl View for NotepadView {
         self.viewport = Rect::new(0.0, 0.0, w, h);
     }
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(page) = self.page() {
+            return if self.pointer.1 >= self.content_top {
+                page.cursor_icon()
+            } else {
+                CursorIcon::Default
+            };
+        }
         if self.buffer.is_some() && self.text_rect().contains(self.pointer.0, self.pointer.1) {
             CursorIcon::Text
         } else {
@@ -829,6 +957,9 @@ impl View for NotepadView {
     fn reseat(&mut self, _ws: &WorkspaceDoc) {}
     fn invalidate(&mut self) {
         self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(page) = self.page_mut() {
+            page.invalidate();
+        }
         if let Some(buffer) = &mut self.buffer {
             buffer.editor.set_style(theme::role::body());
         }
@@ -837,10 +968,10 @@ impl View for NotepadView {
         &mut self,
         canvas: &mut Scene,
         _workspace: &Workspace,
-        _images: &ImageCache,
+        images: &ImageCache,
         root: Affine,
-        _caret_on: bool,
-        _pointer: (f32, f32),
+        caret_on: bool,
+        pointer: (f32, f32),
     ) {
         // Save, Reload, Save a copy and Open in app are the `…` menu's, at
         // the top right (`menu_rect`); the status line keeps the row.
@@ -869,6 +1000,10 @@ impl View for NotepadView {
         let status_y = menu.y + ((menu.h - layout.height()) * 0.5).max(0.0);
         scene::draw_layout(canvas, root, &layout, 12.0, status_y, None);
         self.content_top = (status_y + layout.height()).max(menu.y + menu.h) + 12.0;
+        if self.formatted.is_some() {
+            self.draw_page(canvas, images, root, caret_on, pointer);
+            return;
+        }
         let rect = self.text_rect();
         if let Some(b) = &mut self.buffer {
             b.editor

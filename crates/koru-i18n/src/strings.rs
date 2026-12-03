@@ -3449,6 +3449,8 @@ pub enum Key {
     DirectoryUseElsewhere,
     DirectoryReload,
     DirectorySaveCopy,
+    DirectoryOpenPlainText,
+    DirectoryOpenFormatted,
     DirectoryCopySaved,
     DirectoryFileUnavailable,
     DirectoryUnsupported,
@@ -4689,7 +4691,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3578] = [
+    pub const ALL: [Key; 3580] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -7127,6 +7129,8 @@ impl Key {
         Key::DirectoryUseElsewhere,
         Key::DirectoryReload,
         Key::DirectorySaveCopy,
+        Key::DirectoryOpenPlainText,
+        Key::DirectoryOpenFormatted,
         Key::DirectoryCopySaved,
         Key::DirectoryFileUnavailable,
         Key::DirectoryUnsupported,
@@ -19402,6 +19406,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectoryUseElsewhere, en: "Use elsewhere", es: "Usar en otro espacio", pt_br: "Usar em outro espaço", de: "Anderswo verwenden", fr: "Utiliser ailleurs", ar: "استخدامه في مساحة أخرى", zh_hans: "在其他工作区使用", ja: "別のワークスペースで使用" },
     Row { key: Key::DirectoryReload, en: "Reload", es: "Volver a cargar", pt_br: "Recarregar", de: "Neu laden", fr: "Recharger", ar: "إعادة التحميل", zh_hans: "重新加载", ja: "再読み込み" },
     Row { key: Key::DirectorySaveCopy, en: "Save a copy…", es: "Guardar una copia…", pt_br: "Salvar uma cópia…", de: "Kopie speichern…", fr: "Enregistrer une copie…", ar: "حفظ نسخة…", zh_hans: "保存副本…", ja: "コピーを保存…" },
+    Row { key: Key::DirectoryOpenPlainText, en: "Open as plain text", es: "Abrir como texto sin formato", pt_br: "Abrir como texto simples", de: "Als reinen Text öffnen", fr: "Ouvrir en texte brut", ar: "فتح كنص عادي", zh_hans: "以纯文本打开", ja: "プレーンテキストとして開く" },
+    Row { key: Key::DirectoryOpenFormatted, en: "Open formatted", es: "Abrir con formato", pt_br: "Abrir formatado", de: "Formatiert öffnen", fr: "Ouvrir avec la mise en forme", ar: "فتح منسقًا", zh_hans: "以格式化方式打开", ja: "書式付きで開く" },
     Row { key: Key::DirectoryCopySaved, en: "Copy saved.", es: "Copia guardada.", pt_br: "Cópia salva.", de: "Kopie gespeichert.", fr: "Copie enregistrée.", ar: "تم حفظ النسخة.", zh_hans: "副本已保存。", ja: "コピーを保存しました。" },
     Row { key: Key::DirectoryFileUnavailable, en: "File unavailable. Any changes you made are still here.", es: "Archivo no disponible. Los cambios que hiciste siguen aquí.", pt_br: "Arquivo indisponível. Suas alterações continuam aqui.", de: "Datei nicht verfügbar. Deine Änderungen sind weiterhin vorhanden.", fr: "Fichier indisponible. Vos modifications sont toujours présentes.", ar: "الملف غير متاح. لا تزال التغييرات التي أجريتها موجودة هنا.", zh_hans: "文件不可用。你所做的更改仍保留在此处。", ja: "ファイルを利用できません。変更内容はここに保持されています。" },
     Row { key: Key::DirectoryUnsupported, en: "This file cannot be edited here. Open it in another app.", es: "Este archivo no se puede editar aquí. Ábrelo en otra aplicación.", pt_br: "Este arquivo não pode ser editado aqui. Abra-o em outro aplicativo.", de: "Diese Datei kann hier nicht bearbeitet werden. Öffne sie in einer anderen App.", fr: "Ce fichier ne peut pas être modifié ici. Ouvrez-le dans une autre application.", ar: "لا يمكن تعديل هذا الملف هنا. افتحه في تطبيق آخر.", zh_hans: "无法在此编辑此文件。请在其他应用中打开。", ja: "このファイルはここでは編集できません。別のアプリで開いてください。" },
