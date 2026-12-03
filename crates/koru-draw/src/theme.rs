@@ -3197,9 +3197,10 @@ pub const SCROLLBAR_W: f32 = 4.0;
 pub const SCROLLBAR_GUTTER_W: f32 = 10.0;
 /// Gap between the drawn thumb and the viewport's right edge. Small on purpose
 /// so the bar sits close to the window frame; the hit gutter still opens
-/// *inward*. The shell's resize band is 6px and wins only the outermost pixels
-/// — a 2px clear leaves almost no empty stripe beside the thumb.
-pub const SCROLLBAR_EDGE_CLEAR: f32 = 2.0;
+/// *inward*. The shell's resize band is 6px and wins only the outermost pixels.
+/// Halved from 2px (Steven, 2026-12-03: "move the scroll a bit to the right,
+/// between current position and edge").
+pub const SCROLLBAR_EDGE_CLEAR: f32 = 1.0;
 pub const SCROLLBAR_MIN_THUMB: f32 = 28.0;
 
 /// Scrollbar thumb colour: at rest, or clearly stronger while hovered/dragged.

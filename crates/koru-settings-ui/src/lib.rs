@@ -2656,11 +2656,13 @@ impl SettingsSurface {
             && self.pointer.1 <= vh;
         let tw = theme::SCROLLBAR_W.min(gutter_w);
         let tx = gutter_x + gutter_w - tw;
-        scene::fill(
+        // Shown while the pointer moves over the page.
+        koru_draw::scrollbar::draw_thumb_over(
             scene_out,
             root,
-            theme::scrollbar_thumb_color(over),
-            &scene::rrect(tx, thumb_top, tw, thumb_h, tw * 0.5),
+            koru_draw::geometry::Rect::new(0.0, 0.0, vw, vh),
+            koru_draw::geometry::Rect::new(tx, thumb_top, tw, thumb_h),
+            over,
         );
     }
 }

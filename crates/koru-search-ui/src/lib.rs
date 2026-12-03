@@ -4590,12 +4590,17 @@ impl SearchSurface {
 
     fn paint_scrollbar(&self, canvas: &mut Scene, root: Affine) {
         if let Some(thumb) = self.scrollbar_rect() {
-            scene::fill(
-                canvas,
-                root,
-                theme::p().scrollbar_thumb,
-                &scene::rrect(thumb.x, thumb.y, thumb.w, thumb.h, thumb.w * 0.5),
-            );
+            // Shown while the pointer moves over the results.
+            let area = Rect::new(0.0, 0.0, self.results_width(), self.viewport.1);
+            let shown = koru_draw::scrollbar::reveal::reveal(root, area, false);
+            if shown > 0.0 {
+                scene::fill(
+                    canvas,
+                    root,
+                    theme::p().scrollbar_thumb.multiply_alpha(shown),
+                    &scene::rrect(thumb.x, thumb.y, thumb.w, thumb.h, thumb.w * 0.5),
+                );
+            }
         }
     }
 

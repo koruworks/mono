@@ -750,7 +750,7 @@ records 111 truncated false
     variation coordinates = "[0, 2949]" (rendered run, normalized font axes)
     synthetic italic = "None" (rendered run)
     tracking = "Not exposed" (unknown; do not infer from advances)
-75 ^38 primitive "fill" b[830.00 90.00 834.00 225.00] c[532.00 90.00 836.00 270.00] z75
+75 ^38 primitive "fill" b[831.00 90.00 835.00 225.00] c[532.00 90.00 836.00 270.00] z75
     color = "#191919 / alpha 0.333" (resolved paint; token origin not exposed)
 76 ^28 element "Picker footer" b[532.00 270.00 836.00 357.00] c[0.00 0.00 900.00 700.00] z76
     element = "column" (El constructor)

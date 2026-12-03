@@ -757,7 +757,7 @@ records 109 truncated false
     semantics = "none: transparent to semantic parenting" (El::semantics)
     name = "Key::AiModelFavoriteAdd" (El::name)
     input = "pointer target; Click" (El::hit / El::action)
-73 ^42 primitive "fill" b[830.00 142.50 834.00 187.50] c[532.00 90.00 836.00 270.00] z73
+73 ^42 primitive "fill" b[831.00 142.50 835.00 187.50] c[532.00 90.00 836.00 270.00] z73
     color = "#121212 / alpha 0.667" (resolved paint; token origin not exposed)
 74 ^29 element "Picker footer" b[532.00 270.00 836.00 357.00] c[0.00 0.00 900.00 700.00] z74
     element = "column" (El constructor)

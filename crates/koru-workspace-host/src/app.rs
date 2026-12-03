@@ -750,6 +750,22 @@ fn note_focus_modality(event: &WindowEvent) {
     }
 }
 
+/// **Scrollbars show while the pointer moves over their pane** (Steven,
+/// 2026-12-03; [`koru_draw::scrollbar::reveal`]): the pointer's moves, the
+/// wheel and its leaving, told to the bars. Whether `window` needs a frame
+/// for a bar to start fading in or out.
+fn note_scrollbar_pointer(window: WindowId, event: &WindowEvent) -> bool {
+    let window = u64::from(window);
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            koru_draw::scrollbar::pointer_moved(window, position.x as f32, position.y as f32)
+        }
+        WindowEvent::MouseWheel { .. } => koru_draw::scrollbar::pointer_scrolled(window),
+        WindowEvent::CursorLeft { .. } => koru_draw::scrollbar::pointer_left(window),
+        _ => false,
+    }
+}
+
 fn is_modifier_key(physical: PhysicalKey, logical: &Key) -> bool {
     matches!(
         physical,
@@ -4939,7 +4955,9 @@ impl<H: Host> OnboardingApp<H> {
             ),
             live.window.is_maximized(),
         );
+        koru_draw::scrollbar::begin_frame(u64::from(live.window.id()));
         self.view.draw(&mut self.scene, Affine::scale(scale));
+        koru_draw::scrollbar::end_frame();
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
             let snapshot = frame.finish();
@@ -5361,12 +5379,21 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         self.poll_sync_probe();
         let blink = self.view.caret_blink_deadline(now);
         let tip = self.view.tooltip_deadline(now);
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal).
+        let fade = self
+            .live
+            .as_ref()
+            .and_then(|live| koru_draw::scrollbar::due(u64::from(live.window.id())));
+        if fade.is_some_and(|due| due <= now) {
+            self.request_redraw();
+        }
         let deadline = [
             account_deadline,
             blink,
             tip,
             checkout_deadline,
             self.sync_poll_at,
+            fade,
         ]
         .into_iter()
         .flatten()
@@ -5404,6 +5431,9 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
             return;
         }
         note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw();
+        }
         // **The adapter sees a window event before the application does.**
         // Documented on `Adapter::process_event`; empty on Windows, where the
         // provider is a subclass on the HWND, and used by the other adapters.
@@ -17783,6 +17813,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         {
             let _phase = timing::Watch::start("redraw.draw");
+            koru_draw::scrollbar::begin_frame(u64::from(id));
             pane.view.draw(
                 &mut self.scene,
                 &self.runtime.workspace,
@@ -17791,6 +17822,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 caret_on,
                 pointer,
             );
+            koru_draw::scrollbar::end_frame();
         }
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
@@ -19048,6 +19080,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
         note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw(id);
+        }
         if self.inspector_event(event_loop, id, &event) {
             return;
         }
@@ -20964,10 +20999,16 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
+        // animation of its window's.
+        let fading = |id: &WindowId| {
+            koru_draw::scrollbar::due(u64::from(*id))
+                .is_some_and(|due| due <= now + ANIMATION_FRAME)
+        };
         let animating: Vec<WindowId> = self
             .panes
             .iter()
-            .filter(|(_, p)| p.view.animating())
+            .filter(|(id, p)| p.view.animating() || fading(id))
             .map(|(id, _)| *id)
             .collect();
         let mut deadline = if animating.is_empty() {
@@ -21003,8 +21044,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if let Some(due) = self.dictation.deadline() {
             deadline = deadline.min(due);
         }
-        for pane in self.panes.values() {
+        for (id, pane) in &self.panes {
             if let Some(due) = pane.view.maintenance_deadline() {
+                deadline = deadline.min(due);
+            }
+            // A bar shown while the pointer moved fades once it stops.
+            if let Some(due) = koru_draw::scrollbar::due(u64::from(*id)) {
                 deadline = deadline.min(due);
             }
             if let Some(moved_at) = pane.moved_at {

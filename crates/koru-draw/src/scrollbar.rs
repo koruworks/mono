@@ -10,6 +10,11 @@
 //! It lives here rather than in `koru_ui` so the element layer, which
 //! `koru_ui` builds on, draws the same bar; `koru_ui::scrollbar` re-exports
 //! it for the controls that always used it there (QUESTIONS M1).
+//!
+//! **The bar shows while the pointer moves over its pane** (Steven,
+//! 2026-12-03: "only show the scroll when the user is moving the mouse
+//! inside the pane area, once the mouse is out or not moving, the scroll
+//! should fade away, same for fade in"). See [`reveal`].
 
 use vello::Scene;
 use vello::kurbo::Affine;
@@ -17,6 +22,9 @@ use vello::peniko::Color;
 
 use crate::geometry::Rect;
 use crate::{scene, theme};
+
+pub mod reveal;
+pub use reveal::{begin_frame, due, end_frame, pointer_left, pointer_moved, pointer_scrolled};
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ScrollbarGeom {
@@ -29,6 +37,8 @@ pub struct ScrollbarGeom {
     pub track_top: f32,
     pub track_bottom: f32,
     pub max_scroll: f32,
+    /// The pane the bar scrolls: where the pointer moving reveals it.
+    pub area: Rect,
 }
 
 impl ScrollbarGeom {
@@ -57,6 +67,7 @@ impl ScrollbarGeom {
             track_top: area.y,
             track_bottom: area.y + area.h,
             max_scroll,
+            area,
         })
     }
 
@@ -110,7 +121,22 @@ impl ScrollbarGeom {
 }
 
 pub fn draw(scene: &mut Scene, root: Affine, geom: ScrollbarGeom, active: bool) {
-    draw_thumb(scene, root, geom.thumb(), active);
+    draw_thumb_over(scene, root, geom.area, geom.thumb(), active);
+}
+
+/// The thumb of the bar scrolling `area`, faded as [`reveal`] says: shown
+/// while the pointer moves over `area`, or while `active` (dragged, or the
+/// pointer on its gutter).
+pub fn draw_thumb_over(scene: &mut Scene, root: Affine, area: Rect, thumb: Rect, active: bool) {
+    let shown = reveal::reveal(root, area, active);
+    if shown > 0.0 {
+        draw_thumb_in(
+            scene,
+            root,
+            thumb,
+            theme::scrollbar_thumb_color(active).multiply_alpha(shown),
+        );
+    }
 }
 
 /// Paint just the thumb. Views with established geometry can share the exact

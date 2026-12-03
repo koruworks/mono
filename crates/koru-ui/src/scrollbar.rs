@@ -9,4 +9,4 @@
 //! The bar itself is `koru_draw::scrollbar`, where the element layer's
 //! scroll viewport draws it too (QUESTIONS M1): one geometry, one thumb.
 
-pub use koru_draw::scrollbar::{ScrollbarGeom, draw, draw_thumb, draw_thumb_in};
+pub use koru_draw::scrollbar::{ScrollbarGeom, draw, draw_thumb, draw_thumb_in, draw_thumb_over};

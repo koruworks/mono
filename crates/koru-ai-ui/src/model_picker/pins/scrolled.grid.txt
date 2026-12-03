@@ -8,33 +8,27 @@ grid over [480.00 46.00 360.00 315.00] margin 12.00 step 6.00
 6: list | hit Some(Key { object: Model(3754473534800431709), part: "row" }) | cursor Some(Default) | tooltip None
 7: list | hit Some(Key { object: Model(3754473534800431709), part: "star" }) | cursor Some(Default) | tooltip None
 8: gutter | hit Some(Key { object: Surface("model-picker"), part: "list" }) | cursor Some(Default) | tooltip None
-9: gutter | hit Some(Key { object: Model(3754473534800431709), part: "row" }) | cursor Some(Default) | tooltip None
-10: rail | hit Some(Key { object: Model(3871966037711592067), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [486.00 101.00 32.00 32.00]")
-11: list | hit Some(Key { object: Model(3754472435288803498), part: "row" }) | cursor Some(Default) | tooltip None
-12: list | hit Some(Key { object: Model(3754472435288803498), part: "star" }) | cursor Some(Default) | tooltip None
-13: gutter | hit Some(Key { object: Model(3754472435288803498), part: "row" }) | cursor Some(Default) | tooltip None
-14: rail | hit Some(Key { object: Model(2382934383275710204), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [486.00 139.00 32.00 32.00]")
-15: list | hit Some(Key { object: Model(3754471335777175287), part: "row" }) | cursor Some(Default) | tooltip None
-16: list | hit Some(Key { object: Model(3754471335777175287), part: "star" }) | cursor Some(Default) | tooltip None
-17: gutter | hit Some(Key { object: Model(3754471335777175287), part: "row" }) | cursor Some(Default) | tooltip None
-18: rail | hit Some(Key { object: Surface("model-picker"), part: "manage-agents" }) | cursor Some(Default) | tooltip None
-19: list | hit Some(Key { object: Model(3754470236265547076), part: "row" }) | cursor Some(Default) | tooltip None
-20: list | hit Some(Key { object: Model(3754470236265547076), part: "star" }) | cursor Some(Default) | tooltip None
-21: gutter | hit Some(Key { object: Model(3754470236265547076), part: "row" }) | cursor Some(Default) | tooltip None
-22: list | hit Some(Key { object: Model(3754460340660893177), part: "row" }) | cursor Some(Default) | tooltip None
-23: list | hit Some(Key { object: Model(3754460340660893177), part: "star" }) | cursor Some(Default) | tooltip None
-24: gutter | hit Some(Key { object: Model(3754460340660893177), part: "row" }) | cursor Some(Default) | tooltip None
-25: list | hit Some(Key { object: Model(3754459241149264966), part: "row" }) | cursor Some(Default) | tooltip None
-26: list | hit Some(Key { object: Model(3754459241149264966), part: "star" }) | cursor Some(Default) | tooltip None
-27: gutter | hit Some(Key { object: Model(3754459241149264966), part: "row" }) | cursor Some(Default) | tooltip None
-28: strip | hit None | cursor Some(Default) | tooltip None
-29: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-off" }) | cursor Some(Default) | tooltip None
-30: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-low" }) | cursor Some(Default) | tooltip None
-31: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-medium" }) | cursor Some(Default) | tooltip None
-32: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-high" }) | cursor Some(Default) | tooltip None
-33: fast | hit Some(Key { object: Surface("model-picker"), part: "fast" }) | cursor Some(Default) | tooltip None
-34: context | hit Some(Key { object: Surface("model-picker"), part: "context" }) | cursor Some(Default) | tooltip None
-35: chip | hit None | cursor None | tooltip None
+9: rail | hit Some(Key { object: Model(3871966037711592067), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490001 \"Claude\" [486.00 101.00 32.00 32.00]")
+10: list | hit Some(Key { object: Model(3754472435288803498), part: "row" }) | cursor Some(Default) | tooltip None
+11: list | hit Some(Key { object: Model(3754472435288803498), part: "star" }) | cursor Some(Default) | tooltip None
+12: rail | hit Some(Key { object: Model(2382934383275710204), part: "agent" }) | cursor Some(Default) | tooltip Some("0x50490002 \"OpenCode\" [486.00 139.00 32.00 32.00]")
+13: list | hit Some(Key { object: Model(3754471335777175287), part: "row" }) | cursor Some(Default) | tooltip None
+14: list | hit Some(Key { object: Model(3754471335777175287), part: "star" }) | cursor Some(Default) | tooltip None
+15: rail | hit Some(Key { object: Surface("model-picker"), part: "manage-agents" }) | cursor Some(Default) | tooltip None
+16: list | hit Some(Key { object: Model(3754470236265547076), part: "row" }) | cursor Some(Default) | tooltip None
+17: list | hit Some(Key { object: Model(3754470236265547076), part: "star" }) | cursor Some(Default) | tooltip None
+18: list | hit Some(Key { object: Model(3754460340660893177), part: "row" }) | cursor Some(Default) | tooltip None
+19: list | hit Some(Key { object: Model(3754460340660893177), part: "star" }) | cursor Some(Default) | tooltip None
+20: list | hit Some(Key { object: Model(3754459241149264966), part: "row" }) | cursor Some(Default) | tooltip None
+21: list | hit Some(Key { object: Model(3754459241149264966), part: "star" }) | cursor Some(Default) | tooltip None
+22: strip | hit None | cursor Some(Default) | tooltip None
+23: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-off" }) | cursor Some(Default) | tooltip None
+24: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-low" }) | cursor Some(Default) | tooltip None
+25: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-medium" }) | cursor Some(Default) | tooltip None
+26: strip | hit Some(Key { object: Surface("model-picker"), part: "effort-high" }) | cursor Some(Default) | tooltip None
+27: fast | hit Some(Key { object: Surface("model-picker"), part: "fast" }) | cursor Some(Default) | tooltip None
+28: context | hit Some(Key { object: Surface("model-picker"), part: "context" }) | cursor Some(Default) | tooltip None
+29: chip | hit None | cursor None | tooltip None
 y34.00 0x65
 y40.00 0x65
 y46.00 0x2 1x61 0x2
@@ -45,50 +39,50 @@ y70.00 0x2 1x1 2x6 1x2 3x46 4x4 5x1 1x1 0x2
 y76.00 0x2 1x1 2x6 1x2 3x46 4x4 5x1 1x1 0x2
 y82.00 0x2 1x1 2x6 1x2 3x46 4x4 5x1 1x1 0x2
 y88.00 0x2 1x61 0x2
-y94.00 0x2 1x9 6x45 7x4 8x1 9x1 1x1 0x2
-y100.00 0x2 1x9 6x45 7x4 8x1 9x1 1x1 0x2
-y106.00 0x2 1x1 10x6 1x2 6x45 7x4 8x1 9x1 1x1 0x2
-y112.00 0x2 1x1 10x6 1x2 6x45 7x4 8x1 9x1 1x1 0x2
-y118.00 0x2 1x1 10x6 1x2 6x49 8x1 9x1 1x1 0x2
-y124.00 0x2 1x1 10x6 1x2 11x45 12x4 8x1 13x1 1x1 0x2
-y130.00 0x2 1x1 10x6 1x2 11x45 12x4 8x1 13x1 1x1 0x2
-y136.00 0x2 1x9 11x45 12x4 8x1 13x1 1x1 0x2
-y142.00 0x2 1x1 14x6 1x2 11x45 12x4 8x1 13x1 1x1 0x2
-y148.00 0x2 1x1 14x6 1x2 11x49 8x1 13x1 1x1 0x2
-y154.00 0x2 1x1 14x6 1x2 15x45 16x4 8x1 17x1 1x1 0x2
-y160.00 0x2 1x1 14x6 1x2 15x45 16x4 8x1 17x1 1x1 0x2
-y166.00 0x2 1x1 14x6 1x2 15x45 16x4 8x1 17x1 1x1 0x2
-y172.00 0x2 1x9 15x45 16x4 8x1 17x1 1x1 0x2
-y178.00 0x2 1x1 18x6 1x2 15x49 8x1 17x1 1x1 0x2
-y184.00 0x2 1x1 18x6 1x2 19x45 20x4 8x1 21x1 1x1 0x2
-y190.00 0x2 1x1 18x6 1x2 19x45 20x4 8x1 21x1 1x1 0x2
-y196.00 0x2 1x1 18x6 1x2 19x45 20x4 8x1 21x1 1x1 0x2
-y202.00 0x2 1x1 18x6 1x2 19x45 20x4 8x1 21x1 1x1 0x2
-y208.00 0x2 1x1 18x6 1x2 19x49 8x1 21x1 1x1 0x2
-y214.00 0x2 1x9 22x45 23x4 8x1 24x1 1x1 0x2
-y220.00 0x2 1x9 22x45 23x4 8x1 24x1 1x1 0x2
-y226.00 0x2 1x9 22x45 23x4 8x1 24x1 1x1 0x2
-y232.00 0x2 1x9 22x45 23x4 8x1 24x1 1x1 0x2
-y238.00 0x2 1x9 22x49 8x1 24x1 1x1 0x2
-y244.00 0x2 1x9 25x45 26x4 8x1 27x1 1x1 0x2
-y250.00 0x2 1x9 25x45 26x4 8x1 27x1 1x1 0x2
-y256.00 0x2 1x9 25x45 26x4 8x1 27x1 1x1 0x2
-y262.00 0x2 1x9 25x45 26x4 8x1 27x1 1x1 0x2
-y268.00 0x2 1x9 25x49 8x1 27x1 1x1 0x2
+y94.00 0x2 1x9 6x45 7x4 8x2 1x1 0x2
+y100.00 0x2 1x9 6x45 7x4 8x2 1x1 0x2
+y106.00 0x2 1x1 9x6 1x2 6x45 7x4 8x2 1x1 0x2
+y112.00 0x2 1x1 9x6 1x2 6x45 7x4 8x2 1x1 0x2
+y118.00 0x2 1x1 9x6 1x2 6x49 8x2 1x1 0x2
+y124.00 0x2 1x1 9x6 1x2 10x45 11x4 8x2 1x1 0x2
+y130.00 0x2 1x1 9x6 1x2 10x45 11x4 8x2 1x1 0x2
+y136.00 0x2 1x9 10x45 11x4 8x2 1x1 0x2
+y142.00 0x2 1x1 12x6 1x2 10x45 11x4 8x2 1x1 0x2
+y148.00 0x2 1x1 12x6 1x2 10x49 8x2 1x1 0x2
+y154.00 0x2 1x1 12x6 1x2 13x45 14x4 8x2 1x1 0x2
+y160.00 0x2 1x1 12x6 1x2 13x45 14x4 8x2 1x1 0x2
+y166.00 0x2 1x1 12x6 1x2 13x45 14x4 8x2 1x1 0x2
+y172.00 0x2 1x9 13x45 14x4 8x2 1x1 0x2
+y178.00 0x2 1x1 15x6 1x2 13x49 8x2 1x1 0x2
+y184.00 0x2 1x1 15x6 1x2 16x45 17x4 8x2 1x1 0x2
+y190.00 0x2 1x1 15x6 1x2 16x45 17x4 8x2 1x1 0x2
+y196.00 0x2 1x1 15x6 1x2 16x45 17x4 8x2 1x1 0x2
+y202.00 0x2 1x1 15x6 1x2 16x45 17x4 8x2 1x1 0x2
+y208.00 0x2 1x1 15x6 1x2 16x49 8x2 1x1 0x2
+y214.00 0x2 1x9 18x45 19x4 8x2 1x1 0x2
+y220.00 0x2 1x9 18x45 19x4 8x2 1x1 0x2
+y226.00 0x2 1x9 18x45 19x4 8x2 1x1 0x2
+y232.00 0x2 1x9 18x45 19x4 8x2 1x1 0x2
+y238.00 0x2 1x9 18x49 8x2 1x1 0x2
+y244.00 0x2 1x9 20x45 21x4 8x2 1x1 0x2
+y250.00 0x2 1x9 20x45 21x4 8x2 1x1 0x2
+y256.00 0x2 1x9 20x45 21x4 8x2 1x1 0x2
+y262.00 0x2 1x9 20x45 21x4 8x2 1x1 0x2
+y268.00 0x2 1x9 20x49 8x2 1x1 0x2
 y274.00 0x2 1x61 0x2
 y280.00 0x2 1x61 0x2
-y286.00 0x2 1x10 28x1 29x11 28x1 30x11 28x1 31x11 28x1 32x11 28x1 1x2 0x2
-y292.00 0x2 1x10 28x1 29x11 28x1 30x11 28x1 31x11 28x1 32x11 28x1 1x2 0x2
-y298.00 0x2 1x10 28x1 29x11 28x1 30x11 28x1 31x11 28x1 32x11 28x1 1x2 0x2
-y304.00 0x2 1x10 28x1 29x11 28x1 30x11 28x1 31x11 28x1 32x11 28x1 1x2 0x2
-y310.00 0x2 1x10 28x1 29x11 28x1 30x11 28x1 31x11 28x1 32x11 28x1 1x2 0x2
+y286.00 0x2 1x10 22x1 23x11 22x1 24x11 22x1 25x11 22x1 26x11 22x1 1x2 0x2
+y292.00 0x2 1x10 22x1 23x11 22x1 24x11 22x1 25x11 22x1 26x11 22x1 1x2 0x2
+y298.00 0x2 1x10 22x1 23x11 22x1 24x11 22x1 25x11 22x1 26x11 22x1 1x2 0x2
+y304.00 0x2 1x10 22x1 23x11 22x1 24x11 22x1 25x11 22x1 26x11 22x1 1x2 0x2
+y310.00 0x2 1x10 22x1 23x11 22x1 24x11 22x1 25x11 22x1 26x11 22x1 1x2 0x2
 y316.00 0x2 1x61 0x2
-y322.00 0x2 1x10 33x11 1x1 34x13 1x26 0x2
-y328.00 0x2 1x10 33x11 1x1 34x13 1x26 0x2
-y334.00 0x2 1x10 33x11 1x1 34x13 1x26 0x2
-y340.00 0x2 1x10 33x11 1x1 34x13 1x26 0x2
-y346.00 0x2 1x10 33x11 1x1 34x13 1x26 0x2
+y322.00 0x2 1x10 27x11 1x1 28x13 1x26 0x2
+y328.00 0x2 1x10 27x11 1x1 28x13 1x26 0x2
+y334.00 0x2 1x10 27x11 1x1 28x13 1x26 0x2
+y340.00 0x2 1x10 27x11 1x1 28x13 1x26 0x2
+y346.00 0x2 1x10 27x11 1x1 28x13 1x26 0x2
 y352.00 0x2 1x61 0x2
 y358.00 0x2 1x61 0x2
 y364.00 0x65
-y370.00 0x58 35x5 0x2
+y370.00 0x58 29x5 0x2
