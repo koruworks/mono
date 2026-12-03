@@ -106,6 +106,16 @@ pub struct RoutineRunReport {
     /// Calls past the listed ones.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tools_more: u32,
+    /// **When the run started and answered** (2026-12-03), for the run's
+    /// details: *Dec 2, 09:27 → 09:31*.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at_ms: Option<i64>,
+    /// The model the run asked for, when it asked for one; the model that
+    /// answered is [`RunTokens::model`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {

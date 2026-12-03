@@ -1325,6 +1325,7 @@ fn previewed(slot: FontSlot) -> Option<FontChoice> {
 pub fn chosen_font(slot: FontSlot) -> FontChoice {
     match role_global(slot).load(Ordering::Relaxed) {
         FOLLOWS_BODY => chosen_font(FontSlot::Body),
+        FOLLOWS_APP => chosen_font(FontSlot::Ui),
         ROLE_DEFAULT => role_default(slot),
         value => font_of_value(value).unwrap_or_else(|| role_default(slot)),
     }
@@ -1397,6 +1398,8 @@ pub fn resolve_font(slot: FontSlot, setting: &koru_settings::FontSetting) -> Fon
     use koru_settings::FontSetting;
     match setting {
         FontSetting::FollowDefault => role_default(slot),
+        FontSetting::FollowApp if slot == FontSlot::Ui => role_default(slot),
+        FontSetting::FollowApp => chosen_font(FontSlot::Ui),
         FontSetting::Chosen(family) => FontChoice::parse(family.token()),
         FontSetting::Installed(name) => match crate::installed_fonts::resolve(name.as_str()) {
             Some(id) => FontChoice::Installed(id),
@@ -1437,11 +1440,16 @@ pub fn set_font_setting(slot: FontSlot, setting: koru_settings::FontSetting) {
         && match &setting {
             koru_settings::FontSetting::FollowDefault => true,
             koru_settings::FontSetting::Installed(_) => !matches!(face, FontChoice::Installed(_)),
-            koru_settings::FontSetting::Chosen(_) => false,
+            koru_settings::FontSetting::Chosen(_) | koru_settings::FontSetting::FollowApp => false,
         };
+    let follows_app = slot != FontSlot::Ui && setting == koru_settings::FontSetting::FollowApp;
     let value = if follows_body {
         FOLLOWS_BODY
-    } else if setting == koru_settings::FontSetting::FollowDefault {
+    } else if follows_app {
+        FOLLOWS_APP
+    } else if setting == koru_settings::FontSetting::FollowDefault
+        || setting == koru_settings::FontSetting::FollowApp
+    {
         ROLE_DEFAULT
     } else {
         font_preview_value(face)
@@ -1482,6 +1490,30 @@ pub fn missing_font(slot: FontSlot) -> Option<String> {
 /// [`role_default`], allowing runtime-resolved defaults such as installed
 /// `Segoe UI` on Windows without duplicating index tables.
 const ROLE_DEFAULT: u16 = u16::MAX - 1;
+
+/// A role global that follows the app font ([`FontSetting::FollowApp`]):
+/// resolved through the app font each time it is read, so an App font change
+/// carries the role with it.
+///
+/// [`FontSetting::FollowApp`]: koru_settings::FontSetting::FollowApp
+const FOLLOWS_APP: u16 = u16::MAX - 2;
+
+/// Whether `slot` follows the app font now.
+fn follows_app(slot: FontSlot) -> bool {
+    role_global(slot).load(Ordering::Relaxed) == FOLLOWS_APP
+}
+
+/// The face a document role draws: its own preview, else — while it follows
+/// the app font — the app font as drawn, preview included, else its choice.
+fn document_font(slot: FontSlot) -> FontChoice {
+    previewed(slot).unwrap_or_else(|| {
+        if follows_app(slot) {
+            ui_font()
+        } else {
+            chosen_font(slot)
+        }
+    })
+}
 
 static BODY_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
 static HEADINGS_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
@@ -1540,13 +1572,13 @@ pub fn default_code_font() -> FontChoice {
 }
 
 pub fn body_font() -> FontChoice {
-    previewed(FontSlot::Body).unwrap_or_else(|| chosen_font(FontSlot::Body))
+    document_font(FontSlot::Body)
 }
 pub fn headings_font() -> FontChoice {
-    previewed(FontSlot::Headings).unwrap_or_else(|| chosen_font(FontSlot::Headings))
+    document_font(FontSlot::Headings)
 }
 pub fn code_font() -> FontChoice {
-    previewed(FontSlot::Code).unwrap_or_else(|| chosen_font(FontSlot::Code))
+    document_font(FontSlot::Code)
 }
 
 /// Callers must invalidate laid-out text afterwards.

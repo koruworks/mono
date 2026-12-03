@@ -245,12 +245,17 @@ fn previewed_by(action: &Action) -> Option<(PreviewSlot, u32)> {
             PreviewSlot::Font(role.slot()),
             u32::from(theme::font_preview_value(*family)),
         )),
-        // *Follow app* on the chat's list shows the face it would follow.
-        Action::FontSetting(role, koru_settings::FontSetting::FollowDefault) => Some((
+        // *Same as documents* on the chat's list, and *Same as app* on a
+        // document font's, show the face they would follow.
+        Action::FontSetting(
+            role,
+            setting @ (koru_settings::FontSetting::FollowDefault
+            | koru_settings::FontSetting::FollowApp),
+        ) => Some((
             PreviewSlot::Font(role.slot()),
             u32::from(theme::font_preview_value(theme::resolve_font(
                 role.slot(),
-                &koru_settings::FontSetting::FollowDefault,
+                setting,
             ))),
         )),
         Action::DocTextSize(px) => Some((PreviewSlot::DocTextSize, u32::from(*px))),

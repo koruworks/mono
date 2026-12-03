@@ -863,6 +863,8 @@ pub struct ChatSurface {
     microphone_chevron: Tween,
     /// The review pill's chevron: turned up while its card is open.
     review_chevron: Tween,
+    /// The review page's run facts' chevron (2026-12-03).
+    run_chevron: Tween,
     /// The model picker's rail, query, highlight and scroll
     /// ([`model_picker`]), reset each time it opens.
     picker: model_picker::PickerState,
@@ -1472,6 +1474,7 @@ impl ChatSurface {
             model_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             microphone_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             review_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
+            run_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             picker,
             picker_tooltip: Tooltip::default(),
             tool_access_open: false,
@@ -2114,6 +2117,7 @@ impl ChatSurface {
         changed |= self.model_chevron.advance(_now);
         changed |= self.microphone_chevron.advance(_now);
         changed |= self.review_chevron.advance(_now);
+        changed |= self.run_chevron.advance(_now);
         changed |= self.link_card.maintain(_now);
         changed |= self.web_search_tooltip.maintain(_now);
         changed |= self.reply_tooltip.maintain(_now);
@@ -2164,6 +2168,7 @@ impl ChatSurface {
             || self.model_chevron.animating()
             || self.microphone_chevron.animating()
             || self.review_chevron.animating()
+            || self.run_chevron.animating()
             || self.web_search_tooltip.animating(Instant::now())
             || self.reply_tooltip.animating(Instant::now())
             || self.picker_tooltip.animating(Instant::now())
@@ -3161,6 +3166,13 @@ impl ChatSurface {
         if !self.composer.contains(x, y) {
             self.composer.close_picker();
         }
+        // The permission list floats over the conversation and the review
+        // page: its chip and rows are its own, and a press anywhere else
+        // shuts it and goes on (Steven, 2026-12-03: "close … if I click
+        // outside the popover" — the review page took that press first).
+        if let Some(handled) = self.approval_mode_mouse_down(x, y) {
+            return handled;
+        }
         if !self.chat_model_open
             && !self.tool_mode_open
             && !self.tool_access_open
@@ -3233,9 +3245,6 @@ impl ChatSurface {
             && let Some(chat) = self.current_chat_id()
         {
             return self.open_tile(chat, &tile);
-        }
-        if let Some(handled) = self.approval_mode_mouse_down(x, y) {
-            return handled;
         }
         if self
             .privacy_button()
@@ -13888,6 +13897,42 @@ mod tests {
         assert!(commands.try_recv().is_err());
         assert_eq!(surface.composer.text(), "Keep the revised draft");
         assert_eq!(surface.strip().len(), 1);
+    }
+
+    #[test]
+    fn an_image_alone_leaves_the_composer_empty() {
+        let mut surface = ChatSurface::new();
+        let (reader, commands, _updates) = Reader::test_pair();
+        let mut transcript = transcript();
+        transcript.chat.current_model.provider = AiProviderId::parse("agent-codex").unwrap();
+        let chat = transcript.chat.id;
+        surface.reader = Some(reader);
+        surface.transcript = Some(transcript.clone());
+        let mut draft = attachments::Draft::pasted(
+            koru_clipboard::PngBitmap {
+                bytes: vec![1, 2, 3],
+                width: 1,
+                height: 1,
+            },
+            std::time::SystemTime::now(),
+        );
+        draft.state = attachments::DraftState::Stored;
+        surface.strips.push(chat, draft);
+        assert!(surface.send_composer());
+        let Ok(Command::Send(request)) = commands.try_recv() else {
+            panic!("send expected")
+        };
+        assert!(request.markdown.is_empty());
+        assert_eq!(request.attachment_ids.len(), 1);
+        assert!(surface.strip().is_empty());
+        surface.apply_update(Update::Accepted(koru_ai_wire::SendTurnAccepted {
+            attempt_id: InferenceAttemptId::new(),
+            user_message_id: MessageId::new(),
+            assistant_message_id: MessageId::new(),
+            replayed: false,
+        }));
+        surface.apply_update(Update::Transcript(transcript.clone()));
+        assert!(surface.strip().is_empty());
     }
 
     #[test]

@@ -329,7 +329,7 @@ impl ChatSurface {
     pub(crate) fn review_grip_at(&self, x: f32, y: f32) -> bool {
         self.review.resizing.is_some()
             || self.review.open
-                && !self.review.full
+                && !self.review_full()
                 && self.review.panel.is_some_and(|panel| {
                     x >= panel.x && x <= panel.x + panel.w && (y - panel.y).abs() <= GRIP
                 })
@@ -361,6 +361,8 @@ impl ChatSurface {
                 Words::BotsReviewNext,
                 Some(koru_keys::ShortcutId::ReviewNext),
             ),
+            // The page's *Back to chat* says what it does in its own words.
+            Part::Close if PAGE => return None,
             Part::Close => (Words::ViewerClose, None),
             Part::Expand => (Words::BotsReviewFullView, None),
             Part::Collapse => (Words::BotsReviewLeaveFullView, None),
@@ -386,7 +388,10 @@ impl ChatSurface {
             | Part::RunAgain
             | Part::Action(_)
             | Part::Open(_)
-            | Part::OpenConversation => return None,
+            | Part::OpenConversation
+            | Part::RunDetails
+            | Part::RunFailedOnly
+            | Part::RunShowAll => return None,
         };
         Some(
             TooltipContent::new(

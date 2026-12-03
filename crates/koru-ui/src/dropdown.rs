@@ -268,7 +268,7 @@ impl<'a> Dropdown<'a> {
         }
         let value = self.value_layout(engine);
         let reference = Dropdown {
-            label: "Hgj",
+            label: crate::typography::CONTROL_LABEL_REFERENCE,
             ..self
         }
         .value_layout(engine);

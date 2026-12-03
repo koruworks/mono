@@ -9,6 +9,7 @@ use koru_i18n::{Key as Words, t};
 use uuid::Uuid;
 mod card;
 mod controls;
+mod run_details;
 
 #[cfg(test)]
 mod tests;
@@ -107,6 +108,12 @@ pub(crate) struct State {
     /// settled. *Previous* from the first waiting card steps back into them;
     /// they go when the card closes.
     done: Vec<wire::ReviewDetail>,
+    /// **The run's details** (Steven, 2026-12-03): open or shut, as the
+    /// person left them, from one result to the next until the page closes.
+    run_open: bool,
+    /// Which result's tool list is filtered or shown in full: both go when
+    /// another result is shown.
+    run_list: Option<(Uuid, bool, bool)>,
 }
 
 /// The most Routines the count's menu lists, most waiting first.
@@ -150,6 +157,13 @@ const MAX_PANEL_H: f32 = 360.0;
 /// Whether the card offers its full view (2026-11-25). Off for now
 /// (Steven, 2026-11-30: "Remove the full view for now").
 const FULL_VIEW: bool = false;
+
+/// **The review is a page** (Steven, 2026-12-02: "update the card design",
+/// the canvas's *Full Page Card*; "Always full page"): it takes the
+/// conversation above the composer, *Back to chat* closes it, and the pager
+/// at its top steps through the results. The floating card and its full
+/// view are kept for when this is off.
+const PAGE: bool = true;
 
 /// The shortest a drag makes the card: its header, a few lines, its footer.
 const MIN_PANEL_H: f32 = 140.0;
@@ -210,6 +224,13 @@ pub(crate) enum Part {
     Collapse,
     /// The result line's *Edit*: the Routine's instructions (2026-11-25).
     EditRoutine,
+    /// **The run's details** at the result's end, open or shut
+    /// (2026-12-03).
+    RunDetails,
+    /// The details' *Failed only*, and its way back to every call.
+    RunFailedOnly,
+    /// The details' *Show all N calls*.
+    RunShowAll,
 }
 
 impl Part {
@@ -264,6 +285,9 @@ impl Part {
             Self::Expand => "review-expand",
             Self::Collapse => "review-collapse",
             Self::EditRoutine => "review-edit-routine",
+            Self::RunDetails => "review-run-details",
+            Self::RunFailedOnly => "review-run-failed-only",
+            Self::RunShowAll => "review-run-show-all",
         }
     }
     /// A number of its own for each part, for tooltip identities.
@@ -291,6 +315,9 @@ impl Part {
             Self::Expand => 19,
             Self::Collapse => 20,
             Self::EditRoutine => 21,
+            Self::RunDetails => 22,
+            Self::RunFailedOnly => 23,
+            Self::RunShowAll => 24,
             Self::Action(i) => 0x100 | u64::from(i),
             Self::Open(i) => 0x200 | u64::from(i),
             Self::Show(i) => 0x300 | u64::from(i),
@@ -432,10 +459,21 @@ impl ChatSurface {
         self.review.resume_at = None;
         self.review.menu = false;
         self.review.confirm = None;
+        self.review.run_open = false;
+        self.review.run_list = None;
         if self.focus == Focus::RoutineReview {
             self.focus = Focus::Composer;
         }
         true
+    }
+    /// **The review opens with the keyboard in the composer** (Steven,
+    /// 2026-12-03: "The first enter is not working … it closes the card"):
+    /// Done wears the Enter key and the reply is typed there. Left on the
+    /// review's controls, the first Enter pressed whichever one the cursor
+    /// rested on — *Back to chat*, by default — and shut the page. Tab and
+    /// Shift+Tab still reach the controls.
+    fn open_with_keys_in_composer(&mut self) {
+        self.focus = Focus::Composer;
     }
     /// The card is shut: what it showed and settled goes with it.
     fn forget_review(&mut self) {
@@ -521,6 +559,7 @@ impl ChatSurface {
                 text,
                 offset: 0,
                 next: None,
+                run: None,
             };
             self.review.shown = Some(detail.clone());
             self.review.selected = Some(detail);
@@ -1180,6 +1219,72 @@ impl ChatSurface {
         }
         actions
     }
+    /// **The shown result's run details** (2026-12-03), as the person
+    /// left them; `None` for a result whose run measured nothing.
+    fn run_details_spec(&self) -> Option<run_details::Spec> {
+        let detail = self.review_displayed()?;
+        let report = detail.run.as_ref().filter(|r| run_details::measured(r))?;
+        let occurrence = detail.item.occurrence;
+        let (failed_only, all) = self
+            .review
+            .run_list
+            .filter(|(at, _, _)| *at == occurrence)
+            .map_or((false, false), |(_, failed, all)| (failed, all));
+        let provider = self
+            .transcript
+            .as_ref()
+            .map(|transcript| &transcript.chat.current_model.provider)
+            .map(|provider| (provider.clone(), crate::agents::is_agent_provider(provider)));
+        Some(run_details::Spec {
+            id: detail.item.occurrence,
+            lang: self.lang,
+            report: report.clone(),
+            failed_only,
+            all,
+            provider,
+        })
+    }
+    /// The details' controls: open or shut them; filter the calls to those
+    /// that failed, and back; show every call.
+    fn run_details_action(&mut self, part: Part) -> bool {
+        let Some(occurrence) = self.review_displayed().map(|d| d.item.occurrence) else {
+            return false;
+        };
+        let (mut failed, mut all) = self
+            .review
+            .run_list
+            .filter(|(at, _, _)| *at == occurrence)
+            .map_or((false, false), |(_, failed, all)| (failed, all));
+        match part {
+            Part::RunDetails => self.review.run_open = !self.review.run_open,
+            Part::RunFailedOnly => failed = !failed,
+            Part::RunShowAll => all = true,
+            _ => return false,
+        }
+        self.review.run_list = Some((occurrence, failed, all));
+        true
+    }
+    /// The run details' controls in the keyboard's order, where they are.
+    fn run_details_parts(&self) -> Vec<Part> {
+        let Some(spec) = self.run_details_spec() else {
+            return vec![];
+        };
+        let mut parts = vec![Part::RunDetails];
+        if self.review.run_open {
+            if spec.report.tools.iter().any(|tool| !tool.succeeded) {
+                parts.push(Part::RunFailedOnly);
+            }
+            if self
+                .review
+                .targets
+                .iter()
+                .any(|(part, _, _)| *part == Part::RunShowAll)
+            {
+                parts.push(Part::RunShowAll);
+            }
+        }
+        parts
+    }
     /// The parts the keyboard steps through, in order: the header's
     /// arrows that act now and Close, then the footer.
     fn review_parts(&self) -> Vec<Part> {
@@ -1204,6 +1309,8 @@ impl ChatSurface {
             parts.push(Part::ShowEvery);
             parts.push(Part::ClearThese);
         }
+        // The run's details sit between the header and the footer.
+        parts.extend(self.run_details_parts());
         parts.extend(self.review_actions().into_iter().map(|(part, _, _)| part));
         parts
     }
@@ -1216,6 +1323,11 @@ impl ChatSurface {
             && self.review_position().is_some()
             && !self.review.routines.is_empty()
             && self.review.confirm.is_none()
+    }
+    /// Whether the review fills the conversation: always as the page, else
+    /// while the card's full view is open.
+    fn review_full(&self) -> bool {
+        PAGE || self.review.full
     }
     /// The header's size button: *Full view*, or the way back from it.
     fn review_size_part(&self) -> Part {
@@ -1258,6 +1370,16 @@ impl ChatSurface {
             None => t(self.lang, Words::BotsReviewResult).to_owned(),
         };
         let subtitle = shown.then(|| self.review_words().0);
+        let next = shown.then(|| self.review_next_run()).flatten();
+        // **The run's facts** in the header's line (2026-12-03), their
+        // chevron turning as the details open and shut.
+        let run_report = self
+            .review_displayed()
+            .filter(|_| shown && PAGE)
+            .and_then(|detail| detail.run.clone());
+        self.run_chevron
+            .set(self.review.run_open, std::time::Instant::now());
+        let run_turn = self.run_chevron.progress();
         let face = self
             .working_bot
             .as_ref()
@@ -1301,7 +1423,9 @@ impl ChatSurface {
                 name: t(self.lang, Words::AiReplySave),
             },
         ];
-        let full_keys = self.review.full.then(|| self.review_full_keys()).flatten();
+        let full_keys = (self.review.full && !PAGE)
+            .then(|| self.review_full_keys())
+            .flatten();
         let card = self.review_card().cloned();
         if card
             .as_ref()
@@ -1325,6 +1449,13 @@ impl ChatSurface {
             id,
             title: &title,
             subtitle: subtitle.as_deref(),
+            next: next.as_deref(),
+            run: run_report.as_ref().map(|report| controls::RunFacts {
+                lang: self.lang,
+                report,
+                open: self.review.run_open,
+                turn: run_turn,
+            }),
             face: face.as_ref().map(|(face, name)| (*face, name.as_str())),
             needs_you,
             position: position.as_deref(),
@@ -1342,9 +1473,10 @@ impl ChatSurface {
                     )
                 }),
             arrows: {
-                // In the full view the arrows are at the result's sides.
+                // In the full view the arrows are at the result's sides;
+                // the page's are its pager, and *Back to chat* closes it.
                 let mut arrows = Vec::new();
-                if !self.review.full {
+                if PAGE || !self.review.full {
                     arrows.push(controls::Arrow {
                         part: Part::Previous,
                         enabled: self.review_can_step(false),
@@ -1359,7 +1491,7 @@ impl ChatSurface {
                 // **No full view for now** (Steven, 2026-11-30: "Remove the
                 // full view for now"): its button is not offered. The view
                 // itself is kept for when it comes back.
-                if FULL_VIEW {
+                if FULL_VIEW && !PAGE {
                     arrows.push(controls::Arrow {
                         part: self.review_size_part(),
                         enabled: true,
@@ -1373,11 +1505,13 @@ impl ChatSurface {
                         ),
                     });
                 }
-                arrows.push(controls::Arrow {
-                    part: Part::Close,
-                    enabled: true,
-                    name: t(self.lang, Words::ViewerClose),
-                });
+                if !PAGE {
+                    arrows.push(controls::Arrow {
+                        part: Part::Close,
+                        enabled: true,
+                        name: t(self.lang, Words::ViewerClose),
+                    });
+                }
                 arrows
             },
             hint: full_keys.as_deref(),
@@ -1395,6 +1529,7 @@ impl ChatSurface {
                 .map(|(label, name)| (label.as_str(), name.as_str())),
             focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
             busy: self.review.pending.is_some() && !self.review.failed,
+            page: PAGE.then(|| t(self.lang, Words::BotsReviewBackToChat)),
         };
         controls::Chrome::new(&mut self.engine, &spec, width)
     }
@@ -1430,34 +1565,38 @@ impl ChatSurface {
         }
         // The header's line: the Bot, when the result came, when it runs
         // next. The Routine's name is the header's title.
-        let mut meta = match self.working_bot.as_ref() {
+        let meta = match self.working_bot.as_ref() {
             Some(bot) => format!("{} · {when}", bot.name),
             None => when,
         };
-        // **When it runs next** (Steven, 2026-11-25: "Show the next run"):
-        // as the Routines list says it, while the Routine is on.
-        if let Some(at) = self
+        (meta, words)
+    }
+    /// **When the shown result's Routine runs next** (Steven, 2026-11-25:
+    /// "Show the next run"), as the Routines list says it, while the
+    /// Routine is on: at the end of the header's line (2026-12-03).
+    fn review_next_run(&self) -> Option<String> {
+        let detail = self.review_displayed()?;
+        let at = self
             .review
             .routines
             .iter()
             .find(|share| share.routine == detail.item.routine && share.enabled)
-            .and_then(|share| share.next_due_ms)
-        {
-            let soon = if at - now < 60_000 {
-                t(self.lang, Words::TimeNow).to_owned()
-            } else {
-                koru_i18n::fill(
-                    t(self.lang, Words::BotsRoutineNextIn),
-                    &[&koru_i18n::time::relative_narrow(self.lang, now, at)],
-                )
-            };
-            meta.push_str(" · ");
-            meta.push_str(&koru_i18n::fill(
-                t(self.lang, Words::BotsRoutineNextAt),
-                &[&soon],
-            ));
-        }
-        (meta, words)
+            .and_then(|share| share.next_due_ms)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let soon = if at - now < 60_000 {
+            t(self.lang, Words::TimeNow).to_owned()
+        } else {
+            koru_i18n::fill(
+                t(self.lang, Words::BotsRoutineNextIn),
+                &[&koru_i18n::time::relative_narrow(self.lang, now, at)],
+            )
+        };
+        Some(koru_i18n::fill(
+            t(self.lang, Words::BotsRoutineNextAt),
+            &[&soon],
+        ))
     }
     /// The footer's *Edit routine*, for a result of a Routine: its label
     /// and its accessible name.
@@ -1601,6 +1740,12 @@ impl ChatSurface {
             };
             self.review.edit_request = Some((bot.as_uuid(), item.routine, item.name));
             return true;
+        }
+        if matches!(
+            part,
+            Part::RunDetails | Part::RunFailedOnly | Part::RunShowAll
+        ) {
+            return self.run_details_action(part);
         }
         if matches!(part, Part::Expand | Part::Collapse) {
             self.review.full = part == Part::Expand;
@@ -1835,7 +1980,10 @@ impl ChatSurface {
             | Part::CancelClear
             | Part::Expand
             | Part::Collapse
-            | Part::EditRoutine => false,
+            | Part::EditRoutine
+            | Part::RunDetails
+            | Part::RunFailedOnly
+            | Part::RunShowAll => false,
         }
     }
     /// The full view's arrows, one at each side of the result, halfway down
@@ -1900,23 +2048,60 @@ impl ChatSurface {
         let Some((_, thread, _)) = self.review_subject() else {
             return;
         };
-        let full = self.review.full;
+        let full = self.review_full();
         // The reading column: the composer's, in the card and the full view
         // alike, so the result reads at the width the person types at.
         let column_x = self.composer_hit_rect.x;
         let width = self.composer_hit_rect.w;
-        let gap = Space::S2.px(Profile::Desktop);
-        // The full view spans the conversation, side to side.
-        let header_w = if full { self.viewport.w } else { width };
+        // The page ends 12 above the composer (the canvas's *Full Page
+        // Card*); the card floats 8 above it.
+        let gap = if PAGE {
+            Space::S3.px(Profile::Desktop)
+        } else {
+            Space::S2.px(Profile::Desktop)
+        };
+        // The page's header is its reading column and a small step either
+        // side, where its controls' plates sit; the full view spans the
+        // conversation, side to side.
+        let edge = Space::S1.px(Profile::Desktop);
+        let (header_x, header_w) = if PAGE {
+            (column_x - edge, width + 2.0 * edge)
+        } else if full {
+            (self.viewport.x, self.viewport.w)
+        } else {
+            (column_x, width)
+        };
         let chrome = self.review_chrome(thread.as_uuid(), header_w, full.then_some(width));
         let header_h = chrome.header_height(header_w);
         let footer_h = chrome.footer_height(width);
         let (_, words) = self.review_words();
-        let (blocks, height) = self.review_words_layout(
-            &words,
-            (width - 2.0 * Space::S3.px(Profile::Desktop)).max(1.0),
+        // The page's words run the column's width, under its heading's face.
+        let inset = if PAGE {
+            0.0
+        } else {
+            Space::S3.px(Profile::Desktop)
+        };
+        let (blocks, height) = self.review_words_layout(&words, (width - 2.0 * inset).max(1.0));
+        // The run's details close the result (2026-12-03).
+        let mut run_keys = vec![];
+        let details = self
+            .run_details_spec()
+            .filter(|_| PAGE && self.review.run_open)
+            .and_then(|spec| {
+                run_details::tree(
+                    &mut self.engine,
+                    &spec,
+                    (width - 2.0 * inset).max(1.0),
+                    &mut run_keys,
+                )
+            });
+        let body = controls::body(
+            blocks,
+            height,
+            self.review_selection_range(),
+            !PAGE,
+            details,
         );
-        let body = controls::body(blocks, height, self.review_selection_range());
         let content_h = controls::measure(&body, controls::BODY, width);
         let room =
             (self.composer_hit_rect.y - self.viewport.y - Space::S6.px(Profile::Desktop)).max(0.0);
@@ -1942,7 +2127,12 @@ impl ChatSurface {
                 panel_h,
             )
         };
-        let header = Rect::new(panel.x, panel.y, panel.w, header_h.min(panel.h));
+        let header = Rect::new(
+            if full { header_x } else { panel.x },
+            panel.y,
+            if full { header_w } else { panel.w },
+            header_h.min(panel.h),
+        );
         let body_rect = Rect::new(
             panel.x,
             panel.y + header.h,
@@ -1998,12 +2188,51 @@ impl ChatSurface {
         );
         canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
         let area = Rect::new(column_x, body_rect.y - self.review.scroll, width, content_h);
-        let frame = questions::elements::layout(&body, area, koru_draw::el::FrameCx::root());
+        // The details' controls light under the pointer, while it is over
+        // the part of the result shown, and ring under the keyboard.
+        let laid = questions::elements::layout(&body, area, koru_draw::el::FrameCx::root());
+        let hot = body_rect
+            .contains(self.pointer.0, self.pointer.1)
+            .then(|| laid.hit_at(self.pointer.0, self.pointer.1))
+            .flatten();
+        let focused = (self.focus == Focus::RoutineReview)
+            .then(|| {
+                run_keys
+                    .iter()
+                    .find(|(part, _, _)| *part == self.review.cursor)
+                    .map(|(_, key, _)| *key)
+            })
+            .flatten();
+        let frame = questions::elements::layout(
+            &body,
+            area,
+            koru_draw::el::FrameCx::root().with_interaction(koru_draw::el::Interaction {
+                hot,
+                pressed: None,
+                focused,
+            }),
+        );
         frame.paint(&body, canvas, root, &mut self.engine);
+        if let Some(at) = frame.rect_of(run_details::PANEL) {
+            run_details::outline(canvas, root, at);
+        }
         self.review.words_at = frame.rect_of(controls::WORDS);
+        // Where the details' controls are, cut to the part shown.
+        let run_targets: Vec<(Part, Rect, bool)> = run_keys
+            .iter()
+            .filter_map(|(part, key, enabled)| {
+                let at = frame.node(*key)?.rect;
+                let top = at.y.max(body_rect.y);
+                let bottom = (at.y + at.h).min(body_rect.y + body_rect.h);
+                (bottom > top).then(|| (*part, Rect::new(at.x, top, at.w, bottom - top), *enabled))
+            })
+            .collect();
         canvas.pop_layer();
         self.review.targets = chrome.targets(header, footer);
-        if full {
+        self.review.targets.extend(run_targets);
+        // The page's pager is in its bar; the full view's arrows are at the
+        // result's sides.
+        if full && !PAGE {
             self.draw_review_sides(canvas, root, thread.as_uuid(), body_rect);
         }
         self.review.header = Some(header);
@@ -2073,7 +2302,7 @@ impl ChatSurface {
             return Some(true);
         }
         // The card's top edge grows or shrinks it (2026-11-25).
-        if !self.review.full
+        if !self.review_full()
             && self.review_grip_at(x, y)
             && let Some(panel) = self.review.panel
         {
@@ -2089,6 +2318,24 @@ impl ChatSurface {
                 .any(|(part, at, _)| *part == Part::EditRoutine && at.contains(x, y))
         {
             return Some(self.review_action(Part::EditRoutine));
+        }
+        // The run's details, at the result's end.
+        if self.review.open
+            && let Some(part) = self
+                .review
+                .targets
+                .iter()
+                .find(|(part, at, _)| {
+                    matches!(
+                        part,
+                        Part::RunDetails | Part::RunFailedOnly | Part::RunShowAll
+                    ) && at.contains(x, y)
+                })
+                .map(|(part, _, _)| *part)
+        {
+            self.focus = Focus::RoutineReview;
+            self.review.cursor = part;
+            return Some(self.review_action(part));
         }
         // A press in the result's words starts a selection; any other
         // press lets the old one go, as in a chat reply. A press on a link
@@ -2115,8 +2362,11 @@ impl ChatSurface {
                 return Some(self.request_review(command));
             }
             self.review.open = !self.review.open;
-            if self.review.open && self.review.selected.is_none() {
-                self.review_action(Part::Next);
+            if self.review.open {
+                self.open_with_keys_in_composer();
+                if self.review.selected.is_none() {
+                    self.review_action(Part::Next);
+                }
             }
             if !self.review.open {
                 self.review.selected = None;
@@ -2149,7 +2399,7 @@ impl ChatSurface {
             let chrome = self.review_chrome(
                 thread.as_uuid(),
                 header.w,
-                self.review.full.then(|| footer.map_or(header.w, |r| r.w)),
+                self.review_full().then(|| footer.map_or(header.w, |r| r.w)),
             );
             self.focus = Focus::RoutineReview;
             if let Some(part) = chrome.hit(header, footer, x, y) {
@@ -2162,7 +2412,7 @@ impl ChatSurface {
             return Some(true);
         }
         // Nothing of the conversation answers under the full view.
-        if self.review.full && self.review.panel.is_some_and(|r| r.contains(x, y)) {
+        if self.review_full() && self.review.panel.is_some_and(|r| r.contains(x, y)) {
             return Some(true);
         }
         None
@@ -2197,7 +2447,7 @@ impl ChatSurface {
                 if self.review.confirm.is_some() {
                     return Some(self.review_action(Part::CancelClear));
                 }
-                if self.review.full {
+                if self.review.full && !PAGE {
                     return Some(self.review_action(Part::Collapse));
                 }
                 return Some(self.review_action(Part::Close));
@@ -2287,11 +2537,13 @@ impl ChatSurface {
                     (self.review.scroll + direction * page).clamp(0.0, self.review.scroll_max);
                 Some(true)
             }
-            Key::Named(NamedKey::Escape) => Some(self.review_action(if self.review.full {
-                Part::Collapse
-            } else {
-                Part::Close
-            })),
+            Key::Named(NamedKey::Escape) => {
+                Some(self.review_action(if self.review.full && !PAGE {
+                    Part::Collapse
+                } else {
+                    Part::Close
+                }))
+            }
             Key::Named(NamedKey::Tab) => {
                 if self.review.open && !mods.shift_key() && at + 1 < parts.len() {
                     self.review.cursor = parts[at + 1];
@@ -2313,6 +2565,7 @@ impl ChatSurface {
                     Some(self.review_action(self.review.cursor))
                 } else {
                     self.review.open = true;
+                    self.open_with_keys_in_composer();
                     Some(self.review_action(Part::Next))
                 }
             }
@@ -2393,7 +2646,7 @@ impl ChatSurface {
     }
     pub(crate) fn review_scroll(&mut self, delta: MouseScrollDelta) -> Option<bool> {
         let (x, y) = self.pointer;
-        let over = if self.review.full {
+        let over = if self.review_full() {
             self.review.panel
         } else {
             self.review.body

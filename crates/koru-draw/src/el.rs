@@ -1002,6 +1002,16 @@ impl El {
         self
     }
 
+    /// This weight over the role's own, always: a label whose weight is
+    /// part of what it is rather than a state, such as a Bot's name in the
+    /// roster.
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        if let Kind::Text(t) = &mut self.kind {
+            t.weight = Some(weight);
+        }
+        self
+    }
+
     pub fn truncate(mut self) -> Self {
         if let Kind::Text(t) = &mut self.kind {
             t.mode = TextMode::Truncate;

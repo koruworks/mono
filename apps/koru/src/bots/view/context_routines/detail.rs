@@ -546,6 +546,7 @@ mod run_tooltip_tests {
                 tool("command_execution", 30_000),
             ],
             tools_more: 0,
+            ..Default::default()
         };
         let text = run_tooltip(Lang::En, &report).unwrap();
         let lines: Vec<&str> = text.lines().collect();

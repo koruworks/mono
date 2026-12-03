@@ -1093,6 +1093,7 @@ fn a_runs_history_says_what_it_took_and_spent() {
                 succeeded: true,
             }],
             tools_more: 0,
+            requested_model: Some("model-asked".into()),
         }),
     };
     f.db.publish_reply(&request, 65_000).unwrap();
@@ -1104,11 +1105,19 @@ fn a_runs_history_says_what_it_took_and_spent() {
         .expect("a report");
     assert!(run.took_ms.is_some());
     assert_eq!(run.active_ms, Some(61_000));
-    let tokens = run.tokens.unwrap();
+    let tokens = run.tokens.clone().unwrap();
     assert_eq!(tokens.input, Some(1_200));
     assert_eq!(tokens.cache_read, Some(9_000));
     assert_eq!(tokens.cache_read_in_input, Some(false));
     assert_eq!(tokens.cache_write, Some(500));
     assert_eq!(tokens.reasoning, None);
     assert_eq!(run.tools.len(), 1);
+    // **The run's details** (2026-12-03): when it ran and what it asked for,
+    // and the review's first chunk carries all of it.
+    assert_eq!(run.requested_model.as_deref(), Some("model-asked"));
+    assert!(run.started_at_ms.is_some_and(|at| at <= 65_000));
+    assert_eq!(run.answered_at_ms, Some(65_000));
+    let detail =
+        crate::routines::review::detail(&f.db.connection, f.bot, occurrence.id, 0).unwrap();
+    assert_eq!(detail.run.as_ref(), Some(&run));
 }

@@ -202,6 +202,11 @@ pub struct Detail {
     /// first message anchored on its card, for the card read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replied: Option<String>,
+    /// **What the run took and spent** (Steven, 2026-12-03: the run's
+    /// details at the end of the review's result), with the last chunk,
+    /// where the page draws them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
 }
 
 impl std::fmt::Debug for Item {
@@ -515,13 +520,20 @@ pub(crate) fn detail(
     } else {
         None
     };
+    let next = (end < body.len()).then_some(end);
+    let run = if next.is_none() {
+        crate::routines::run_report(c, &item.reply.to_string())?
+    } else {
+        None
+    };
     Ok(Detail {
         bot,
         item,
         text,
         offset,
-        next: (end < body.len()).then_some(end),
+        next,
         replied,
+        run,
     })
 }
 

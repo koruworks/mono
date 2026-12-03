@@ -424,21 +424,39 @@ fn size_row(
 /// documents' body font (2026-12-01; the app font before),
 /// followed rather than copied, so following is a choice of its own — ticked
 /// instead of the face it happens to draw, and the way back once a family
-/// was chosen.
+/// was chosen. The documents' Body and Headings lists start with *Same as
+/// app* the same way (Steven, 2026-12-02): followed, so an App font change
+/// carries them along.
 fn font_row(b: &mut Builder<'_>, lang: Lang, role: FontRole, hint: Option<&str>) {
     use koru_settings::FontSetting;
     let current = role.current();
-    let follows =
-        role == FontRole::Chat && theme::font_setting(role.slot()) == FontSetting::FollowDefault;
+    let setting = theme::font_setting(role.slot());
+    // The state a role may follow instead of naming a face: the chat follows
+    // the documents' body font, a document's text the app font.
+    let follow = match role {
+        FontRole::Chat => Some((
+            FontSetting::FollowDefault,
+            Key::SettingsFollowDocuments,
+            theme::chosen_font(theme::FontSlot::Body),
+        )),
+        FontRole::Body | FontRole::Headings => Some((
+            FontSetting::FollowApp,
+            Key::SettingsSameAsApp,
+            theme::chosen_font(theme::FontSlot::Ui),
+        )),
+        _ => None,
+    };
+    let follows = follow
+        .as_ref()
+        .is_some_and(|(state, _, _)| *state == setting);
     // An installed family set for this role but not installed here: the
     // default draws, and the row says why rather than ticking the default.
     let missing = theme::missing_font(role.slot());
     let mut options: Vec<(Action, DropdownOption)> = Vec::new();
-    if role == FontRole::Chat {
+    if let Some((state, label, face)) = follow {
         options.push((
-            Action::FontSetting(role, FontSetting::FollowDefault),
-            DropdownOption::new(koru_i18n::t(lang, Key::SettingsFollowDocuments), follows)
-                .in_face(theme::chosen_font(theme::FontSlot::Body).stack()),
+            Action::FontSetting(role, state),
+            DropdownOption::new(koru_i18n::t(lang, label), follows).in_face(face.stack()),
         ));
     }
     // Promote the Windows face through the existing installed-family setting;

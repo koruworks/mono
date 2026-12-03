@@ -437,6 +437,10 @@ pub const SUN: char = '\u{E472}';
 /// See [`SUN`] for how these four were verified. Next's arrow, and the reason
 /// the rail no longer rotates [`ARROW_UP`] a quarter turn to fake one.
 pub const ARROW_RIGHT: char = '\u{E06C}';
+/// See [`SUN`]. A page's way back: the review page's *Back to chat*.
+pub const ARROW_LEFT: char = '\u{E058}';
+/// See [`SUN`]. A run's details: what it took and spent (`ph-pulse`).
+pub const ACTIVITY: char = '\u{E000}';
 /// See [`SUN`]. Upcoming.
 pub const CARET_DOUBLE_RIGHT: char = '\u{E12A}';
 /// See [`SUN`]. Later.
@@ -583,7 +587,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 157] = [
+pub const ALL: [(&str, char); 159] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -713,6 +717,8 @@ pub const ALL: [(&str, char); 157] = [
     ("ARROW_UP", ARROW_UP),
     ("SUN", SUN),
     ("ARROW_RIGHT", ARROW_RIGHT),
+    ("ARROW_LEFT", ARROW_LEFT),
+    ("ACTIVITY", ACTIVITY),
     ("CARET_DOUBLE_RIGHT", CARET_DOUBLE_RIGHT),
     ("CLOCK_COUNTDOWN", CLOCK_COUNTDOWN),
     ("KEY_RETURN", KEY_RETURN),

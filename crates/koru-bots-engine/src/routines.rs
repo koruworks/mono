@@ -257,6 +257,8 @@ pub(crate) fn run_report(
         .and_then(|stats| serde_json::from_str(stats).ok());
     let mut report = RoutineRunReport {
         took_ms: u64::try_from(answered.saturating_sub(started)).ok(),
+        started_at_ms: Some(started),
+        answered_at_ms: Some(answered),
         ..Default::default()
     };
     if let Some(stats) = stats {
@@ -287,6 +289,7 @@ pub(crate) fn run_report(
             })
             .collect();
         report.tools_more = stats.tools_more;
+        report.requested_model = stats.requested_model;
     }
     Ok(Some(report))
 }

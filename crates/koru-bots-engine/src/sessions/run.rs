@@ -380,7 +380,15 @@ fn observe(
     // What the turn took and spent (2026-11-26): its start, the agent's
     // usage report, and each tool call from its start to its end.
     let begun = std::time::Instant::now();
-    let mut stats = crate::messages::RunStats::default();
+    let mut stats = crate::messages::RunStats {
+        requested_model: start
+            .request
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.model.as_ref())
+            .map(|model| model.as_str().to_owned()),
+        ..Default::default()
+    };
     let mut tools_running: std::collections::HashMap<String, (std::time::Instant, String)> =
         std::collections::HashMap::new();
     let mut steer_at = std::time::Instant::now();

@@ -203,6 +203,63 @@ fn the_chat_font_follows_the_body_font_until_chosen() {
     set_font_setting(FontSlot::Chat, was_chat);
 }
 
+/// **A document font set to *Same as app* follows the app font** (Steven,
+/// 2026-12-02) — live, preview included, and the chat that follows the body
+/// font goes along; choosing a family stops following. It is saved as the
+/// state, `app`, never as the face it draws.
+#[test]
+fn a_document_font_same_as_app_follows_the_app_font() {
+    use koru_settings::{FontFamily, FontSetting};
+    let _serial = super::preview::SERIAL
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
+    let was = [
+        FontSlot::Ui,
+        FontSlot::Body,
+        FontSlot::Headings,
+        FontSlot::Chat,
+    ]
+    .map(|slot| (slot, font_setting(slot)));
+
+    set_ui_font(FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::FollowApp);
+    set_font_setting(FontSlot::Headings, FontSetting::FollowApp);
+    set_font_setting(FontSlot::Chat, FontSetting::FollowDefault);
+    assert_eq!(body_font(), FontChoice::Poppins);
+    assert_eq!(headings_font(), FontChoice::Poppins);
+    set_ui_font(FontChoice::Nunito);
+    assert_eq!(body_font(), FontChoice::Nunito, "followed, not copied");
+    assert_eq!(headings_font(), FontChoice::Nunito);
+    assert_eq!(chat_font(), FontChoice::Nunito, "the chat follows the body");
+    assert_eq!(font_setting(FontSlot::Body), FontSetting::FollowApp);
+    assert_eq!(
+        FontSetting::FollowApp.file_value().as_deref(),
+        Some("app"),
+        "saved as the state"
+    );
+    assert_eq!(FontSetting::parse_file_value("app"), FontSetting::FollowApp);
+    {
+        let _preview = Preview::new(
+            PreviewSlot::Font(FontSlot::Ui),
+            u32::from(font_preview_value(FontChoice::Lora)),
+        );
+        assert_eq!(body_font(), FontChoice::Lora, "an App font preview too");
+    }
+
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Manrope));
+    set_ui_font(FontChoice::Inter);
+    assert_eq!(body_font(), FontChoice::Manrope, "a choice stays put");
+    assert_eq!(headings_font(), FontChoice::Inter);
+
+    // The app font cannot follow itself: it draws its default.
+    set_font_setting(FontSlot::Ui, FontSetting::FollowApp);
+    assert_eq!(chosen_font(FontSlot::Ui), default_ui_font());
+
+    for (slot, setting) in was {
+        set_font_setting(slot, setting);
+    }
+}
+
 /// Each theme keeps its own base colour; neither is derived from the other,
 /// and no choice is the theme's own ground.
 #[test]

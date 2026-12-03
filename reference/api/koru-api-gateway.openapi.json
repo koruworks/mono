@@ -8985,6 +8985,20 @@
             "nullable": true,
             "type": "string"
           },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutineRunReport"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "What the run took and spent, with the last chunk (2026-12-03)."
+          },
           "text": {
             "type": "string"
           }
@@ -16643,6 +16657,13 @@
               "installed"
             ],
             "type": "object"
+          },
+          {
+            "description": "Use whatever the app font is, now and later: a document font set to\n*Same as app* follows an App font change rather than copying the face\n(Steven, 2026-12-02). Persists as `app`. The app font itself cannot\nfollow itself, so for it this reads as following the default.",
+            "enum": [
+              "follow_app"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -24916,6 +24937,22 @@
             "description": "While the agent worked on it.",
             "format": "uint64",
             "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "answered_at_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "requested_model": {
+            "description": "The model the run asked for, when it asked for one; the model that\nanswered is [`RunTokens::model`].",
+            "nullable": true,
+            "type": "string"
+          },
+          "started_at_ms": {
+            "description": "**When the run started and answered** (2026-12-03), for the run's\ndetails: *Dec 2, 09:27 → 09:31*.",
+            "format": "int64",
             "nullable": true,
             "type": "integer"
           },

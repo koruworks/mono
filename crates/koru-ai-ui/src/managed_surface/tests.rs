@@ -669,3 +669,41 @@ fn another_agents_model_waits_for_switch_with_its_level_and_note() {
     surface.open_model_choice();
     assert!(surface.handoff_choice.is_none());
 }
+
+#[test]
+fn an_image_alone_is_sent_and_leaves_the_composer_empty() {
+    let (mut surface, commands, _) = surface();
+    let thread = surface.managed.as_ref().unwrap().thread();
+    let mut draft = crate::attachments::Draft::from_path(
+        std::path::PathBuf::from("shot.png"),
+        koru_ai_core::AttachmentSource::FilePicker,
+    );
+    draft.state = crate::attachments::DraftState::Stored;
+    surface.strips.push(thread, draft);
+    surface.focus = crate::Focus::Composer;
+    surface.composer.set_focused(true);
+    assert!(surface.key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter),
+        None,
+        winit::keyboard::ModifiersState::empty()
+    ));
+    let sent = commands.try_recv();
+    let Ok(Command::Engine {
+        command: C::Send { id, .. },
+        ..
+    }) = sent
+    else {
+        panic!("engine send expected")
+    };
+    assert!(surface.managed_reply(
+        thread,
+        R::Accepted {
+            request: id,
+            message: uuid::Uuid::new_v4(),
+            thread: thread.as_uuid(),
+            sequence: 1,
+            replayed: false
+        }
+    ));
+    assert!(surface.strip().is_empty());
+}

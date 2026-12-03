@@ -199,6 +199,11 @@ pub struct RunStats {
     /// Calls past the kept ones, counted but not listed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tools_more: u32,
+    /// **The model the run asked for** (Steven, 2026-12-03, the run's
+    /// details: "answered · asked for …"), as its session was launched;
+    /// `None` when it asked for none and took the agent's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {

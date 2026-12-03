@@ -1071,5 +1071,19 @@
     "remix": "Logos/youtube-line",
     "remix_filled": "Logos/youtube-fill",
     "tabler": "brand-youtube"
+  },
+  "ARROW_LEFT": {
+    "filled": null,
+    "lucide": "arrow-left",
+    "remix": "Arrows/arrow-left-line",
+    "remix_filled": "Arrows/arrow-left-fill",
+    "tabler": "arrow-left"
+  },
+  "ACTIVITY": {
+    "filled": null,
+    "lucide": "activity",
+    "remix": "Health & Medical/pulse-line",
+    "remix_filled": "Health & Medical/pulse-fill",
+    "tabler": "activity"
   }
 }

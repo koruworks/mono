@@ -31,6 +31,7 @@ fn attach(view: &mut ChatSurface) -> wire::ReviewItem {
             text: result.preview.clone(),
             offset: 0,
             next: None,
+            run: None,
         },
         token: Uuid::new_v4(),
     }));
@@ -221,6 +222,7 @@ fn loading_context_blocks_send_and_late_chunk_cannot_replace_another_attachment(
                 text: "old".into(),
                 offset: 0,
                 next: None,
+                run: None,
             },
         }),
     );
@@ -265,6 +267,7 @@ fn review_panel_clips_long_results_and_keeps_primitives_nested() {
         text: "Retained result.\n".repeat(100),
         offset: 0,
         next: None,
+        run: None,
     });
     view.viewport = Rect::new(0.0, 0.0, 420.0, 700.0);
     view.composer_hit_rect = Rect::new(12.0, 600.0, 396.0, 80.0);
@@ -333,6 +336,7 @@ fn refresh_and_stale_responses_never_replace_the_selected_context() {
         text: first.preview.clone(),
         offset: 0,
         next: None,
+        run: None,
     };
     assert!(!view.review_response(
         ChatId::new(),
@@ -398,6 +402,7 @@ fn failed_skip_retries_the_same_identity_and_keeps_the_draft() {
         text: "result".into(),
         offset: 0,
         next: None,
+        run: None,
     });
     view.composer.set_text("use this context");
     assert!(view.review_action(Part::Skip));
@@ -437,6 +442,7 @@ fn detail(bot: BotId, item: &wire::ReviewItem) -> wire::ReviewDetail {
         text: item.preview.clone(),
         offset: 0,
         next: None,
+        run: None,
     }
 }
 
@@ -1025,6 +1031,100 @@ fn ok_leads_the_footer_and_settles_the_result_as_handled() {
     assert!(done, "handled, not skipped");
 }
 
+/// **The review is a page, spaced as the canvas's *Full Page Card***
+/// (Steven, 2026-12-02: "copy in that way, pay attention to spacing"). It
+/// takes the conversation down to 12 above the composer. Its bar holds
+/// *Back to chat* and the pager, their glyphs on the reading column's edges
+/// with their plates 4 outside them. *Edit routine* sits in the heading.
+/// The words run the column's width and start under the heading's 32. The
+/// decisions are 16 under the rule, at the column's start, and end where
+/// the page does. *Back to chat* and Escape close it, and there are no side
+/// arrows.
+#[test]
+fn the_review_is_a_page_spaced_as_the_canvas_draws_it() {
+    let (mut view, _commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    view.review.pending = None;
+    let first = item();
+    let second = wire::ReviewItem {
+        occurrence: Uuid::new_v4(),
+        ..first.clone()
+    };
+    view.review.items = vec![first.clone(), second];
+    view.review.count = 2;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 800.0);
+    let composer = Rect::new(160.0, 700.0, 680.0, 80.0);
+    view.composer_hit_rect = composer;
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let at = |part: Part| {
+        view.review
+            .targets
+            .iter()
+            .find(|(p, _, _)| *p == part)
+            .map(|(_, rect, _)| *rect)
+            .unwrap_or_else(|| panic!("{part:?} drawn"))
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let panel = view.review.panel.expect("the page is drawn");
+    let header = view.review.header.unwrap();
+    let footer = view.review.footer.unwrap();
+    let words = view.review.words_at.expect("the result's words are drawn");
+    let (right, edge) = (composer.x + composer.w, Space::S1.px(Profile::Desktop));
+
+    assert!(close(panel.y, view.viewport.y) && close(panel.w, view.viewport.w));
+    assert!(
+        close(panel.y + panel.h, composer.y - 12.0),
+        "12 above the composer"
+    );
+    let back = at(Part::Close);
+    assert!(
+        close(back.x, composer.x - edge),
+        "Back to chat's arrow on the edge"
+    );
+    assert!(close(back.y, panel.y + 8.0), "8 above the bar's controls");
+    let next = at(Part::Next);
+    assert!(
+        close(next.x + next.w, right + edge),
+        "the pager ends on the edge"
+    );
+    assert!(close(at(Part::Previous).y, back.y), "one bar");
+    let edit = at(Part::EditRoutine);
+    assert!(
+        edit.y > back.y + back.h + 32.0,
+        "the heading 32 under the bar"
+    );
+    assert!(
+        edit.y + edit.h < header.y + header.h,
+        "Edit routine in the heading"
+    );
+    assert!(close(words.x, composer.x) && close(words.w, composer.w));
+    assert!(
+        close(words.y, header.y + header.h),
+        "the words start under 32"
+    );
+    let ok = at(Part::Ok);
+    assert!(
+        close(ok.x, composer.x),
+        "the decisions start at the column's"
+    );
+    assert!(close(ok.y, footer.y + 16.0), "16 under the rule");
+    assert!(
+        close(ok.y + ok.h, panel.y + panel.h),
+        "and end where the page does"
+    );
+    assert!(view.review.sides.is_empty(), "the pager, not side arrows");
+
+    assert!(view.review_action(Part::Close), "Back to chat");
+    assert!(!view.review.open);
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &first));
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    view.review_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty());
+    assert!(!view.review.open, "Escape closes the page");
+}
+
 /// **Run again** (Steven, 2026-11-24: "we should add a retry on the card").
 /// It sits before Skip, runs the Routine at the revision the result
 /// carries, and once the run has started the waiting result is settled as
@@ -1353,6 +1453,7 @@ fn queued(
         text: first.preview.clone(),
         offset: 0,
         next: None,
+        run: None,
     });
 }
 
@@ -1426,6 +1527,7 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
                 text: first.preview.clone(),
                 offset: 0,
                 next: None,
+                run: None,
             }
         })
     ));
@@ -1786,6 +1888,7 @@ fn a_reply_to_a_card_moves_it_on_to_the_next_and_shuts_after_the_last() {
 /// the card vertically"): dragged up the card is taller, up to the room
 /// above the composer, and stays that tall for the next card.
 #[test]
+#[ignore = "the review is a page, with no edge to drag (PAGE, 2026-12-02)"]
 fn dragging_the_cards_top_edge_grows_it_up_to_the_room_above_the_composer() {
     let (mut view, _, _) = surface();
     let (bot, _, _) = view.review_subject().unwrap();
@@ -2048,7 +2151,8 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
     waiting.next_due_ms = Some(now + 3 * 3_600_000 + 60_000);
     view.review.routines = vec![waiting];
     let (meta, _) = view.review_words();
-    assert!(meta.ends_with(" · Next: in 3h"), "{meta}");
+    assert!(!meta.contains("Next"), "the line's end says it: {meta}");
+    assert_eq!(view.review_next_run().as_deref(), Some("Next: in 3h"));
 
     view.viewport = Rect::new(0.0, 0.0, 900.0, 700.0);
     view.composer_hit_rect = Rect::new(100.0, 600.0, 700.0, 80.0);
@@ -2060,6 +2164,11 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
         .find(|(part, _, _)| *part == Part::EditRoutine)
         .map(|(_, at, _)| *at)
         .expect("Edit is on the result's line");
+    let words = view.review.words_at.unwrap();
+    assert!(
+        (edit.x + edit.w - (words.x + words.w)).abs() < 8.0,
+        "the next run and Edit end the line, at the column's edge"
+    );
     assert_eq!(
         view.review_press(edit.x + edit.w / 2.0, edit.y + edit.h / 2.0),
         Some(true)
@@ -2271,6 +2380,7 @@ fn every_card_button_shows_the_arrow() {
 /// the composer, and the chosen height is not lowered to it, so a taller
 /// window shows it again. A value no drag could make changes nothing.
 #[test]
+#[ignore = "the review is a page, with no edge to drag (PAGE, 2026-12-02)"]
 fn a_saved_card_height_comes_back_cut_to_the_room_it_has() {
     let (mut view, _, _) = surface();
     let (bot, _, _) = view.review_subject().unwrap();
@@ -2317,4 +2427,105 @@ fn a_saved_card_height_comes_back_cut_to_the_room_it_has() {
         crate::set_routine_card_height(Some(bad));
         assert_eq!(crate::routine_card_height(), Some(700.0), "{bad}");
     }
+}
+
+/// **The first Enter after opening is Done** (Steven, 2026-12-03: "The
+/// first enter is not working … it closes the card and doesn't switch to
+/// next"): opening the review from its pill leaves the keyboard in the
+/// composer, where Done wears the Enter key. It used to land on the
+/// review's controls with *Back to chat* under it, so Enter closed it.
+#[test]
+fn the_first_enter_after_opening_from_the_pill_is_done() {
+    let (mut view, _commands, _) = surface();
+    idle(&mut view);
+    let first = item();
+    queued(&mut view, &first, 2, vec![]);
+    view.review.open = false;
+    view.focus = Focus::Composer;
+    view.composer_rect();
+    let pill = view
+        .composer_shell
+        .as_ref()
+        .and_then(|s| s.review())
+        .expect("the pill is drawn");
+    assert_eq!(
+        view.review_press(pill.x + pill.w / 2.0, pill.y + pill.h / 2.0),
+        Some(true)
+    );
+    assert!(view.review.open, "the pill opens the review");
+    assert_eq!(view.focus, Focus::Composer, "typing goes to the reply");
+
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(view.review.open, "Enter does not close the review");
+    assert!(matches!(
+        view.review.pending.as_ref().map(|(_, c)| c),
+        Some(wire::Command::SkipReview { done: true, occurrence, .. }) if *occurrence == first.occurrence
+    ));
+}
+
+/// **A press outside the permission list shuts it over the review page**
+/// (Steven, 2026-12-03: "close when in the card mode if I click outside
+/// the popover"): the page took every press over itself first, so the
+/// list never heard of one beside it.
+#[test]
+fn a_press_on_the_review_page_shuts_the_permission_list() {
+    let (mut view, _commands, _) = surface();
+    idle(&mut view);
+    let first = item();
+    queued(&mut view, &first, 2, vec![]);
+    let provider = view
+        .transcript
+        .as_ref()
+        .expect("a Bot's chat")
+        .chat
+        .current_model
+        .provider
+        .clone();
+    let mode = |id: &str, name: &str| koru_ai_wire::AgentModeView {
+        id: id.into(),
+        name: Some(name.into()),
+        description: None,
+    };
+    view.agent_modes.insert(
+        provider,
+        crate::approval_modes::ListedModes {
+            modes: vec![
+                mode("default", "Manual"),
+                mode("acceptEdits", "Accept edits"),
+            ],
+            default: Some("default".into()),
+        },
+    );
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let chip = view
+        .approval_mode_button()
+        .expect("a Bot's chat shows its permission chip");
+    assert_eq!(
+        view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0),
+        Some(true)
+    );
+    let panel = view.approval_mode_panel().expect("the list is open");
+
+    // Beside the list, on the review page's words.
+    let words = view.review.body.expect("the page is drawn");
+    let (x, y) = (words.x + 8.0, words.y + 8.0);
+    assert!(!panel.contains(x, y));
+    view.mouse_down(x, y);
+    assert!(view.approval_mode_panel().is_none(), "the press shuts it");
+    assert!(view.review.open, "and the page stays");
+
+    // A row is the list's, before the page is asked.
+    view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0);
+    let row = view.approval_mode_row_rect(1).expect("a second row");
+    view.mouse_down(row.x + 20.0, row.y + 10.0);
+    assert!(
+        view.approval_mode_panel().is_none(),
+        "chosen, the list shuts"
+    );
 }

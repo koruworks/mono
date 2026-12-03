@@ -1,0 +1,792 @@
+// SPDX-License-Identifier: MPL-2.0
+//! **A run's details on the review page** (Steven, 2026-12-03, the canvas's
+//! *Full Page Card · Run Details*): the header's line says what the run took
+//! and its tokens, after the Bot and when; pressed, they turn the accent,
+//! their chevron turns up, and the details open at the top of the page's
+//! content, pushing the result down: the run's time, as numbers and a bar;
+//! every token count its agent reported and the model that answered, with
+//! the one asked for when that differed; and its tool calls, each with its
+//! kind, time and whether it worked.
+//!
+//! Only what the run's worker measured is shown. A count the agent did not
+//! report says *Not reported*; a run that measured nothing offers no
+//! details.
+use super::*;
+use koru_ai_core::bots::routines::{RoutineRunReport, RunToolTime};
+use koru_draw::el::{El, Key, Length, Role, col, divider, icon, leaf, row, spacer, text};
+use koru_draw::theme::{IconSize, Ink, Line, Metric, Radius, Surface, roles};
+use koru_i18n::number::{compact, decimal, seconds_tenths};
+use koru_i18n::time::elapsed;
+use koru_i18n::{Lang, fill};
+
+/// The panel the open details are drawn in: its outline is stroked where
+/// it was laid out.
+pub(super) const PANEL: &str = "Routine run details";
+/// The header's toggle: the run's facts and their chevron.
+pub(super) const TOGGLE: &str = "Routine run details toggle";
+
+/// How many tool calls show before *Show all*.
+const FIRST_TOOLS: usize = 5;
+/// The tool list's time column, its numbers' right edge aligned.
+const DURATION_W: Metric = Metric::new("RUN_TOOL_DURATION", 48.0);
+/// The time bar's thickness.
+const BAR_H: f32 = 6.0;
+/// The toggle's chevron, the canvas's 12.
+const CHEVRON: f32 = 12.0;
+
+/// A measured value: 16 on 22 at the chrome's weight — the canvas's 16/500.
+fn value() -> theme::TextStyle {
+    theme::TextStyle::new(
+        theme::app_metrics(theme::text_metrics::UI_HEADING),
+        theme::FontWeight::Medium,
+    )
+}
+const VALUE: koru_draw::theme::tokens::TextRole =
+    koru_draw::theme::tokens::TextRole::new("run_details_value", value);
+
+/// What the open details are drawn from, and how the person left them.
+pub(super) struct Spec {
+    pub id: Uuid,
+    pub lang: Lang,
+    pub report: RoutineRunReport,
+    pub failed_only: bool,
+    pub all: bool,
+    /// The Bot's agent, for the model's mark: the provider and whether it
+    /// is an agent.
+    pub provider: Option<(koru_ai_core::AiProviderId, bool)>,
+}
+
+/// Whether the run measured anything worth its details.
+pub(super) fn measured(report: &RoutineRunReport) -> bool {
+    report.took_ms.is_some() || report.tokens.is_some() || !report.tools.is_empty()
+}
+
+/// **The run's tokens, in one number** (Steven, 2026-12-03): input and
+/// output, and the cache's reads and writes when the agent counts them
+/// beside its input, so two agents' totals mean the same. Reasoning is not
+/// added: agents count it inside their output.
+pub(super) fn total_tokens(report: &RoutineRunReport) -> Option<u64> {
+    let tokens = report.tokens.as_ref()?;
+    if tokens.input.is_none() && tokens.output.is_none() {
+        return None;
+    }
+    let beside = if tokens.cache_read_in_input == Some(false) {
+        tokens.cache_read.unwrap_or(0) + tokens.cache_write.unwrap_or(0)
+    } else {
+        0
+    };
+    Some(tokens.input.unwrap_or(0) + tokens.output.unwrap_or(0) + beside)
+}
+
+fn failed(report: &RoutineRunReport) -> usize {
+    report.tools.iter().filter(|tool| !tool.succeeded).count()
+}
+
+fn calls(report: &RoutineRunReport) -> u64 {
+    report.tools.len() as u64 + u64::from(report.tools_more)
+}
+
+/// The header's facts: *4m 12s · 47.1k tokens*. Empty when the run
+/// measured neither; its tool calls and model are the details' to say.
+pub(super) fn facts(lang: Lang, report: &RoutineRunReport) -> String {
+    let mut parts = vec![];
+    if let Some(ms) = report.took_ms {
+        parts.push(elapsed(lang, ms));
+    }
+    if let Some(total) = total_tokens(report) {
+        parts.push(fill(
+            t(lang, Words::BotsRunTokensTotal),
+            &[&compact(lang, total)],
+        ));
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn key(id: Uuid, part: Part) -> Key {
+    Key::model(id.as_u128(), part.name())
+}
+
+/// **The header's toggle** (2026-12-03): the run's facts and a chevron that
+/// turns up as the details open (`turn`, 0 shut to 1 open) — both in the
+/// accent while they are open. With its width.
+pub(super) fn toggle(
+    engine: &mut TextEngine,
+    id: Uuid,
+    lang: Lang,
+    report: &RoutineRunReport,
+    open: bool,
+    turn: f32,
+    keys: &mut Vec<(Part, Key, bool)>,
+) -> Option<(El, f32)> {
+    if !measured(report) {
+        return None;
+    }
+    let mut facts = facts(lang, report);
+    if facts.is_empty() {
+        facts = t(lang, Words::BotsRunDetails).to_owned();
+    }
+    let toggle = key(id, Part::RunDetails);
+    keys.push((Part::RunDetails, toggle, true));
+    let facts_w = engine.simple_layout(&facts, crate::role::meta()).width();
+    let gap = 5.0;
+    let pad = Space::S1.px(Profile::Desktop);
+    let el = row(TOGGLE)
+        .pad_x(Space::S1)
+        .radius(Radius::S)
+        .gap(Space::Px(gap))
+        .items_center()
+        .child(
+            text(facts)
+                .role(roles::META)
+                .ink(if open { Ink::Accent } else { Ink::Secondary })
+                .w(Length::Runtime(facts_w, "measured run facts")),
+        )
+        .child(
+            leaf("Routine run details chevron", Chevron { turn, open })
+                .decorative()
+                .w(Length::Runtime(CHEVRON, "run details chevron"))
+                .h(Length::Runtime(CHEVRON, "run details chevron")),
+        )
+        .states(&controls::LINK_STATES)
+        .id(toggle)
+        .hit()
+        .focusable()
+        .semantics(Role::Button)
+        .name_text(t(lang, Words::BotsRunDetails));
+    Some((el, facts_w + gap + CHEVRON + 2.0 * pad))
+}
+
+/// The toggle's chevron, turning as the model picker's does.
+struct Chevron {
+    turn: f32,
+    open: bool,
+}
+
+impl koru_draw::el::Leaf for Chevron {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (CHEVRON, CHEVRON)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let p = theme::p();
+        crate::paint_turning_caret(
+            canvas,
+            root,
+            engine,
+            at,
+            CHEVRON,
+            self.turn,
+            if self.open { p.accent } else { p.text_dim },
+        );
+    }
+}
+
+/// The open details, with their controls' keys in `keys`.
+pub(super) fn tree(
+    engine: &mut TextEngine,
+    spec: &Spec,
+    width: f32,
+    keys: &mut Vec<(Part, Key, bool)>,
+) -> Option<El> {
+    if !measured(&spec.report) {
+        return None;
+    }
+    let inner = (width - 2.0 * Space::S4.px(Profile::Desktop)).max(1.0);
+    let sections = [
+        time_section(spec.lang, &spec.report),
+        tokens_section(engine, spec, inner),
+        tools_section(engine, spec, inner, keys),
+    ];
+    let mut panel = col(PANEL).bg(Surface::Raised).radius(Radius::XL);
+    for (at, section) in sections.into_iter().flatten().enumerate() {
+        if at > 0 {
+            panel = panel.child(divider(Line::Divider));
+        }
+        panel = panel.child(section);
+    }
+    Some(panel)
+}
+
+/// A section's heading: small capitals in the hint's ink.
+fn label(words: &str) -> El {
+    text(words.to_uppercase())
+        .role(roles::HINT)
+        .ink(Ink::Hint)
+        .emphasis(true)
+}
+
+/// A section: 16 in from the panel's sides, 12 from its rules.
+fn section(name: &'static str) -> El {
+    col(name).pad_x(Space::S4).pad_y(Space::S3).gap(Space::S3)
+}
+
+/// One measured figure: its name, its value and an optional note under it.
+fn stat(name: &str, value: Option<String>, note: Option<&str>, lang: Lang) -> El {
+    let mut el = col("Routine run stat")
+        .fill()
+        .gap(Space::S0_5)
+        .child(text(name).role(roles::HINT).ink(Ink::Hint));
+    el = match value {
+        Some(value) => el.child(text(value).role(VALUE).ink(Ink::Primary)),
+        None => el.child(
+            text(t(lang, Words::BotsRunNotReported))
+                .role(roles::ROW)
+                .ink(Ink::Hint),
+        ),
+    };
+    if let Some(note) = note {
+        el = el.child(text(note).role(roles::HINT).ink(Ink::Hint));
+    }
+    el
+}
+
+fn stats(name: &'static str, cells: Vec<El>, columns: usize) -> El {
+    let mut el = row(name).gap(Space::S4).items_start();
+    let count = cells.len();
+    for cell in cells {
+        el = el.child(cell);
+    }
+    // Empty cells keep the columns where the row above has them.
+    for _ in count..columns {
+        el = el.child(col("Routine run stat").fill());
+    }
+    el
+}
+
+fn time_section(lang: Lang, report: &RoutineRunReport) -> Option<El> {
+    let took = report.took_ms?;
+    let active = report.active_ms;
+    let model = report.tokens.as_ref().and_then(|t| t.api_ms);
+    let figures = stats(
+        "Routine run time stats",
+        vec![
+            stat(
+                t(lang, Words::BotsRunTookLabel),
+                Some(elapsed(lang, took)),
+                Some(t(lang, Words::BotsRunTookNote)),
+                lang,
+            ),
+            stat(
+                t(lang, Words::BotsRunActive),
+                active.map(|ms| elapsed(lang, ms)),
+                Some(t(lang, Words::BotsRunActiveNote)),
+                lang,
+            ),
+            stat(
+                t(lang, Words::BotsRunModelTime),
+                model.map(|ms| elapsed(lang, ms)),
+                Some(t(lang, Words::BotsRunModelTimeNote)),
+                lang,
+            ),
+        ],
+        3,
+    );
+    let mut el = section("Routine run time")
+        .child(label(t(lang, Words::BotsRunSectionTime)))
+        .child(figures);
+    // The bar: the model's share, the rest of the agent's work, and the
+    // wait — only from what was measured, so it never invents a share.
+    if let Some(active) = active.filter(|_| took > 0) {
+        let model = model.unwrap_or(0).min(active);
+        el = el.child(
+            leaf(
+                "Routine run time bar",
+                TimeBar {
+                    model: model as f32 / took as f32,
+                    active: active.min(took) as f32 / took as f32,
+                },
+            )
+            .decorative()
+            .h(Length::Runtime(BAR_H, "run time bar")),
+        );
+    }
+    Some(el)
+}
+
+fn tokens_section(engine: &mut TextEngine, spec: &Spec, inner: f32) -> Option<El> {
+    let lang = spec.lang;
+    let tokens = spec.report.tokens.as_ref()?;
+    let n = |count: Option<u64>| count.map(|count| compact(lang, count));
+    let first = stats(
+        "Routine run token stats",
+        vec![
+            stat(t(lang, Words::BotsRunInput), n(tokens.input), None, lang),
+            stat(t(lang, Words::BotsRunOutput), n(tokens.output), None, lang),
+            stat(
+                t(lang, Words::BotsRunReasoning),
+                n(tokens.reasoning),
+                None,
+                lang,
+            ),
+            stat(
+                t(lang, Words::BotsRunModelCallsLabel),
+                tokens.model_calls.map(|count| decimal(lang, count)),
+                None,
+                lang,
+            ),
+        ],
+        4,
+    );
+    let cache_note = match tokens.cache_read_in_input {
+        Some(true) => Some(t(lang, Words::BotsRunCacheIncluded)),
+        Some(false) => Some(t(lang, Words::BotsRunCacheSeparate)),
+        None => None,
+    };
+    let second = stats(
+        "Routine run cache stats",
+        vec![
+            stat(
+                t(lang, Words::BotsRunCacheRead),
+                n(tokens.cache_read),
+                cache_note.filter(|_| tokens.cache_read.is_some()),
+                lang,
+            ),
+            stat(
+                t(lang, Words::BotsRunCacheWrite),
+                n(tokens.cache_write),
+                None,
+                lang,
+            ),
+        ],
+        4,
+    );
+    let mut el = section("Routine run tokens")
+        .child(label(t(lang, Words::BotsRunSectionTokens)))
+        .child(first)
+        .child(second);
+    if let Some(model) = tokens.model.as_deref() {
+        el = el.child(model_row(engine, spec, model, inner));
+    }
+    Some(el)
+}
+
+/// The model that answered, in its provider's mark, and the one asked for
+/// when that was another.
+fn model_row(engine: &mut TextEngine, spec: &Spec, model: &str, inner: f32) -> El {
+    let lang = spec.lang;
+    let mut note = t(lang, Words::BotsRunAnswered).to_owned();
+    if let Some(asked) = spec
+        .report
+        .requested_model
+        .as_deref()
+        .filter(|a| *a != model)
+    {
+        note = format!(
+            "{note} \u{b7} {}",
+            fill(t(lang, Words::BotsRunAskedFor), &[asked])
+        );
+    }
+    let mark = IconSize::S.px(Profile::Desktop);
+    let model_w = engine
+        .simple_layout(
+            model,
+            crate::role::meta().with_weight(theme::FontWeight::SemiBold),
+        )
+        .width()
+        .min((inner - mark - 4.0 * Space::S2.px(Profile::Desktop)).max(0.0));
+    let mut el = row("Routine run model")
+        .bg(Surface::Chip)
+        .radius(Radius::M)
+        .pad_x(Space::S2_5)
+        .pad_y(Space::S2)
+        .gap(Space::S2)
+        .items_center();
+    if let Some((provider, agent)) = &spec.provider {
+        el = el.child(
+            leaf(
+                "Routine run model mark",
+                Mark {
+                    provider: provider.clone(),
+                    agent: *agent,
+                },
+            )
+            .decorative()
+            .w(Length::Runtime(mark, "model mark"))
+            .h(Length::Runtime(mark, "model mark")),
+        );
+    }
+    el.child(
+        text(model)
+            .role(roles::META)
+            .ink(Ink::Primary)
+            .emphasis(true)
+            .truncate()
+            .w(Length::Runtime(model_w, "bounded model name")),
+    )
+    .child(text(note).role(roles::META).ink(Ink::Hint).truncate())
+}
+
+fn tools_section(
+    engine: &mut TextEngine,
+    spec: &Spec,
+    inner: f32,
+    keys: &mut Vec<(Part, Key, bool)>,
+) -> Option<El> {
+    let lang = spec.lang;
+    let report = &spec.report;
+    if report.tools.is_empty() {
+        return None;
+    }
+    let calls = calls(report);
+    let failed = failed(report);
+    let mut count = if calls == 1 {
+        t(lang, Words::BotsRunCallOne).to_owned()
+    } else {
+        fill(t(lang, Words::BotsRunCallMany), &[&decimal(lang, calls)])
+    };
+    if failed > 0 {
+        count = format!(
+            "{count} \u{b7} {}",
+            fill(
+                t(lang, Words::BotsRunFailedCount),
+                &[&decimal(lang, failed as u64)]
+            )
+        );
+    }
+    let mut head = row("Routine run tools head")
+        .gap(Space::S2)
+        .items_center()
+        .child(label(t(lang, Words::BotsRunSectionTools)))
+        .child(text(count).role(roles::HINT).ink(Ink::Hint))
+        .child(spacer());
+    if failed > 0 {
+        let filter = key(spec.id, Part::RunFailedOnly);
+        keys.push((Part::RunFailedOnly, filter, true));
+        let words = if spec.failed_only {
+            t(lang, Words::BotsRunAllCalls)
+        } else {
+            t(lang, Words::BotsRunFailedOnly)
+        };
+        head = head.child(
+            row("Routine run failed only")
+                .pad_x(Space::S1)
+                .radius(Radius::S)
+                .items_center()
+                .child(text(words).role(roles::HINT).ink(Ink::Secondary))
+                .states(&controls::LINK_STATES)
+                .id(filter)
+                .hit()
+                .focusable()
+                .semantics(Role::Button)
+                .name_text(words),
+        );
+    }
+    let shown: Vec<&RunToolTime> = report
+        .tools
+        .iter()
+        .filter(|tool| !spec.failed_only || !tool.succeeded)
+        .collect();
+    let limit = if spec.all || spec.failed_only {
+        shown.len()
+    } else {
+        FIRST_TOOLS.min(shown.len())
+    };
+    let mut list = col("Routine run tool list");
+    for (at, tool) in shown.iter().take(limit).enumerate() {
+        if at > 0 {
+            list = list.child(divider(Line::Divider));
+        }
+        list = list.child(tool_row(engine, lang, tool, inner));
+    }
+    let mut el = section("Routine run tools").child(head).child(list);
+    if limit < shown.len() {
+        let all = key(spec.id, Part::RunShowAll);
+        keys.push((Part::RunShowAll, all, true));
+        let words = fill(t(lang, Words::BotsRunShowAll), &[&decimal(lang, calls)]);
+        el = el.child(
+            row("Routine run show all")
+                .pad_x(Space::S1)
+                .radius(Radius::S)
+                .items_center()
+                .align_self(koru_draw::el::Align::Start)
+                .child(text(words.clone()).role(roles::META).ink(Ink::Secondary))
+                .states(&controls::LINK_STATES)
+                .id(all)
+                .hit()
+                .focusable()
+                .semantics(Role::Button)
+                .name_text(&words),
+        );
+    } else if report.tools_more > 0 && (spec.all || spec.failed_only) {
+        el = el.child(
+            text(fill(
+                t(lang, Words::BotsRunMoreNotListed),
+                &[&decimal(lang, u64::from(report.tools_more))],
+            ))
+            .role(roles::META)
+            .ink(Ink::Hint),
+        );
+    }
+    Some(el)
+}
+
+/// A tool kind's glyph and its name, in the words the agent's session view
+/// already gives it.
+fn kind(kind: &str) -> (char, Words) {
+    match kind {
+        "command_execution" => (icons::TERMINAL, Words::TerminalManagedToolCommand),
+        "file_change" => (icons::NOTE_PENCIL, Words::TerminalManagedToolFileChange),
+        "web_search" => (icons::GLOBE, Words::TerminalManagedToolWebSearch),
+        "mcp_tool" => (icons::WRENCH, Words::TerminalManagedToolMcp),
+        "image_generation" => (icons::IMAGE, Words::TerminalManagedToolImageGeneration),
+        _ => (icons::WRENCH, Words::TerminalManagedToolDynamic),
+    }
+}
+
+fn tool_row(engine: &mut TextEngine, lang: Lang, tool: &RunToolTime, inner: f32) -> El {
+    let (glyph, words) = kind(&tool.kind);
+    let kind_words = t(lang, words);
+    let icon_w = IconSize::S.px(Profile::Desktop);
+    let gap = Space::S2_5.px(Profile::Desktop);
+    let kind_w = engine
+        .simple_layout(kind_words, crate::role::hint())
+        .width();
+    // The call's own words give way to its kind, time and mark.
+    let room = (inner - 2.0 * icon_w - kind_w - DURATION_W.value - 4.0 * gap).max(0.0);
+    let (label, label_w) = mono_fit(engine, &tool.label, room);
+    row("Routine run tool")
+        .pad_y(Space::S2)
+        .gap(Space::S2_5)
+        .items_center()
+        .child(icon(glyph, IconSize::S).decorative().ink(Ink::Hint))
+        .child(
+            leaf(
+                "Routine run tool name",
+                Mono {
+                    words: label,
+                    failed: !tool.succeeded,
+                },
+            )
+            .semantic()
+            .name_text(&tool.label)
+            .w(Length::Runtime(label_w, "measured tool name"))
+            .h(Length::Runtime(
+                crate::role::meta().metrics.line_height,
+                "tool name line",
+            )),
+        )
+        .child(spacer())
+        .child(text(kind_words).role(roles::HINT).ink(Ink::Hint))
+        .child(
+            row("Routine run tool time")
+                .w(DURATION_W)
+                .items_center()
+                .child(spacer())
+                .child(
+                    text(seconds_tenths(lang, tool.ms))
+                        .role(roles::HINT)
+                        .ink(Ink::Secondary),
+                ),
+        )
+        .child(if tool.succeeded {
+            icon(icons::CHECK, IconSize::S)
+                .decorative()
+                .ink(Ink::Success)
+        } else {
+            // A failure in the destructive red, which no ink names.
+            let s = IconSize::S.px(Profile::Desktop);
+            leaf("Routine run tool failed", Failed)
+                .decorative()
+                .w(Length::Runtime(s, "status mark"))
+                .h(Length::Runtime(s, "status mark"))
+        })
+}
+
+/// A failed call's mark: the close glyph in the destructive red.
+struct Failed;
+
+impl koru_draw::el::Leaf for Failed {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        let s = IconSize::S.px(Profile::Desktop);
+        (s, s)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let layout = engine.icon_layout(icons::WINDOW_CLOSE, at.h);
+        let x = at.x + (at.w - layout.width()) * 0.5;
+        let y = at.y + (at.h - layout.height()) * 0.5;
+        scene::draw_layout(canvas, root, &layout, x, y, Some(theme::p().close_hover));
+    }
+}
+
+/// A tool call's words in the code face, cut to `room` with an ellipsis.
+fn mono_fit(engine: &mut TextEngine, words: &str, room: f32) -> (String, f32) {
+    let style = crate::role::meta();
+    let measure = |engine: &mut TextEngine, s: &str| {
+        engine
+            .simple_layout_in(s, style, theme::code_stack())
+            .width()
+    };
+    let full = measure(engine, words);
+    if full <= room {
+        return (words.to_owned(), full);
+    }
+    let mut chars: Vec<char> = words.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let cut: String = chars.iter().collect::<String>() + "\u{2026}";
+        let w = measure(engine, &cut);
+        if w <= room {
+            return (cut, w);
+        }
+    }
+    (String::new(), 0.0)
+}
+
+struct Mono {
+    words: String,
+    failed: bool,
+}
+
+impl koru_draw::el::Leaf for Mono {
+    fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        (
+            width.unwrap_or(0.0),
+            crate::role::meta().metrics.line_height,
+        )
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let layout = engine.simple_layout_in(&self.words, crate::role::meta(), theme::code_stack());
+        let colour = if self.failed {
+            theme::p().close_hover
+        } else {
+            theme::p().text
+        };
+        let y = at.y + (at.h - layout.height()) * 0.5;
+        scene::draw_layout(canvas, root, &layout, at.x, y, Some(colour));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Model,
+    Active,
+    Waiting,
+}
+
+fn tone(tone: Tone) -> vello::peniko::Color {
+    let p = theme::p();
+    match tone {
+        Tone::Model => p.accent,
+        Tone::Active => p.accent.with_alpha(0.4),
+        Tone::Waiting => p.panel_border,
+    }
+}
+
+/// The run's time as one bar: the model's share, the rest of the agent's
+/// work after it, and the wait on the track.
+struct TimeBar {
+    model: f32,
+    active: f32,
+}
+
+impl koru_draw::el::Leaf for TimeBar {
+    fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        (width.unwrap_or(0.0), BAR_H)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        _: &mut TextEngine,
+        at: Rect,
+        _: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let r = at.h * 0.5;
+        let track = scene::rrect(at.x, at.y, at.w, at.h, r);
+        scene::fill(canvas, root, tone(Tone::Waiting), &track);
+        canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &track);
+        let model_w = at.w * self.model.clamp(0.0, 1.0);
+        let active_w = at.w * self.active.clamp(0.0, 1.0);
+        scene::fill(
+            canvas,
+            root,
+            tone(Tone::Active),
+            &scene::rect(at.x, at.y, active_w, at.h),
+        );
+        scene::fill(
+            canvas,
+            root,
+            tone(Tone::Model),
+            &scene::rect(at.x, at.y, model_w, at.h),
+        );
+        canvas.pop_layer();
+    }
+}
+
+/// The provider's mark, as the model picker draws it.
+struct Mark {
+    provider: koru_ai_core::AiProviderId,
+    agent: bool,
+}
+
+impl koru_draw::el::Leaf for Mark {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        let s = IconSize::S.px(Profile::Desktop);
+        (s, s)
+    }
+    fn paint(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        crate::model_picker::draw_provider_mark(
+            canvas,
+            root,
+            engine,
+            &self.provider,
+            self.agent,
+            at,
+            theme::p().text_dim,
+        );
+    }
+}
+
+/// Stroke the open panel's outline where it was laid out.
+pub(super) fn outline(canvas: &mut Scene, root: Affine, at: Rect) {
+    let r = Radius::XL.px(Profile::Desktop, at.w, at.h);
+    let half = koru_draw::theme::BORDER_W as f32 * 0.5;
+    scene::stroke(
+        canvas,
+        root,
+        theme::p().panel_border,
+        koru_draw::theme::BORDER_W,
+        &scene::rrect(
+            at.x + half,
+            at.y + half,
+            at.w - 2.0 * half,
+            at.h - 2.0 * half,
+            r,
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests;

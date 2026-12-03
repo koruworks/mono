@@ -6,6 +6,8 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
         id: Uuid::from_u128(7),
         title: "r/OpenMultiplayerAI post ideas",
         subtitle: Some("Growth · 12 hours ago · Next: in 11h"),
+        next: None,
+        run: None,
         face: None,
         needs_you: None,
         position: None,
@@ -37,6 +39,7 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
         edit: None,
         focused: None,
         busy,
+        page: None,
     }
 }
 

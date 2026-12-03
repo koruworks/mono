@@ -81,28 +81,48 @@ pub fn decimal_bytes(lang: Lang, value: u64) -> String {
         (1_000_000, Key::SizeMegabytes),
         (1_000_000_000, Key::SizeGigabytes),
     ];
+    si_steps(lang, value, &UNITS)
+        .unwrap_or_else(|| fill(t(lang, Key::SizeBytes), &[&decimal(lang, value)]))
+}
+
+/// **A count, short** — *41.2k*, *1.3M* — for a run's tokens (Steven,
+/// 2026-12-03: the run's details). Rounded exactly as
+/// [`decimal_bytes`] rounds a storage size, so the two read alike; below a
+/// thousand it is the whole number.
+pub fn compact(lang: Lang, value: u64) -> String {
+    const UNITS: [(u128, Key); 3] = [
+        (1_000, Key::CountThousands),
+        (1_000_000, Key::CountMillions),
+        (1_000_000_000, Key::CountBillions),
+    ];
+    si_steps(lang, value, &UNITS).unwrap_or_else(|| decimal(lang, value))
+}
+
+/// `value` in the largest of `units` (1,000 steps) it reaches, one decimal
+/// below 100, filled into that unit's words; `None` below the first step.
+fn si_steps(lang: Lang, value: u64, units: &[(u128, Key); 3]) -> Option<String> {
     let v = u128::from(value);
-    if v < 1_000 {
-        return fill(t(lang, Key::SizeBytes), &[&decimal(lang, value)]);
+    if v < units[0].0 {
+        return None;
     }
-    let mut idx = if v >= 1_000_000_000 {
+    let mut idx = if v >= units[2].0 {
         2
-    } else if v >= 1_000_000 {
+    } else if v >= units[1].0 {
         1
     } else {
         0
     };
     loop {
-        let div = UNITS[idx].0;
+        let div = units[idx].0;
         if v < div * 100 {
             let tenths = (v * 10 + div / 2) / div;
             if tenths >= 1_000 {
                 let whole = (v + div / 2) / div;
-                if whole >= 1_000 && idx + 1 < UNITS.len() {
+                if whole >= 1_000 && idx + 1 < units.len() {
                     idx += 1;
                     continue;
                 }
-                return fill(t(lang, UNITS[idx].1), &[&decimal(lang, whole as u64)]);
+                return Some(fill(t(lang, units[idx].1), &[&decimal(lang, whole as u64)]));
             }
             let whole = (tenths / 10) as u64;
             let frac = (tenths % 10) as u8;
@@ -114,15 +134,29 @@ pub fn decimal_bytes(lang: Lang, value: u64) -> String {
                 spelled.push(localize_digit(lang, b'0' + frac));
                 spelled
             };
-            return fill(t(lang, UNITS[idx].1), &[&number]);
+            return Some(fill(t(lang, units[idx].1), &[&number]));
         }
         let whole = (v + div / 2) / div;
-        if whole >= 1_000 && idx + 1 < UNITS.len() {
+        if whole >= 1_000 && idx + 1 < units.len() {
             idx += 1;
             continue;
         }
-        return fill(t(lang, UNITS[idx].1), &[&decimal(lang, whole as u64)]);
+        return Some(fill(t(lang, units[idx].1), &[&decimal(lang, whole as u64)]));
     }
+}
+
+/// Seconds to a tenth — *2.1 s*, *30.0 s* — for a tool call's time, where
+/// the tenth is what tells two quick calls apart. From a minute up it is
+/// [`crate::time::elapsed`].
+pub fn seconds_tenths(lang: Lang, ms: u64) -> String {
+    if ms >= 60_000 {
+        return crate::time::elapsed(lang, ms);
+    }
+    let tenths = (ms + 50) / 100;
+    let mut spelled = decimal(lang, tenths / 10);
+    spelled.push(decimal_separator(lang));
+    spelled.push(localize_digit(lang, b'0' + (tenths % 10) as u8));
+    fill(t(lang, Key::RunDurationSeconds), &[&spelled])
 }
 
 /// Format a nonnegative fractional setting with at most two decimal places.
@@ -166,7 +200,7 @@ fn localize_digit(lang: Lang, ascii: u8) -> char {
 
 #[cfg(test)]
 mod tests {
-    use super::{bytes, decimal, decimal_bytes};
+    use super::{bytes, compact, decimal, decimal_bytes, seconds_tenths};
     use crate::Lang;
 
     #[test]
@@ -265,5 +299,38 @@ mod tests {
     fn decimal_handles_u64_max() {
         assert_eq!(decimal(Lang::En, u64::MAX), "18,446,744,073,709,551,615");
         assert_eq!(decimal(Lang::Ar, u64::MAX), "١٨٬٤٤٦٬٧٤٤٬٠٧٣٬٧٠٩٬٥٥١٬٦١٥");
+    }
+
+    /// **A run's tokens, short** (2026-12-03): rounded as a storage size
+    /// is, below a thousand whole.
+    #[test]
+    fn a_count_reads_short_in_every_language() {
+        assert_eq!(compact(Lang::En, 0), "0");
+        assert_eq!(compact(Lang::En, 999), "999");
+        assert_eq!(compact(Lang::En, 1_000), "1k");
+        assert_eq!(compact(Lang::En, 41_234), "41.2k");
+        assert_eq!(compact(Lang::En, 36_000), "36k");
+        assert_eq!(compact(Lang::En, 999_500), "1M");
+        assert_eq!(compact(Lang::En, 1_250_000), "1.3M");
+        assert_eq!(compact(Lang::De, 41_234), "41,2 Tsd.");
+        for lang in Lang::ALL {
+            for value in [0, 999, 1_000, 41_234, 1_250_000, u64::MAX] {
+                let spelled = compact(lang, value);
+                assert!(!spelled.contains("{}"), "{} {spelled}", lang.tag());
+                assert!(!spelled.trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_call_reads_to_the_tenth_of_a_second() {
+        assert_eq!(seconds_tenths(Lang::En, 2_100), "2.1s");
+        assert_eq!(seconds_tenths(Lang::En, 30_000), "30.0s");
+        assert_eq!(seconds_tenths(Lang::En, 260), "0.3s");
+        assert_eq!(seconds_tenths(Lang::De, 4_800), "4,8 s");
+        assert_eq!(
+            seconds_tenths(Lang::En, 61_000),
+            crate::time::elapsed(Lang::En, 61_000)
+        );
     }
 }

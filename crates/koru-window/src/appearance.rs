@@ -69,8 +69,15 @@ pub struct Appearance {
     pub icon_pack: Option<koru_draw::icons::IconPack>,
     pub caret: CaretAppearance,
     pub ui_font: FontChoice,
+    /// The face the document body draws; while it follows the app font
+    /// ([`Self::body_follows_app`]), the app font's.
     pub body_font: FontChoice,
     pub headings_font: FontChoice,
+    /// Whether the body and headings fonts are *Same as app*: kept a state
+    /// rather than a face, so a window that applies it goes on following an
+    /// App font change.
+    pub body_follows_app: bool,
+    pub headings_follows_app: bool,
     pub code_font: FontChoice,
     /// The AI chat's face, or `None` while it follows the app font — kept a
     /// state rather than a face, so a window that applies it goes on
@@ -96,6 +103,17 @@ impl Default for Appearance {
 
 impl Appearance {
     pub fn from_section(section: &GlobalSettings) -> Self {
+        let ui_font = theme::resolve_font(theme::FontSlot::Ui, &section.ui_font);
+        let follows_app = |setting: &koru_settings::FontSetting| {
+            *setting == koru_settings::FontSetting::FollowApp
+        };
+        let document_font = |slot, setting: &koru_settings::FontSetting| {
+            if follows_app(setting) {
+                ui_font
+            } else {
+                theme::resolve_font(slot, setting)
+            }
+        };
         Self {
             text_rendering: koru_settings::TextRenderingPreferences::from_section(section),
             heading_weight: section.heading_weight,
@@ -104,13 +122,16 @@ impl Appearance {
                 .icon_pack
                 .map(|pack| koru_draw::icons::IconPack::parse(pack.token())),
             caret: CaretAppearance::from_section(section),
-            ui_font: theme::resolve_font(theme::FontSlot::Ui, &section.ui_font),
-            body_font: theme::resolve_font(theme::FontSlot::Body, &section.body_font),
-            headings_font: theme::resolve_font(theme::FontSlot::Headings, &section.headings_font),
-            code_font: theme::resolve_font(theme::FontSlot::Code, &section.code_font),
+            ui_font,
+            body_font: document_font(theme::FontSlot::Body, &section.body_font),
+            headings_font: document_font(theme::FontSlot::Headings, &section.headings_font),
+            body_follows_app: follows_app(&section.body_font),
+            headings_follows_app: follows_app(&section.headings_font),
+            code_font: document_font(theme::FontSlot::Code, &section.code_font),
             // A family missing here follows the app font too.
             chat_font: match &section.chat_font {
                 koru_settings::FontSetting::FollowDefault => None,
+                koru_settings::FontSetting::FollowApp => Some(ui_font),
                 chosen @ koru_settings::FontSetting::Chosen(_) => {
                     Some(theme::resolve_font(theme::FontSlot::Chat, chosen))
                 }
@@ -137,8 +158,19 @@ impl Appearance {
         theme::set_dark(self.effective_dark());
         self.caret.apply();
         theme::set_ui_font(self.ui_font);
-        theme::set_body_font(self.body_font);
-        theme::set_headings_font(self.headings_font);
+        if self.body_follows_app {
+            theme::set_font_setting(theme::FontSlot::Body, koru_settings::FontSetting::FollowApp);
+        } else {
+            theme::set_body_font(self.body_font);
+        }
+        if self.headings_follows_app {
+            theme::set_font_setting(
+                theme::FontSlot::Headings,
+                koru_settings::FontSetting::FollowApp,
+            );
+        } else {
+            theme::set_headings_font(self.headings_font);
+        }
         theme::set_code_font(self.code_font);
         match self.chat_font {
             Some(face) => theme::set_chat_font(face),

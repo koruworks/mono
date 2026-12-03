@@ -552,6 +552,11 @@ pub enum FontSetting {
     /// Use this installed family, by name. On a computer without it the role
     /// draws its default and the choice is kept for one that has it.
     Installed(FamilyName),
+    /// Use whatever the app font is, now and later: a document font set to
+    /// *Same as app* follows an App font change rather than copying the face
+    /// (Steven, 2026-12-02). Persists as `app`. The app font itself cannot
+    /// follow itself, so for it this reads as following the default.
+    FollowApp,
 }
 
 impl FontSetting {
@@ -560,7 +565,7 @@ impl FontSetting {
     pub fn family(&self) -> Option<FontFamily> {
         match self {
             Self::Chosen(family) => Some(*family),
-            Self::FollowDefault | Self::Installed(_) => None,
+            Self::FollowDefault | Self::FollowApp | Self::Installed(_) => None,
         }
     }
 
@@ -568,7 +573,7 @@ impl FontSetting {
     pub fn installed(&self) -> Option<&FamilyName> {
         match self {
             Self::Installed(name) => Some(name),
-            Self::FollowDefault | Self::Chosen(_) => None,
+            Self::FollowDefault | Self::FollowApp | Self::Chosen(_) => None,
         }
     }
 
@@ -576,6 +581,9 @@ impl FontSetting {
     /// installed family, anything else a bundled one. A name that is not
     /// storable follows the default.
     pub fn parse_file_value(value: &str) -> Self {
+        if value.trim() == Self::FOLLOW_APP_FILE_VALUE {
+            return Self::FollowApp;
+        }
         match value.strip_prefix("family:") {
             Some(name) => FamilyName::new(name).map_or(Self::FollowDefault, Self::Installed),
             None => Self::Chosen(FontFamily::parse(value)),
@@ -588,8 +596,13 @@ impl FontSetting {
             Self::FollowDefault => None,
             Self::Chosen(family) => Some(family.token().to_owned()),
             Self::Installed(name) => Some(format!("family:{}", name.as_str())),
+            Self::FollowApp => Some(Self::FOLLOW_APP_FILE_VALUE.to_owned()),
         }
     }
+
+    /// `preferences.conf`'s spelling of [`Self::FollowApp`]: not a family
+    /// token, so no bundled family can be read as it.
+    pub const FOLLOW_APP_FILE_VALUE: &'static str = "app";
 }
 
 /// A document's body text size, in px: one of the sizes Settings offers.

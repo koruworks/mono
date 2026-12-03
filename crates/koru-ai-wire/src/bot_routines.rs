@@ -348,4 +348,7 @@ pub struct ReviewDetail {
     /// What the person replied to this result, when they did (2026-11-24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replied: Option<String>,
+    /// What the run took and spent, with the last chunk (2026-12-03).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
 }
