@@ -20,8 +20,8 @@ use vello::Scene;
 use vello::kurbo::Affine;
 
 /// The virtual sheet a miniature is laid out on: a page's text column.
-pub const SHEET_W: f32 = 520.0;
-const PAD: f32 = 36.0;
+pub const SHEET_W: f32 = 380.0;
+const PAD: f32 = 26.0;
 const INDENT: f32 = 22.0;
 const BLOCK_GAP: f32 = 8.0;
 /// A canvas card left to size itself has no height; this stands in for it.
@@ -70,7 +70,23 @@ pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) ->
     let width = SHEET_W - 2.0 * PAD;
     let mut y = PAD;
     let mut numbered = 0usize;
+    // **A list's style is its container's** (a block that holds blocks is a
+    // container): the items under a `listblock` are its rows and carry no
+    // style of their own, so each takes the style of the list it sits in.
+    let mut lists: Vec<(usize, Option<String>)> = Vec::new();
     for node in &preview.nodes {
+        while lists.last().is_some_and(|(depth, _)| *depth >= node.depth) {
+            lists.pop();
+        }
+        if node.kind == "listblock" {
+            lists.push((node.depth, node.list_style.clone()));
+            numbered = 0;
+            continue;
+        }
+        let in_list = lists
+            .last()
+            .filter(|(depth, _)| *depth + 1 == node.depth)
+            .and_then(|(_, style)| style.clone());
         if y > sheet_h {
             break;
         }
@@ -85,7 +101,22 @@ pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) ->
         }
         let x = PAD + INDENT * node.depth.saturating_sub(1) as f32;
         let line_w = (SHEET_W - PAD - x).max(INDENT);
-        y += block(engine, &mut out, node, x, y, line_w, &mut numbered) + BLOCK_GAP;
+        let style = node.list_style.clone().or(in_list);
+        let gap = if style.is_some() {
+            BLOCK_GAP * 0.5
+        } else {
+            BLOCK_GAP
+        };
+        y += block(
+            engine,
+            &mut out,
+            node,
+            style.as_deref(),
+            x,
+            y,
+            line_w,
+            &mut numbered,
+        ) + gap;
     }
     Miniature {
         scene: Arc::new(out),
@@ -94,10 +125,12 @@ pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) ->
 }
 
 /// One block of a page at (`x`, `y`); answers the height it took.
+#[allow(clippy::too_many_arguments)]
 fn block(
     engine: &mut TextEngine,
     out: &mut Scene,
     node: &PreviewNode,
+    list_style: Option<&str>,
     x: f32,
     y: f32,
     width: f32,
@@ -148,14 +181,15 @@ fn block(
         return if node.kind == "paragraph" { 10.0 } else { 0.0 };
     }
     let style = match node.heading {
-        Some(1) => theme::role::subtitle(),
-        Some(2) => theme::role::section_heading(),
+        Some(1) => theme::role::title(),
+        Some(2) => theme::role::subtitle(),
+        Some(3) => theme::role::section_heading(),
         Some(_) => theme::role::ui().with_weight(theme::FontWeight::SemiBold),
         None => theme::role::body(),
     };
     let mut text_x = x;
     let marker = 16.0;
-    match node.list_style.as_deref() {
+    match list_style {
         Some("checkbox") => {
             let s = 10.0;
             let box_y = y + 4.0;
@@ -178,7 +212,7 @@ fn block(
             text_x += marker;
             *numbered = 0;
         }
-        Some("numbered") => {
+        Some("number") | Some("letter") => {
             *numbered += 1;
             let n = engine.simple_layout(&format!("{numbered}."), theme::role::body());
             scene::draw_layout(out, root, &n, x, y, Some(p.text_dim));

@@ -72,3 +72,27 @@ fn a_canvas_miniature_needs_placed_cards() {
     });
     assert!(canvas(&mut engine, &preview(vec![card]), 300.0).is_some());
 }
+
+/// **A list's items take its container's style**: the rows under a bulleted
+/// `listblock` draw bullets though they carry no style of their own — the
+/// shape a page's list is stored in.
+#[test]
+fn list_items_take_their_containers_style() {
+    let mut engine = TextEngine::new();
+    let mut list = node(1, "listblock", "");
+    list.list_style = Some("bullet".into());
+    let plain = page(
+        &mut engine,
+        &preview(vec![node(1, "paragraph", "Passport")]),
+        300.0,
+    );
+    let listed = page(
+        &mut engine,
+        &preview(vec![list, node(2, "paragraph", "Passport")]),
+        300.0,
+    );
+    assert!(
+        listed.scene.encoding().n_paths > plain.scene.encoding().n_paths,
+        "the bullet is drawn"
+    );
+}
