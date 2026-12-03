@@ -258,21 +258,24 @@ impl fmt::Display for Toolsets {
 /// the size measured on 2026-11-02 plus about 10% (measured: core 697, docs
 /// measured again when `create_image_upload` and `replace_image` joined `docs`
 /// (see MCP.md). Growth past one is a decision to record in MCP.md's table,
-/// not a number to bump.
+/// not a number to bump. `core` and `chat`, all read-only, were raised on
+/// 2026-12-03 when every read-only tool began publishing `destructiveHint:
+/// false` for OpenAI's app directory (783 and 1,555 bytes measured).
 #[cfg(test)]
 pub(crate) const BUDGETS: [(Toolset, usize); 8] = [
-    (Toolset::Core, 770),
+    (Toolset::Core, 860),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
     (Toolset::Versions, 2_250),
     (Toolset::Tasks, 3_410),
-    (Toolset::Chat, 1_510),
+    (Toolset::Chat, 1_710),
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
-    // Four read-only tools over folders on disk: 2,092 bytes measured
-    // 2026-12-03, budgeted at that plus about 10%. Recorded in MCP.md.
-    (Toolset::Folders, 2_300),
+    // Four read-only tools over folders on disk: 2,188 bytes measured
+    // 2026-12-03 with all three hints, budgeted at that plus about 10%.
+    // Recorded in MCP.md.
+    (Toolset::Folders, 2_410),
 ];
 
 /// What a `tools/list` reply line spends outside its tools: the JSON-RPC
