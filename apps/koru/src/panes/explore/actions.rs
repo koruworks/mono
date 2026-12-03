@@ -58,6 +58,7 @@ pub(super) fn draw_dots(
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Action {
+    NewFolder,
     Import,
     CollapseAll,
     ExpandAll,
@@ -71,8 +72,14 @@ pub enum Action {
 /// are empty.
 pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
     match mode {
-        NavigatorMode::Documents => &[Action::Import, Action::CollapseAll, Action::ExpandAll],
-        NavigatorMode::Files => &[Action::Import],
+        // A folder first: the Library's new container (PLAN.final §5.2),
+        // filed where the person is (Q6).
+        NavigatorMode::Library => &[
+            Action::NewFolder,
+            Action::Import,
+            Action::CollapseAll,
+            Action::ExpandAll,
+        ],
         NavigatorMode::Tasks => &[],
         // No Import: the Agents projection is read-only (Q-E4). The folds are
         // the pane's own furniture, so those two stay.
@@ -93,6 +100,7 @@ pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
 
 pub(super) fn glyph(action: Action) -> char {
     match action {
+        Action::NewFolder => icons::FOLDER,
         Action::Import => icons::IMPORT,
         Action::CollapseAll => icons::FOLD_ALL,
         Action::ExpandAll => icons::UNFOLD_ALL,
@@ -107,6 +115,7 @@ pub(super) fn glyph(action: Action) -> char {
 /// [`NavigatorMode::token`](super::NavigatorMode::token).
 pub(super) fn token(action: Action) -> &'static str {
     match action {
+        Action::NewFolder => "new-folder",
         Action::Import => "import",
         Action::CollapseAll => "collapse-all",
         Action::ExpandAll => "expand-all",
@@ -117,6 +126,7 @@ pub(super) fn label(action: Action, _mode: NavigatorMode) -> &'static str {
     match action {
         // One word in every mode: the row opens the one Import list
         // (`context_menu::import_menu_items`), files and content both.
+        Action::NewFolder => koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryNewFolder),
         Action::Import => "Import…",
         Action::CollapseAll => "Collapse all",
         Action::ExpandAll => "Expand all",

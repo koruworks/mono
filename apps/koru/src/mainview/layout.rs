@@ -435,8 +435,7 @@ impl MainView {
                 use crate::panes::explore::NavigatorMode as Mode;
                 match mode {
                     Mode::Home => self.explore.show_home(),
-                    Mode::Documents => self.explore.show_documents(),
-                    Mode::Files => self.explore.show_files(),
+                    Mode::Library => self.explore.show_library(),
                     Mode::Tasks => self.explore.show_tasks(),
                     Mode::Chats => self.explore.show_chats(),
                     Mode::Agents => self.explore.show_agents(),
@@ -748,8 +747,8 @@ impl MainView {
         let canvas = matches!(tab.view, TabView::Canvas(_));
         if canvas {
             self.explore.show_canvases();
-        } else if self.explore.navigator_mode() != crate::panes::explore::NavigatorMode::Documents {
-            self.explore.show_documents();
+        } else if self.explore.navigator_mode() != crate::panes::explore::NavigatorMode::Library {
+            self.explore.show_library();
         }
         // Manifest ids are the same UUID as the document id; Explore selects by
         // that node id.

@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **The container's half of the Library** (Library PLAN.final §5.1–§5.3):
+//! which document tab is a folder, how a folder is made, what a folder page is
+//! fed, and what its cards ask for.
+//!
+//! A folder is an ordinary document under the manifest kind [`KIND_FOLDER`],
+//! opened as a canvas is: every door that builds a document tab asks
+//! `MainView::document_view`, which builds a [`LibraryPage`] for a folder, and
+//! the tab persists as `TabRef::Document`. The page is host-fed — it reads no
+//! manifest of its own — so this file is where it gets its title, its path and
+//! its children, once per listing push.
+//!
+//! Kept out of `mod.rs`, which gets one-line arms that call in here.
+
+use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
+use koru_core::schema::WorkspaceDoc;
+use koru_core::{DocumentId, NodeId};
+use koru_workspace::Workspace;
+use koru_workspace_host::{PaneRequest, View};
+
+use super::MainView;
+use super::new_document::NewDocument;
+use super::tab::TabView;
+use crate::library_page::{Item, LibraryPage, Request};
+
+/// The kinds a folder page shows: everything a person files.
+fn shown_in_a_folder(kind: &str) -> Option<&'static str> {
+    match kind {
+        KIND_DOCUMENT => Some(KIND_DOCUMENT),
+        KIND_CANVAS => Some(KIND_CANVAS),
+        KIND_FILE => Some(KIND_FILE),
+        KIND_FOLDER => Some(KIND_FOLDER),
+        _ => None,
+    }
+}
+
+impl MainView {
+    fn listed_entry(&self, document: DocumentId) -> Option<&ExploreEntry> {
+        self.entries.as_ref()?.iter().find(|e| e.id == document)
+    }
+
+    /// Whether the listing this window was last handed names `document` as a
+    /// folder.
+    pub(super) fn is_folder_document(&self, document: DocumentId) -> bool {
+        self.listed_entry(document)
+            .is_some_and(|entry| entry.kind == KIND_FOLDER)
+    }
+
+    /// Whether the listing names this Library row as a **file** — asked of
+    /// the listing rather than the drawn rows, which may not be rebuilt yet.
+    pub(super) fn is_listed_file(&self, node: NodeId) -> bool {
+        self.listed_entry(DocumentId::from_uuid(node.as_uuid()))
+            .is_some_and(|entry| entry.kind == KIND_FILE)
+    }
+
+    /// **The folder whose page is in front**, where a new or imported item
+    /// lands (PLAN.final Q6); `None` files it at the root.
+    pub(super) fn folder_in_front(&self) -> Option<DocumentId> {
+        match &self.tabs().active_tab().view {
+            TabView::Library(page) => Some(page.folder),
+            _ => None,
+        }
+    }
+
+    /// *New folder…*: ask for its name, then make it where the person is.
+    pub(super) fn new_folder(&mut self) -> bool {
+        self.menu = None;
+        if self.new_document.is_some() {
+            return false;
+        }
+        let parent = self.folder_in_front();
+        self.new_document = Some(NewDocument::library_folder(&mut self.engine, parent));
+        true
+    }
+
+    /// The folder page for `document`, already holding what the listing says
+    /// is in it.
+    pub(super) fn library_view(&self, document: DocumentId, root: NodeId) -> TabView {
+        let mut page = LibraryPage::new(document, root);
+        let (title, path, items) = self.folder_contents(document);
+        page.set_contents(title, path, items);
+        TabView::Library(Box::new(page))
+    }
+
+    /// [`library_view`](Self::library_view) for a tab coming back from the
+    /// session file, when the workspace's own manifest says it is a folder.
+    pub(super) fn restored_folder(
+        &self,
+        workspace: &Workspace,
+        root: NodeId,
+        document: DocumentId,
+    ) -> Option<TabView> {
+        let folder = match self.listed_entry(document) {
+            Some(entry) => entry.kind == KIND_FOLDER,
+            None => workspace
+                .document_kind(document)
+                .is_some_and(|kind| kind == KIND_FOLDER),
+        };
+        folder.then(|| self.library_view(document, root))
+    }
+
+    /// A folder's title, the folders above it (outermost first) and what it
+    /// holds in the manifest's order, read off the listing.
+    fn folder_contents(
+        &self,
+        folder: DocumentId,
+    ) -> (String, Vec<(DocumentId, String)>, Vec<Item>) {
+        let Some(entries) = self.entries.as_ref() else {
+            return (String::new(), Vec::new(), Vec::new());
+        };
+        let by_id: std::collections::HashMap<DocumentId, &ExploreEntry> =
+            entries.iter().map(|e| (e.id, e)).collect();
+        let title = by_id
+            .get(&folder)
+            .map(|e| e.title.clone())
+            .unwrap_or_default();
+        let mut path = Vec::new();
+        let mut above = by_id.get(&folder).and_then(|e| e.parent);
+        // Bounded by the listing: a parent chain is data, and a cycle must
+        // not hang the window.
+        for _ in 0..entries.len() {
+            let Some(id) = above else { break };
+            let Some(entry) = by_id.get(&id) else { break };
+            path.push((id, entry.title.clone()));
+            above = entry.parent;
+        }
+        path.reverse();
+        let items = entries
+            .iter()
+            .filter(|e| e.parent == Some(folder) && e.trashed_at.is_none())
+            .filter_map(|e| {
+                Some(Item {
+                    id: e.id,
+                    title: e.title.clone(),
+                    kind: shown_in_a_folder(&e.kind)?,
+                    mime: e.mime.clone(),
+                })
+            })
+            .collect();
+        (title, path, items)
+    }
+
+    /// **Every open folder page is handed the new listing** — its title, its
+    /// path and its children — and answers whether it changed, so a push that
+    /// moved nothing in a folder costs that folder nothing. Called from
+    /// `set_entries`; answers whether anything drawn changed.
+    pub(super) fn refresh_library_pages(&mut self) -> bool {
+        let mut folders = Vec::new();
+        for (_, group) in self.panes.iter_groups() {
+            for tab in group.tabs().iter() {
+                if let TabView::Library(page) = &tab.view {
+                    folders.push(page.folder);
+                }
+            }
+        }
+        if folders.is_empty() {
+            return false;
+        }
+        let contents: std::collections::HashMap<DocumentId, _> = folders
+            .into_iter()
+            .map(|folder| (folder, self.folder_contents(folder)))
+            .collect();
+        let mut changed = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Library(page) = &mut tab.view
+                    && let Some((title, path, items)) = contents.get(&page.folder).cloned()
+                {
+                    changed |= page.set_contents(title, path, items);
+                }
+            }
+        }
+        changed
+    }
+
+    /// **Tabs built before the listing knew they were folders become folder
+    /// pages when it does** — `adopt_canvas_kinds`'s rule for a folder. A tab
+    /// opened before the listing that names the kind arrived was built as a
+    /// page over the folder's title root; it keeps its place and only what it
+    /// is looked at through changes. Called from `set_entries`.
+    pub(super) fn adopt_folder_kinds(&mut self) {
+        let Some(entries) = self.entries.as_ref() else {
+            return;
+        };
+        let folders: std::collections::HashSet<DocumentId> = entries
+            .iter()
+            .filter(|entry| entry.kind == KIND_FOLDER)
+            .map(|entry| entry.id)
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let mut adopt = Vec::new();
+        for (path, group) in self.panes.iter_groups() {
+            for (index, tab) in group.tabs().iter().enumerate() {
+                let Some(document) = tab.document.filter(|d| folders.contains(d)) else {
+                    continue;
+                };
+                if tab.draft.is_some() || tab.whats_new.is_some() {
+                    continue;
+                }
+                let TabView::Leaf(leaf) = &tab.view else {
+                    continue;
+                };
+                if let Some(root) = View::document_root(leaf) {
+                    adopt.push((path.clone(), index, document, root));
+                }
+            }
+        }
+        if adopt.is_empty() {
+            return;
+        }
+        for (path, index, document, root) in adopt {
+            let view = self.library_view(document, root);
+            if let Some(tab) = self
+                .panes
+                .group_mut(&path)
+                .and_then(|group| group.tabs_mut().get_mut(index))
+            {
+                tab.view = view;
+                tab.invalidate_size();
+            }
+        }
+        self.mark_tab_widths_stale();
+    }
+
+    /// **What a folder page's card asked for**, answered the way the Library
+    /// row would: a page, a canvas or a folder opens in a tab, a file in its
+    /// app. Drained with the Trash's and the canvas's asks.
+    pub(super) fn drain_library_request(&mut self, ws: &WorkspaceDoc) -> bool {
+        let request = match &mut self.tabs_mut().active_mut().view {
+            TabView::Library(page) => page.take_request(),
+            _ => None,
+        };
+        match request {
+            Some(Request::Open(item)) if item.kind == KIND_FILE => {
+                self.ask_pane(PaneRequest::OpenFile(item.id))
+            }
+            Some(Request::Open(item)) => {
+                self.open_from_explore(ws, NodeId::from_uuid(item.id.as_uuid()))
+            }
+            Some(Request::OpenFolder(folder)) => {
+                self.open_from_explore(ws, NodeId::from_uuid(folder.as_uuid()))
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

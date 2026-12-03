@@ -232,6 +232,9 @@ pub enum MenuAction {
     Canvases,
     /// Make a canvas now — the Canvases flyout's first row (CANVAS P1.3).
     NewCanvas,
+    /// *New folder…*: ask for a name, then file a folder where the person is
+    /// (Library PLAN.final §5.1).
+    NewFolder,
     /// The last row of the Documents flyout when it lists recents: forget
     /// them. It moved here from the Welcome page, which no longer lists them.
     ClearRecents,
@@ -1246,6 +1249,9 @@ impl MenuAction {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::CanvasesTitle)
             }
             MenuAction::NewCanvas => koru_i18n::t(crate::format::lang(), koru_i18n::Key::CanvasNew),
+            MenuAction::NewFolder => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryNewFolderMenu)
+            }
             MenuAction::OpenRecentDocument(id) => {
                 return Cow::Owned(plus_recent_title(id));
             }
@@ -1706,6 +1712,7 @@ impl MenuAction {
             MenuAction::Documents | MenuAction::NewDocument => Some(koru_draw::icons::DOCUMENT),
             MenuAction::OpenRecentFile(_) => Some(koru_draw::icons::FILE),
             MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
+            MenuAction::NewFolder => Some(koru_draw::icons::FOLDER),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
@@ -2323,7 +2330,11 @@ pub fn agent_profile_items() -> Vec<MenuAction> {
 /// Documents flyout: New, then up to ten recents and *Clear recents* under
 /// them — offered only when there is something to clear.
 pub fn document_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewDocument, MenuAction::MiniApp];
+    let mut items = vec![
+        MenuAction::NewDocument,
+        MenuAction::NewFolder,
+        MenuAction::MiniApp,
+    ];
     let recent_start = items.len();
     PLUS_RECENTS.with(|cell| {
         let recents = cell.borrow();

@@ -114,6 +114,7 @@ impl MainView {
                     // settings still parse but reopen on the durable Welcome
                     // floor, so a restored tab is welcome-shaped.
                     TabView::Trash(t) => View::restore(t, workspace, settings),
+                    TabView::Library(_) => {}
                     // **The rail is put back from the tab**, not the other way
                     // round: the container pushes this target into
                     // `rail_mut().set_selected` on the first refresh, so a
@@ -221,6 +222,7 @@ impl MainView {
                     TabView::Leaf(l) => View::capture(l, settings),
                     TabView::Welcome(w) => View::capture(w, settings),
                     TabView::Trash(t) => View::capture(t, settings),
+                    TabView::Library(_) => {}
                     TabView::Tasks(t) => View::capture(t, settings),
                     TabView::Reminders(r) => View::capture(r, settings),
                     TabView::Settings(s) => View::capture(s, settings),
@@ -749,6 +751,11 @@ impl MainView {
             // again from the manifest when it comes back.
             TabView::Canvas(c) => {
                 TabRef::document(t.document.unwrap_or(c.document()), t.home_workspace())
+            }
+            // A folder is a document tab like a canvas: its id, and the kind
+            // read again from the manifest when it comes back.
+            TabView::Library(l) => {
+                TabRef::document(t.document.unwrap_or(l.folder), t.home_workspace())
             }
             // **What the tab is over, by preference.** `Tab.document`
             // is the manifest's id and survives the round trip; the

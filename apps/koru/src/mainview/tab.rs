@@ -56,6 +56,11 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
+    /// A **folder**, opened as the grid of what it holds (Library PLAN.final
+    /// §5.3). A document tab like a canvas's — `document_view` builds it from
+    /// the manifest kind — with an arm of its own for the Trash's reason: it
+    /// has no body and no rows to edit.
+    Library(Box<crate::library_page::LibraryPage>),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
     /// A fifth arm rather than a flag on `Welcome`, which is what it was until
@@ -164,6 +169,7 @@ impl TabView {
             | Self::Home(_)
             | Self::Reminders(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::AiChat(_)
             | Self::Session(_)
             | Self::Run(_)
@@ -237,6 +243,7 @@ impl TabView {
             Self::MiniApp(app) => app.adopt_cheap(ws),
             Self::Welcome(w) => w.adopt(ws),
             Self::Trash(t) => koru_workspace_host::View::adopt(t, ws),
+            Self::Library(l) => koru_workspace_host::View::adopt(l.as_mut(), ws),
             Self::Tasks(t) => koru_workspace_host::View::adopt(t, ws),
             // The page's rows are fed presentation data, not a document:
             // nothing under it can have changed.
@@ -316,6 +323,8 @@ impl TabView {
             // The one arm that is not `false`: the Trash reads its listing here,
             // which is what makes a background Trash tab cost a bool.
             Self::Trash(t) => t.catch_up(ws),
+            // A folder page is fed by the container from each listing push.
+            Self::Library(_) => false,
             // …and the second: the Tasks tab folds its answered page here, so
             // a background one costs a bool exactly as the Trash tab does.
             Self::Tasks(t) => t.catch_up(ws),
@@ -344,6 +353,7 @@ impl TabView {
             Self::MiniApp(app) => View::reseat(app.as_mut(), ws),
             Self::Welcome(w) => koru_workspace_host::View::reseat(w, ws),
             Self::Trash(t) => koru_workspace_host::View::reseat(t, ws),
+            Self::Library(l) => koru_workspace_host::View::reseat(l.as_mut(), ws),
             Self::Tasks(t) => koru_workspace_host::View::reseat(t, ws),
             Self::Reminders(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
@@ -370,6 +380,7 @@ impl TabView {
     pub fn icon(&self) -> Option<char> {
         match self {
             Self::Trash(_) => Some(koru_draw::icons::TRASH),
+            Self::Library(_) => Some(koru_draw::icons::FOLDER),
             Self::Home(_) => Some(koru_draw::icons::HOUSE),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
@@ -453,6 +464,7 @@ impl TabView {
             | Self::Ocr(_)
             | Self::Feedback(_) => None,
             Self::Canvas(c) => Some(c.root()),
+            Self::Library(l) => View::document_root(l.as_ref()),
             Self::Leaf(l) => View::document_root(l),
         }
     }
@@ -471,6 +483,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -496,6 +509,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -522,6 +536,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -549,6 +564,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -574,6 +590,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -607,6 +624,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -645,6 +663,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -678,6 +697,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -709,6 +729,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -746,6 +767,7 @@ impl TabView {
             Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::Tasks(_)
@@ -770,6 +792,7 @@ impl TabView {
             Self::MiniApp(_) => 0.0,
             Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Notepad(_)
@@ -820,6 +843,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Feedback(_)
@@ -843,6 +867,7 @@ impl TabView {
             Self::Ocr(o) => View::maintenance_deadline(o),
             Self::Welcome(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Notepad(_)
             | Self::Diff(_)
             // A run view wakes on what its worker sends, so it asks for no
@@ -879,6 +904,7 @@ impl TabView {
             Self::Ocr(o) => View::maintain(o, ws, now),
             Self::Welcome(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::Run(_)
@@ -1874,6 +1900,7 @@ impl Tab {
         match &mut self.view {
             TabView::Welcome(v) => v.set_viewport(w, h),
             TabView::Trash(v) => v.set_viewport(w, h),
+            TabView::Library(l) => View::set_viewport(l.as_mut(), w, h),
             TabView::Tasks(v) => v.set_viewport(w, h),
             TabView::MiniApp(app) => View::set_viewport(app.as_mut(), w, h),
             TabView::Reminders(v) => v.set_viewport(w, h),

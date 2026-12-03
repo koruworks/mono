@@ -619,7 +619,7 @@ impl MainView {
         if !self.sidebar.is_open() {
             self.toggle_sidebar();
         }
-        self.explore.show_documents();
+        self.explore.show_library();
         let node = koru_core::NodeId::from_uuid(document.as_uuid());
         self.explore_stale |= self.explore.reveal(node);
         self.explore.set_selected(Some(node));
@@ -901,6 +901,8 @@ impl MainView {
         // …and a canvas's Run, Stop and open-a-page, for the same reason.
         acted |= self.drain_canvas_asks();
         acted |= self.drain_trash_request();
+        // …and a folder page's card, for the same reason.
+        acted |= self.drain_library_request(ws);
         // …and the page menu's *Global settings*, which a click raises and
         // nothing else would drain until a document next arrived.
         acted |= self.drain_global_settings_request();

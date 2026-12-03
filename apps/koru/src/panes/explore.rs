@@ -28,7 +28,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE};
+use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
 use koru_core::schema::{Parent, WorkspaceDoc};
 use koru_core::{DocumentId, Kind, NodeId, ProfileId, ProfileSummary, WorkspaceEntry, WorkspaceId};
 use koru_draw::anim::ease_out_cubic as ease;
@@ -180,9 +180,12 @@ pub enum NavigatorMode {
     /// foundation, rung 5). First in the row; `Alt+H` (the review's note, E69
     /// — Q-C had left it without one).
     Home,
+    /// **Pages, canvases, files and folders in one tree** (Library
+    /// PLAN.final §5.2). It was two modes, Documents and Files, filtering the
+    /// same manifest by kind; folders made that split wrong, because a folder
+    /// holds both. The stored tokens of both read as this one.
     #[default]
-    Documents,
-    Files,
+    Library,
     Tasks,
     /// **Every AI chat, newest first**, with who answered it (AGENTUX I5).
     /// Right of Tasks (R3). Like Artifacts its rows are not the manifest:
@@ -212,21 +215,22 @@ pub enum NavigatorMode {
 }
 
 impl NavigatorMode {
-    /// The manifest kind this mode filters by — for the two manifest-backed
-    /// modes. `None` for Tasks, whose rows are a queue over the workspace, and
-    /// `None` for Agents, whose rows come from the session catalog; neither is
-    /// in the manifest.
-    fn kind(self) -> Option<&'static str> {
+    /// Whether this mode's rows are the workspace manifest — the Library and
+    /// Canvases. `false` for Tasks, whose rows are a queue over the
+    /// workspace, for Agents, whose rows come from the session catalog, and
+    /// for the modes whose surfaces own their rows.
+    fn manifest_backed(self) -> bool {
+        matches!(self, Self::Library | Self::Canvases)
+    }
+
+    /// Whether this mode draws a manifest entry of `kind`. The Library draws
+    /// everything a person files — pages, canvases, files and folders — and
+    /// leaves a note under its file; Canvases draws canvases only.
+    fn lists(self, kind: &str) -> bool {
         match self {
-            Self::Documents => Some(KIND_DOCUMENT),
-            Self::Files => Some(KIND_FILE),
-            Self::Canvases => Some(KIND_CANVAS),
-            Self::Home
-            | Self::Tasks
-            | Self::Chats
-            | Self::Agents
-            | Self::Artifacts
-            | Self::Socials => None,
+            Self::Library => matches!(kind, KIND_DOCUMENT | KIND_CANVAS | KIND_FILE | KIND_FOLDER),
+            Self::Canvases => kind == KIND_CANVAS,
+            _ => false,
         }
     }
 
@@ -236,8 +240,7 @@ impl NavigatorMode {
     pub fn token(self) -> &'static str {
         match self {
             Self::Home => "home",
-            Self::Documents => "documents",
-            Self::Files => "files",
+            Self::Library => "library",
             Self::Tasks => "tasks",
             Self::Chats => "chats",
             Self::Agents => "agents",
@@ -261,8 +264,7 @@ impl NavigatorMode {
         use koru_i18n::{Key, t};
         match self {
             Self::Home => t(lang, Key::HomeTitle),
-            Self::Documents => t(lang, Key::DocumentsHeading),
-            Self::Files => t(lang, Key::A11yFilesHeading),
+            Self::Library => t(lang, Key::LibraryTitle),
             Self::Tasks => t(lang, Key::A11yTasksHeading),
             Self::Chats => t(lang, Key::ChatsTitle),
             Self::Agents => t(lang, Key::A11yAgentsHeading),
@@ -281,10 +283,9 @@ impl NavigatorMode {
     /// Every mode, in the rail's **default** order — the person can reorder
     /// it (`sidebar::rail_order`). Adding a mode is one entry here rather
     /// than four widths to keep in step.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Home,
-        Self::Documents,
-        Self::Files,
+        Self::Library,
         Self::Tasks,
         Self::Chats,
         Self::Agents,
@@ -296,12 +297,12 @@ impl NavigatorMode {
     /// Whether this build shows the mode (`koru_features`,
     /// guide/contributing/FEATURE-FLAGS.md): Tasks with tasks, Chats with Koru AI,
     /// Agents and Artifacts with agent views, Canvases with canvas, Socials with
-    /// socials. Documents and Files always. Home while
+    /// socials. The Library always. Home while
     /// `koru_features::HOME_SHOWN` says so — hidden for now (2026-11-03).
     pub fn shown_in_product(self) -> bool {
         match self {
             Self::Home => koru_features::home(),
-            Self::Documents | Self::Files => true,
+            Self::Library => true,
             Self::Tasks => koru_features::tasks(),
             Self::Chats => koru_features::ai(),
             Self::Agents | Self::Artifacts => koru_features::agent_views(),
@@ -328,12 +329,13 @@ impl NavigatorMode {
     }
 
     /// A stored token, or `None` for one this build does not know — which
-    /// reopens on Documents rather than guessing.
+    /// reopens on the Library rather than guessing. `documents` and `files`
+    /// are the two modes the Library replaced; both read as it, so a saved
+    /// session or rail order from before reopens where it was.
     pub fn parse(token: &str) -> Option<Self> {
         match token {
             "home" => Some(Self::Home),
-            "documents" => Some(Self::Documents),
-            "files" => Some(Self::Files),
+            "library" | "documents" | "files" => Some(Self::Library),
             "tasks" => Some(Self::Tasks),
             "chats" => Some(Self::Chats),
             "agents" => Some(Self::Agents),
@@ -795,6 +797,11 @@ pub struct ExploreView {
     /// this small cache lets the mode buttons swap lists without another IPC
     /// round trip or a document walk.
     manifest_entries: Vec<ExploreEntry>,
+    /// Each drawn manifest row's kind token — page, canvas, file or folder —
+    /// rebuilt with the rows. `Row::kind` says how a row opens (a file is
+    /// selected, everything else is a tab); this says what it *is*, which the
+    /// nesting rule, the row's glyph and the folder click all need.
+    row_kinds: HashMap<NodeId, &'static str>,
     document_appearances: HashMap<NodeId, DocumentAppearance>,
     /// Files whose bytes this device does not hold, and the ones being fetched
     /// right now.
@@ -1177,12 +1184,15 @@ impl ExploreView {
         self.mode
     }
 
-    pub fn show_documents(&mut self) {
-        self.set_navigator_mode(NavigatorMode::Documents);
+    /// The manifest kind a drawn row is — page, canvas, file or folder — or
+    /// `None` for a row the manifest did not build.
+    #[cfg(test)]
+    pub fn row_kind(&self, node: NodeId) -> Option<&'static str> {
+        self.row_kinds.get(&node).copied()
     }
 
-    pub fn show_files(&mut self) {
-        self.set_navigator_mode(NavigatorMode::Files);
+    pub fn show_library(&mut self) {
+        self.set_navigator_mode(NavigatorMode::Library);
     }
 
     pub fn show_tasks(&mut self) {
@@ -1484,7 +1494,7 @@ impl ExploreView {
         let mode = if mode.shown_in_product() {
             mode
         } else {
-            NavigatorMode::Documents
+            NavigatorMode::Library
         };
         if self.mode == mode {
             return;
@@ -1535,8 +1545,7 @@ impl ExploreView {
             NavigatorMode::Agents => &mut self.agent_collapsed,
             // Tasks folds nothing of its own — the rail owns its rows — so it
             // shares the manifest's set rather than inventing a third.
-            NavigatorMode::Documents
-            | NavigatorMode::Files
+            NavigatorMode::Library
             | NavigatorMode::Tasks
             // Chats and Artifacts fold nothing of the manifest either — each
             // surface owns its own rows, keyed by ids this set has no word
@@ -1553,8 +1562,7 @@ impl ExploreView {
     fn fold_set_ref(&self) -> &HashSet<NodeId> {
         match self.mode {
             NavigatorMode::Agents => &self.agent_collapsed,
-            NavigatorMode::Documents
-            | NavigatorMode::Files
+            NavigatorMode::Library
             | NavigatorMode::Tasks
             | NavigatorMode::Chats
             | NavigatorMode::Artifacts
@@ -1901,7 +1909,7 @@ impl ExploreView {
             Key::Named(NamedKey::Enter)
                 if matches!(
                     self.mode,
-                    NavigatorMode::Documents | NavigatorMode::Canvases | NavigatorMode::Chats
+                    NavigatorMode::Library | NavigatorMode::Canvases | NavigatorMode::Chats
                 ) =>
             {
                 self.quick_armed = false
@@ -2108,7 +2116,7 @@ impl ExploreView {
         // nothing draws is the one cost this column is least allowed to pay —
         // `rebuild` runs on every adopt. Same guard, same reason, as
         // `rebuild_manifest_rows`.
-        if self.mode.kind().is_none() {
+        if !self.mode.manifest_backed() {
             self.slides.clear();
             return;
         }
@@ -2255,31 +2263,32 @@ impl ExploreView {
         // manifest, so it contributes no rows at all and the rail draws in
         // their place. Building them anyway would cost a walk per rebuild for
         // a list nothing shows.
-        let Some(kind) = self.mode.kind() else {
+        if !self.mode.manifest_backed() {
             self.rows.clear();
             self.slides.clear();
+            self.row_kinds.clear();
             return;
-        };
+        }
         // A flat list, not a tree: its own few lines, in `canvases`.
         if self.mode == NavigatorMode::Canvases {
             return self.rebuild_canvas_rows();
         }
         let span = koru_core::timing::Span::start("explore rebuild (manifest)");
-        let mut entries: Vec<ExploreEntry> = self
+        let mode = self.mode;
+        // **One tree, in the manifest's own order** (Library PLAN.final §5.2,
+        // Q8): pages, canvases, files and folders where the person put them.
+        // The Files mode's newest-first reversal went with the mode — a file
+        // now sits in the folder it was filed in.
+        let entries: Vec<ExploreEntry> = self
             .manifest_entries
             .iter()
-            .filter(|entry| entry.kind == kind)
+            .filter(|entry| mode.lists(&entry.kind))
             .cloned()
             .collect();
-        if self.mode == NavigatorMode::Files {
-            // Files are appended as they arrive, so tree order is oldest first.
-            // The Files projection is a recency list, not a tree people arrange:
-            // reverse so the latest addition is on top.
-            entries.reverse();
-        }
         let entries = entries.as_slice();
         self.rows.clear();
         self.slides.clear();
+        self.row_kinds.clear();
         let keep = self.focus.take();
 
         let mut depth_of: HashMap<DocumentId, u16> = HashMap::new();
@@ -2388,13 +2397,12 @@ impl ExploreView {
                 node,
                 depth,
                 label,
-                // Off the mode's manifest kind rather than a second match on
-                // the mode, which would need an arm for Agents — a mode this
-                // path never builds for. **A file is the exception, not the
-                // rule**: every other listed kind opens as a document, and the
-                // old `== KIND_DOCUMENT` test made any new one — a canvas — a
-                // file that a click would only select.
-                kind: if kind == KIND_FILE {
+                // Off the entry's own manifest kind, now that one tree holds
+                // every kind. **A file is the exception, not the rule**: every
+                // other listed kind — a page, a canvas, a folder — opens as a
+                // tab (`MainView::document_view` picks the view), and a file
+                // is what a click only selects.
+                kind: if entry.kind == KIND_FILE {
                     Kind::File
                 } else {
                     Kind::Document
@@ -2406,6 +2414,7 @@ impl ExploreView {
                 file_state: self.file_state_of(node),
                 note: entry.note.map(|note| NodeId::from_uuid(note.as_uuid())),
             });
+            self.row_kinds.insert(node, listed_kind(&entry.kind));
         }
 
         self.restore_focus(keep);
@@ -4493,24 +4502,21 @@ impl ExploreView {
         }
     }
 
-    fn open_heading_actions(&mut self, area: Rect) -> Outcome {
-        if self.mode == NavigatorMode::Files {
-            self.close_popover();
-            let button = self.actions_button(area);
-            Outcome::LibraryMenu {
-                at: (button.x, button.y + button.h),
-            }
-        } else {
-            self.toggle_popover(PopoverKind::LibraryActions);
-            Outcome::Consumed
-        }
+    fn open_heading_actions(&mut self, _area: Rect) -> Outcome {
+        self.toggle_popover(PopoverKind::LibraryActions);
+        Outcome::Consumed
     }
 
     fn choose_library_action(&mut self, action: actions::Action) -> Outcome {
         match action {
+            // Filed where the person is: the folder whose page is in front,
+            // else the root (Q6) — the container knows which tab that is.
+            actions::Action::NewFolder => {
+                self.close_popover();
+                Outcome::NewFolder
+            }
             actions::Action::Import => match self.mode {
-                NavigatorMode::Documents => Outcome::ImportContent,
-                NavigatorMode::Files => Outcome::ImportFiles,
+                NavigatorMode::Library => Outcome::ImportContent,
                 // Never offered by either. Tasks lists no actions at all, and
                 // `actions::available` lists no Import for Agents, whose
                 // catalog nothing here may write.
@@ -5003,8 +5009,7 @@ impl ExploreView {
         match mode {
             // Two sheets, a folder, an offset check (the review's notes, E69):
             // marks that read as places rather than as one page each.
-            NavigatorMode::Documents => icons::FILES,
-            NavigatorMode::Files => icons::FOLDER,
+            NavigatorMode::Library => icons::FILES,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
             NavigatorMode::Agents => icons::ROBOT,
             // Named by the surface, so the mode row and the column cannot
@@ -5157,7 +5162,7 @@ impl ExploreView {
     }
 
     fn document_appearance(&self, row: &Row) -> Option<&DocumentAppearance> {
-        (self.mode == NavigatorMode::Documents && row.kind == Kind::Document)
+        (self.mode == NavigatorMode::Library && row.kind == Kind::Document)
             .then(|| self.document_appearances.get(&row.node))
             .flatten()
     }
@@ -5205,7 +5210,14 @@ impl ExploreView {
         // (the review's note): a document can hold a document; a file, a
         // canvas or a session cannot. Zero-sized elsewhere, for the reason
         // the note lane is.
-        let plus = if self.mode == NavigatorMode::Documents && row.kind == Kind::Document {
+        // A folder takes a new page too; a canvas does not (PLAN.final Q11).
+        // A row the manifest did not build (the document walk's) keeps the
+        // old rule: a document takes a child.
+        let takes_a_page = match self.row_kinds.get(&row.node) {
+            Some(kind) => koru_core::explore::may_hold(kind, KIND_DOCUMENT),
+            None => row.kind == Kind::Document,
+        };
+        let plus = if self.mode == NavigatorMode::Library && takes_a_page {
             Rect::new(dots.x - ROW_DOTS - ROW_PLUS_GAP, dots.y, ROW_DOTS, ROW_DOTS)
         } else {
             Rect::new(dots.x, dots.y, 0.0, 0.0)
@@ -6221,7 +6233,7 @@ impl ExploreView {
             let top = self.rows_top(area);
             return self.rail.toggle_fold_at(inner, top, x, y);
         }
-        if self.mode != NavigatorMode::Documents {
+        if self.mode != NavigatorMode::Library {
             return false;
         }
         let Some(i) = self.row_at(area, x, y) else {
@@ -6798,7 +6810,7 @@ impl ExploreView {
             return;
         };
         let same = self.drag.as_ref().and_then(|d| d.last) == Some(target);
-        if same {
+        if same || self.holds_nest(target, &carried, y, grab_dy, area) {
             return;
         }
         if let DropTarget::Row { node, zone } = target
@@ -6822,6 +6834,47 @@ impl ExploreView {
         }
     }
 
+    /// **"Into this row" holds while the pointer rests on the row it made.**
+    ///
+    /// Nesting relocates the carried block to just under its new parent, which
+    /// moves a parent that sat *below* it up a slot — so the very next pointer
+    /// step read the parent's lower edge, answered *after*, and undid the nest.
+    /// A page could not be dragged into the row just below it at all. While the
+    /// last landing is `Nest` on a row and the new answer is only *after* that
+    /// same row with the grab's centre still over the carried block's own
+    /// (indented) slot, the nest stands; moving past that slot, or anywhere
+    /// else, lets the new answer through.
+    fn holds_nest(
+        &self,
+        target: DropTarget,
+        carried: &HashSet<NodeId>,
+        y: f32,
+        grab_dy: f32,
+        area: Rect,
+    ) -> bool {
+        let Some(DropTarget::Row {
+            node: nested_in,
+            zone: DropZone::Nest,
+        }) = self.drag.as_ref().and_then(|d| d.last)
+        else {
+            return false;
+        };
+        if target
+            != (DropTarget::Row {
+                node: nested_in,
+                zone: DropZone::After,
+            })
+        {
+            return false;
+        }
+        let Some(slot) = self.rows.iter().position(|r| carried.contains(&r.node)) else {
+            return false;
+        };
+        let top = self.rows_top(area) + slot as f32 * theme::NAV_ROW_H - self.scroll;
+        let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
+        centre >= top && centre <= top + theme::NAV_ROW_H
+    }
+
     /// The nearest non-carried row to the grab row's centre, and the zone the
     /// grab sits in relative to it. `None` when every row is carried.
     ///
@@ -6841,15 +6894,27 @@ impl ExploreView {
         let top = self.rows_top(area);
         let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
         // The arithmetic is the shared one (`koru_ui::tree_drag`); what is
-        // this tree's own is which rows may take a child — a document, and
-        // nothing else.
+        // this tree's own is which rows may take a child: the Library's
+        // nesting rule (`koru_core::explore::may_hold`) over everything being
+        // carried — a folder takes anything filed, a page takes pages only,
+        // and a file or a canvas takes nothing (PLAN.final §4, Q11). A row the
+        // manifest did not build (Agents) keeps the old rule: a document.
+        let carried_kinds: Vec<&'static str> = carried
+            .iter()
+            .filter_map(|node| self.row_kinds.get(node).copied())
+            .collect();
         let rows: Vec<koru_ui::tree_drag::Row> = self
             .rows
             .iter()
             .map(|r| koru_ui::tree_drag::Row {
                 depth: usize::from(r.depth),
                 carried: carried.contains(&r.node),
-                can_nest: r.kind == Kind::Document,
+                can_nest: match self.row_kinds.get(&r.node) {
+                    Some(kind) => carried_kinds
+                        .iter()
+                        .all(|child| koru_core::explore::may_hold(kind, child)),
+                    None => r.kind == Kind::Document,
+                },
             })
             .collect();
         use koru_ui::tree_drag::{Target, Zone};
@@ -7045,10 +7110,14 @@ impl ExploreView {
         }
         // Canvases are never reordered or nested: a release over the list is
         // no move, and the carried row eases back to its own slot.
+        // **The landing is the one the drag was showing** — the carried block
+        // already sits there — so a release cannot land somewhere the rows did
+        // not say (`holds_nest`). Asked afresh only when nothing was shown.
         let landing = if self.mode == NavigatorMode::Canvases {
             None
         } else {
-            self.drop_target_for(&d.carried, d.y, d.grab_dy, d.area)
+            d.last
+                .or_else(|| self.drop_target_for(&d.carried, d.y, d.grab_dy, d.area))
         };
         // Nesting into a **collapsed** target expands it, so the dropped child
         // is visible rather than vanishing under a shut caret. The cache's shape
@@ -7474,7 +7543,7 @@ impl ExploreView {
             );
         }
         match self.mode {
-            NavigatorMode::Documents => (
+            NavigatorMode::Library => (
                 if self
                     .current_profile
                     .is_some_and(|id| self.receiving_profiles.contains(&id))
@@ -7485,11 +7554,6 @@ impl ExploreView {
                 },
                 "Create document",
                 Outcome::NewDocument,
-            ),
-            NavigatorMode::Files => (
-                "No files yet. Drop files into this window or add them here.",
-                "Add files",
-                Outcome::ImportFiles,
             ),
             NavigatorMode::Canvases => canvases::empty_state(),
             NavigatorMode::Home
@@ -8175,8 +8239,13 @@ impl ExploreView {
             // section's icon and the canvas's tab wear.
             // **A document that holds documents wears the stacked glyph**, so
             // a group reads as one before its chevron is found by hovering.
-            let glyph = if self.mode == NavigatorMode::Canvases {
+            // In the Library a canvas and a folder wear their own marks, so the
+            // tree says what each row *is* before it is opened.
+            let entry_kind = self.row_kinds.get(&row.node).copied();
+            let glyph = if self.mode == NavigatorMode::Canvases || entry_kind == Some(KIND_CANVAS) {
                 icons::CANVAS
+            } else if entry_kind == Some(KIND_FOLDER) {
+                icons::FOLDER
             } else if row.kind == Kind::Document && row.has_children {
                 icons::FILES
             } else {
@@ -8961,6 +9030,18 @@ fn label_for(node: &koru_core::node::Node, image_no: usize, code_no: usize) -> S
 /// heard of* never reaches this function — `read_node` rejects it and
 /// [`ExploreView::push`] skips the node — which is the silent-invisibility
 /// problem `docs/deferred/` describes, and it has to be fixed in the schema.
+/// The static token for a listed manifest kind, so a row's kind is a `&'static
+/// str` the nesting rule can compare without holding the entry. Anything the
+/// Library does not list reads as a page, which is what it would open as.
+fn listed_kind(kind: &str) -> &'static str {
+    match kind {
+        KIND_FILE => KIND_FILE,
+        KIND_CANVAS => KIND_CANVAS,
+        KIND_FOLDER => KIND_FOLDER,
+        _ => KIND_DOCUMENT,
+    }
+}
+
 fn icon_for(kind: Kind) -> char {
     match kind {
         Kind::Document => icons::DOCUMENT,

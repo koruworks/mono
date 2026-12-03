@@ -58,6 +58,9 @@ pub(super) enum Purpose {
     /// no title row to type into, so its name is asked for here and written
     /// as the page's override.
     RenamePage(koru_core::DocumentId),
+    /// The Library's *New folder*: name it, then make it inside `parent` (the
+    /// folder whose page is in front) or at the root (PLAN.final §5.1, Q6).
+    LibraryFolder(Option<koru_core::DocumentId>),
 }
 
 pub(super) struct NewDocument {
@@ -117,6 +120,14 @@ impl NewDocument {
         name: &str,
     ) -> Self {
         Self::with_purpose(engine, Purpose::RenameAgentProject(project), name)
+    }
+
+    /// The Library's *New folder…* ask, for a folder filed under `parent`.
+    pub(super) fn library_folder(
+        engine: &mut TextEngine,
+        parent: Option<koru_core::DocumentId>,
+    ) -> Self {
+        Self::with_purpose(engine, Purpose::LibraryFolder(parent), "")
     }
 
     pub fn rename_page(
@@ -189,6 +200,7 @@ impl NewDocument {
                     Purpose::NewAgentProject
                         | Purpose::RenameAgentProject(_)
                         | Purpose::RenamePage(_)
+                        | Purpose::LibraryFolder(_)
                 ) && spec.label.trim().is_empty() =>
             {
                 Action::Keep
@@ -285,6 +297,7 @@ impl NewDocument {
                         Purpose::NewAgentProject => "new project",
                         Purpose::RenameAgentProject(_) => "rename project",
                         Purpose::RenamePage(_) => "rename note",
+                        Purpose::LibraryFolder(_) => "library folder",
                     };
                     r.property(
                         "purpose",
@@ -354,6 +367,11 @@ impl NewDocument {
                         koru_i18n::t(lang, koru_i18n::Key::PageRenameTitle),
                         koru_i18n::t(lang, koru_i18n::Key::PageRenamePlaceholder),
                         "Enter to save · Esc to cancel",
+                    ),
+                    Purpose::LibraryFolder(_) => (
+                        koru_i18n::t(lang, koru_i18n::Key::LibraryNewFolder),
+                        koru_i18n::t(lang, koru_i18n::Key::LibraryFolderName),
+                        koru_i18n::t(lang, koru_i18n::Key::LibraryFolderNameHint),
                     ),
                 };
                 draw_name_prompt_contents(

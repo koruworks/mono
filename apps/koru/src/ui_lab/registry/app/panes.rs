@@ -46,8 +46,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("Home"),
-                        literal("Documents"),
-                        literal("Files"),
+                        literal("Library"),
                         literal("Tasks"),
                         literal("Chats"),
                         literal("Agents"),

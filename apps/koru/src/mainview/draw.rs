@@ -317,6 +317,15 @@ impl MainView {
                     TabView::Trash(t) => {
                         View::draw(t, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::Library(l) => View::draw(
+                        l.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Tasks(t) => {
                         View::draw(t, scene, workspace, images, leaf_root, caret_on, local)
                     }

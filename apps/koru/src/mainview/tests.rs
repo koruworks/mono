@@ -109,7 +109,7 @@ fn entering_a_keyboard_preview_returns_to_normal_hover_dismissal() {
 fn keyboard_navigation_refreshes_the_preview_deadline() {
     let (mut view, mut workspace) = super::harness::on_document();
     view.pointer = (900.0, 400.0);
-    view.show_rail_slot(2);
+    view.show_rail_slot(1);
     let old = Instant::now() + Duration::from_millis(100);
     view.explore_preview_deadline = Some(old);
     assert!(view.key(
@@ -409,7 +409,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
     assert!(v.sidebar.is_open());
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Documents
+        crate::panes::explore::NavigatorMode::Library
     );
     assert_eq!(
         v.explore.selected(),
@@ -445,7 +445,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
     assert!(v.sidebar.is_open());
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files
+        crate::panes::explore::NavigatorMode::Library
     );
     v.refresh_explore(&workspace.ws, true);
     assert_eq!(
@@ -510,15 +510,44 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
     assert!(v.toast.is_none(), "a worker update must not reopen it");
 }
 
+/// The Library's empty space: *New folder…*, then the one Import list as a
+/// submenu, then the file reader's settings the Files view's heading used to
+/// hold (Library PLAN.final §5.2).
 #[test]
 fn the_library_background_opens_import_as_a_submenu() {
     let (mut v, _workspace) = on_document();
     assert!(v.open_library_menu((120.0, 300.0)));
-    assert_eq!(v.menu.as_ref().unwrap().items(), &[MenuAction::ImportAs]);
-    assert!(v.open_submenu(0));
+    assert_eq!(
+        v.menu.as_ref().unwrap().items(),
+        &[
+            MenuAction::NewFolder,
+            MenuAction::ImportAs,
+            MenuAction::OcrSettings(None)
+        ]
+    );
+    assert!(v.open_submenu(1));
     assert_eq!(
         v.submenu.as_ref().unwrap().1.items(),
         context_menu::import_menu_items()
+    );
+}
+
+/// A listed workspace file, as the shell pushes one.
+fn a_listed_file(v: &mut MainView, file: koru_core::NodeId) {
+    View::set_entries(
+        v,
+        vec![koru_core::explore::ExploreEntry {
+            id: koru_core::DocumentId::from_uuid(file.as_uuid()),
+            parent: None,
+            ordinal: 0,
+            title: "Report.pdf".into(),
+            kind: koru_core::explore::KIND_FILE.into(),
+            mime: Some("application/pdf".into()),
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }],
+        None,
     );
 }
 
@@ -526,9 +555,10 @@ fn the_library_background_opens_import_as_a_submenu() {
 fn file_rows_offer_open_in_app_and_save_as() {
     let (mut v, _workspace) = on_document();
     let file = koru_core::NodeId::new();
-    v.explore.show_files();
+    v.explore.show_library();
+    a_listed_file(&mut v, file);
     assert!(v.open_node_menu(vec![file], (120.0, 300.0), false));
-    let mut expected = context_menu::file_items(1, None);
+    let mut expected = context_menu::file_items(1, Some(false));
     expected.extend([MenuAction::Divider, MenuAction::ViewExtractedText]);
     assert_eq!(v.menu.as_ref().unwrap().items(), expected);
     // Opening a file's menu asks the shell what its reading offers (OCR Plan
@@ -559,7 +589,7 @@ fn a_files_note_goes_through_the_shell_either_way() {
     let file = koru_core::NodeId::new();
     let file_doc = koru_core::DocumentId::from_uuid(file.as_uuid());
     let note = koru_core::DocumentId::new();
-    v.explore.show_files();
+    v.explore.show_library();
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -616,7 +646,8 @@ fn a_files_reading_offers_reach_its_menu_without_a_fetch_on_open() {
     let (mut v, _workspace) = on_document();
     let file = koru_core::NodeId::new();
     let file_doc = koru_core::DocumentId::from_uuid(file.as_uuid());
-    v.explore.show_files();
+    v.explore.show_library();
+    a_listed_file(&mut v, file);
 
     assert!(v.open_node_menu(vec![file], (120.0, 300.0), false));
     let first = v.menu.as_ref().unwrap().items().to_vec();
@@ -708,7 +739,7 @@ fn file_rows_rename_opens_the_inline_field() {
         }],
         None,
     );
-    v.explore.show_files();
+    v.explore.show_library();
 
     assert!(v.run_menu_action(MenuSubject::Files(vec![node]), MenuAction::Rename));
     assert!(
@@ -877,7 +908,7 @@ fn a_body_attachment_reveal_opens_files_mode_and_restore_issues_a_pane_request()
     v.refresh_explore(&workspace.ws, true);
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files
+        crate::panes::explore::NavigatorMode::Library
     );
     assert_eq!(v.explore.selection_nodes(), vec![node]);
 
@@ -6593,7 +6624,7 @@ fn f2_over_a_file_row_renames_that_file() {
         }],
         None,
     );
-    v.explore.show_files();
+    v.explore.show_library();
     v.refresh_explore(&workspace.ws, true);
 
     let sb = v.explore_area();
@@ -9129,7 +9160,7 @@ fn following_a_link_in_place_is_recorded_in_the_history() {
 fn home_is_hidden_and_every_way_in_lands_on_documents() {
     use crate::panes::explore::NavigatorMode;
     assert!(!koru_features::HOME_SHOWN);
-    assert_eq!(NavigatorMode::visible()[0], NavigatorMode::Documents);
+    assert_eq!(NavigatorMode::visible()[0], NavigatorMode::Library);
     assert!(!NavigatorMode::visible().contains(&NavigatorMode::Home));
     let alt = koru_keys::VIEW;
     assert_eq!(
@@ -9145,7 +9176,7 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
     let (v, _) = container();
     assert_eq!(
         v.explore.rail_mode_at(0),
-        Some(NavigatorMode::Documents),
+        Some(NavigatorMode::Library),
         "and Documents is in it: a hidden Home takes no slot"
     );
     assert_eq!(
@@ -9156,7 +9187,7 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
 
     let (mut view, mut workspace) = container();
     view.show_navigator(NavigatorMode::Home);
-    assert_eq!(view.explore.navigator_mode(), NavigatorMode::Documents);
+    assert_eq!(view.explore.navigator_mode(), NavigatorMode::Library);
     let before = view.tabs().len();
     assert!(!view.apply(&mut workspace.ws, Outcome::OpenHome));
     assert_eq!(view.tabs().len(), before, "no Home tab");
@@ -9353,7 +9384,7 @@ fn ctrl_shift_f_opens_global_search_inside_the_app() {
 fn successful_search_navigation_retains_the_surface_for_the_next_ctrl_p() {
     let (mut view, mut workspace) = container();
     let document = a_document(&mut workspace.ws, "Search target");
-    view.explore.show_files();
+    view.explore.show_library();
     assert!(view.open_search());
 
     assert!(View::open_search_target(
@@ -9368,7 +9399,7 @@ fn successful_search_navigation_retains_the_surface_for_the_next_ctrl_p() {
     ));
     assert_eq!(
         view.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files,
+        crate::panes::explore::NavigatorMode::Library,
         "opening a page leaves the sidebar's view where the person had it"
     );
     assert!(view.search.is_none());
@@ -9867,7 +9898,7 @@ fn dragging_a_list_on_the_rail_writes_the_move() {
     );
 }
 
-/// **`Alt+1..3` show the views in the rail's first three slots**, preserving
+/// **`Alt+1` and `Alt+2` show the views in the rail's first two slots**, preserving
 /// the collapsed column, and each icon's tooltip names its view and
 /// teaches its slot's chord from the registry.
 #[test]
@@ -9877,7 +9908,7 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
     assert!(!v.sidebar.is_open());
     // The view modifier: Alt, or ⌃⌘ on a Mac (M42).
     let alt = koru_keys::VIEW;
-    assert!(v.key(&mut w.ws, &Key::Character("3".into()), Some("3"), alt));
+    assert!(v.key(&mut w.ws, &Key::Character("2".into()), Some("2"), alt));
     assert!(
         !v.sidebar.is_open(),
         "app selection does not dock the explorer"
@@ -9887,10 +9918,8 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
         "the requested view is available in the preview"
     );
     assert!(v.explore.showing_tasks());
-    assert!(v.key(&mut w.ws, &Key::Character("2".into()), Some("2"), alt));
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Files);
     assert!(v.key(&mut w.ws, &Key::Character("1".into()), Some("1"), alt));
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
 
     // Open the sidebar to check the rail icons' tooltips (the collapsed rail
     // is hidden). The tooltips wait for the column's slide to end, as the
@@ -9921,9 +9950,9 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
         // The registry's label, in the platform's own spelling.
         // ⌃⌘ on a Mac, where ⌥digit types a character (M42).
         if cfg!(target_os = "macos") {
-            "⌃⌘3"
+            "⌃⌘2"
         } else {
-            "Alt+3"
+            "Alt+2"
         }
     );
     // Hovering the icon raises it through the one interaction clock.
@@ -9942,7 +9971,7 @@ fn app_clicks_and_slot_shortcuts_preserve_the_explorer_docking_state() {
         let content = view.content();
         if expanded {
             for mode in [
-                NavigatorMode::Files,
+                NavigatorMode::Library,
                 NavigatorMode::Tasks,
                 NavigatorMode::Chats,
             ] {
@@ -9989,7 +10018,7 @@ fn no_tooltip_shows_while_a_rail_view_is_carried() {
     assert!(!v.tooltip.is_present(), "the press takes it down");
     // Up the rail to the top, a few pixels at a time, and back down past
     // where it started: over every square the run has.
-    let top = mode_icon(&v, NavigatorMode::Documents).y;
+    let top = mode_icon(&v, NavigatorMode::Library).y;
     let mut at = y;
     while at > top {
         at -= 3.0;
@@ -10004,11 +10033,11 @@ fn no_tooltip_shows_while_a_rail_view_is_carried() {
     v.mouse_up(&mut w.ws);
     assert!(!v.explore.rail_dragging());
     assert!(!v.tooltip.is_present(), "the release asks for none");
-    let (fx, fy) = mode_icon(&v, NavigatorMode::Files).centre();
+    let (fx, fy) = mode_icon(&v, NavigatorMode::Library).centre();
     View::mouse_move(&mut v, fx, fy);
     assert_eq!(
         v.tooltip.label(),
-        Some(NavigatorMode::Files.label()),
+        Some(NavigatorMode::Library.label()),
         "a move after the release asks again"
     );
 }
@@ -11423,7 +11452,7 @@ fn revealing_a_document_tab_from_the_tasks_rail_shows_the_documents_view() {
     assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
     assert_eq!(
         v.explore.navigator_mode(),
-        NavigatorMode::Documents,
+        NavigatorMode::Library,
         "the document's own view, not the rail it was behind"
     );
     assert!(
@@ -11706,17 +11735,17 @@ fn the_tasks_icon_swaps_the_column_and_documents_comes_back() {
     v.toggle_sidebar();
     v.refresh_explore(&w.ws, true);
     let before = v.explore.navigator_mode();
-    assert_eq!(before, crate::panes::explore::NavigatorMode::Documents);
+    assert_eq!(before, crate::panes::explore::NavigatorMode::Library);
 
     let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Tasks).centre();
     assert!(v.mouse_down(&mut w.ws, x, y, false), "the press landed");
     assert!(v.explore.showing_tasks());
 
-    let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Documents).centre();
+    let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Library).centre();
     v.mouse_down(&mut w.ws, x, y, false);
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Documents
+        crate::panes::explore::NavigatorMode::Library
     );
     assert!(!v.explore.showing_tasks());
 }
@@ -15582,7 +15611,7 @@ fn a_press_on_the_rail_shuts_the_popover_and_still_acts() {
     let (x, y) = rects
         .apps
         .iter()
-        .find(|(mode, _)| *mode == crate::panes::explore::NavigatorMode::Files)
+        .find(|(mode, _)| *mode == crate::panes::explore::NavigatorMode::Library)
         .unwrap()
         .1
         .centre();
@@ -15592,7 +15621,7 @@ fn a_press_on_the_rail_shuts_the_popover_and_still_acts() {
         "a press outside the popover shuts it"
     );
     assert!(
-        v.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files,
+        v.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library,
         "and still acts"
     );
     settle(&mut v);

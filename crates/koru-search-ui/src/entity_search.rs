@@ -21,6 +21,11 @@ use crate::reader::{SearchReadKind, SearchReadResult, SearchReader};
 /// — but a store that is down must not be dialled on every keystroke either.
 const CATALOG_RETRY_EVERY: Duration = Duration::from_secs(2);
 
+/// The manifest kind a **folder** is stored under — `koru_core::explore::
+/// KIND_FOLDER`, spelled here because this crate does not link `koru-core`. A
+/// stored name: it never changes.
+const FOLDER_KIND: &str = "folder";
+
 /// Split a kind prefix off the query. Case-insensitive; unknown prefixes leave
 /// the whole string as plain text.
 pub fn parse_kind_prefix(text: &str) -> (Vec<String>, String) {
@@ -407,6 +412,12 @@ impl EntitySearch {
                 if hit.lifecycle != Lifecycle::Live {
                     return None;
                 }
+                // A folder is a place, not something to link into a page: it
+                // is found by `Ctrl+K`, never offered as an `@` pill (Library
+                // PLAN.final Q12).
+                if hit.document_kind == FOLDER_KIND {
+                    return None;
+                }
                 let workspace = WorkspaceId::parse(&hit.workspace)?;
                 let document = DocumentId::parse(hit.document.as_deref()?)?;
                 if !seen.insert((workspace, document, hit.node.clone())) {
@@ -657,6 +668,25 @@ mod tests {
             list: None,
             task: None,
         }
+    }
+
+    /// **A folder is never an `@` pill** (Library PLAN.final Q12): the
+    /// picker drops it, and a page beside it stays.
+    #[test]
+    fn folders_are_not_offered_as_pills() {
+        let workspace = WorkspaceId::new();
+        let profile = ProfileId::new();
+        let mut search = EntitySearch::new();
+        search.catalog = Catalog::for_test(
+            vec![(workspace, "Work".into(), profile)],
+            vec![(profile, "Profile".into())],
+        );
+        let page = hit(workspace, DocumentId::new());
+        let mut folder = hit(workspace, DocumentId::new());
+        folder.document_kind = FOLDER_KIND.into();
+        let choices = search.documents(vec![folder, page.clone()]);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].kind, "page");
     }
 
     #[test]

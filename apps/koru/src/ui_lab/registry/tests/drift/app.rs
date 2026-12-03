@@ -744,6 +744,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/ocr_view.rs"),
     ),
     (
+        "apps/koru/src/library_page.rs",
+        include_str!("../../../../../../../apps/koru/src/library_page.rs"),
+    ),
+    (
         "apps/koru/src/mini_app/artifact.rs",
         include_str!("../../../../../../../apps/koru/src/mini_app/artifact.rs"),
     ),
@@ -1812,6 +1816,7 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("support: a thread-local text engine for input-time layout"),
             ),
             ("leaf", Module::Records(&["H-APP-LEAF"])),
+            ("library_page", Module::Records(&["C-LIBRARY-PAGE"])),
             ("mainview", Module::Records(&["H-MAIN-VIEW"])),
             ("manage", Module::Records(&["C-MANAGE"])),
             (
@@ -2332,6 +2337,12 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("launcher", Module::Records(&["C-APP-MENUS"])),
             ("layout", Module::Records(&["H-MAIN-VIEW"])),
+            (
+                "library",
+                Module::Excluded(
+                    "orchestration: the folder page's wiring to the listing; draws nothing",
+                ),
+            ),
             ("link_device", Module::Records(&["C-LINK-DEVICE-PANEL"])),
             (
                 "linked_devices",

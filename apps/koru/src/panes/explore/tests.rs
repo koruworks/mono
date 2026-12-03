@@ -200,8 +200,8 @@ fn the_heading_band_names_the_app() {
     let a = area();
     for mode in [
         NavigatorMode::Home,
-        NavigatorMode::Documents,
-        NavigatorMode::Files,
+        NavigatorMode::Library,
+        NavigatorMode::Library,
         NavigatorMode::Tasks,
         NavigatorMode::Chats,
     ] {
@@ -259,19 +259,27 @@ fn documents_actions_menu_opens_and_routes_every_action() {
     assert_eq!(
         v.popover_rows(),
         vec![
+            PopoverRow::LibraryAction(actions::Action::NewFolder),
             PopoverRow::LibraryAction(actions::Action::Import),
             PopoverRow::LibraryAction(actions::Action::CollapseAll),
             PopoverRow::LibraryAction(actions::Action::ExpandAll),
         ]
     );
-    let import = v.popover_rects(a, VIEW)[0].1.centre();
+    let folder = v.popover_rects(a, VIEW)[0].1.centre();
+    assert_eq!(
+        v.mouse_down(a, VIEW, folder.0, folder.1, false),
+        Outcome::NewFolder
+    );
+
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let import = v.popover_rects(a, VIEW)[1].1.centre();
     assert_eq!(
         v.mouse_down(a, VIEW, import.0, import.1, false),
         Outcome::ImportContent
     );
 
     v.toggle_popover(PopoverKind::LibraryActions);
-    let collapse = v.popover_rects(a, VIEW)[1].1.centre();
+    let collapse = v.popover_rects(a, VIEW)[2].1.centre();
     assert_eq!(
         v.mouse_down(a, VIEW, collapse.0, collapse.1, false),
         Outcome::Consumed
@@ -279,27 +287,19 @@ fn documents_actions_menu_opens_and_routes_every_action() {
     assert_eq!(v.pending_fold, Some(fold::Fold::Collapse));
 }
 
+/// **The Library's heading opens its own actions** — *New folder*, *Import…*
+/// and the folds — rather than the shell's menu: the reader's settings moved
+/// to the Library's empty space (`files_ocr_heading_and_background_…`).
 #[test]
-fn files_heading_opens_the_shell_menu_with_import_and_ocr_actions() {
+fn the_library_heading_opens_its_actions_not_the_shell_menu() {
     let mut v = with_rows(3);
-    v.show_files();
+    v.show_library();
     let a = area();
     let button = v.actions_button(a);
     assert!(button.w > 0.0);
-
     let (x, y) = button.centre();
-    assert!(v.mouse_move(a, VIEW, x, y));
-    assert_eq!(v.cursor_icon(), koru_ui::cursor::PRESS);
-    assert_eq!(
-        v.mouse_down(a, VIEW, x, y, false),
-        Outcome::LibraryMenu {
-            at: (button.x, button.y + button.h),
-        }
-    );
-    assert!(
-        v.popover.is_none(),
-        "the shell owns the complete Files menu"
-    );
+    assert_eq!(v.mouse_down(a, VIEW, x, y, false), Outcome::Consumed);
+    assert!(v.popover.is_some(), "the Library's own actions");
 }
 
 #[test]
@@ -906,7 +906,7 @@ fn nothing_in_the_floor_is_hit_in_a_collapsed_column() {
 /// in its slot is in the sum.
 #[test]
 fn the_heading_title_starts_where_the_row_icons_do() {
-    for mode in [NavigatorMode::Documents, NavigatorMode::Home] {
+    for mode in [NavigatorMode::Library, NavigatorMode::Home] {
         let mut v = with_rows(3);
         v.mode = mode;
         let a = area();
@@ -3206,7 +3206,7 @@ fn clicking_an_already_selected_row_without_dragging_collapses_to_that_row() {
 #[test]
 fn files_selection_can_replace_and_clear_a_revealed_row() {
     let (mut view, ids) = flat_rows(2);
-    view.mode = NavigatorMode::Files;
+    view.mode = NavigatorMode::Library;
     for row in &mut view.rows {
         row.kind = Kind::File;
     }
@@ -3743,7 +3743,7 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
     );
     assert_eq!(parts.caret, parts.icon, "its chevron is the icon's slot");
     let mut v = with_rows(1);
-    v.mode = NavigatorMode::Files;
+    v.mode = NavigatorMode::Library;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
         inner_x + theme::NAV_PAD,
@@ -3808,7 +3808,7 @@ fn a_documents_rows_slot_folds_it_and_its_plus_asks_for_a_child() {
     assert!(v.collapsed.contains(&row.node), "folded, not opened");
     assert!(v.expand(row.node), "and unfolded again by `expand`");
     // No `+` on a file row.
-    v.mode = NavigatorMode::Files;
+    v.mode = NavigatorMode::Library;
     let mut file = row.clone();
     file.kind = Kind::File;
     assert_eq!(v.row_parts(&file, r).plus.w, 0.0);
@@ -3903,23 +3903,15 @@ fn a_press_on_the_dots_does_not_seed_a_drag() {
     assert!(!v.drag_active(), "no latent drag under the menu button");
 }
 
-/// A right-click on a row reports its menu at the cursor rather than under a
-/// button. Empty library space offers import, while pinned chrome is swallowed
-/// rather than falling through to the view underneath.
+/// Empty Library space offers the shell's menu — *New folder*, import and the
+/// file reader's settings, which the Files view's heading used to — while
+/// pinned chrome is swallowed rather than falling through to the view
+/// underneath.
 #[test]
 fn files_ocr_heading_and_background_use_the_same_menu_route() {
     let mut view = with_rows(2);
-    view.show_files();
+    view.show_library();
     let a = area();
-    let button = view.actions_button(a);
-    let (x, y) = button.centre();
-    assert_eq!(
-        view.mouse_down(a, VIEW, x, y, false),
-        Outcome::LibraryMenu {
-            at: (button.x, button.y + button.h),
-        }
-    );
-    assert!(view.popover.is_none());
     let above_trash = view.rows_bottom(a) - 2.0;
     assert!(matches!(
         view.context_menu(a, a.x + a.w * 0.5, above_trash),
@@ -4178,20 +4170,49 @@ fn entries(rows: &[(&str, Option<usize>)]) -> Vec<ExploreEntry> {
         .collect()
 }
 
+/// **One tree** (Library PLAN.final §5.2): pages, files, canvases and
+/// folders from one manifest cache, each row knowing what it is.
 #[test]
-fn navigator_modes_project_pages_and_files_from_one_manifest_cache() {
-    let mut rows = entries(&[("Page", None), ("report.pdf", None)]);
+fn the_library_lists_every_kind_a_person_files_in_one_tree() {
+    let mut rows = entries(&[
+        ("Page", None),
+        ("report.pdf", None),
+        ("Board", None),
+        ("Trips", None),
+    ]);
     rows[1].kind = koru_core::explore::KIND_FILE.to_owned();
+    rows[2].kind = koru_core::explore::KIND_CANVAS.to_owned();
+    rows[3].kind = koru_core::explore::KIND_FOLDER.to_owned();
     let mut view = ExploreView::new();
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Page"]);
+    assert_eq!(labels(&view), ["Page", "report.pdf", "Board", "Trips"]);
+    assert_eq!(view.rows[1].kind, Kind::File);
+    assert_eq!(view.rows[0].kind, Kind::Document);
+    assert_eq!(view.rows[3].kind, Kind::Document, "a folder opens as a tab");
+    assert_eq!(
+        view.row_kind(view.rows[3].node),
+        Some(koru_core::explore::KIND_FOLDER)
+    );
+}
 
-    view.show_files();
-    assert_eq!(labels(&view), ["report.pdf"]);
-    assert_eq!(view.rows[0].kind, Kind::File);
-
-    view.show_documents();
-    assert_eq!(labels(&view), ["Page"]);
+/// **The nesting rule on a drag** (PLAN.final §4, Q11): a folder row takes a
+/// page, a file or a folder; a page row takes a page only; a file row takes
+/// nothing.
+#[test]
+fn only_a_folder_takes_anything_and_a_page_takes_pages() {
+    let mut rows = entries(&[("Trips", None), ("Page", None), ("map.png", None)]);
+    rows[0].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    rows[2].kind = koru_core::explore::KIND_FILE.to_owned();
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    let folder = view.rows[0].node;
+    let page = view.rows[1].node;
+    let file = view.rows[2].node;
+    let kind = |n| view.row_kind(n).unwrap();
+    assert!(koru_core::explore::may_hold(kind(folder), kind(page)));
+    assert!(koru_core::explore::may_hold(kind(folder), kind(file)));
+    assert!(!koru_core::explore::may_hold(kind(page), kind(file)));
+    assert!(!koru_core::explore::may_hold(kind(file), kind(page)));
 }
 
 /// **Eight apps, one row of chips**, and each of them hit-tests back to
@@ -4269,7 +4290,7 @@ fn switching_to_tasks_and_back_leaves_the_documents_mode_alone() {
     view.rebuild_from_entries(&rows);
     assert!(view.rows.is_empty());
 
-    view.show_documents();
+    view.show_library();
     assert_eq!(labels(&view), ["Parent", "Other"]);
     assert!(view.collapsed().contains(&parent));
 }
@@ -4436,23 +4457,23 @@ fn the_tasks_mode_offers_no_library_actions() {
     assert_eq!(view.actions_button(a).w, 0.0);
 }
 
-/// Files are appended as they arrive, so tree order is oldest first. The Files
-/// projection reverses that so the latest addition is on top.
+/// **Files sit where they were filed**, in the manifest's order, like every
+/// other row: the Files view's newest-first list went with the view.
 #[test]
-fn files_are_listed_newest_first() {
+fn files_keep_the_manifests_order() {
     let mut rows = entries(&[("oldest", None), ("middle", None), ("newest", None)]);
     for row in &mut rows {
         row.kind = koru_core::explore::KIND_FILE.to_owned();
     }
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
-    assert_eq!(labels(&v), ["newest", "middle", "oldest"]);
+    assert_eq!(labels(&v), ["oldest", "middle", "newest"]);
 }
 
-/// Switching projections must not reinterpret hidden document rows as deleted.
-/// The collapsed set belongs to the workspace tree, so a trip through Files
-/// leaves the document tree exactly as somebody arranged it.
+/// Switching views must not reinterpret hidden rows as deleted. The collapsed
+/// set belongs to the workspace tree, so a trip through Tasks leaves the
+/// Library exactly as somebody arranged it.
 #[test]
 fn switching_to_files_and_back_preserves_document_folds() {
     let mut rows = entries(&[("Parent", None), ("Child", Some(0)), ("report.pdf", None)]);
@@ -4461,13 +4482,11 @@ fn switching_to_files_and_back_preserves_document_folds() {
     let mut view = ExploreView::new();
     view.set_collapsed([parent]);
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Parent"]);
+    assert_eq!(labels(&view), ["Parent", "report.pdf"]);
 
-    view.show_files();
-    assert_eq!(labels(&view), ["report.pdf"]);
-
-    view.show_documents();
-    assert_eq!(labels(&view), ["Parent"]);
+    view.show_tasks();
+    view.show_library();
+    assert_eq!(labels(&view), ["Parent", "report.pdf"]);
     assert!(view.collapsed().contains(&parent));
 }
 
@@ -4698,18 +4717,18 @@ fn a_file_held_on_another_device_downloads_on_a_plain_click() {
     let remote = NodeId::from_uuid(rows[0].id.as_uuid());
     let present = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     assert!(v.set_file_states(HashMap::from([(remote, FileState::Remote)])));
     let a = area();
 
-    // Newest first: notes.txt (present) is on top, report.pdf (remote) below.
-    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 1), false);
+    // The manifest's order: report.pdf (remote) on top, notes.txt below.
+    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 0), false);
     assert_eq!(v.mouse_up(), Outcome::DownloadFile(remote));
 
     // The one whose bytes are already here keeps today's behaviour: selecting
     // only, so a stray click never launches another application.
-    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 0), false);
+    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 1), false);
     assert_eq!(v.mouse_up(), Outcome::Consumed);
     assert_eq!(v.selection, HashSet::from([present]));
 }
@@ -4724,17 +4743,17 @@ fn double_clicking_a_file_opens_it_in_the_associated_app() {
     let remote = NodeId::from_uuid(rows[0].id.as_uuid());
     let present = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     assert!(v.set_file_states(HashMap::from([(remote, FileState::Remote)])));
     let a = area();
 
     assert_eq!(
-        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 0)),
+        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 1)),
         Outcome::OpenFile(present)
     );
     assert_eq!(
-        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 1)),
+        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 0)),
         Outcome::DownloadFile(remote)
     );
 }
@@ -4748,7 +4767,7 @@ fn downloading_is_a_click_and_never_what_enter_means() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
     v.focus = Some(file);
@@ -4772,7 +4791,7 @@ fn a_modified_click_selects_a_remote_file_without_fetching_it() {
         .map(|row| NodeId::from_uuid(row.id.as_uuid()))
         .collect();
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(ids.iter().map(|id| (*id, FileState::Remote)).collect());
     let a = area();
@@ -4792,17 +4811,17 @@ fn file_states_survive_a_rebuild_and_a_trip_through_documents() {
     rows[1].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 
     v.rebuild_from_entries(&rows);
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 
-    v.show_documents();
-    v.show_files();
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    v.show_tasks();
+    v.show_library();
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 }
 
 /// Pressing a placeholder has to change it immediately: the fetch may park on a
@@ -4813,7 +4832,7 @@ fn a_row_can_be_marked_fetching_without_a_whole_sweep() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
     assert!(v.is_remote_file(file));
@@ -4836,7 +4855,7 @@ fn a_file_with_no_locality_answer_yet_is_treated_as_present() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     assert_eq!(v.rows[0].file_state, FileState::Present);
@@ -5033,7 +5052,7 @@ fn agents_folds_survive_a_mode_round_trip() {
 
     // Documents mode rebuilds from a manifest that knows nothing of the
     // project id — the prune that used to be the leak.
-    v.show_documents();
+    v.show_library();
     v.rebuild_from_entries(&entries(&[("Doc", None)]));
     v.show_agents();
     assert_eq!(
@@ -5295,7 +5314,7 @@ fn a_navigator_showing_documents_does_not_turn_for_a_working_run() {
     }]));
     assert!(v.animating());
 
-    v.show_documents();
+    v.show_library();
     assert!(
         !v.animating(),
         "a projection with no runs on it draws no rings"
@@ -5426,7 +5445,7 @@ fn a_file_with_a_note_carries_it_on_the_row() {
     let note = DocumentId::new();
     rows[0].note = Some(note);
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     assert_eq!(v.rows[0].note, Some(NodeId::from_uuid(note.as_uuid())));
@@ -5447,7 +5466,7 @@ fn a_file_without_a_note_has_no_note_lane() {
     let mut rows = entries(&[("report.pdf", None)]);
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     let a = area();
@@ -5475,7 +5494,7 @@ fn clicking_the_note_glyph_opens_the_note() {
     rows[0].note = Some(note);
     let note_node = NodeId::from_uuid(note.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     let a = area();
 
@@ -5507,10 +5526,7 @@ fn a_note_earns_no_row_in_either_projection() {
     rows[2].kind = koru_core::explore::KIND_NOTE.to_owned();
     let mut v = ExploreView::new();
     v.rebuild_from_entries(&rows);
-    assert_eq!(labels(&v), ["Page"]);
-
-    v.show_files();
-    assert_eq!(labels(&v), ["report.pdf"]);
+    assert_eq!(labels(&v), ["Page", "report.pdf"], "the note is not a row");
 }
 
 /// **A run is its own group, and choosing one asks for its views** (P1.16).
@@ -5666,7 +5682,7 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     let row = v.rows[6].clone();
     let (cx, cy) = v.caret_rect(&row, run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
-    v.show_documents();
+    v.show_library();
     v.show_agents();
     assert_eq!(
         agent_labels(&v).last(),
@@ -5802,10 +5818,10 @@ fn the_artifacts_mode_is_reached_by_its_icon_and_owns_the_column() {
         NavigatorMode::parse("artifacts"),
         Some(NavigatorMode::Artifacts)
     );
-    // Its chord is its slot's: sixth in the default order, so `Alt+6`.
+    // Its chord is its slot's: fifth in the default order, so `Alt+5`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Artifacts),
-        Some(koru_keys::ShortcutId::ShowRailView6)
+        Some(koru_keys::ShortcutId::ShowRailView5)
     );
 }
 
@@ -6075,7 +6091,7 @@ fn changing_mode_forgets_the_run_selection() {
     v.mouse_down(a, VIEW, on_label(a), y, true);
     v.mouse_up();
     assert!(!v.selection.is_empty());
-    v.show_documents();
+    v.show_library();
     assert!(v.selection.is_empty());
     assert!(v.selection_anchor.is_none());
 }
@@ -6379,7 +6395,7 @@ fn schedules_are_a_foldable_agents_group_and_partial_rows_stay_visible() {
         Outcome::Consumed
     );
     // The container's normal rebuild boundary applies the fold.
-    view.show_documents();
+    view.show_library();
     view.show_agents();
     assert!(agent_labels(&view).contains(&("Daily review", 1)));
     assert!(!agent_labels(&view).contains(&("Next: Sep 14, 09:00", 2)));
@@ -6525,14 +6541,14 @@ fn long_arabic_schedule_words_stay_inside_the_agents_column() {
 #[test]
 fn the_shell_captures_its_three_sections_around_the_nodes_band() {
     for mode in [
-        NavigatorMode::Documents,
+        NavigatorMode::Library,
         NavigatorMode::Tasks,
         NavigatorMode::Chats,
         NavigatorMode::Artifacts,
     ] {
         let mut v = with_rows(3);
         v.mode = mode;
-        if mode == NavigatorMode::Documents {
+        if mode == NavigatorMode::Library {
             v.selected = Some(v.rows[0].node);
         }
         let a = area();
@@ -6596,7 +6612,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
             false
         };
         let footer = records.iter().position(|r| r.name == "ExploreFooter");
-        if mode == NavigatorMode::Documents {
+        if mode == NavigatorMode::Library {
             assert!(footer.is_some(), "the pinned footer shows in {mode:?}");
         } else {
             assert!(footer.is_none(), "the rail has no footer rows in {mode:?}");
@@ -6608,7 +6624,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
             .collect();
         let min_rows = match mode {
             // The library's rows and the Trash row.
-            NavigatorMode::Documents => 2,
+            NavigatorMode::Library => 2,
             // The rail's and the artifacts column's own rows, no Trash.
             _ => 1,
         };
@@ -6623,7 +6639,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
                 "an ExploreRow answers to neither the nodes band nor the footer in {mode:?}"
             );
         }
-        if mode == NavigatorMode::Documents {
+        if mode == NavigatorMode::Library {
             // The picked row wears the card: the fill that gives the active
             // look is the first thing inside its ExploreRow.
             let carded = records
@@ -6664,7 +6680,7 @@ fn only_a_single_file_row_counts_as_the_selected_file() {
     rows[2].mime = Some("application/octet-stream".to_owned());
     let mut view = ExploreView::new();
     view.rebuild_from_entries(&rows);
-    view.show_files();
+    view.show_library();
 
     // Nothing selected: nothing to explain.
     assert!(view.selected_file().is_none());
@@ -6691,7 +6707,7 @@ fn only_a_single_file_row_counts_as_the_selected_file() {
 
     // And a document row is not a file: it has its own context, which is the
     // one the pane shows when no file is selected.
-    view.show_documents();
+    view.show_library();
     let page = view.rows[0].node;
     view.select_only(page);
     assert!(view.selected_file().is_none());
@@ -6730,18 +6746,18 @@ fn showing_chats(chats: Vec<koru_ai_core::Chat>) -> ExploreView {
     view
 }
 
-/// **Chats sits right of Tasks** (R3): the fourth icon by default, so the
-/// fourth slot's `Alt+4`, with Agents
+/// **Chats sits right of Tasks** (R3): the third icon by default since the
+/// Library took the place of Documents and Files, so the third slot's `Alt+3`,
+/// with Agents
 /// and Artifacts one step further along — and the column below the heading
 /// becomes the Chats surface's.
 #[test]
-fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
+fn the_chats_mode_is_the_third_icon_and_owns_the_column() {
     assert_eq!(
         NavigatorMode::ALL,
         [
             NavigatorMode::Home,
-            NavigatorMode::Documents,
-            NavigatorMode::Files,
+            NavigatorMode::Library,
             NavigatorMode::Tasks,
             NavigatorMode::Chats,
             NavigatorMode::Agents,
@@ -6752,8 +6768,8 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
     );
     let mut view = ExploreView::new();
     let a = area();
-    // The fourth icon: Home is hidden for now (`koru_features::HOME_SHOWN`).
-    let (_, chats) = view.navigator_mode_rects(view.rail_of(a))[3];
+    // The third icon: Home is hidden for now (`koru_features::HOME_SHOWN`).
+    let (_, chats) = view.navigator_mode_rects(view.rail_of(a))[2];
     let (x, y) = chats.centre();
     assert_eq!(
         view.apps_rail_mouse_down(view.rail_of(a), x, y),
@@ -6764,17 +6780,17 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
     assert!(view.rows.is_empty(), "the surface is not the library");
     assert_eq!(NavigatorMode::Chats.token(), "chats");
     assert_eq!(NavigatorMode::parse("chats"), Some(NavigatorMode::Chats));
-    // Fourth in the default order, so its slot's chord is `Alt+4`.
+    // Third in the default order, so its slot's chord is `Alt+3`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Chats),
-        Some(koru_keys::ShortcutId::ShowRailView4)
+        Some(koru_keys::ShortcutId::ShowRailView3)
     );
     assert_eq!(
         ExploreView::navigator_mode_icon(NavigatorMode::Chats),
         koru_chats_ui::MODE_ICON
     );
-    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView4).chord;
-    assert!(chord.matches(&Key::Character("4".into()), Some("4"), koru_keys::VIEW));
+    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView3).chord;
+    assert!(chord.matches(&Key::Character("3".into()), Some("3"), koru_keys::VIEW));
 }
 
 #[test]
@@ -6798,10 +6814,10 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
         NavigatorMode::parse(NavigatorMode::Socials.token()),
         Some(NavigatorMode::Socials)
     );
-    // Last of the eight in the default order: `Alt+8`.
+    // Last of the seven in the default order: `Alt+7`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Socials),
-        Some(koru_keys::ShortcutId::ShowRailView8)
+        Some(koru_keys::ShortcutId::ShowRailView7)
     );
     assert_eq!(
         ExploreView::navigator_mode_icon(NavigatorMode::Socials),
@@ -6826,7 +6842,7 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();
         view.show_agents();
-        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(view.navigator_mode(), NavigatorMode::Library);
     });
     let with_views = Features {
         agents: true,
@@ -6855,8 +6871,8 @@ fn mode_icons_are_sized_from_the_modes_the_build_shows() {
         ..Features::ALL_OFF
     };
     // Home is hidden for now (`koru_features::HOME_SHOWN`), whatever the
-    // flags say: Documents and Files, then Tasks and Chats.
-    for (features, shown) in [(Features::ALL_OFF, 2), (four, 4)] {
+    // flags say: the Library, then Tasks and Chats.
+    for (features, shown) in [(Features::ALL_OFF, 1), (four, 3)] {
         koru_features::testing::with(features, || {
             let view = ExploreView::new();
             let rects = view.navigator_mode_rects(view.rail_of(a));
@@ -6864,7 +6880,7 @@ fn mode_icons_are_sized_from_the_modes_the_build_shows() {
             for &(mode, r) in &rects {
                 assert_eq!(r.w, apps_rail::SQUARE, "{mode:?} at {shown} shown");
             }
-            assert_eq!(rects[1].0, NavigatorMode::Files);
+            assert_eq!(rects[0].0, NavigatorMode::Library);
             assert!(view.actions_button(a).w > 0.);
         });
     }
@@ -7071,7 +7087,7 @@ fn the_chats_view_keeps_the_interaction_contract() {
 #[test]
 fn reveal_chat_shows_the_view_with_the_chat_focused() {
     let mut view = showing_chats(vec![a_chat(1, "Older", 1_000), a_chat(2, "Newer", 2_000)]);
-    view.show_documents();
+    view.show_library();
     let older = koru_chats_ui::ChatId::from_uuid(uuid::Uuid::from_u128(1));
     assert!(view.reveal_chat(older, area()));
     assert!(view.showing_chats());
@@ -7147,22 +7163,20 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
         let rects = view.navigator_mode_rects(view.rail_of(a));
         let modes: Vec<NavigatorMode> = rects.iter().map(|(mode, _)| *mode).collect();
         // Home is hidden for now as well (`koru_features::HOME_SHOWN`).
-        assert_eq!(modes, [NavigatorMode::Documents, NavigatorMode::Files]);
-        // Files keeps its place within the build: second, one gap under
-        // Documents, on every call.
+        assert_eq!(modes, [NavigatorMode::Library]);
+        // The Library keeps its place within the build, on every call.
         assert_eq!(
             rects,
             view.navigator_mode_rects(view.rail_of(a)),
-            "Files keeps its place"
+            "the Library keeps its place"
         );
-        assert_eq!(rects[1].1.y, rects[0].1.y + rects[0].1.h + apps_rail::GAP);
         for &(mode, r) in &rects {
             let (x, y) = r.centre();
             assert_eq!(mode_at(&view, a, x, y), Some(mode));
         }
-        // Past Files there is nothing: the hidden icons leave no gap and no
-        // target where Tasks' icon would be.
-        let files = rects[1].1;
+        // Past the Library there is nothing: the hidden icons leave no gap
+        // and no target where Tasks' icon would be.
+        let files = rects[0].1;
         let (x, y) = (
             files.x + files.w / 2.,
             files.y + files.h + apps_rail::GAP + files.h / 2.,
@@ -7177,9 +7191,9 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
         ] {
-            view.set_navigator_mode(NavigatorMode::Files);
+            view.set_navigator_mode(NavigatorMode::Library);
             view.set_navigator_mode(hidden);
-            assert_eq!(view.mode, NavigatorMode::Documents, "{hidden:?}");
+            assert_eq!(view.mode, NavigatorMode::Library, "{hidden:?}");
         }
     });
 }
@@ -7365,15 +7379,13 @@ fn a_chord_is_not_filter_text_and_the_filter_is_the_views_own() {
     assert!(typed(&mut view, "road"));
     assert_eq!(labels(&view), ["Roadmap"]);
 
-    // Switching to Tasks or Files shows that view unfiltered without erasing
-    // Documents' filter.
+    // Switching to Tasks shows that view unfiltered without erasing the
+    // Library's filter.
     view.show_tasks();
     assert_eq!(view.quick_filter(), None);
-    view.show_files();
-    assert_eq!(view.quick_filter(), None);
 
-    // Coming back to Documents restores its quick filter and filtered rows.
-    view.show_documents();
+    // Coming back to the Library restores its quick filter and filtered rows.
+    view.show_library();
     assert_eq!(view.quick_filter(), Some("road"));
     assert_eq!(labels(&view), ["Roadmap"]);
 
@@ -7416,7 +7428,7 @@ fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
     assert_eq!(view.quick_filter(), Some("sprint"));
 
     // Return to Documents: its filter and narrowed rows are still intact.
-    view.show_documents();
+    view.show_library();
     assert_eq!(view.quick_filter(), Some("notes gener"));
     assert_eq!(
         labels(&view),
@@ -7439,8 +7451,69 @@ fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
     assert_eq!(view.quick_filter(), Some("sprint"));
 
     // A workspace switch clears every view's filter.
-    view.show_documents();
+    view.show_library();
     assert!(view.clear_all_quick_filters());
     view.show_tasks();
     assert_eq!(view.quick_filter(), None);
+}
+
+/// **Rung 1's drag, step by step**: a page carried up onto the folder above
+/// it, in small pointer steps the way a hand moves, lands *inside* the folder.
+#[test]
+fn a_page_dragged_onto_the_folder_above_it_lands_inside() {
+    let mut rows = entries(&[("Trips", None), ("Packing", None)]);
+    rows[0].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    let trips = NodeId::from_uuid(rows[0].id.as_uuid());
+    let packing = NodeId::from_uuid(rows[1].id.as_uuid());
+    let mut v = ExploreView::new();
+    v.rebuild_from_entries(&rows);
+    let a = area();
+    let from = row_centre(&v, a, 1);
+    let to = row_centre(&v, a, 0);
+    v.mouse_down(a, VIEW, on_label(a), from, false);
+    for step in 1..=12 {
+        let y = from + (to - from) * step as f32 / 12.0;
+        v.mouse_move(a, VIEW, on_label(a), y);
+    }
+    match v.mouse_up() {
+        Outcome::MoveNodes { nodes, target } => {
+            assert_eq!(nodes, vec![packing]);
+            assert_eq!(
+                target,
+                DropTarget::Row {
+                    node: trips,
+                    zone: DropZone::Nest
+                }
+            );
+        }
+        other => panic!("expected MoveNodes, got {other:?}"),
+    }
+}
+
+/// …and carried down onto the folder below it, the same.
+#[test]
+fn a_page_dragged_onto_the_folder_below_it_lands_inside() {
+    let mut rows = entries(&[("Packing", None), ("Trips", None)]);
+    rows[1].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    let trips = NodeId::from_uuid(rows[1].id.as_uuid());
+    let mut v = ExploreView::new();
+    v.rebuild_from_entries(&rows);
+    let a = area();
+    let from = row_centre(&v, a, 0);
+    let to = row_centre(&v, a, 1);
+    v.mouse_down(a, VIEW, on_label(a), from, false);
+    for step in 1..=12 {
+        let y = from + (to - from) * step as f32 / 12.0;
+        v.mouse_move(a, VIEW, on_label(a), y);
+    }
+    match v.mouse_up() {
+        Outcome::MoveNodes { target, .. } => assert_eq!(
+            target,
+            DropTarget::Row {
+                node: trips,
+                zone: DropZone::Nest
+            }
+        ),
+        other => panic!("expected MoveNodes, got {other:?}"),
+    }
 }

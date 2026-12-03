@@ -300,7 +300,7 @@ fn the_projection_buttons_are_named_and_one_is_selected() {
 #[test]
 fn the_projection_buttons_follow_the_order_the_rail_is_in() {
     let (mut view, _) = pane(&["Brief"]);
-    view.restore_rail_order("chats,files,documents");
+    view.restore_rail_order("chats,library,tasks");
     let published = nodes(&view, &cx(Lang::En));
     let tabs: Vec<&SemanticNode> = published
         .iter()
@@ -318,7 +318,7 @@ fn the_projection_buttons_follow_the_order_the_rail_is_in() {
         .map(|mode| mode.token().to_string())
         .collect();
     assert_eq!(tokens, want);
-    assert_eq!(&tokens[..3], &["chats", "files", "documents"]);
+    assert_eq!(&tokens[..3], &["chats", "library", "tasks"]);
     for (i, node) in tabs.iter().enumerate() {
         assert_eq!(node.position, Some(i), "{} says the wrong place", tokens[i]);
     }
@@ -342,9 +342,9 @@ fn narrow_heading_publishes_only_controls_with_pointer_geometry() {
         );
         assert_eq!(heading.len(), 2);
         assert_eq!(heading[0].role, accesskit::Role::Heading);
-        assert_eq!(heading[0].label.as_deref(), Some("Documents"));
+        assert_eq!(heading[0].label.as_deref(), Some("Library"));
     }
-    // With only Documents and Files shown the answer is the same: the name
+    // With only the Library shown the answer is the same: the name
     // and the `…`, with their room.
     koru_features::testing::with(koru_features::Features::ALL_OFF, || {
         let (view, _) = pane(&["Brief"]);

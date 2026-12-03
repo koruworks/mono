@@ -39,6 +39,7 @@ mod feedback;
 mod format;
 mod input_engine;
 mod leaf;
+mod library_page;
 pub(crate) mod mainview;
 mod manage;
 mod manager_view;

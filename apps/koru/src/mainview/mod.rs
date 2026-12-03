@@ -97,6 +97,7 @@ mod import_dialog;
 mod keys;
 mod launcher;
 pub(crate) mod layout;
+mod library;
 mod link_device;
 pub(crate) mod linked_devices;
 mod mini_app;
@@ -417,7 +418,7 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::OpenSettings
             | Outcome::NewDocument
             | Outcome::NewCanvas
-            | Outcome::ImportFiles
+            | Outcome::NewFolder
             | Outcome::Tasks(
                 TasksRailRequest::OpenBucket { .. }
                     | TasksRailRequest::OpenList { .. }
@@ -2940,17 +2941,22 @@ impl MainView {
         {
             return self.start_workspace_rename(id);
         }
+        // A file row in the Library renames as a file (its extension kept);
+        // every other row takes the document rename below.
         if self.sidebar.is_open()
-            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files
+            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library
         {
+            let is_file = |node| self.is_listed_file(node);
             if let Some(node) = self.explore.row_node_at(self.explore_area(), px, py) {
-                return self.start_file_rename(node);
+                if is_file(node) {
+                    return self.start_file_rename(node);
+                }
+            } else {
+                let selected = self.explore.selection_nodes();
+                if selected.len() == 1 && is_file(selected[0]) {
+                    return self.start_file_rename(selected[0]);
+                }
             }
-            let selected = self.explore.selection_nodes();
-            if selected.len() == 1 {
-                return self.start_file_rename(selected[0]);
-            }
-            return false;
         }
         if self.sidebar.is_open()
             && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Agents
@@ -3949,6 +3955,18 @@ impl MainView {
                 true
             }
             NewDocumentAction::CreateDocument(name)
+                if matches!(purpose, PromptPurpose::LibraryFolder(_)) =>
+            {
+                self.new_document = None;
+                if let PromptPurpose::LibraryFolder(parent) = purpose {
+                    self.ask_pane(PaneRequest::CreateFolder {
+                        title: name.trim().to_owned(),
+                        parent,
+                    });
+                }
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
                 if matches!(purpose, PromptPurpose::RenamePage(_)) =>
             {
                 self.new_document = None;
@@ -4208,6 +4226,11 @@ impl MainView {
             // harness that stands in for the store is exactly that case.
             return;
         };
+        // A folder is a place, not something worked on: it stays out of the
+        // recents, the `+` menu's list and the Jump List (Library Q12).
+        if self.is_folder_document(document) {
+            return;
+        }
         self.recents.retain(|&id| id != document);
         self.recents.insert(0, document);
         self.recents.truncate(koru_workspace_host::MAX_RECENTS);
@@ -4833,6 +4856,7 @@ impl MainView {
                         | MenuAction::OpenRecentFile(_)
                         | MenuAction::Canvases
                         | MenuAction::NewCanvas
+                        | MenuAction::NewFolder
                         | MenuAction::NewShell
                         | MenuAction::NewAgent
                         | MenuAction::ManageAgents
@@ -5251,6 +5275,7 @@ impl MainView {
                 MenuAction::Socials => self.open_socials_tab(),
                 MenuAction::Delegate => self.begin_delegation(delegate::DelegationOrigin::Blank),
                 MenuAction::NewCanvas => self.new_canvas(),
+                MenuAction::NewFolder => self.new_folder(),
                 MenuAction::OpenRecentDocument(id) => self.open_recent_document(id),
                 MenuAction::OpenRecentFile(id) => context_menu::plus_file(id)
                     .is_some_and(|target| self.open_directory_file(target)),
@@ -6227,7 +6252,9 @@ impl MainView {
             MenuAnchor::Cursor
         };
         let count = nodes.len();
-        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files;
+        // A file's menu when every row it is for is a file; the Library holds
+        // both, so this is a question about the rows, not about the mode.
+        let files = !nodes.is_empty() && nodes.iter().all(|node| self.is_listed_file(*node));
         // *Add note* versus *Open note* is decided now, once — the menu is
         // fixed at open time, so it reads the listing as it is this moment.
         // A multi-selection gets neither: a note attaches to one file.
@@ -8565,8 +8592,14 @@ impl MainView {
     /// The library background's context menu. It deliberately keeps the
     /// `Import…` parent row so the formats open as a flyout at the pointer.
     fn open_library_menu(&mut self, at: (f32, f32)) -> bool {
-        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files;
-        let items = self.files_reader.menu_items(files);
+        // The Library holds files, so its empty space offers what the Files
+        // view's did — the reader's settings and a rescan — under *New
+        // folder* (Library PLAN.final §5.2).
+        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
+        let mut items = self.files_reader.menu_items(files);
+        if files {
+            items.insert(0, MenuAction::NewFolder);
+        }
         let mut menu = ContextMenu::new(&mut self.engine, MenuSubject::NewTab, at, items);
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -8719,12 +8752,18 @@ impl MainView {
             Outcome::OpenRailOverflow => self.open_rail_overflow(),
             Outcome::OpenMiniAppPin(id) => self.open_mini_app_pin(id),
             Outcome::OpenMiniAppPins => self.open_mini_app_pins(None),
+            Outcome::OpenNode(id) if self.is_listed_file(id) => self.ask_pane(
+                PaneRequest::SaveFile(koru_core::DocumentId::from_uuid(id.as_uuid())),
+            ),
+            // A folder row opens its page and unfolds (Library Q4): what is in
+            // it shows in the tree and on the page at once.
             Outcome::OpenNode(id)
-                if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files =>
+                if self.is_folder_document(koru_core::DocumentId::from_uuid(id.as_uuid())) =>
             {
-                self.ask_pane(PaneRequest::SaveFile(koru_core::DocumentId::from_uuid(
-                    id.as_uuid(),
-                )))
+                if self.explore.expand(id) {
+                    self.explore_stale = true;
+                }
+                self.open_from_explore(ws, id)
             }
             Outcome::OpenNode(id) => self.open_from_explore(ws, id),
             // A note is a document: the ordinary open path, seeded on first
@@ -8933,9 +8972,9 @@ impl MainView {
                 true
             }
             Outcome::NewCanvas => self.new_canvas(),
+            Outcome::NewFolder => self.new_folder(),
             // **Import is one choice everywhere**: files or content, from
             // the same list, whichever navigator mode the `…` was in.
-            Outcome::ImportFiles => self.open_import_menu(),
             // **The task is in the document this column is about**, so this is
             // the ordinary navigation to a node, not an open — the same request
             // the Tasks tab's own row makes, through the same door.
@@ -9074,6 +9113,26 @@ impl MainView {
                     (parent, base, false)
                 }
             };
+            // **The nesting rule holds for a drop beside a row too** (Library
+            // PLAN.final §4, Q11): beside a page's child is inside that page,
+            // which takes pages only. The tree draws no line it would refuse,
+            // but a drop that lands there anyway changes nothing.
+            if let Some(parent) = parent {
+                let kind_of = |id: koru_core::DocumentId| {
+                    entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.kind.as_str())
+                        .unwrap_or_default()
+                };
+                let holder = kind_of(parent);
+                if !roots
+                    .iter()
+                    .all(|id| koru_core::explore::may_hold(holder, kind_of(*id)))
+                {
+                    return false;
+                }
+            }
             // First gather the roots at the destination's end. Moving directly
             // to final indices is order-dependent when some selected rows sit
             // on each side of the target (A,C after D used to become A,D,C).
@@ -9666,9 +9725,6 @@ impl MainView {
                     TabView::Run(view) => view.run().map(|r| NodeId::from_uuid(r.as_uuid())),
                     _ => None,
                 }
-            } else if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files {
-                // Files use the explicit selection, independent of the open tab.
-                None
             } else if self.tabs().active_tab().draft.is_some() {
                 self.tabs()
                     .active_tab()
@@ -11637,6 +11693,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_down(doc, lx, ly, ctrl),
             TabView::Trash(t) => View::mouse_down(t, doc, lx, ly, ctrl),
+            TabView::Library(l) => View::mouse_down(l.as_mut(), doc, lx, ly, ctrl),
             TabView::Tasks(t) => {
                 View::set_mods(t, mods);
                 View::mouse_down(t, doc, lx, ly, ctrl)
@@ -11916,6 +11973,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_up(doc),
             TabView::Trash(t) => View::mouse_up(t, doc),
+            TabView::Library(l) => View::mouse_up(l.as_mut(), doc),
             TabView::Tasks(t) => View::mouse_up(t, doc),
             TabView::MiniApp(app) => View::mouse_up(app.as_mut(), doc),
             TabView::Reminders(r) => View::mouse_up(r, doc),
@@ -12632,6 +12690,7 @@ impl View for MainView {
                     // surface's; the placeholder offers none.
                     TabView::Canvas(c) => View::context_menu(c, doc, lx, ly),
                     TabView::Trash(t) => View::context_menu(t, doc, lx, ly),
+                    TabView::Library(_) => false,
                     TabView::Tasks(t) => View::context_menu(t, doc, lx, ly),
                     TabView::MiniApp(app) => View::context_menu(app.as_mut(), doc, lx, ly),
                     TabView::Reminders(r) => View::context_menu(r, doc, lx, ly),
@@ -12918,6 +12977,7 @@ impl View for MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_double_click(doc, lx, ly),
             TabView::Trash(t) => View::mouse_double_click(t, doc, lx, ly),
+            TabView::Library(l) => View::mouse_double_click(l.as_mut(), doc, lx, ly),
             TabView::Tasks(t) => View::mouse_double_click(t, doc, lx, ly),
             TabView::MiniApp(app) => View::mouse_double_click(app.as_mut(), doc, lx, ly),
             TabView::Reminders(r) => View::mouse_double_click(r, doc, lx, ly),
@@ -13152,6 +13212,7 @@ impl View for MainView {
         match group.active_view() {
             TabView::Welcome(w) => w.scroll_by(delta),
             TabView::Trash(t) => View::scroll_by(t, delta),
+            TabView::Library(l) => View::scroll_by(l.as_mut(), delta),
             TabView::Tasks(t) => View::scroll_by(t, delta),
             TabView::MiniApp(app) => View::scroll_by(app.as_mut(), delta),
             TabView::Reminders(r) => View::scroll_by(r, delta),
@@ -13468,6 +13529,7 @@ impl View for MainView {
             Some(Hit::Content) | None => match &self.tabs().active_tab().view {
                 TabView::Welcome(w) => w.cursor_icon(),
                 TabView::Trash(t) => View::cursor_icon(t),
+                TabView::Library(l) => View::cursor_icon(l.as_ref()),
                 TabView::Tasks(t) => View::cursor_icon(t),
                 TabView::MiniApp(app) => View::cursor_icon(app.as_ref()),
                 TabView::Reminders(r) => View::cursor_icon(r),
@@ -13731,6 +13793,7 @@ impl View for MainView {
                 match &mut t.view {
                     TabView::Welcome(w) => w.invalidate(),
                     TabView::Trash(t) => View::invalidate(t),
+                    TabView::Library(l) => View::invalidate(l.as_mut()),
                     TabView::Tasks(t) => View::invalidate(t),
                     TabView::MiniApp(app) => View::invalidate(app.as_mut()),
                     TabView::Reminders(r) => View::invalidate(r),
@@ -14724,7 +14787,7 @@ impl View for MainView {
             // Only while Documents is the view showing: the view is not
             // switched to it (above), and another view has no row to show.
             if trash_root.is_none()
-                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents
+                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library
                 && let Some(document) = document
             {
                 if self.explore.reveal(document) {
@@ -14776,7 +14839,7 @@ impl View for MainView {
         if !self.sidebar.is_open() {
             self.toggle_sidebar();
         }
-        self.explore.show_files();
+        self.explore.show_library();
         self.explore.reveal(file);
         self.explore.select_only(file);
         self.retained_search = self.search.take();
@@ -15091,6 +15154,8 @@ impl View for MainView {
         }
         self.entries = Some(entries);
         self.adopt_canvas_kinds();
+        self.adopt_folder_kinds();
+        self.refresh_library_pages();
         self.recompose_deep_link_captions();
         // Which documents are notes decides a tab's glyph, and the glyph is
         // part of the tab's width — so a change here is a remeasure, not just
@@ -16947,13 +17012,12 @@ impl View for MainView {
         // this build does not know reopens on Documents.
         match crate::panes::explore::NavigatorMode::parse(&settings.navigator_mode) {
             Some(crate::panes::explore::NavigatorMode::Home) => self.explore.show_home(),
-            Some(crate::panes::explore::NavigatorMode::Files) => self.explore.show_files(),
             Some(crate::panes::explore::NavigatorMode::Tasks) => self.explore.show_tasks(),
             Some(crate::panes::explore::NavigatorMode::Artifacts) => self.explore.show_artifacts(),
             Some(crate::panes::explore::NavigatorMode::Chats) => self.explore.show_chats(),
             Some(crate::panes::explore::NavigatorMode::Canvases) => self.explore.show_canvases(),
             Some(crate::panes::explore::NavigatorMode::Socials) => self.explore.show_socials(),
-            _ => self.explore.show_documents(),
+            _ => self.explore.show_library(),
         }
         self.restore_session(ws, settings);
         if let Some((document, node, match_text)) = self.deferred_navigation.take() {
@@ -17284,7 +17348,7 @@ impl View for MainView {
         let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
         let appearances_changed = self.document_appearances.maintain(
             self.sidebar.is_open()
-                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents,
+                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library,
             now,
         );
         if appearances_changed {
@@ -18189,6 +18253,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.key(doc, key, text, mods),
             TabView::Trash(t) => View::key(t, doc, key, text, mods),
+            TabView::Library(l) => View::key(l.as_mut(), doc, key, text, mods),
             TabView::Tasks(t) => View::key(t, doc, key, text, mods),
             TabView::MiniApp(app) => View::key(app.as_mut(), doc, key, text, mods),
             TabView::Reminders(r) => View::key(r, doc, key, text, mods),
@@ -19360,14 +19425,14 @@ impl MainView {
         leaf
     }
 
-    /// Switch the explore pane to Files mode, select the file, and scroll it into view.
+    /// Show the Library, select the file, and scroll it into view.
     fn reveal_file_in_explorer(&mut self, file: koru_core::DocumentId) {
         if !self.sidebar.is_open() {
             koru_workspace_host::attach_debug!("reveal_file_in_explorer opening sidebar");
             self.toggle_sidebar();
         }
         let node = koru_core::NodeId::from_uuid(file.as_uuid());
-        self.explore.show_files();
+        self.explore.show_library();
         self.explore_stale |= self.explore.reveal(node);
         self.explore.select_only(node);
         koru_workspace_host::attach_debug!(
@@ -20140,8 +20205,7 @@ impl MainView {
             self.open_explore_preview();
         }
         match mode {
-            crate::panes::explore::NavigatorMode::Documents => self.explore.show_documents(),
-            crate::panes::explore::NavigatorMode::Files => self.explore.show_files(),
+            crate::panes::explore::NavigatorMode::Library => self.explore.show_library(),
             crate::panes::explore::NavigatorMode::Tasks => {
                 self.explore.show_tasks();
                 self.explore.focus_tree(self.explore_area());
@@ -20685,6 +20749,7 @@ impl MainView {
         let moved = match self.active_view() {
             TabView::Welcome(w) => w.mouse_move(lx, ly),
             TabView::Trash(t) => View::mouse_move(t, lx, ly),
+            TabView::Library(l) => View::mouse_move(l.as_mut(), lx, ly),
             TabView::Tasks(t) => View::mouse_move(t, lx, ly),
             TabView::MiniApp(app) => View::mouse_move(app.as_mut(), lx, ly),
             TabView::Reminders(r) => View::mouse_move(r, lx, ly),

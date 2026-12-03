@@ -3052,6 +3052,14 @@ pub enum PaneRequest {
     /// promotion are not a canvas's, and a field would make every
     /// `CreateDocument` handler ask which one it was.
     CreateCanvas(String),
+    /// Create a **folder** titled `title` as the last child of `parent` (the
+    /// folder whose page is in front), or at the root when `None`, and open
+    /// it (Library PLAN.final §5.1, Q6). Its own variant for `CreateCanvas`'s
+    /// reason: its placement is neither a page's nor a canvas's.
+    CreateFolder {
+        title: String,
+        parent: Option<koru_core::DocumentId>,
+    },
     /// Create a document from the `@` picker's Add new page row, insert its
     /// routed pill at the original query, then open the new document.
     CreateLinkedDocument(String),
@@ -3503,6 +3511,7 @@ impl PaneRequest {
             Self::MutateDirectoryEntry(..) => "request.mutate_directory_entry",
             Self::CreateDocumentIn { .. } => "request.create_document_in",
             Self::CreateCanvas(..) => "request.create_canvas",
+            Self::CreateFolder { .. } => "request.create_folder",
             Self::CopyDocument { .. } => "request.copy_document",
             Self::CloseDocument(..) => "request.close_document",
             Self::MoveDocument { .. } => "request.move_document",

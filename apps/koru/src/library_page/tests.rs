@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use koru_core::explore::KIND_DOCUMENT;
+
+fn item(title: &str, kind: &'static str) -> Item {
+    Item {
+        id: DocumentId::new(),
+        title: title.to_owned(),
+        kind,
+        mime: None,
+    }
+}
+
+fn page_with(items: Vec<Item>) -> LibraryPage {
+    let mut page = LibraryPage::new(DocumentId::new(), NodeId::new());
+    page.set_contents("Trips".into(), Vec::new(), items);
+    page.set_viewport(900.0, 600.0);
+    page
+}
+
+/// **An unchanged listing is no change**, so the container can hand every
+/// folder tab the listing on each push without relaying anything out.
+#[test]
+fn the_same_contents_twice_is_not_a_change() {
+    let items = vec![item("Packing", KIND_DOCUMENT)];
+    let mut page = page_with(items.clone());
+    assert!(!page.set_contents("Trips".into(), Vec::new(), items.clone()));
+    assert!(page.set_contents("Travel".into(), Vec::new(), items));
+}
+
+/// **Enter on the keyboard's card opens it**, through the container: the
+/// page asks, it never opens anything itself.
+#[test]
+fn enter_on_a_card_asks_to_open_it() {
+    let packing = item("Packing", KIND_DOCUMENT);
+    let map = item("map.png", KIND_FILE);
+    let mut page = page_with(vec![packing, map.clone()]);
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+    assert!(page.key(
+        &mut ws,
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(page.key(
+        &mut ws,
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(page.key(
+        &mut ws,
+        &Key::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(page.take_request(), Some(Request::Open(map)));
+    assert_eq!(page.take_request(), None, "asked once");
+}
+
+/// **The arrows walk the grid as it is laid out**: down moves a whole row,
+/// and the ends stop rather than wrap.
+#[test]
+fn the_arrows_walk_rows_and_stop_at_the_ends() {
+    let items: Vec<Item> = (0..10)
+        .map(|i| item(&format!("P{i}"), KIND_DOCUMENT))
+        .collect();
+    let mut page = page_with(items);
+    page.columns = LibraryPage::columns_for(900.0);
+    assert!(page.columns > 1, "a wide page has several columns");
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+    page.key(
+        &mut ws,
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_eq!(
+        page.focus,
+        Some(0),
+        "the first arrow lands on the first card"
+    );
+    page.key(
+        &mut ws,
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_eq!(page.focus, Some(page.columns));
+    page.key(
+        &mut ws,
+        &Key::Named(NamedKey::End),
+        None,
+        ModifiersState::empty(),
+    );
+    page.key(
+        &mut ws,
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_eq!(page.focus, Some(9), "the last card is the last");
+}
+
+/// **A narrow page keeps one column** and a wide one fits more, never less
+/// than one.
+#[test]
+fn columns_follow_the_width_and_never_reach_zero() {
+    assert_eq!(LibraryPage::columns_for(0.0), 1);
+    assert_eq!(LibraryPage::columns_for(200.0), 1);
+    assert!(LibraryPage::columns_for(1600.0) >= 6);
+}

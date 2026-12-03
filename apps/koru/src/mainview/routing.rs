@@ -184,6 +184,7 @@ impl MainView {
                 TabView::Welcome(_) => "welcome",
                 TabView::Home(_) => "home",
                 TabView::Trash(_) => "trash",
+                TabView::Library(_) => "library",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
                 TabView::Feedback(_) => "feedback",
@@ -308,6 +309,7 @@ impl MainView {
             | TabView::Home(_)
             | TabView::Settings(_)
             | TabView::Trash(_)
+            | TabView::Library(_)
             | TabView::Reminders(_)
             | TabView::Diff(_)
             | TabView::Feedback(_)

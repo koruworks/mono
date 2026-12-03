@@ -289,9 +289,10 @@ pub enum Outcome {
     NewDocument,
     /// The empty Canvases section's *New canvas* button: make a canvas now.
     NewCanvas,
-    /// The Files projection's empty-state button. The container owns the OS
-    /// picker and persistence, so chrome only reports the intent.
-    ImportFiles,
+    /// The Library's *New folder*: make a folder in the folder whose page is
+    /// in front, else at the root (Library PLAN.final §5.1, Q6). The container
+    /// knows which tab is in front, so the pane only reports the intent.
+    NewFolder,
     /// A row of the context column's **Tasks** section: go to that task's row
     /// in the document the column is about.
     ///

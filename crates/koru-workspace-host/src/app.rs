@@ -10408,6 +10408,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.create_child_document(source, parent, &title)
             }
             PaneRequest::CreateCanvas(title) => self.create_document(source, &title, true),
+            PaneRequest::CreateFolder { title, parent } => {
+                let created = match self.ensure_live_workspace() {
+                    Ok(()) => self.runtime.workspace.create_folder(&title, parent),
+                    Err(e) => Err(no_workspace_error(e)),
+                };
+                // Settled as a canvas is: not a page, so no draft to claim.
+                self.settle_created_document(source, created, true);
+            }
             PaneRequest::NewWorkspaceIn(owner, name) => self.new_workspace_in(owner, &name),
             PaneRequest::CreateLinkedDocument(title) => self.create_linked_document(source, &title),
             PaneRequest::MoveSelectionToNewDocument {

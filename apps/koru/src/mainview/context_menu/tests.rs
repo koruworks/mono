@@ -354,7 +354,11 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
     assert_eq!(submenu(MenuAction::NewAgent), Some(flyout));
     assert_eq!(
         submenu(MenuAction::Documents),
-        Some(vec![MenuAction::NewDocument, MenuAction::MiniApp])
+        Some(vec![
+            MenuAction::NewDocument,
+            MenuAction::NewFolder,
+            MenuAction::MiniApp
+        ])
     );
     assert_eq!(
         submenu(MenuAction::Chats),
@@ -425,6 +429,7 @@ fn plus_flyouts_list_recents_and_running_sessions_under_new() {
         document_plus_items(),
         vec![
             MenuAction::NewDocument,
+            MenuAction::NewFolder,
             MenuAction::MiniApp,
             MenuAction::Divider,
             MenuAction::OpenRecentDocument(doc),
@@ -479,14 +484,18 @@ fn plus_flyouts_list_recents_and_running_sessions_under_new() {
     let eleventh = many[PLUS_RECENT_MAX].0;
     set_plus_snapshots(many, vec![], vec![], vec![]);
     let docs = document_plus_items();
-    assert_eq!(docs.len(), 2 + 1 + PLUS_RECENT_MAX + 2);
+    assert_eq!(docs.len(), 3 + 1 + PLUS_RECENT_MAX + 2);
     assert_eq!(docs.last(), Some(&MenuAction::ClearRecents));
     assert!(!docs.contains(&MenuAction::OpenRecentDocument(eleventh)));
 
     set_plus_snapshots(vec![], vec![], vec![], vec![]);
     assert_eq!(
         document_plus_items(),
-        vec![MenuAction::NewDocument, MenuAction::MiniApp]
+        vec![
+            MenuAction::NewDocument,
+            MenuAction::NewFolder,
+            MenuAction::MiniApp
+        ]
     );
     assert_eq!(chat_plus_items(), vec![MenuAction::NewAiChat]);
     assert_eq!(shell_plus_items(), shell_profile_items());
@@ -1650,6 +1659,7 @@ fn the_canvases_flyout_offers_new_canvas_then_recent_canvases() {
         document_plus_items(),
         vec![
             MenuAction::NewDocument,
+            MenuAction::NewFolder,
             MenuAction::MiniApp,
             MenuAction::Divider,
             MenuAction::OpenRecentDocument(page),

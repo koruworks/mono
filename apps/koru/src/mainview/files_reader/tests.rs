@@ -7,7 +7,7 @@ use koru_workspace_host::View;
 #[test]
 fn files_ocr_menu_follows_enablement_and_routes_to_settings() {
     let (mut view, _) = crate::mainview::harness::container();
-    view.explore.show_files();
+    view.explore.show_library();
     view.open_library_menu((100.0, 100.0));
     assert!(
         view.menu
@@ -80,7 +80,7 @@ fn files_ocr_menu_follows_enablement_and_routes_to_settings() {
 #[test]
 fn files_ocr_menu_reply_does_not_reopen_a_dismissed_menu() {
     let (mut view, _) = crate::mainview::harness::container();
-    view.explore.show_files();
+    view.explore.show_library();
     view.open_library_menu((100.0, 100.0));
     view.menu = None;
     assert!(!view.set_files_reader_state(ReaderState::default()));
@@ -99,7 +99,7 @@ fn files_ocr_menu_reply_does_not_reopen_a_dismissed_menu() {
 fn files_ocr_rescan_menu_captures_workspace_and_requires_enabled_reader() {
     let (mut view, _) = crate::mainview::harness::container();
     let workspace = view.current_workspace().unwrap();
-    view.explore.show_files();
+    view.explore.show_library();
     view.open_library_menu((100.0, 100.0));
     view.set_files_reader_state(ReaderState {
         installed: Some(InstalledReader {

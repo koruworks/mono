@@ -92,7 +92,7 @@ fn hidden_tabs_and_panes_do_not_open() {
         let task = a_document(&mut workspace.ws, "a task");
         assert!(!v.reveal_task_in_tasks_view(&workspace.ws, task));
         assert_eq!(v.tabs().len(), before, "no tab opened");
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
     });
 }
 
@@ -171,7 +171,7 @@ fn a_restored_session_drops_what_this_build_hides() {
             })
             .collect();
         assert_eq!(kinds, ["welcome", "session"]);
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
         assert!(!v.ai_panel.is_open());
     });
 }
@@ -233,7 +233,7 @@ fn socials_does_not_open() {
             Some("8"),
             koru_keys::VIEW,
         );
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
         assert!(
             !v.tabs()
                 .iter()

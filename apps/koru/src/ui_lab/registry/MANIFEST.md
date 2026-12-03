@@ -257,11 +257,11 @@ batch's counts.
 | domain crate lib.rs public modules | 126 |
 | domain crate modules excluded | 79 |
 | app crates baselined | 5 |
-| app source files | 390 |
+| app source files | 391 |
 | app files baselined | 31 |
-| app modules classified | 301 |
-| app modules excluded | 153 |
-| records: app crates | 65 |
+| app modules classified | 303 |
+| app modules excluded | 154 |
+| records: app crates | 66 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
 | native files: macOS | 1 |
@@ -269,38 +269,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 336 |
+| records | 337 |
 | records: foundations | 61 |
 | records: controls | 89 |
-| records: application compositions | 186 |
+| records: application compositions | 187 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 61 |
 | kind: support | 73 |
 | kind: domain composition | 57 |
-| kind: app-local | 60 |
+| kind: app-local | 61 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2468 |
+| symbols | 2471 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 193 |
+| disposition: no story yet | 194 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 435 |
-| symbol story: nonvisual | 1714 |
+| symbol story: no story yet | 436 |
+| symbol story: nonvisual | 1716 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2416 |
+| A2UI: not supported | 2419 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -309,11 +309,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 197 | 28 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 34 | 6 | 1 |
+| Windows | 21 | 269 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 289 | 0 | 1 | 3 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 289 | 0 | 0 | 7 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 198 | 28 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 214 | 34 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens

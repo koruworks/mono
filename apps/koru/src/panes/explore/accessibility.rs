@@ -557,12 +557,8 @@ impl ExploreView {
             _ if self.current.is_none() => {
                 (t(lang, Key::A11yEmptyWorkspace), Some(Key::CreateWorkspace))
             }
-            NavigatorMode::Files => (t(lang, Key::A11yEmptyFiles), Some(Key::A11yAddFiles)),
             NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(Key::CanvasNew)),
-            NavigatorMode::Documents => (
-                t(lang, Key::A11yEmptyDocuments),
-                Some(Key::A11yCreateDocument),
-            ),
+            NavigatorMode::Library => (t(lang, Key::LibraryEmpty), Some(Key::A11yCreateDocument)),
         }
     }
 

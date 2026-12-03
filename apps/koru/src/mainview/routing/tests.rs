@@ -460,6 +460,7 @@ fn tab_kind(v: &MainView) -> &'static str {
         TabView::Welcome(_) => "welcome",
         TabView::Home(_) => "home",
         TabView::Trash(_) => "trash",
+        TabView::Library(_) => "library",
         TabView::Settings(_) => "settings",
         TabView::Tasks(_) => "tasks",
         TabView::Reminders(_) => "reminders",
