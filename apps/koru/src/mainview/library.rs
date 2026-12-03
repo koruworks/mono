@@ -67,7 +67,7 @@ impl MainView {
     /// lands (PLAN.final Q6); `None` files it at the root.
     pub(super) fn folder_in_front(&self) -> Option<DocumentId> {
         match &self.tabs().active_tab().view {
-            TabView::Library(page) => Some(page.folder),
+            TabView::Library(page) => page.folder,
             _ => None,
         }
     }
@@ -111,6 +111,26 @@ impl MainView {
         changed
     }
 
+    /// **The pictures the folder pages' cards show and nobody has asked the
+    /// shell for yet** — each once per workspace; the shell keeps loading it
+    /// from then on.
+    pub(super) fn library_wanted_images(&mut self) -> Vec<String> {
+        let workspace = self.current_workspace();
+        let mut wanted = Vec::new();
+        for (_, group) in self.panes.iter_groups() {
+            for tab in group.tabs().iter() {
+                if let TabView::Library(page) = &tab.view {
+                    for hash in page.wanted_images() {
+                        if self.library_images_asked.insert((workspace, hash.clone())) {
+                            wanted.push(hash);
+                        }
+                    }
+                }
+            }
+        }
+        wanted
+    }
+
     /// The Library `+` menu, hung under the button.
     pub(super) fn open_library_add_menu(&mut self, at: (f32, f32)) -> bool {
         let items = super::context_menu::library_add_items(self.explore.directory_tree.available);
@@ -142,7 +162,7 @@ impl MainView {
     /// is in it.
     pub(super) fn library_view(&self, document: DocumentId, root: NodeId) -> TabView {
         let mut page = LibraryPage::new(document, root);
-        let (title, path, items) = self.folder_contents(document);
+        let (title, path, items) = self.folder_contents(Some(document));
         page.set_contents(self.library_root_label(), title, path, items);
         TabView::Library(Box::new(page))
     }
@@ -164,6 +184,18 @@ impl MainView {
         folder.then(|| self.library_view(document, root))
     }
 
+    /// **Home** in a tab: the cards of the workspace's top level, under the
+    /// workspace's name.
+    pub(super) fn library_home_tab(&self) -> super::Tab {
+        let mut page = LibraryPage::home();
+        let (title, path, items) = self.folder_contents(None);
+        page.set_contents(self.library_root_label(), title.clone(), path, items);
+        let mut tab = super::Tab::welcome();
+        tab.view = TabView::Library(Box::new(page));
+        tab.label = title;
+        tab
+    }
+
     /// The first step of a folder page's path: the open workspace's name.
     fn library_root_label(&self) -> String {
         self.explore
@@ -176,19 +208,26 @@ impl MainView {
     /// holds in the manifest's order, read off the listing.
     fn folder_contents(
         &self,
-        folder: DocumentId,
+        folder: Option<DocumentId>,
     ) -> (String, Vec<(DocumentId, String)>, Vec<Item>) {
         let Some(entries) = self.entries.as_ref() else {
-            return (String::new(), Vec::new(), Vec::new());
+            let title = folder.map_or_else(|| self.library_root_label(), |_| String::new());
+            return (title, Vec::new(), Vec::new());
         };
         let by_id: std::collections::HashMap<DocumentId, &ExploreEntry> =
             entries.iter().map(|e| (e.id, e)).collect();
-        let title = by_id
-            .get(&folder)
-            .map(|e| e.title.clone())
-            .unwrap_or_default();
+        // Home's title is the workspace's name.
+        let title = match folder {
+            Some(folder) => by_id
+                .get(&folder)
+                .map(|e| e.title.clone())
+                .unwrap_or_default(),
+            None => self.library_root_label(),
+        };
         let mut path = Vec::new();
-        let mut above = by_id.get(&folder).and_then(|e| e.parent);
+        let mut above = folder
+            .and_then(|folder| by_id.get(&folder))
+            .and_then(|e| e.parent);
         // Bounded by the listing: a parent chain is data, and a cycle must
         // not hang the window.
         for _ in 0..entries.len() {
@@ -200,7 +239,7 @@ impl MainView {
         path.reverse();
         let items = entries
             .iter()
-            .filter(|e| e.parent == Some(folder) && e.trashed_at.is_none())
+            .filter(|e| e.parent == folder && e.trashed_at.is_none())
             .filter_map(|e| {
                 Some(Item {
                     id: e.id,
@@ -229,7 +268,7 @@ impl MainView {
         if folders.is_empty() {
             return false;
         }
-        let contents: std::collections::HashMap<DocumentId, _> = folders
+        let contents: std::collections::HashMap<Option<DocumentId>, _> = folders
             .into_iter()
             .map(|folder| (folder, self.folder_contents(folder)))
             .collect();

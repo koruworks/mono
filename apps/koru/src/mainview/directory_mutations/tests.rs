@@ -167,7 +167,7 @@ fn cancelled_name_prompt_does_not_consume_a_later_prompt_or_open_a_created_file(
     };
     view.cancel_directory_entry_prompt();
     view.new_document = None;
-    view.start_directory_entry_prompt(target(root, ""), EntryAction::NewFolder);
+    view.start_directory_entry_prompt(target(root, ""), EntryAction::NewFile);
     let successor = view.directory_mutations.draft.as_ref().unwrap().request;
     view.finish_entry_mutation(
         1,
@@ -215,7 +215,7 @@ fn directory_name_field_has_real_value_focus_and_retires_on_cancel() {
         None,
         ModifiersState::empty(),
     );
-    view.start_directory_entry_prompt(target(DirectoryRootId::new(), ""), EntryAction::NewFolder);
+    view.start_directory_entry_prompt(target(DirectoryRootId::new(), ""), EntryAction::NewFile);
     assert!(!view.accessibility_action(&mut workspace.ws, field, accesskit::Action::Focus, None));
 }
 
@@ -238,6 +238,7 @@ fn unchanged_lossy_display_name_never_reencodes_the_native_source() {
         original_name: display.into(),
         submitted_name: None,
         failed: false,
+        then_rename: false,
     });
     view.show_directory_name_prompt(display);
     view.new_document_key(
@@ -302,6 +303,7 @@ fn submitting_rename_dismisses_prompt_and_receipt_keeps_intervening_edits() {
         original_name: "old.txt".into(),
         submitted_name: None,
         failed: false,
+        then_rename: false,
     });
     view.show_directory_name_prompt("old.txt");
     view.submit_directory_entry_name("new.txt".into());
@@ -363,4 +365,82 @@ fn failed_mutation_retains_name_for_explicit_retry_without_replacing_newer_modal
         .unwrap();
     assert_eq!(name, "kept.txt");
     assert!(view.pane_requests.is_empty());
+}
+
+/// A new folder takes the first name nothing beside it has — the file
+/// system's own comparison, without case.
+#[test]
+fn a_new_folder_takes_the_first_free_name() {
+    assert_eq!(free_name("New folder", &[]), "New folder");
+    let taken = ["new folder".to_owned(), "New folder (2)".to_owned()];
+    assert_eq!(free_name("New folder", &taken), "New folder (3)");
+}
+
+/// **New folder makes the folder at once** and its name is then typed in its
+/// row of the tree, as a Koru folder's is (the user's 2026-12-03 note) — no
+/// name prompt in between.
+#[test]
+fn new_folder_is_made_at_once_then_named_in_its_row() {
+    let (mut view, _) = super::super::harness::container();
+    view.directory_mutations.supported = Some(true);
+    let root = DirectoryRootId::new();
+    view.start_directory_entry_prompt(target(root, ""), EntryAction::NewFolder);
+    assert!(view.new_document.is_none(), "no prompt");
+    let Some(PaneRequest::MutateDirectoryEntry(request)) = view.pane_requests.pop_back() else {
+        panic!("made at once");
+    };
+    let made = target(root, "New folder");
+    assert!(matches!(&request.mutation, Mutation::Create(entry) if entry.target == made));
+    view.finish_entry_mutation(
+        1,
+        &request,
+        &Ok(MutationResult::Created(DirectoryEntryInfo {
+            entry: DirectoryEntry {
+                relative: made.relative.clone(),
+                name: "New folder".into(),
+                kind: DirectoryEntryKind::Directory,
+                bytes: 0,
+                locally_available: true,
+            },
+            identity: "identity".into(),
+        })),
+    );
+    assert_eq!(
+        view.directory_mutations.rename_when_shown,
+        Some(made.clone())
+    );
+    // The entry is inspected (a worker), and the folder listed; once both are
+    // here its row is a rename field.
+    view.directory_mutations.draft = Some(Draft {
+        workspace: view.current_workspace().unwrap(),
+        request: view.directory_mutations.next,
+        target: made.clone(),
+        action: EntryAction::Rename,
+        identity: Some("identity".into()),
+        subtree: true,
+        original_name: "New folder".into(),
+        submitted_name: None,
+        failed: false,
+        then_rename: false,
+    });
+    view.directory_rows_shown();
+    assert!(
+        view.workspace_rename.is_none(),
+        "not until its row is there"
+    );
+    view.explore
+        .set_directory_rows(vec![crate::panes::directory_tree::Row {
+            target: made.clone(),
+            name: "New folder".into(),
+            depth: 1,
+            kind: DirectoryEntryKind::Directory,
+            expanded: false,
+            available: true,
+        }]);
+    view.directory_rows_shown();
+    assert!(matches!(
+        view.workspace_rename.as_ref().map(|field| field.target),
+        Some(super::super::RenameTarget::External(node)) if node == external_node(&made)
+    ));
+    assert!(view.directory_mutations.rename_when_shown.is_none());
 }

@@ -8087,7 +8087,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn decode_missing_images(&mut self) -> bool {
         self.sync_image_scope();
-        let dirty = self.images_dirty.then(|| {
+        let mut dirty = self.images_dirty.then(|| {
             self.images_dirty = false;
             self.runtime
                 .workspace
@@ -8098,6 +8098,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .filter(|hash| !self.images.contains(hash))
                 .collect::<Vec<_>>()
         });
+        // What the views draw beyond the document — a Library card's picture.
+        let wanted: Vec<String> = self
+            .panes
+            .values_mut()
+            .flat_map(|pane| pane.view.take_wanted_images())
+            .filter(|hash| !self.images.contains(hash))
+            .collect();
+        if !wanted.is_empty() {
+            dirty.get_or_insert_with(Vec::new).extend(wanted);
+        }
         let workspace = self
             .runtime
             .workspace

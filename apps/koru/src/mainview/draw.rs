@@ -1415,7 +1415,7 @@ impl MainView {
     /// Still *before* the dialogs and the error, which is the other half of the
     /// rule: a chip explains the thing under the pointer, and a modal is not
     /// something it may cover.
-    fn draw_tooltip(&mut self, scene: &mut Scene, root: Affine) {
+    pub(super) fn draw_tooltip(&mut self, scene: &mut Scene, root: Affine) {
         self.tooltip.draw(
             scene,
             root,

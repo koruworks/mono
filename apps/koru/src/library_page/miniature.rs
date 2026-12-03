@@ -32,15 +32,43 @@ pub struct Miniature {
     pub scene: Arc<Scene>,
     /// The sheet height it was laid out for.
     pub sheet_h: f32,
+    /// The pictures it shows: each image's content hash and where on the
+    /// sheet it sits. The scene holds a placeholder there; the picture is
+    /// drawn over it once its bytes are decoded ([`pictures`]).
+    pub images: Vec<(String, Rect)>,
+}
+
+/// A picture ready to draw: where on the sheet, and its decoded pixels.
+pub type Picture = (Rect, Arc<vello::peniko::ImageBrush>);
+
+/// The pictures of `miniature` the cache has decoded, each at about the size
+/// a card `card_w` wide shows it.
+pub fn pictures(miniature: &Miniature, card_w: f32, cache: &koru_draw::ImageCache) -> Vec<Picture> {
+    let k = card_w / SHEET_W;
+    miniature
+        .images
+        .iter()
+        .filter_map(|(hash, at)| {
+            // Twice the drawn size, for a high-density screen.
+            let wanted = (at.w.max(at.h) * k * 2.0).ceil().max(1.0) as u32;
+            Some((*at, cache.scaled(hash, wanted)?))
+        })
+        .collect()
 }
 
 /// Paint `miniature` into `area`: scaled from the sheet to the area's width,
-/// clipped to it.
-pub fn paint(miniature: &Miniature, scene_out: &mut Scene, root: Affine, area: Rect) {
+/// clipped to it, with its `pictures` over their placeholders.
+pub fn paint(
+    miniature: &Miniature,
+    scene_out: &mut Scene,
+    root: Affine,
+    area: Rect,
+    pictures: &[Picture],
+) {
     if area.w <= 0.0 || area.h <= 0.0 {
         return;
     }
-    let scale = (area.w / SHEET_W) as f64;
+    let k = area.w / SHEET_W;
     scene_out.push_clip_layer(
         vello::peniko::Fill::NonZero,
         root,
@@ -48,9 +76,40 @@ pub fn paint(miniature: &Miniature, scene_out: &mut Scene, root: Affine, area: R
     );
     scene_out.append(
         &miniature.scene,
-        Some(root * Affine::translate((area.x as f64, area.y as f64)) * Affine::scale(scale)),
+        Some(root * Affine::translate((area.x as f64, area.y as f64)) * Affine::scale(k as f64)),
     );
+    for (at, brush) in pictures {
+        let to = Rect::new(area.x + at.x * k, area.y + at.y * k, at.w * k, at.h * k);
+        let (iw, ih) = (brush.image.width as f32, brush.image.height as f32);
+        if to.w <= 0.0 || to.h <= 0.0 || iw <= 0.0 || ih <= 0.0 {
+            continue;
+        }
+        // Cover the placeholder, cropped to it, as a thumbnail does.
+        let s = (to.w / iw).max(to.h / ih);
+        let (x, y) = (to.x + (to.w - iw * s) * 0.5, to.y + (to.h - ih * s) * 0.5);
+        scene_out.push_clip_layer(
+            vello::peniko::Fill::NonZero,
+            root,
+            &scene::rrect(to.x, to.y, to.w, to.h, 6.0 * k),
+        );
+        scene::draw_image(
+            scene_out,
+            root * Affine::translate((x as f64, y as f64)) * Affine::scale(s as f64),
+            brush,
+        );
+        scene_out.pop_layer();
+    }
     scene_out.pop_layer();
+}
+
+/// The content hash of `node`'s picture, if it is one.
+fn picture_of(node: &PreviewNode) -> Option<&String> {
+    let image = node.kind == "image"
+        || node
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("image/"));
+    node.blob.as_ref().filter(|_| image)
 }
 
 /// The sheet height that keeps `area`'s proportions.
@@ -74,6 +133,7 @@ pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) ->
     // container): the items under a `listblock` are its rows and carry no
     // style of their own, so each takes the style of the list it sits in.
     let mut lists: Vec<(usize, Option<String>)> = Vec::new();
+    let mut images = Vec::new();
     for node in &preview.nodes {
         while lists.last().is_some_and(|(depth, _)| *depth >= node.depth) {
             lists.pop();
@@ -116,11 +176,13 @@ pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) ->
             y,
             line_w,
             &mut numbered,
+            &mut images,
         ) + gap;
     }
     Miniature {
         scene: Arc::new(out),
         sheet_h,
+        images,
     }
 }
 
@@ -135,6 +197,7 @@ fn block(
     y: f32,
     width: f32,
     numbered: &mut usize,
+    images: &mut Vec<(String, Rect)>,
 ) -> f32 {
     let p = theme::p();
     let root = Affine::IDENTITY;
@@ -147,6 +210,9 @@ fn block(
                 p.panel_border,
                 &scene::rrect(x, y, width, h, 6.0),
             );
+            if let Some(hash) = picture_of(node) {
+                images.push((hash.clone(), Rect::new(x, y, width, h)));
+            }
             return h;
         }
         "table" => {
@@ -265,6 +331,7 @@ pub fn canvas(
     let mut out = Scene::new();
     let p = theme::p();
     let root = Affine::IDENTITY;
+    let mut images = Vec::new();
     for (node, x, y, w, h) in placed {
         let rect = Rect::new(
             off_x + (x - min_x) * k,
@@ -272,6 +339,9 @@ pub fn canvas(
             w * k,
             h * k,
         );
+        if let Some(hash) = picture_of(node) {
+            images.push((hash.clone(), rect));
+        }
         let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, 6.0 * k.max(0.3));
         scene::fill(&mut out, root, p.panel_bg, &shape);
         scene::stroke(&mut out, root, p.panel_border, 1.0, &shape);
@@ -296,6 +366,7 @@ pub fn canvas(
     Some(Miniature {
         scene: Arc::new(out),
         sheet_h,
+        images,
     })
 }
 

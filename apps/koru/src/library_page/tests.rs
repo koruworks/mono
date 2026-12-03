@@ -120,7 +120,7 @@ fn a_large_folder_builds_and_asks_for_only_the_rows_in_view() {
         .map(|i| item(&format!("P{i}"), KIND_DOCUMENT))
         .collect();
     let mut page = page_with(items);
-    let _ = page.tree();
+    let _ = page.tree(&ImageCache::new());
     let in_view = page.in_view().len();
     assert!(in_view > 0);
     assert!(in_view <= 6 * page.columns, "{in_view} built of 2,500");

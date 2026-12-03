@@ -75,6 +75,35 @@ enum Selection {
     Heading,
     Remove(DirectoryRootId, u64),
     Entry(DirectoryTarget, super::directory_mutations::EntryAction),
+    /// *Show in Explorer* (Finder on a Mac): the entry in the system's file
+    /// manager. Its path is the row's tooltip rather than a line of the menu
+    /// (the user's 2026-12-03 note).
+    Reveal(PathBuf),
+}
+
+/// The tooltip key of the menu's *Show in Explorer* row.
+const REVEAL_TIP: u64 = 0x5245_5645;
+
+/// `path` as a person writes it: without the `\\?\` prefix Windows' long-path
+/// form puts in front, which the file manager does not take either.
+fn shown_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+/// The *Show in …* row's label: the file manager this platform has.
+fn reveal_label() -> &'static str {
+    label(if cfg!(target_os = "macos") {
+        koru_i18n::Key::DirectoryShowInFinder
+    } else {
+        koru_i18n::Key::DirectoryShowInExplorer
+    })
 }
 #[derive(Clone)]
 struct OptionRow {
@@ -432,7 +461,18 @@ impl MainView {
                 .flatten();
             let changed = choosing.menu.hover != hover;
             choosing.menu.hover = hover;
-            changed
+            let tip = hover.and_then(|index| {
+                let Selection::Reveal(path) = &choosing.menu.items().get(index)?.selection else {
+                    return None;
+                };
+                let row = choosing.menu.item_rect(self.viewport, index);
+                Some(TooltipContent::new(
+                    REVEAL_TIP,
+                    Rect::new(row.x, row.y - choosing.scroll, row.w, row.h),
+                    path.to_string_lossy(),
+                ))
+            });
+            self.tooltip.set_hover(tip, Instant::now()) || changed
         } else {
             false
         }
@@ -470,6 +510,9 @@ impl MainView {
                 &choosing.enabled,
             );
             scene.pop_layer();
+            // Over the menu, which is drawn after the window's own tooltips:
+            // *Show in Explorer*'s path.
+            self.draw_tooltip(scene, root);
         }
     }
 
@@ -784,6 +827,14 @@ impl MainView {
             return;
         };
         match row.selection.clone() {
+            Selection::Reveal(path) => {
+                self.cancel_directory_launch();
+                self.tooltip.clear();
+                self.directory_ui.work(RequestKind::External, move |_| {
+                    koru_workspace_host::reveal::reveal(&path).map_err(|e| e.to_string())?;
+                    Ok(Answer::Opened)
+                });
+            }
             Selection::Entry(target, action) => {
                 self.cancel_directory_launch();
                 self.start_directory_entry_prompt(target, action);
@@ -1177,11 +1228,17 @@ impl MainView {
             is_root || row.is_some_and(|row| row.kind == DirectoryEntryKind::Directory);
         let available = binding.status == DirectoryRootStatus::Active
             && (is_root || row.is_some_and(|row| row.available));
-        let title = path.join(relative).to_string_lossy().into_owned();
-        let mut rows = vec![OptionRow {
-            name: title.clone(),
-            selection: Selection::Heading,
-        }];
+        let full = shown_path(&path.join(relative));
+        let title = full.to_string_lossy().into_owned();
+        // The path is the *Show in Explorer* row's tooltip, not a line of its
+        // own; where nothing can show a folder, neither is offered.
+        let mut rows = Vec::new();
+        if koru_workspace_host::reveal::is_supported() {
+            rows.push(OptionRow {
+                name: reveal_label().into(),
+                selection: Selection::Reveal(full),
+            });
+        }
         if is_root {
             rows.extend([
                 OptionRow {
@@ -1371,6 +1428,18 @@ impl MainView {
                 self.directory_ui.search_reveal = None;
             }
         }
+        self.directory_rows_shown();
+    }
+
+    /// The names already in `folder`, as far as its listing is known: what a
+    /// new entry's name must not take.
+    pub(super) fn listed_names(&self, folder: &DirectoryTarget) -> Vec<String> {
+        self.directory_ui
+            .listings
+            .iter()
+            .filter(|(target, _)| target == folder)
+            .flat_map(|(_, listing)| listing.entries.iter().map(|entry| entry.name.clone()))
+            .collect()
     }
     fn directory_rows(
         &self,

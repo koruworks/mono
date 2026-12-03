@@ -131,7 +131,7 @@ fn a_folder_opens_as_the_grid_of_what_it_holds() {
     assert!(View::show_active_document(&mut v, &folder_ws, Some(japan)));
 
     let page = active_page(&v);
-    assert_eq!(page.folder, japan);
+    assert_eq!(page.folder, Some(japan));
     assert_eq!(v.tabs().active_tab().view.root(), Some(root));
     assert_eq!(page.title(), "Japan");
     let titles: Vec<&str> = page.items().iter().map(|i| i.title.as_str()).collect();
@@ -432,4 +432,42 @@ fn the_library_plus_offers_document_folder_import_and_external_folder() {
             .items()
             .contains(&MenuAction::LibraryAddExternalFolder)
     );
+}
+
+/// **Home is the cards of the workspace's top level** — where the window
+/// lands when its last tab is closed — under the workspace's name, kept up
+/// to date by the listing like any folder page.
+#[test]
+fn closing_the_last_tab_shows_the_workspaces_top_level_as_cards() {
+    let (mut v, _) = container();
+    let trips = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(DocumentId::new(), "Japan", KIND_FOLDER, Some(trips)),
+            listed(DocumentId::new(), "Welcome", KIND_DOCUMENT, None),
+        ],
+        None,
+    );
+    while v.tabs().len() > 1 {
+        assert!(v.close_requested(v.tabs().active()));
+    }
+    assert!(v.close_requested(v.tabs().active()));
+    let page = active_page(&v);
+    assert_eq!(page.folder, None);
+    let titles: Vec<&str> = page.items().iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, ["Trips", "Welcome"]);
+    assert_eq!(page.title(), v.library_root_label());
+    View::set_entries(
+        &mut v,
+        vec![listed(trips, "Trips", KIND_FOLDER, None)],
+        None,
+    );
+    let titles: Vec<&str> = active_page(&v)
+        .items()
+        .iter()
+        .map(|i| i.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Trips"]);
 }

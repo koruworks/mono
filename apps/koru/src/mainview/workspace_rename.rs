@@ -50,6 +50,9 @@ pub(super) enum Target {
     Schedule(ScheduleId),
     /// A chat in the Chats navigator, renamed in its row.
     Chat(koru_ai_ui::ChatId),
+    /// An entry of an external folder, renamed in its row of the tree
+    /// (`ExploreView::external_node`); the window's draft says which entry.
+    External(koru_core::NodeId),
 }
 
 pub(super) struct WorkspaceRename {
@@ -132,6 +135,23 @@ impl WorkspaceRename {
         }
     }
 
+    /// An entry of an external folder, in its row of the tree.
+    pub(super) fn for_external(
+        engine: &mut TextEngine,
+        node: koru_core::NodeId,
+        name: &str,
+    ) -> Self {
+        let mut input = TextInput::with_text(engine, theme::role::row(), name);
+        input.select_all(engine);
+        Self {
+            target: Target::External(node),
+            input,
+            hint: None,
+            sending: false,
+            schedule_expected: None,
+        }
+    }
+
     pub(super) fn schedule_expected(&self) -> Option<&ScheduleName> {
         self.schedule_expected.as_ref()
     }
@@ -199,6 +219,10 @@ impl WorkspaceRename {
                         Target::File(_) => "A file needs a name".to_owned(),
                         Target::Chat(_) => {
                             koru_i18n::t(crate::format::lang(), koru_i18n::Key::ChatsNameNeeded)
+                                .to_owned()
+                        }
+                        Target::External(_) => {
+                            koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryEntryName)
                                 .to_owned()
                         }
                         Target::Schedule(_) => unreachable!(),

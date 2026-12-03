@@ -72,6 +72,8 @@ pub enum Key {
     DirectoryRenameUnconfirmed,
     DirectoryRenamedElsewhere,
     DirectoryNewFile,
+    DirectoryShowInExplorer,
+    DirectoryShowInFinder,
     DirectoryNewFolder,
     DirectoryRenameEntry,
     DirectoryEntryName,
@@ -4687,12 +4689,14 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3576] = [
+    pub const ALL: [Key; 3578] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
         Key::DirectoryRenamedElsewhere,
         Key::DirectoryNewFile,
+        Key::DirectoryShowInExplorer,
+        Key::DirectoryShowInFinder,
         Key::DirectoryNewFolder,
         Key::DirectoryRenameEntry,
         Key::DirectoryEntryName,
@@ -8282,6 +8286,8 @@ pub const ROWS: &[Row] = &[
     Row {key:Key::DirectoryRenameUnconfirmed,en:"The rename could not be confirmed. Your edits are kept here; save a copy to keep them elsewhere.",es:"No se pudo confirmar el cambio de nombre. Tus cambios siguen aquí; guarda una copia en otro lugar.",pt_br:"Não foi possível confirmar a renomeação. Suas edições continuam aqui; salve uma cópia em outro local.",de:"Die Umbenennung konnte nicht bestätigt werden. Ihre Änderungen bleiben hier; speichern Sie eine Kopie an einem anderen Ort.",fr:"Le renommage n’a pas pu être confirmé. Vos modifications sont conservées ici ; enregistrez une copie ailleurs.",ar:"تعذر تأكيد تغيير الاسم. تعديلاتك محفوظة هنا؛ احفظ نسخة في مكان آخر.",zh_hans:"无法确认重命名。你的编辑保留在此处；请另存副本。",ja:"名前の変更を確認できませんでした。編集内容はここに保持されています。別の場所にコピーを保存してください。"},
     Row {key:Key::DirectoryRenamedElsewhere,en:"This file was renamed while this tab was opening. Your edits are kept here; use Save a copy.",es:"El archivo cambió de nombre al abrir esta pestaña. Tus cambios siguen aquí; usa Guardar una copia.",pt_br:"O arquivo foi renomeado durante a abertura desta aba. Suas edições continuam aqui; use Salvar uma cópia.",de:"Diese Datei wurde beim Öffnen des Tabs umbenannt. Ihre Änderungen bleiben hier; speichern Sie eine Kopie.",fr:"Ce fichier a été renommé pendant l’ouverture de cet onglet. Vos modifications sont conservées ici ; enregistrez une copie.",ar:"تغير اسم الملف أثناء فتح هذا التبويب. تعديلاتك محفوظة هنا؛ استخدم حفظ نسخة.",zh_hans:"打开此标签页时文件已被重命名。你的编辑保留在此处；请保存副本。",ja:"このタブを開く間にファイル名が変更されました。編集内容はここに保持されています。コピーを保存してください。"},
     Row {key:Key::DirectoryNewFile,en:"New file",es:"Nuevo archivo",pt_br:"Novo arquivo",de:"Neue Datei",fr:"Nouveau fichier",ar:"ملف جديد",zh_hans:"新建文件",ja:"新しいファイル"},
+    Row { key: Key::DirectoryShowInExplorer, en: "Show in Explorer", es: "Mostrar en el Explorador", pt_br: "Mostrar no Explorador", de: "Im Explorer anzeigen", fr: "Afficher dans l’Explorateur", ar: "إظهار في المستكشف", zh_hans: "在资源管理器中显示", ja: "エクスプローラーで表示" },
+    Row { key: Key::DirectoryShowInFinder, en: "Show in Finder", es: "Mostrar en el Finder", pt_br: "Mostrar no Finder", de: "Im Finder anzeigen", fr: "Afficher dans le Finder", ar: "إظهار في Finder", zh_hans: "在访达中显示", ja: "Finder で表示" },
     Row {key:Key::DirectoryNewFolder,en:"New folder",es:"Nueva carpeta",pt_br:"Nova pasta",de:"Neuer Ordner",fr:"Nouveau dossier",ar:"مجلد جديد",zh_hans:"新建文件夹",ja:"新しいフォルダー"},
     Row {key:Key::DirectoryRenameEntry,en:"Rename",es:"Cambiar nombre",pt_br:"Renomear",de:"Umbenennen",fr:"Renommer",ar:"تغيير الاسم",zh_hans:"重命名",ja:"名前を変更"},
     Row {key:Key::DirectoryEntryName,en:"File or folder name",es:"Nombre del archivo o carpeta",pt_br:"Nome do arquivo ou pasta",de:"Datei- oder Ordnername",fr:"Nom du fichier ou du dossier",ar:"اسم الملف أو المجلد",zh_hans:"文件或文件夹名称",ja:"ファイルまたはフォルダー名"},

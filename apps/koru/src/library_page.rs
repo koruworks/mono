@@ -91,6 +91,8 @@ struct Card {
     glyph: char,
     selected: bool,
     miniature: Option<Arc<miniature::Miniature>>,
+    /// Its miniature's pictures the image cache has decoded.
+    pictures: Vec<miniature::Picture>,
 }
 
 fn card_tile(title: &str, selected: bool, glyph: char) -> PreviewTile<'_> {
@@ -120,6 +122,7 @@ impl el::Leaf for Card {
     ) {
         let tile = card_tile(&self.title, self.selected, self.glyph).focused(state.focused);
         let miniature = self.miniature.clone();
+        let pictures = &self.pictures;
         tile.draw(
             scene,
             root,
@@ -129,7 +132,7 @@ impl el::Leaf for Card {
             1.0,
             |scene, root, area| {
                 if let Some(miniature) = &miniature {
-                    miniature::paint(miniature, scene, root, area);
+                    miniature::paint(miniature, scene, root, area, pictures);
                 }
             },
         );
@@ -172,11 +175,13 @@ fn glyph_of(item: &Item) -> char {
 }
 
 pub struct LibraryPage {
-    /// The folder this page shows.
-    pub folder: DocumentId,
+    /// The folder this page shows; `None` is **Home**, the workspace's own
+    /// top level (Library PLAN.final piece 5).
+    pub folder: Option<DocumentId>,
     /// The folder document's title root: what the tab's `root()` answers, so
-    /// the container's document-tab bookkeeping holds for this tab too.
-    root: NodeId,
+    /// the container's document-tab bookkeeping holds for this tab too. Home
+    /// is over no document and has none.
+    root: Option<NodeId>,
     title: String,
     /// The path's first step: the workspace's own name (the user, 2026-12-02).
     root_label: String,
@@ -207,6 +212,17 @@ pub struct LibraryPage {
 
 impl LibraryPage {
     pub fn new(folder: DocumentId, root: NodeId) -> Self {
+        Self::over(Some(folder), Some(root))
+    }
+
+    /// **Home**: the cards of what sits at the workspace's top level — where
+    /// the window lands when its last tab is closed (the user's 2026-12-03
+    /// note; PLAN.final: "Home opens … when no tab is open").
+    pub fn home() -> Self {
+        Self::over(None, None)
+    }
+
+    fn over(folder: Option<DocumentId>, root: Option<NodeId>) -> Self {
         Self {
             folder,
             root,
@@ -235,6 +251,16 @@ impl LibraryPage {
     /// only: a file and a folder draw no miniature yet.
     pub fn in_view(&self) -> &[DocumentId] {
         &self.in_view
+    }
+
+    /// **The pictures the cards in view show**, by content hash — what the
+    /// container asks the shell to load into the image cache.
+    pub fn wanted_images(&self) -> Vec<String> {
+        self.in_view
+            .iter()
+            .filter_map(|id| self.miniatures.get(id))
+            .flat_map(|(_, made)| made.images.iter().map(|(hash, _)| hash.clone()))
+            .collect()
     }
 
     /// Hand the page the previews it has: `preview_of` answers for each item.
@@ -368,7 +394,7 @@ impl LibraryPage {
             .columns
     }
 
-    fn tree(&mut self) -> el::El {
+    fn tree(&mut self, images: &ImageCache) -> el::El {
         let lang = crate::format::lang();
         let untitled = t(lang, Label::DocUntitled);
         let name = |title: &str| {
@@ -380,6 +406,7 @@ impl LibraryPage {
         };
 
         // The path: *Library*, then each folder above this one, pressable.
+        // Home is the top and has none: its title is the workspace's name.
         let mut crumbs = el::row("Library breadcrumb")
             .gap(Space::S1)
             .items_center()
@@ -403,16 +430,17 @@ impl LibraryPage {
             );
         }
 
-        let header = el::col("Library header")
-            .gap(Space::S1)
-            .child(crumbs)
-            .child(
-                el::text(name(&self.title))
-                    .role(theme::roles::PAGE_TITLE)
-                    .truncate()
-                    .semantics(el::Role::Heading)
-                    .name_text(name(&self.title)),
-            );
+        let mut header = el::col("Library header").gap(Space::S1);
+        if self.folder.is_some() {
+            header = header.child(crumbs);
+        }
+        let header = header.child(
+            el::text(name(&self.title))
+                .role(theme::roles::PAGE_TITLE)
+                .truncate()
+                .semantics(el::Role::Heading)
+                .name_text(name(&self.title)),
+        );
 
         let layout = self.grid_layout();
         let columns = layout.columns;
@@ -445,6 +473,10 @@ impl LibraryPage {
             let mut row = el::row("Library card row").gap(Space::S3);
             for item in chunk {
                 let miniature = self.miniature_of(item, card_w);
+                let pictures = miniature
+                    .as_deref()
+                    .map(|made| miniature::pictures(made, card_w, images))
+                    .unwrap_or_default();
                 row = row.child(
                     el::leaf(
                         "Library card",
@@ -453,6 +485,7 @@ impl LibraryPage {
                             glyph: glyph_of(item),
                             selected: false,
                             miniature,
+                            pictures,
                         },
                     )
                     .semantic()
@@ -621,14 +654,14 @@ impl View for LibraryPage {
     }
 
     fn document_root(&self) -> Option<NodeId> {
-        Some(self.root)
+        self.root
     }
 
     fn draw(
         &mut self,
         scene: &mut Scene,
         _: &koru_workspace::Workspace,
-        _: &ImageCache,
+        images: &ImageCache,
         root: Affine,
         _: bool,
         _: (f32, f32),
@@ -644,7 +677,7 @@ impl View for LibraryPage {
             .focus
             .and_then(|i| self.items.get(i))
             .map(Self::card_key);
-        let tree = self.tree();
+        let tree = self.tree(images);
         let frame = tree.layout(
             &mut self.engine,
             &mut self.cache,

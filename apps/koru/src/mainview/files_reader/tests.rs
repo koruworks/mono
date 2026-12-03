@@ -19,7 +19,16 @@ fn files_ocr_menu_follows_enablement_and_routes_to_settings() {
     assert!(view.set_files_reader_state(ReaderState::default()));
     let menu = view.menu.as_ref().unwrap();
     assert!(menu.items().contains(&MenuAction::OcrSettings(Some(false))));
-    assert!(view.enabled_items(menu).iter().all(|enabled| *enabled));
+    // The reader's answer keeps the rows the menu opened with — the `+`
+    // menu's, which it once dropped for Import alone.
+    assert!(menu.items().contains(&MenuAction::LibraryAddDocument));
+    assert!(menu.items().contains(&MenuAction::LibraryAddFolder));
+    assert!(
+        menu.items()
+            .iter()
+            .zip(view.enabled_items(menu))
+            .all(|(action, enabled)| enabled || *action == MenuAction::Divider)
+    );
 
     let mut state = ReaderState {
         installed: Some(InstalledReader {
@@ -113,7 +122,12 @@ fn files_ocr_rescan_menu_captures_workspace_and_requires_enabled_reader() {
     });
     let menu = view.menu.as_ref().unwrap();
     assert!(menu.items().contains(&MenuAction::RescanAllFiles));
-    assert!(view.enabled_items(menu).iter().all(|enabled| *enabled));
+    assert!(
+        menu.items()
+            .iter()
+            .zip(view.enabled_items(menu))
+            .all(|(action, enabled)| enabled || *action == MenuAction::Divider)
+    );
     assert!(
         !view
             .files_reader

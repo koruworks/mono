@@ -96,3 +96,38 @@ fn list_items_take_their_containers_style() {
         "the bullet is drawn"
     );
 }
+
+/// **A picture is a slot the card fills** once its bytes are decoded: a page's
+/// image and a canvas's, each where it is laid out, by content hash — and a
+/// file that is not a picture is none.
+#[test]
+fn pictures_are_kept_where_they_are_laid_out() {
+    let mut engine = TextEngine::new();
+    let mut image = node(1, "image", "");
+    image.blob = Some("b3-picture".into());
+    let mut pdf = node(1, "file", "");
+    pdf.blob = Some("b3-pdf".into());
+    pdf.mime = Some("application/pdf".into());
+    let made = page(
+        &mut engine,
+        &preview(vec![node(0, "doc", "Trip"), image, pdf]),
+        500.0,
+    );
+    assert_eq!(made.images.len(), 1);
+    assert_eq!(made.images[0].0, "b3-picture");
+    assert!(made.images[0].1.w > 0.0 && made.images[0].1.h > 0.0);
+
+    let mut placed = node(1, "image", "");
+    placed.blob = Some("b3-board".into());
+    placed.place = Some(NodePlace {
+        x: 10,
+        y: 20,
+        w: 200,
+        h: Some(100),
+    });
+    let board = canvas(&mut engine, &preview(vec![placed]), 300.0).unwrap();
+    assert_eq!(board.images.len(), 1);
+    assert_eq!(board.images[0].0, "b3-board");
+    // Nothing decoded yet: no picture to draw, and painting is the scene alone.
+    assert!(pictures(&board, 200.0, &koru_draw::ImageCache::new()).is_empty());
+}

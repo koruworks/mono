@@ -754,9 +754,9 @@ impl MainView {
             }
             // A folder is a document tab like a canvas: its id, and the kind
             // read again from the manifest when it comes back.
-            TabView::Library(l) => {
-                TabRef::document(t.document.unwrap_or(l.folder), t.home_workspace())
-            }
+            // Home is not kept yet: it is where an empty window lands, and
+            // one with no tab lands there again.
+            TabView::Library(l) => TabRef::document(t.document.or(l.folder)?, t.home_workspace()),
             // **What the tab is over, by preference.** `Tab.document`
             // is the manifest's id and survives the round trip; the
             // `NodeId` under it is a node in *that document's* tree,

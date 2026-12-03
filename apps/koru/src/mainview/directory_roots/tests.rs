@@ -38,10 +38,24 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
     assert!(view.explore.reveal_directory(view.explore_area(), &item));
     assert!(view.directory_context_key(&Key::Named(NamedKey::F10), None, koru_keys::SHIFT));
     let chooser = view.directory_ui.chooser.as_ref().unwrap();
+    // *Show in Explorer* first, with no line for the path: the path is its
+    // tooltip (the user's 2026-12-03 note).
+    assert!(matches!(
+        chooser.menu.items()[0].selection,
+        Selection::Reveal(_)
+    ));
+    assert!(
+        chooser
+            .menu
+            .items()
+            .iter()
+            .all(|row| !row.name.contains(std::path::MAIN_SEPARATOR))
+    );
     assert!(
         matches!(chooser.menu.items()[2].selection, Selection::Remove(id, 7) if id == root.root.id)
     );
     assert!(view.directory_ui.jobs.is_empty());
+    view.directory_modal_key(&Key::Named(NamedKey::ArrowDown));
     view.directory_modal_key(&Key::Named(NamedKey::Enter));
     assert!(
         matches!(view.pane_requests.pop_back(), Some(PaneRequest::RemoveDirectoryRoot { root: id, expected_revision: 7, .. }) if id == root.root.id)
@@ -410,4 +424,19 @@ fn an_external_entry_is_a_row_of_the_tree_and_takes_no_typing() {
         view.editable_target(),
         koru_workspace_host::routing::EditableTarget::None
     );
+}
+
+/// A path is shown and handed to the file manager without the long-path
+/// prefix Windows puts in front of it.
+#[test]
+fn a_shown_path_has_no_long_path_prefix() {
+    assert_eq!(
+        shown_path(Path::new(r"\\?\D:\docs\")),
+        PathBuf::from(r"D:\docs\")
+    );
+    assert_eq!(
+        shown_path(Path::new(r"\\?\UNC\server\share")),
+        PathBuf::from(r"\\server\share")
+    );
+    assert_eq!(shown_path(Path::new(r"D:\docs")), PathBuf::from(r"D:\docs"));
 }

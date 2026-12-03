@@ -510,22 +510,21 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
     assert!(v.toast.is_none(), "a worker update must not reopen it");
 }
 
-/// The Library's empty space: *New folder…*, then the one Import list as a
-/// submenu, then the file reader's settings the Files view's heading used to
-/// hold (Library PLAN.final §5.2).
+/// The Library's empty space: what its `+` lists — the one Import list as a
+/// submenu among them — then the file reader's settings the Files view's
+/// heading used to hold (Library PLAN.final §5.2).
 #[test]
 fn the_library_background_opens_import_as_a_submenu() {
     let (mut v, _workspace) = on_document();
     assert!(v.open_library_menu((120.0, 300.0)));
-    assert_eq!(
-        v.menu.as_ref().unwrap().items(),
-        &[
-            MenuAction::NewFolder,
-            MenuAction::ImportAs,
-            MenuAction::OcrSettings(None)
-        ]
-    );
-    assert!(v.open_submenu(1));
+    let mut expected = context_menu::library_add_items(v.explore.directory_tree.available);
+    expected.push(MenuAction::OcrSettings(None));
+    assert_eq!(v.menu.as_ref().unwrap().items(), expected.as_slice());
+    let import = expected
+        .iter()
+        .position(|action| *action == MenuAction::ImportAs)
+        .unwrap();
+    assert!(v.open_submenu(import));
     assert_eq!(
         v.submenu.as_ref().unwrap().1.items(),
         context_menu::import_menu_items()
@@ -10092,11 +10091,17 @@ fn pressing_a_caption_control_clears_its_tooltip() {
 
 // ------------------------------------------------- closing the last tab
 
-/// **✕ on the only tab closes the window**, rather than replacing it with a
-/// welcome tab you did not ask for. All three ways of saying "close this tab"
-/// agree: the box on the tab, `Ctrl+W`, and *Close* in its menu.
+/// Whether the active tab is Home: the folder page of no folder.
+fn on_home(v: &MainView) -> bool {
+    matches!(&v.tabs().active_tab().view, TabView::Library(page) if page.folder.is_none())
+}
+
+/// **✕ on the only tab lands on Home** — the workspace's cards — rather than
+/// closing the window (the user's 2026-12-03 note); ✕ on Home itself closes
+/// it. All three ways of saying "close this tab" agree: the box on the tab,
+/// `Ctrl+W`, and *Close* in its menu.
 #[test]
-fn closing_the_last_tab_by_hand_closes_the_window() {
+fn closing_the_last_tab_by_hand_lands_on_home_then_closes_the_window() {
     for gesture in ["box", "chord", "menu"] {
         let (mut v, mut workspace) = container();
         assert_eq!(v.tabs().len(), 1, "a fresh container has one tab");
@@ -10117,10 +10122,14 @@ fn closing_the_last_tab_by_hand_closes_the_window() {
                 v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close);
             }
         }
+        assert_eq!(v.take_window_request(), None, "{gesture} on the last tab");
+        assert_eq!(v.tabs().len(), 1);
+        assert!(on_home(&v), "{gesture} lands on Home");
+        assert!(v.close_requested(v.tabs().active()));
         assert_eq!(
             v.take_window_request(),
             Some(WindowRequest::Close),
-            "{gesture} on the last tab"
+            "{gesture}, then ✕ on Home"
         );
     }
 }
@@ -10175,8 +10184,14 @@ fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
         "the surviving pane kept its own tabs"
     );
 
-    // And now that one pane is all that stands, the same gesture is the
-    // window's again.
+    // And now that one pane is all that stands, its last tab lands on Home,
+    // and ✕ there is the window's.
+    while v.tabs().len() > 1 {
+        assert!(v.close_requested(v.tabs().active()));
+    }
+    assert!(v.close_requested(v.tabs().active()));
+    assert_eq!(v.take_window_request(), None);
+    assert!(on_home(&v));
     assert!(v.close_requested(v.tabs().active()));
     assert_eq!(v.take_window_request(), Some(WindowRequest::Close));
 }

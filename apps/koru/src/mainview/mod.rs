@@ -1004,7 +1004,10 @@ pub struct MainView {
     /// The Library cards' previews, fetched off the frame thread.
     library_previews: library::LibraryPreviews,
     /// The folder whose page was in front at the last maintenance pass.
-    library_front: Option<koru_core::DocumentId>,
+    library_front: Option<Option<koru_core::DocumentId>>,
+    /// The card pictures already handed to the shell to load, by workspace:
+    /// each is asked for once (`View::take_wanted_images`).
+    library_images_asked: std::collections::HashSet<(Option<WorkspaceId>, String)>,
     directory_files: directory_files::DirectoryFiles,
     directory_removal: directory_removal::State,
     directory_mutations: directory_mutations::State,
@@ -2135,6 +2138,7 @@ impl MainView {
             directory_ui: directory_roots::DirectoryUi::default(),
             library_previews: library::LibraryPreviews::default(),
             library_front: None,
+            library_images_asked: Default::default(),
             directory_files: directory_files::DirectoryFiles::default(),
             directory_removal: directory_removal::State::default(),
             directory_mutations: directory_mutations::State::default(),
@@ -4528,6 +4532,21 @@ impl MainView {
         }
         self.remember_closed_tab(i);
         if self.tabs().pinned_count() == 0 && self.tabs().len() <= 1 {
+            // **The last tab of the window lands on Home** (the user's
+            // 2026-12-03 note): the workspace's cards, not a closed window.
+            // ✕ on Home itself still closes the window — there is nowhere
+            // further back to land.
+            let on_home = self.tabs().get(i).is_some_and(
+                |tab| matches!(&tab.view, TabView::Library(page) if page.folder.is_none()),
+            );
+            if !on_home
+                && self.panes.iter_groups().count() <= 1
+                && self.current_workspace().is_some()
+            {
+                let home = self.library_home_tab();
+                self.tabs_mut().push(home);
+                return self.close(i);
+            }
             if self.panes.iter_groups().count() > 1 {
                 // Take, not close: close floors at a welcome tab, and this pane
                 // is meant to go away, not to start again.
@@ -7258,6 +7277,9 @@ impl MainView {
             RenameTarget::Chat(chat) => {
                 return self.explore.chat_label_rect(self.explore_area(), chat);
             }
+            RenameTarget::External(node) => {
+                return self.explore.row_label_rect(self.explore_area(), node);
+            }
             RenameTarget::Schedule(schedule) => {
                 if let Some(row) = self
                     .explore
@@ -7346,6 +7368,11 @@ impl MainView {
                     Some(RenameTarget::Chat(chat)) => {
                         self.workspace_rename = None;
                         self.rename_ai_chat(chat, &name)
+                    }
+                    Some(RenameTarget::External(_)) => {
+                        self.workspace_rename = None;
+                        self.submit_directory_entry_name(name);
+                        true
                     }
                     Some(RenameTarget::Schedule(schedule)) => {
                         let expected = self
@@ -8604,17 +8631,32 @@ impl MainView {
         self.open_manage(crate::manage::Page::Devices)
     }
 
+    /// What the library background's context menu lists: in the Library,
+    /// the `+` menu's rows (the user's 2026-12-03 note: "right click on the
+    /// pane should have the same options"), then the reader's settings and
+    /// a rescan the Files view's heading used to hold (Library PLAN.final
+    /// §5.2). Asked again when the reader's state arrives, so the rows the
+    /// menu opened with are the rows it keeps.
+    pub(super) fn library_menu_items(&self) -> Vec<MenuAction> {
+        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
+        if !files {
+            return self.files_reader.menu_items(false);
+        }
+        let mut items = context_menu::library_add_items(self.explore.directory_tree.available);
+        items.extend(
+            self.files_reader
+                .menu_items(true)
+                .into_iter()
+                .filter(|action| *action != MenuAction::ImportAs),
+        );
+        items
+    }
+
     /// The library background's context menu. It deliberately keeps the
     /// `Import…` parent row so the formats open as a flyout at the pointer.
     fn open_library_menu(&mut self, at: (f32, f32)) -> bool {
-        // The Library holds files, so its empty space offers what the Files
-        // view's did — the reader's settings and a rescan — under *New
-        // folder* (Library PLAN.final §5.2).
         let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
-        let mut items = self.files_reader.menu_items(files);
-        if files {
-            items.insert(0, MenuAction::NewFolder);
-        }
+        let items = self.library_menu_items();
         let mut menu = ContextMenu::new(&mut self.engine, MenuSubject::NewTab, at, items);
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -14220,6 +14262,10 @@ impl View for MainView {
     /// Always `None`: a document opens as a **tab** here, drained in
     /// `mouse_down` and `key` where a document is in hand. Only Ctrl+N, which
     /// the shell owns, still opens a window.
+    fn take_wanted_images(&mut self) -> Vec<String> {
+        self.library_wanted_images()
+    }
+
     fn take_wants_open(&mut self) -> Option<NodeId> {
         None
     }
@@ -17928,7 +17974,8 @@ impl MainView {
                             RenameTarget::Profile(_)
                             | RenameTarget::File(_)
                             | RenameTarget::Schedule(_)
-                            | RenameTarget::Chat(_) => Vec::new(),
+                            | RenameTarget::Chat(_)
+                            | RenameTarget::External(_) => Vec::new(),
                         })
                         .unwrap_or_default();
                     let out = field.key(&mut self.engine, key, text, mods, &taken);

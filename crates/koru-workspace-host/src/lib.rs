@@ -1153,6 +1153,15 @@ pub trait View {
         false
     }
 
+    /// Image blobs this view draws **beyond the open document's** — a
+    /// Library card's picture — for the shell to load into the one
+    /// [`ImageCache`](koru_draw::ImageCache) the way it loads a document's.
+    /// Each hash is answered once: the shell keeps loading it from then on,
+    /// and retries a miss on its own.
+    fn take_wanted_images(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// A window-level action the view asked for — see [`WindowRequest`].
     /// Drained inside the press itself, because dragging has to be.
     fn take_window_request(&mut self) -> Option<WindowRequest> {

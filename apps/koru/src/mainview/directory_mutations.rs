@@ -28,6 +28,9 @@ struct Draft {
     original_name: String,
     submitted_name: Option<String>,
     failed: bool,
+    /// A folder made by *New folder*, whose name is then typed in its row
+    /// (the user's 2026-12-03 note).
+    then_rename: bool,
 }
 struct Inspect {
     workspace: WorkspaceId,
@@ -53,6 +56,8 @@ pub(super) struct State {
     probed: bool,
     rename: Option<Rename>,
     pending_error: Option<String>,
+    /// A just-made folder whose rename waits for its row to be listed.
+    rename_when_shown: Option<DirectoryTarget>,
 }
 impl State {
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -79,6 +84,26 @@ fn client() -> Result<koru_api_client::Client, String> {
         ),
     }
     .map_err(|e| e.to_string())
+}
+/// The row id an entry of an external folder has in the tree.
+fn external_node(target: &DirectoryTarget) -> koru_core::NodeId {
+    crate::panes::explore::ExploreView::external_node(target)
+}
+/// `base`, or `base (2)`, `base (3)`… — the first that none of `taken` is,
+/// compared as the file system does on Windows and macOS: without case.
+fn free_name(base: &str, taken: &[String]) -> String {
+    let used = |name: &str| {
+        taken
+            .iter()
+            .any(|t| t.to_lowercase() == name.to_lowercase())
+    };
+    if !used(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|name| !used(name))
+        .expect("an unbounded range has a free name")
 }
 fn destination(target: &DirectoryTarget, name: &str, rename: bool) -> Option<DirectoryTarget> {
     if name.is_empty()
@@ -159,6 +184,13 @@ impl MainView {
                 retry_name,
             });
         } else {
+            let new_folder = action == EntryAction::NewFolder;
+            let free = new_folder.then(|| {
+                free_name(
+                    label(koru_i18n::Key::DirectoryNewFolder),
+                    &self.listed_names(&target),
+                )
+            });
             self.directory_mutations.draft = Some(Draft {
                 workspace,
                 request,
@@ -169,14 +201,55 @@ impl MainView {
                 original_name: String::new(),
                 submitted_name: None,
                 failed: false,
+                then_rename: new_folder,
             });
-            self.show_directory_name_prompt(retry_name.as_deref().unwrap_or(""));
+            // *New folder* makes the folder at once, under a name nothing in
+            // it has, and its name is then typed in its row — as a Koru
+            // folder's is.
+            match free {
+                Some(name) => self.submit_directory_entry_name(name),
+                None => self.show_directory_name_prompt(retry_name.as_deref().unwrap_or("")),
+            }
+        }
+    }
+    /// The rename a just-made folder waits on, once its row is in the tree.
+    pub(super) fn directory_rows_shown(&mut self) {
+        let Some(target) = self.directory_mutations.rename_when_shown.clone() else {
+            return;
+        };
+        let ready = self
+            .directory_mutations
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.action == EntryAction::Rename && draft.target == target);
+        if ready && self.explore.directory_row(external_node(&target)).is_some() {
+            self.directory_mutations.rename_when_shown = None;
+            let seed = self
+                .directory_mutations
+                .draft
+                .as_ref()
+                .map(|draft| draft.original_name.clone())
+                .unwrap_or_default();
+            self.show_directory_name_prompt(&seed);
         }
     }
     fn show_directory_name_prompt(&mut self, seed: &str) {
         let Some(draft) = &self.directory_mutations.draft else {
             return;
         };
+        // An entry the tree shows is renamed in its row, like any row; one
+        // that is not there yet (a folder just made) waits for it.
+        if draft.action == EntryAction::Rename {
+            let node = external_node(&draft.target);
+            if self.explore.directory_row(node).is_some() {
+                self.workspace_rename =
+                    Some(WorkspaceRename::for_external(&mut self.engine, node, seed));
+                return;
+            }
+            if self.directory_mutations.rename_when_shown.as_ref() == Some(&draft.target) {
+                return;
+            }
+        }
         let purpose = match draft.action {
             EntryAction::NewFile => new_document::Purpose::DirectoryFile,
             EntryAction::NewFolder => new_document::Purpose::DirectoryFolder,
@@ -316,6 +389,7 @@ impl MainView {
                                 original_name: seed.clone(),
                                 submitted_name: None,
                                 failed: false,
+                                then_rename: false,
                             });
                             self.show_directory_name_prompt(
                                 pending.retry_name.as_deref().unwrap_or(&seed),
@@ -463,7 +537,11 @@ impl MainView {
         {
             match result {
                 Ok(answer) => {
-                    self.directory_mutations.draft = None;
+                    let then_rename = self
+                        .directory_mutations
+                        .draft
+                        .take()
+                        .is_some_and(|draft| draft.then_rename);
                     if self.current_workspace() == Some(request.workspace)
                         && !self.blockers().is_blocking()
                     {
@@ -473,14 +551,19 @@ impl MainView {
                                     Mutation::Create(entry) => entry.target.root,
                                     _ => unreachable!(),
                                 };
+                                let made = DirectoryTarget {
+                                    root,
+                                    relative: info.entry.relative.clone(),
+                                };
                                 self.open_directory_search_target(
                                     request.workspace,
-                                    DirectoryTarget {
-                                        root,
-                                        relative: info.entry.relative.clone(),
-                                    },
+                                    made.clone(),
                                     info.entry.kind,
                                 );
+                                if then_rename {
+                                    self.directory_mutations.rename_when_shown = Some(made.clone());
+                                    self.start_directory_entry_prompt(made, EntryAction::Rename);
+                                }
                             }
                             MutationResult::Renamed(_) => {}
                         }
