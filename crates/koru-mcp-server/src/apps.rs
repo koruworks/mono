@@ -136,7 +136,7 @@ pub fn app_tools() -> Vec<Tool> {
             std::sync::Arc::new(object(input)),
         )
         .with_title("Show a Koru document")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(meta))),
         Tool::new(
             READ_IMAGE,
@@ -153,7 +153,7 @@ pub fn app_tools() -> Vec<Tool> {
             }))),
         )
         .with_title("Read a Koru image")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(json!({ "ui": { "visibility": ["app"] } })))),
         Tool::new(
             WATCH_DOCUMENT,
@@ -170,7 +170,7 @@ pub fn app_tools() -> Vec<Tool> {
             }))),
         )
         .with_title("Watch a Koru document")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(json!({ "ui": { "visibility": ["app"] } })))),
     ]
 }
@@ -239,17 +239,72 @@ pub fn app_resources() -> Vec<Resource> {
     ]
 }
 
+/// What a view's resource declares about where it runs, beyond the view
+/// itself. **The server that answers `resources/read` chooses it by the
+/// client reading**, because two hosts read the same field differently:
+///
+/// - Claude takes `_meta.ui.domain` only when a view runs its own OAuth flow,
+///   and then as a hash of the connector's URL; a domain it did not compute
+///   is not one it can use.
+/// - ChatGPT requires `_meta.ui.domain`, as the app's own origin, when an app
+///   with a view is submitted to its directory, and a `csp` naming exactly
+///   what the view loads.
+///
+/// So every host but the one that asks is sent [`Implicit`], which is what
+/// every host was sent before the directory needed more.
+///
+/// [`Implicit`]: ViewDeclaration::Implicit
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewDeclaration {
+    /// No `domain`, no `csp` and no `permissions`: the view loads nothing and
+    /// calls nothing but its host, so the host's default policy (no network
+    /// at all) is the right one. What the local bridge always sends.
+    #[default]
+    Implicit,
+    /// `domain` as the given origin (`https://host`, never a sandbox
+    /// origin), and a `csp` whose `connectDomains`, `resourceDomains` and
+    /// `frameDomains` are each empty: the same no-network policy, written
+    /// out. The view opens a link only through the host's `ui/open-link`.
+    Explicit {
+        /// The app's own origin, for example `https://www.koru.do`.
+        domain: &'static str,
+    },
+}
+
+impl ViewDeclaration {
+    /// The view resource's `_meta`.
+    fn meta(self) -> Value {
+        match self {
+            Self::Implicit => json!({ "ui": { "prefersBorder": true } }),
+            Self::Explicit { domain } => json!({
+                "ui": {
+                    "prefersBorder": true,
+                    "domain": domain,
+                    // Exactly what the view loads, which is nothing: no
+                    // request, no remote image, script or style, no frame.
+                    // An image arrives as `read_image`'s bytes, drawn from a
+                    // `data:` address.
+                    "csp": {
+                        "connectDomains": [],
+                        "resourceDomains": [],
+                        "frameDomains": [],
+                    },
+                },
+            }),
+        }
+    }
+}
+
 /// `resources/read` for a view, or `None` when `uri` names no view.
 ///
 /// Any revision's URI answers the current view: a host that kept an older
 /// `tools/list` asks for the URI it was given, and the view it gets speaks to
-/// the tools this server has now.
-pub fn read_app_resource(uri: &str) -> Option<ReadResourceResult> {
+/// the tools this server has now. `declaration` is what its `_meta` says
+/// about where it runs ([`ViewDeclaration`]); the HTML is the same for every
+/// host.
+pub fn read_app_resource(uri: &str, declaration: ViewDeclaration) -> Option<ReadResourceResult> {
     uri.starts_with(DOCUMENT_VIEW_URI_PREFIX).then(|| {
-        // No `csp` and no `permissions`: the view loads nothing and calls
-        // nothing but its host, so the host's default policy (no network at
-        // all) is the right one.
-        let meta = json!({ "ui": { "prefersBorder": true } });
+        let meta = declaration.meta();
         ReadResourceResult::new(vec![
             ResourceContents::text(DOCUMENT_VIEW_HTML, uri.to_owned())
                 .with_mime_type(APP_VIEW_MIME)

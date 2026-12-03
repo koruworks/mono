@@ -6832,9 +6832,11 @@ pub fn workspace_tool_catalog() -> Vec<WorkspaceTool> {
                 // No tool publishes an output schema (ADR-433-compacttools);
                 // every result is a JSON object, which is all this says.
                 output_schema: json!({ "type": "object" }),
-                // A read-only tool publishes no destructive or idempotent
-                // hint: MCP defines both as meaningful only when
-                // `readOnlyHint` is false. Reading changes nothing, so it is
+                // A read-only tool publishes `destructiveHint: false` and no
+                // idempotent hint: MCP defines both as meaningful only when
+                // `readOnlyHint` is false, but OpenAI's app directory needs
+                // the destructive one on every tool (MCP.md, What
+                // `tools/list` publishes). Reading changes nothing, so it is
                 // neither destructive nor anything but idempotent.
                 safety: {
                     let read_only = annotations.read_only_hint.unwrap_or(false);
@@ -6999,7 +7001,11 @@ impl KoruMcp {
     #[tool(
         title = "Read Koru model documentation",
         description = "No arguments: koru://docs/essentials, to read before the first mutation. uri koru://docs/model lists the sections; section answers one by slug. For hosts without MCP resources.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn get_documentation(&self, Parameters(a): Parameters<DocumentationRequest>) -> CallToolResult {
         let mut result = self.call("get_documentation", a);
@@ -7023,7 +7029,11 @@ impl KoruMcp {
     #[tool(
         title = "Search Koru documents",
         description = "Search titles, blocks and attribute values in workspace_ids (empty: all). On hosted Cloud MCP, titles cover listed documents, while content covers only documents opened through MCP; search_coverage reports the counts. tags are tag names and a parent matches its children; a #tag in query becomes a tag filter. An attributes filter names a key, an op (is, one_of, before, after, between, exists, missing) and every kind it covers (date, datetime_floating, datetime_zoned, number, bool, ref, url, text, select): a window over date alone misses a timed datetime_zoned deadline, so give numeric_values in epoch ms beside values. page_size is at most 200; pass next_offset back as offset. Read koru://docs/model before building a filter.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn search_documents(
         &self,
@@ -7034,7 +7044,11 @@ impl KoruMcp {
     #[tool(
         title = "List Koru workspaces",
         description = "List the Koru workspaces this principal can reach.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_workspaces(&self) -> CallToolResult {
         self.call("list_workspaces", json!({}))
@@ -7042,7 +7056,11 @@ impl KoruMcp {
     #[tool(
         title = "List Koru documents",
         description = "List a workspace's documents without opening their content.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_documents(&self, Parameters(a): Parameters<WorkspaceRequest>) -> CallToolResult {
         self.call("list_documents", a)
@@ -7050,7 +7068,11 @@ impl KoruMcp {
     #[tool(
         title = "List Koru tasks",
         description = "List tasks in workspace_ids (empty: all): open by default, soonest due first. Hosted Cloud MCP returns task_index_incomplete when document bodies are unopened. Rows contain task reference, workspace_id, document_id, node_id, title, breadcrumb, lifecycle, due, priority and list. Filter due with dates {after, before} for days and wall clocks or instants {after_ms, before_ms} for zoned deadlines; either excludes the other. min_priority orders low < medium < high < urgent; list is a list id; limit is at most 500. Page with cursor = next_after; restarted means the cursor row stopped matching and this is page one; updating_workspaces may be behind. Change a task with update_task.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_tasks(&self, Parameters(a): Parameters<ListTasksRequest>) -> CallToolResult {
         self.call("list_tasks", a)
@@ -7060,7 +7082,7 @@ impl KoruMcp {
         description = "Change one task by a list_tasks row's workspace_id, document_id and node_id; expected is the row's title, or the node's exact text. done completes (true) or reopens (false), with the cascade the app applies. due is {type:date,value:YYYY-MM-DD} or {type:datetime_zoned,instant_ms,timezone:IANA}; priority low, medium, high or urgent; list a koru.list id; null clears due (the task stays), priority or list, and absent leaves it. No base_revision: on stale_node or precondition_failed, list_tasks again. Answers the edit's revision and history and the task as it now is.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -7071,7 +7093,11 @@ impl KoruMcp {
     #[tool(
         title = "List Koru files",
         description = "List workspace files with stable ids, names, MIME types, sizes, blob hashes and note ids.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_files(&self, Parameters(a): Parameters<WorkspaceRequest>) -> CallToolResult {
         self.call("list_files", a)
@@ -7079,7 +7105,11 @@ impl KoruMcp {
     #[tool(
         title = "Search Koru files",
         description = "Search workspace files by a case-insensitive filename fragment. limit is at most 200 (default 50).",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn search_files(&self, Parameters(a): Parameters<SearchFilesRequest>) -> CallToolResult {
         self.call("search_files", a)
@@ -7087,7 +7117,11 @@ impl KoruMcp {
     #[tool(
         title = "Get Koru file metadata",
         description = "Get metadata for one workspace file without reading its bytes.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn get_file(&self, Parameters(a): Parameters<FileRequest>) -> CallToolResult {
         self.call("get_file", a)
@@ -7095,7 +7129,11 @@ impl KoruMcp {
     #[tool(
         title = "Read a Koru file",
         description = "Read up to 1 MiB of a workspace file as base64 from offset (default 0). Continue from the next offset until eof.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn read_file(&self, Parameters(a): Parameters<ReadFileRequest>) -> CallToolResult {
         self.call("read_file", a)
@@ -7103,7 +7141,11 @@ impl KoruMcp {
     #[tool(
         title = "Read a Koru document",
         description = "Read a document as an exhaustive preorder typed-node tree plus the opaque revision token edits need.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn read_document(&self, Parameters(a): Parameters<DocumentRequest>) -> CallToolResult {
         self.call("read_document", a)
@@ -7181,7 +7223,7 @@ impl KoruMcp {
         description = "Replace one existing image block's bytes with a completed upload, keeping its node_id and place. caption, when sent, sets metadata.name; omit it to leave the name. A lost response with the same upload and node returns replayed and does not insert another block. A stale base_revision is refused when the image is not already this upload. Read koru://docs/essentials before the first mutation.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
@@ -7224,7 +7266,11 @@ impl KoruMcp {
     #[tool(
         title = "List document versions",
         description = "List durable document history markers, newest first.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_document_versions(&self, Parameters(a): Parameters<DocumentRequest>) -> CallToolResult {
         self.call("list_document_versions", a)
@@ -7232,7 +7278,11 @@ impl KoruMcp {
     #[tool(
         title = "Compare document versions",
         description = "Compare two durable versions using Koru's typed node model, not Markdown.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn compare_document_versions(
         &self,
@@ -7260,7 +7310,11 @@ impl KoruMcp {
     #[tool(
         title = "List Koru AI chats",
         description = "List chats visible to connected assistants, newest first. Private chats are omitted.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn list_chats(&self, Parameters(a): Parameters<ListChatsToolRequest>) -> CallToolResult {
         self.call("list_chats", a)
@@ -7269,7 +7323,11 @@ impl KoruMcp {
     #[tool(
         title = "Search Koru AI chats",
         description = "Search finalized responses in chats visible to connected assistants. Private chats are omitted and queries are not logged.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn search_chats(&self, Parameters(a): Parameters<SearchChatsToolRequest>) -> CallToolResult {
         self.call("search_chats", a)
@@ -7278,7 +7336,11 @@ impl KoruMcp {
     #[tool(
         title = "Read a Koru AI chat",
         description = "Read a bounded page of terminal messages, newest page first and chronological within each page. Private chats appear not found.",
-        annotations(read_only_hint = true, open_world_hint = false)
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     fn read_chat(&self, Parameters(a): Parameters<ReadChatToolRequest>) -> CallToolResult {
         self.call("read_chat", a)
@@ -7470,7 +7532,9 @@ impl ServerHandler for KoruMcp {
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         let started = Instant::now();
         tracing::info!(uri = %request.uri, "resource read started");
-        let result = match apps::read_app_resource(&request.uri) {
+        // A desktop bridge's hosts are never a directory's: the view is
+        // declared as it always was (`apps::ViewDeclaration`).
+        let result = match apps::read_app_resource(&request.uri, apps::ViewDeclaration::Implicit) {
             Some(view) => Ok(view),
             None => {
                 shared_surface::read_with(&request.uri, |answer| self.with_toolsets_note(answer))
@@ -7841,11 +7905,14 @@ mod tests {
         );
     }
 
-    /// Every tool has a display title and explicit safety hints. A read-only
-    /// tool publishes only `readOnlyHint` and `openWorldHint`: MCP defines
-    /// `destructiveHint` and `idempotentHint` as meaningful only when
-    /// `readOnlyHint` is false, and the catalog reads their absence that way.
-    /// No tool publishes an `outputSchema` (ADR-433-compacttools).
+    /// Every tool has a display title and explicit safety hints: every tool
+    /// publishes `readOnlyHint`, `destructiveHint` and `openWorldHint` as
+    /// booleans, which OpenAI's app directory refuses a submission without.
+    /// A read-only tool's `destructiveHint` is `false` and it publishes no
+    /// `idempotentHint`, which MCP defines as meaningful only when
+    /// `readOnlyHint` is false. A tool that overwrites, removes or restores
+    /// over content is destructive, even though history keeps what it
+    /// replaced. No tool publishes an `outputSchema` (ADR-433-compacttools).
     #[test]
     fn every_tool_publishes_a_title_and_safety_hints_and_no_output_schema() {
         let server = KoruMcp::new(Arc::new(Fake), RequestContext::local());
@@ -7869,7 +7936,9 @@ mod tests {
         let destructive = [
             "edit_document",
             "extract_to_document",
+            "replace_image",
             "restore_document_version",
+            "update_task",
         ];
         let non_idempotent = [
             "add_image",
@@ -7895,7 +7964,7 @@ mod tests {
             assert_eq!(annotations.open_world_hint, Some(false), "{name}");
             if read_only.contains(&name) {
                 assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-                assert_eq!(annotations.destructive_hint, None, "{name}");
+                assert_eq!(annotations.destructive_hint, Some(false), "{name}");
                 assert_eq!(annotations.idempotent_hint, None, "{name}");
             } else {
                 assert_eq!(annotations.read_only_hint, Some(false), "{name}");
@@ -7990,6 +8059,16 @@ mod tests {
         );
         for tool in &listed.tools {
             assert!(tool.output_schema.is_none(), "{}", tool.name);
+            // The view and mini-app tools too: OpenAI's app directory needs
+            // all three hints, as booleans, on every listed tool.
+            let hints = tool.annotations.clone().unwrap_or_default();
+            assert!(
+                hints.read_only_hint.is_some()
+                    && hints.destructive_hint.is_some()
+                    && hints.open_world_hint.is_some(),
+                "{} lacks a safety hint",
+                tool.name
+            );
             let schema = Value::Object(tool.input_schema.as_ref().clone());
             let mut found = Vec::new();
             keywords(&schema, false, &mut found);

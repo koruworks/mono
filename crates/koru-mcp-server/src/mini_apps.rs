@@ -18,7 +18,7 @@ pub(crate) fn tools() -> Vec<rmcp::model::Tool> {
         schema.remove("$schema");
         schema.remove("title");
         rmcp::model::Tool::new(definition.name, format!("{} Requires the expiring capability supplied by the current Koru chat message; unavailable to an unbound external client. Never echo that capability in prose.",definition.description), Arc::new(schema.clone()))
-            .with_title(definition.title).with_annotations(rmcp::model::ToolAnnotations::new().read_only(true).open_world(false))
+            .with_title(definition.title).with_annotations(rmcp::model::ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
     }).collect()
 }
 pub(crate) fn request(
