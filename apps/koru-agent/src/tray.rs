@@ -527,7 +527,10 @@ mod imp {
             links.append(&scheme_status).ok()?;
             links.append(&scheme_action).ok()?;
             let scheme_action_id = scheme_action.id().0.clone();
-            let directory_available = cfg!(windows) && root.is_none();
+            // An isolated agent owns the menus too, with its `--root` in
+            // them, so a right-click opens its own stack (the user's note of
+            // 2026-12-03); PATH stays the installed build's.
+            let directory_available = cfg!(windows);
             links.append(&PredefinedMenuItem::separator()).ok()?;
             links
                 .append(&MenuItem::new(
@@ -567,9 +570,10 @@ mod imp {
             let directory_disable_id = directory_disable.id().0.clone();
             if directory_available && !cfg!(test) {
                 let read_waker = waker.clone();
+                let root = root.map(std::path::Path::to_path_buf);
                 std::thread::spawn(move || {
                     read_waker.wake(AgentEvent::DirectoryIntegrationChanged(
-                        super::directory_integration_state(),
+                        super::directory_integration_state(root.as_deref()),
                     ))
                 });
             }
@@ -1786,12 +1790,15 @@ pub(crate) fn url_scheme_state() -> koru_url_scheme::Registration {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn directory_integration_state() -> Result<koru_url_scheme::directory_integration::State, String> {
+fn directory_integration_state(
+    root: Option<&std::path::Path>,
+) -> Result<koru_url_scheme::directory_integration::State, String> {
     std::env::current_exe()
         .and_then(|exe| {
             koru_url_scheme::directory_integration::state(
                 &exe.with_file_name("koru.exe"),
                 koru_channel::segment(),
+                root,
             )
         })
         .map_err(|error| error.to_string())
@@ -1846,7 +1853,9 @@ fn directory_integration_rows(
     DirectoryIntegrationRows {
         path: t(
             lang,
-            if state.path_present {
+            if !state.path_needed {
+                Key::DirectoryIntegrationRootMenus
+            } else if state.path_present {
                 Key::DirectoryIntegrationPathPresent
             } else {
                 Key::DirectoryIntegrationPathAbsent

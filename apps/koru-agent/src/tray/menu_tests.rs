@@ -184,6 +184,7 @@ fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
     let state = Ok(State {
         path_present: true,
         path_owned: false,
+        path_needed: true,
         folders: [Handler::Absent, Handler::Absent],
         file: Handler::Absent,
     });
@@ -199,11 +200,27 @@ fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
     let owned = Ok(State {
         path_present: true,
         path_owned: true,
+        path_needed: true,
         folders: [Handler::ThisBuild, Handler::ThisBuild],
         file: Handler::ThisBuild,
     });
     let owned = directory_integration_rows(koru_i18n::Lang::En, true, &owned);
     assert!(!owned.enable && owned.disable);
+    // An isolated agent: the menus are its to switch, PATH is not its line.
+    let rooted = Ok(State {
+        path_present: false,
+        path_owned: false,
+        path_needed: false,
+        folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
+    });
+    let rooted = directory_integration_rows(koru_i18n::Lang::En, true, &rooted);
+    assert!(rooted.enable && !rooted.disable);
+    assert!(
+        rooted.path.contains("isolated data root"),
+        "{}",
+        rooted.path
+    );
 }
 
 /// The same order `imp::Tray::show` appends in.

@@ -293,9 +293,9 @@ fn unsupported_path_values_and_duplicate_ownership_are_refused_without_writes() 
 }
 
 #[test]
-fn explicit_root_refuses_before_any_platform_or_path_work() {
+fn an_uninstall_cleanup_from_an_explicit_root_refuses_before_any_platform_or_path_work() {
     assert_eq!(
-        set_enabled(Path::new("not even an executable"), "stable", true, false)
+        cleanup(Path::new("not even an executable"), "stable", false)
             .unwrap_err()
             .kind(),
         io::ErrorKind::PermissionDenied
@@ -305,6 +305,104 @@ fn explicit_root_refuses_before_any_platform_or_path_work() {
             .unwrap_err()
             .kind(),
         io::ErrorKind::PermissionDenied
+    );
+}
+
+fn rooted(channel: &str, root: &str) -> Installation {
+    install(channel)
+        .with_root(root.encode_utf16().collect())
+        .unwrap()
+}
+
+fn command_of(registry: &Memory, index: usize) -> String {
+    let at = location(&format!("{}\\command", handler_key(index)), "");
+    String::from_utf16(&registry.values[&at].units().unwrap().0).unwrap()
+}
+
+/// **An isolated agent's menus open its own stack** (the user's note of
+/// 2026-12-03): the entries carry `--root`, PATH and the channel's
+/// preference are left to the installed build, and disabling removes only
+/// what the isolated agent wrote.
+#[test]
+fn an_explicit_root_owns_the_menus_with_its_root_and_never_path() {
+    let mut registry = Memory::default();
+    registry.values.insert(
+        path_location(),
+        RawValue::path_text(SZ, &"C:\\Tools".encode_utf16().collect::<Vec<_>>(), true),
+    );
+    let isolated = rooted("dev", "D:\\work\\koru-root\\");
+    apply(&mut registry, &isolated, true).unwrap();
+    assert_eq!(
+        command_of(&registry, 0),
+        "\"C:\\Apps\\Koru dev\\koru.exe\" --root \"D:\\work\\koru-root\" -- \"%1\\.\""
+    );
+    assert_eq!(
+        command_of(&registry, 2),
+        "\"C:\\Apps\\Koru dev\\koru.exe\" --root \"D:\\work\\koru-root\" -- \"%1\""
+    );
+    let snapshot = Snapshot::capture(&registry, &isolated).unwrap();
+    let state = snapshot.state(&isolated).unwrap();
+    assert!(state.enabled(), "{state:?}");
+    assert!(!state.path_present && !state.path_owned, "PATH untouched");
+    assert!(
+        !registry
+            .values
+            .keys()
+            .any(|at| at.key == PREFERENCES || at.key.starts_with(RECEIPTS)),
+        "no preference and no PATH receipt"
+    );
+
+    // The installed build, same executable and no root, sees another owner
+    // it may take the menus back from.
+    let installed = install("dev");
+    let seen = Snapshot::capture(&registry, &installed)
+        .unwrap()
+        .state(&installed)
+        .unwrap();
+    assert!(
+        matches!(&seen.folders[0], Handler::Other { executable, .. } if executable.ends_with("--root D:\\work\\koru-root"))
+    );
+    apply(&mut registry, &installed, true).unwrap();
+    assert!(!command_of(&registry, 0).contains("--root"));
+    assert!(
+        !registry.values.keys().any(|at| at.name == "KoruRoot"),
+        "the root went with the isolated entry"
+    );
+
+    // Another root is another owner, and disabling removes only its own.
+    apply(&mut registry, &isolated, true).unwrap();
+    let elsewhere = rooted("dev", "E:\\other");
+    let seen = Snapshot::capture(&registry, &elsewhere)
+        .unwrap()
+        .state(&elsewhere)
+        .unwrap();
+    assert!(matches!(seen.folders[0], Handler::Other { .. }));
+    apply(&mut registry, &isolated, false).unwrap();
+    assert!(
+        registry
+            .values
+            .keys()
+            .all(|at| !at.key.starts_with("Software\\Classes")),
+        "{:?}",
+        registry.values.keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_root_that_cannot_be_quoted_safely_is_refused() {
+    for root in ["relative\\root", "C:\\with \"quote\""] {
+        assert!(
+            install("dev")
+                .with_root(root.encode_utf16().collect())
+                .is_err(),
+            "{root}"
+        );
+    }
+    let drive = rooted("dev", "D:\\");
+    assert!(
+        String::from_utf16(&drive.launcher())
+            .unwrap()
+            .ends_with("--root \"D:\\.\"")
     );
 }
 
@@ -332,7 +430,10 @@ fn quoted_lossless_commands_are_single_selection_without_default_associations() 
                 .iter()
                 .all(|(at, _)| at.key.starts_with("Software\\Classes\\Directory\\"))
         );
-        assert_eq!(installation.fields(index)[1].1, RawValue::string("Single"));
+        assert_eq!(
+            installation.fields(index)[1].1,
+            Some(RawValue::string("Single"))
+        );
     }
     assert!(
         installation
@@ -344,9 +445,12 @@ fn quoted_lossless_commands_are_single_selection_without_default_associations() 
     );
     assert_eq!(
         installation.fields(2)[0].1,
-        RawValue::string("Open with Koru")
+        Some(RawValue::string("Open with Koru"))
     );
-    assert_eq!(installation.fields(2)[1].1, RawValue::string("Single"));
+    assert_eq!(
+        installation.fields(2)[1].1,
+        Some(RawValue::string("Single"))
+    );
     assert!(
         installation
             .fields(2)

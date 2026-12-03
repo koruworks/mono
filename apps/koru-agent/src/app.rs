@@ -2550,20 +2550,22 @@ impl Agent {
 
     /// Registry reads, writes and shell broadcasts stay off the event thread.
     fn set_directory_integration(&self, enabled: bool) {
-        if cfg!(test) || !self.paths.owns_the_machine() {
+        if cfg!(test) {
             return;
         }
         let Some(waker) = self.event_waker.clone() else {
             return;
         };
+        // An explicit root's menus carry it; see `directory_integration`.
+        let root = self.paths.explicit_root().map(std::path::Path::to_path_buf);
         std::thread::spawn(move || {
             let result = std::env::current_exe()
                 .and_then(|exe| {
                     koru_url_scheme::directory_integration::set_enabled(
                         &exe.with_file_name("koru.exe"),
                         koru_channel::segment(),
+                        root.as_deref(),
                         enabled,
-                        true,
                     )
                 })
                 .map_err(|error| error.to_string());

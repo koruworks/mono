@@ -762,6 +762,18 @@ mod tests {
             .collect()
     }
 
+    /// What an isolated agent's right-click menu runs: its root, then the
+    /// folder (`koru_url_scheme::directory_integration`).
+    #[test]
+    fn a_rooted_menu_command_opens_its_path() {
+        let args = argv(&["--root", "D:\\work\\root", "--", "C:\\notes\\."]);
+        assert_eq!(
+            parse(args.clone()),
+            Ok(Command::OpenPath(PathBuf::from("C:\\notes\\.")))
+        );
+        assert_eq!(root_from(args), Some(PathBuf::from("D:\\work\\root")));
+    }
+
     #[test]
     fn the_ordinary_launch_parses() {
         assert_eq!(parse(argv(&[])), Ok(Command::Run));

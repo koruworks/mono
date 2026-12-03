@@ -93,6 +93,11 @@ pub struct Installation {
     directory: Vec<u16>,
     channel: String,
     receipt: Location,
+    /// The explicit data root an isolated agent runs on. Its menu entries
+    /// carry `--root`, so a right-click opens that isolated stack; it never
+    /// changes PATH or the channel's preference, which are the installed
+    /// build's.
+    root: Option<Vec<u16>>,
 }
 
 fn normalized(value: &[u16]) -> Vec<u16> {
@@ -157,44 +162,91 @@ impl Installation {
             directory,
             channel: channel.into(),
             receipt: location(&format!("{RECEIPTS}\\{digest}"), "Path"),
+            root: None,
         })
     }
-    fn command(&self, background: bool) -> RawValue {
+
+    /// This installation as an agent with an explicit `--root` runs it.
+    ///
+    /// The root is written inside quotes, so it may not hold a quote or a
+    /// NUL, and must be absolute; a trailing separator is dropped, because
+    /// `\"` would escape the closing quote (a drive root keeps `\.`).
+    pub fn with_root(mut self, root: Vec<u16>) -> io::Result<Self> {
+        if root.iter().any(|unit| matches!(*unit, 0 | 34)) {
+            return Err(invalid(
+                "the data root cannot be represented safely in a menu command",
+            ));
+        }
+        let mut root = root;
+        while root.last().is_some_and(|unit| matches!(*unit, 92 | 47)) {
+            root.pop();
+        }
+        let absolute = root.starts_with(&[92, 92]) || (root.len() >= 2 && root[1] == 58);
+        if !absolute {
+            return Err(invalid("the data root must be an absolute path"));
+        }
+        if root.len() == 2 {
+            root.extend([92, 46]);
+        }
+        self.root = Some(root);
+        Ok(self)
+    }
+
+    /// `"<exe>"`, and ` --root "<root>"` for an isolated agent.
+    fn launcher(&self) -> Vec<u16> {
         let mut command = vec![34];
         command.extend(&self.exe);
+        command.push(34);
+        if let Some(root) = &self.root {
+            command.extend(" --root \"".encode_utf16());
+            command.extend(root);
+            command.push(34);
+        }
+        command
+    }
+
+    fn command(&self, background: bool) -> RawValue {
+        let mut command = self.launcher();
         command.extend(
             if background {
-                "\" -- \"%V\\.\""
+                " -- \"%V\\.\""
             } else {
-                "\" -- \"%1\\.\""
+                " -- \"%1\\.\""
             }
             .encode_utf16(),
         );
         RawValue::text(&command)
     }
-    fn fields(&self, index: usize) -> Vec<(Location, RawValue)> {
+    /// Every value a handler key holds for this installation. `KoruRoot` is
+    /// `None` for an installed build, which is how enabling one removes the
+    /// root an isolated agent left there.
+    fn fields(&self, index: usize) -> Vec<(Location, Option<RawValue>)> {
         let root = handler_key(index);
         vec![
             (
                 location(root, ""),
-                RawValue::string(if index == 2 {
+                Some(RawValue::string(if index == 2 {
                     "Open with Koru"
                 } else {
                     "Open in Koru"
-                }),
+                })),
             ),
             (
                 location(root, "MultiSelectModel"),
-                RawValue::string("Single"),
+                Some(RawValue::string("Single")),
             ),
-            (location(root, "KoruOwner"), RawValue::text(&self.exe)),
+            (location(root, "KoruOwner"), Some(RawValue::text(&self.exe))),
             (
                 location(root, "KoruChannel"),
-                RawValue::string(&self.channel),
+                Some(RawValue::string(&self.channel)),
+            ),
+            (
+                location(root, "KoruRoot"),
+                self.root.as_deref().map(RawValue::text),
             ),
             (
                 location(&format!("{root}\\command"), ""),
-                self.handler_command(index),
+                Some(self.handler_command(index)),
             ),
         ]
     }
@@ -204,9 +256,8 @@ impl Installation {
         }
         // A regular file cannot end in a separator. Unlike folder commands it
         // needs no appended dot, which would change the target's meaning.
-        let mut command = vec![34];
-        command.extend(&self.exe);
-        command.extend("\" -- \"%1\"".encode_utf16());
+        let mut command = self.launcher();
+        command.extend(" -- \"%1\"".encode_utf16());
         RawValue::text(&command)
     }
     fn locations(&self) -> Vec<Location> {
@@ -233,12 +284,15 @@ pub enum Handler {
 pub struct State {
     pub path_present: bool,
     pub path_owned: bool,
+    /// False for an agent with an explicit root, which only owns the menus:
+    /// PATH is the installed build's, so it is neither needed nor owned.
+    pub path_needed: bool,
     pub folders: [Handler; 2],
     pub file: Handler,
 }
 impl State {
     pub fn enabled(&self) -> bool {
-        self.path_present
+        (self.path_present || !self.path_needed)
             && self
                 .folders
                 .iter()
@@ -303,7 +357,8 @@ impl Snapshot {
         let path_present = path
             .split(|unit| *unit == 59)
             .any(|part| normalized(part) == normalized(&installation.directory));
-        let path_owned = self.receipt(installation)?.is_some() && path_present;
+        let path_needed = installation.root.is_none();
+        let path_owned = path_needed && self.receipt(installation)?.is_some() && path_present;
         let handler = |index| {
             let root = handler_key(index);
             let command = self.get(&location(&format!("{root}\\command"), ""));
@@ -323,23 +378,43 @@ impl Snapshot {
             else {
                 return Handler::Foreign;
             };
+            // An isolated agent's entry names its root beside its owner.
+            let other = match self.get(&location(root, "KoruRoot")) {
+                None => other,
+                Some(raw) => match raw.units().and_then(|(units, _)| other.with_root(units)) {
+                    Ok(other) => other,
+                    Err(_) => return Handler::Foreign,
+                },
+            };
             if command != Some(&other.handler_command(index)) {
                 return Handler::Foreign;
             }
+            let same_root = match (&other.root, &installation.root) {
+                (None, None) => true,
+                (Some(a), Some(b)) => normalized(a) == normalized(b),
+                _ => false,
+            };
             if normalized(&owner) == normalized(&installation.exe)
                 && other.channel == installation.channel
+                && same_root
             {
                 Handler::ThisBuild
             } else {
+                let mut executable = String::from_utf16_lossy(&owner);
+                if let Some(root) = &other.root {
+                    executable.push_str(" --root ");
+                    executable.push_str(&String::from_utf16_lossy(root));
+                }
                 Handler::Other {
                     channel: other.channel,
-                    executable: String::from_utf16_lossy(&owner),
+                    executable,
                 }
             }
         };
         Ok(State {
             path_present,
             path_owned,
+            path_needed,
             folders: std::array::from_fn(handler),
             file: handler(2),
         })
@@ -403,7 +478,7 @@ impl Plan {
                     "a right-click menu entry was changed outside Koru; it was left untouched",
                 ));
             }
-            if !state.path_present {
+            if state.path_needed && !state.path_present {
                 if kind == EXPAND_SZ && installation.directory.contains(&37) {
                     return Err(invalid(
                         "a literal percent in this installation path cannot be added to expandable PATH",
@@ -429,11 +504,12 @@ impl Plan {
             }
             for index in 0..3 {
                 for (at, value) in installation.fields(index) {
-                    change(at, Some(value));
+                    change(at, value);
                 }
             }
         } else {
-            if let Some(was_absent) = receipt {
+            // PATH is the installed build's: an isolated agent leaves it.
+            if let Some(was_absent) = receipt.filter(|_| state.path_needed) {
                 let parts: Vec<_> = path.split(|unit| *unit == 59).collect();
                 let matches: Vec<_> = parts
                     .iter()
@@ -469,7 +545,8 @@ impl Plan {
                         // Preserve a label/metadata value somebody edited independently.
                         if at.key.ends_with("\\command")
                             || at.name == "KoruOwner"
-                            || snapshot.get(&at) == Some(&expected)
+                            || at.name == "KoruRoot"
+                            || snapshot.get(&at) == expected.as_ref()
                         {
                             change(at, None);
                         }
@@ -477,13 +554,16 @@ impl Plan {
                 }
             }
         }
-        change(
-            location(PREFERENCES, &installation.channel),
-            Some(RawValue {
-                kind: DWORD,
-                bytes: u32::from(enabled).to_le_bytes().to_vec(),
-            }),
-        );
+        // The channel's remembered choice is the installed build's too.
+        if state.path_needed {
+            change(
+                location(PREFERENCES, &installation.channel),
+                Some(RawValue {
+                    kind: DWORD,
+                    bytes: u32::from(enabled).to_le_bytes().to_vec(),
+                }),
+            );
+        }
         Ok(plan)
     }
 
@@ -541,15 +621,21 @@ fn changed() -> io::Error {
 }
 
 #[cfg(windows)]
-fn installation(exe: &Path, channel: &str) -> io::Result<Installation> {
+fn installation(exe: &Path, channel: &str, root: Option<&Path>) -> io::Result<Installation> {
     use std::os::windows::ffi::OsStrExt;
-    Installation::new(exe.as_os_str().encode_wide().collect(), channel)
+    let installation = Installation::new(exe.as_os_str().encode_wide().collect(), channel)?;
+    match root {
+        Some(root) => installation.with_root(root.as_os_str().encode_wide().collect()),
+        None => Ok(installation),
+    }
 }
 
-pub fn state(exe: &Path, channel: &str) -> io::Result<State> {
+/// The integration as `exe` sees it; `root` is the agent's explicit data
+/// root, whose entries carry `--root` and who owns no PATH entry.
+pub fn state(exe: &Path, channel: &str, root: Option<&Path>) -> io::Result<State> {
     #[cfg(windows)]
     {
-        let installation = installation(exe, channel)?;
+        let installation = installation(exe, channel, root)?;
         Snapshot::capture(
             &super::platform::directory::NativeRegistry::default(),
             &installation,
@@ -558,7 +644,7 @@ pub fn state(exe: &Path, channel: &str) -> io::Result<State> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (exe, channel);
+        let _ = (exe, channel, root);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "directory integration is currently supported on Windows",
@@ -566,23 +652,26 @@ pub fn state(exe: &Path, channel: &str) -> io::Result<State> {
     }
 }
 
+/// Turn the menus (and, for an installed build, PATH) on or off. With a
+/// `root`, the menus open that isolated stack and PATH is left alone.
 pub fn set_enabled(
     exe: &Path,
     channel: &str,
+    root: Option<&Path>,
     enabled: bool,
-    machine_owned: bool,
 ) -> io::Result<State> {
-    update(exe, channel, Some(enabled), machine_owned)
+    update(exe, channel, root, Some(enabled), true)
 }
 
 /// Ownership-aware uninstall cleanup; the channel's explicit preference survives.
 pub fn cleanup(exe: &Path, channel: &str, machine_owned: bool) -> io::Result<State> {
-    update(exe, channel, None, machine_owned)
+    update(exe, channel, None, None, machine_owned)
 }
 
 fn update(
     exe: &Path,
     channel: &str,
+    root: Option<&Path>,
     enabled: Option<bool>,
     machine_owned: bool,
 ) -> io::Result<State> {
@@ -595,7 +684,7 @@ fn update(
     #[cfg(windows)]
     {
         let _guard = super::platform::directory::UpdateGuard::acquire()?;
-        let installation = installation(exe, channel)?;
+        let installation = installation(exe, channel, root)?;
         let mut registry = super::platform::directory::NativeRegistry::default();
         let snapshot = Snapshot::capture(&registry, &installation)?;
         let plan = match enabled {
@@ -608,7 +697,7 @@ fn update(
     }
     #[cfg(not(windows))]
     {
-        let _ = (exe, channel, enabled);
+        let _ = (exe, channel, root, enabled);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "directory integration is currently supported on Windows",

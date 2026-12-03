@@ -3488,6 +3488,7 @@ pub enum Key {
     DirectoryIntegrationUnavailable,
     DirectoryIntegrationFailed,
     DirectoryIntegrationIsolated,
+    DirectoryIntegrationRootMenus,
     // ---- The first-run setup card (welcome step 1). One card in place of
     // the two-step form: a name, a first workspace, its color.
     /// The card's title, first run only.
@@ -4691,7 +4692,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3580] = [
+    pub const ALL: [Key; 3581] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -7168,6 +7169,7 @@ impl Key {
         Key::DirectoryIntegrationUnavailable,
         Key::DirectoryIntegrationFailed,
         Key::DirectoryIntegrationIsolated,
+        Key::DirectoryIntegrationRootMenus,
         Key::SetupTitle,
         Key::SetupLead,
         Key::SetupYouLabel,
@@ -19445,6 +19447,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectoryIntegrationUnavailable, en: "Integration unavailable: {}", es: "Integración no disponible: {}", pt_br: "Integração indisponível: {}", de: "Integration nicht verfügbar: {}", fr: "Intégration indisponible : {}", ar: "التكامل غير متاح: {}", zh_hans: "集成不可用：{}", ja: "連携を利用できません：{}" },
     Row { key: Key::DirectoryIntegrationFailed, en: "Could not change directory integration", es: "No se pudo cambiar la integración de carpetas", pt_br: "Não foi possível alterar a integração de pastas", de: "Ordnerintegration konnte nicht geändert werden", fr: "Impossible de modifier l’intégration des dossiers", ar: "تعذّر تغيير تكامل المجلدات", zh_hans: "无法更改文件夹集成", ja: "フォルダー連携を変更できませんでした" },
     Row { key: Key::DirectoryIntegrationIsolated, en: "Unavailable for an isolated data root", es: "No disponible con una raíz de datos aislada", pt_br: "Indisponível para uma raiz de dados isolada", de: "Für ein isoliertes Datenverzeichnis nicht verfügbar", fr: "Indisponible avec un dossier de données isolé", ar: "غير متاح لجذر بيانات معزول", zh_hans: "隔离的数据根目录无法使用", ja: "分離されたデータルートでは利用できません" },
+    Row { key: Key::DirectoryIntegrationRootMenus, en: "Menus open this isolated data root; PATH stays with the installed Koru", es: "Los menús abren esta raíz de datos aislada; el PATH sigue siendo del Koru instalado", pt_br: "Os menus abrem esta raiz de dados isolada; o PATH continua com o Koru instalado", de: "Menüs öffnen dieses isolierte Datenverzeichnis; PATH bleibt beim installierten Koru", fr: "Les menus ouvrent ce dossier de données isolé ; le PATH reste celui du Koru installé", ar: "تفتح القوائم جذر البيانات المعزول هذا؛ ويبقى PATH لـ Koru المثبّت", zh_hans: "菜单将打开此隔离的数据根目录；PATH 仍归已安装的 Koru 所有", ja: "メニューはこの分離されたデータルートを開きます。PATH はインストール済みの Koru のままです" },
     // ------------------------------------------- the first-run setup card
     Row { key: Key::SetupTitle, en: "Set up your profile and workspace", es: "Configura tu perfil y tu espacio de trabajo", pt_br: "Configure seu perfil e seu espaço de trabalho", de: "Profil und Arbeitsbereich einrichten", fr: "Configurez votre profil et votre espace de travail", ar: "إعداد ملفك الشخصي ومساحة عملك", zh_hans: "设置你的个人资料和工作区", ja: "プロフィールとワークスペースを設定" },
     Row { key: Key::SetupLead, en: "Both live on this computer, and you can change them later.", es: "Ambos se guardan en este equipo y puedes cambiarlos más adelante.", pt_br: "Os dois ficam neste computador, e você pode alterá-los depois.", de: "Beides bleibt auf diesem Computer und lässt sich später ändern.", fr: "Les deux restent sur cet ordinateur, et vous pourrez les modifier plus tard.", ar: "يُحفظ كلاهما على هذا الكمبيوتر، ويمكنك تغييرهما لاحقًا.", zh_hans: "两者都保存在这台电脑上，之后可以随时更改。", ja: "どちらもこのコンピューターに保存され、あとから変更できます。" },

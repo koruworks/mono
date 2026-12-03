@@ -302,8 +302,12 @@ fn main() {
         cli::Command::RegisterDirectoryIntegration
         | cli::Command::UnregisterDirectoryIntegration
         | cli::Command::CleanupDirectoryIntegration => {
-            if !paths.owns_the_machine() {
-                fatal("an agent with an explicit --root does not change PATH or folder menus");
+            // Uninstall cleanup is the installed build's alone; an explicit
+            // root registers menus that carry it, and never touches PATH.
+            if invocation.command == cli::Command::CleanupDirectoryIntegration
+                && !paths.owns_the_machine()
+            {
+                fatal("an agent with an explicit --root does not clean up PATH or folder menus");
             }
             let exe = std::env::current_exe()
                 .map(|path| path.with_file_name("koru.exe"))
@@ -315,8 +319,8 @@ fn main() {
                 koru_url_scheme::directory_integration::set_enabled(
                     &exe,
                     koru_channel::segment(),
+                    paths.explicit_root(),
                     enabled,
-                    true,
                 )
             };
             match result {
