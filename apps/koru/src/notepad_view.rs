@@ -305,7 +305,20 @@ impl NotepadView {
     /// `…` takes in its title row. The container draws and presses it.
     pub fn menu_rect(&self) -> Rect {
         let side = koru_editor::rowlayout::TITLE_ACTION_SIDE;
-        Rect::new((self.viewport.w - 12.0 - side).max(0.0), 8.0, side, side)
+        let (left, width) = self.chrome_column();
+        Rect::new((left + width - side).max(0.0), 8.0, side, side)
+    }
+
+    /// Where the status line and the `…` sit across the pane: over the
+    /// page's own text column when the file shows formatted, so the `…`
+    /// ends where the content does rather than at the pane's far edge;
+    /// over the text otherwise.
+    fn chrome_column(&self) -> (f32, f32) {
+        if self.formatted.is_some() {
+            crate::result_document::ResultDocument::text_column(self.viewport.w)
+        } else {
+            (12.0, (self.viewport.w - 24.0).max(1.0))
+        }
     }
 
     /// Whether the menu's `action` row can run now.
@@ -992,13 +1005,14 @@ impl View for NotepadView {
             status.push_str(&recovery);
         }
         let menu = self.menu_rect();
+        let (left, _) = self.chrome_column();
         let layout = self.engine.simple_layout_wrapped(
             &status,
             theme::role::hint(),
-            (menu.x - 12.0 - 8.0).max(1.0),
+            (menu.x - left - 8.0).max(1.0),
         );
         let status_y = menu.y + ((menu.h - layout.height()) * 0.5).max(0.0);
-        scene::draw_layout(canvas, root, &layout, 12.0, status_y, None);
+        scene::draw_layout(canvas, root, &layout, left, status_y, None);
         self.content_top = (status_y + layout.height()).max(menu.y + menu.h) + 12.0;
         if self.formatted.is_some() {
             self.draw_page(canvas, images, root, caret_on, pointer);

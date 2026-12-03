@@ -248,3 +248,24 @@ fn text_that_is_not_a_document_shows_as_text() {
     assert!(!view.is_formatted());
     assert_eq!(view.raw_text(), Some(FILE));
 }
+
+/// **The `…` ends where the page's content does**, not at the pane's far
+/// edge (the user's note of 2026-12-03).
+#[test]
+fn the_menu_sits_at_the_right_of_the_pages_column() {
+    let mut view = opened("notes.md", FILE);
+    view.set_viewport(1600.0, 700.0);
+    let (left, width) = crate::result_document::ResultDocument::text_column(1600.0);
+    let menu = view.menu_rect();
+    assert!((menu.x + menu.w - (left + width)).abs() < 0.5, "{menu:?}");
+    assert!(
+        menu.x + menu.w < 1200.0,
+        "inside the column, not at the edge"
+    );
+    serve_page(&mut view);
+    view.action(Action::ShowPlain);
+    assert!(
+        view.menu_rect().x + view.menu_rect().w > 1500.0,
+        "plain text is full width"
+    );
+}
