@@ -40,15 +40,21 @@ async fn ambiguous_write_errors_keep_lossless_recovery_paths_and_do_not_retry() 
     assert_eq!(paths, vec![path]);
 }
 
+/// **Reading is asked for; writing is asked for and vouched for.** Neither is
+/// a default. An ordinary caller — the MCP bridge — that names the read scope
+/// gets it, and never the write scope.
 #[test]
-fn directory_scopes_require_both_explicit_request_and_agent_vouching() {
+fn directory_read_needs_a_request_and_write_needs_agent_vouching_too() {
     let requested = vec![READ_SCOPE.to_owned(), WRITE_SCOPE.to_owned()];
     for admission in [Admission::Ordinary, Admission::Vouched] {
         let defaults = effective_scopes(&[], admission);
         assert!(!defaults.contains(&requested[0]));
         assert!(!defaults.contains(&requested[1]));
     }
-    assert!(effective_scopes(&requested, Admission::Ordinary).is_empty());
+    assert_eq!(
+        effective_scopes(&requested, Admission::Ordinary),
+        vec![READ_SCOPE.to_owned()]
+    );
     assert_eq!(effective_scopes(&requested, Admission::Vouched), requested);
     for name in ["store.read_directory_roots", "store.edit_directory_roots"] {
         assert!(effective_scopes(&[name.into()], Admission::Ordinary).is_empty());
@@ -56,8 +62,10 @@ fn directory_scopes_require_both_explicit_request_and_agent_vouching() {
     }
 }
 
+/// **An ordinary or MCP caller reads and never writes**: asking for both, it
+/// reaches the port to read and is refused before any port lookup to write.
 #[test]
-fn ordinary_and_mcp_requests_are_denied_before_any_port_lookup() {
+fn ordinary_and_mcp_requests_read_and_are_denied_writes_before_any_port_lookup() {
     for label in ["ordinary", "mcp"] {
         let principal = GatewayPrincipal {
             label: label.into(),
@@ -66,14 +74,21 @@ fn ordinary_and_mcp_requests_are_denied_before_any_port_lookup() {
                 Admission::Ordinary,
             ),
         };
-        for scope in [READ_SCOPE, WRITE_SCOPE] {
-            let result = gate_port(&principal, scope, || {
-                panic!("unauthorized request reached filesystem port")
-            });
-            assert!(matches!(result, Err(response) if response.status() == StatusCode::FORBIDDEN));
-        }
+        let read = gate_port(&principal, READ_SCOPE, || None);
+        assert!(
+            matches!(read, Err(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE),
+            "reading passes the scope and reaches the port"
+        );
+        let write = gate_port(&principal, WRITE_SCOPE, || {
+            panic!("unauthorized request reached filesystem port")
+        });
+        assert!(matches!(write, Err(response) if response.status() == StatusCode::FORBIDDEN));
+        let refused = write_gate_port(&principal, || {
+            panic!("unauthorized request reached filesystem port")
+        });
+        assert!(matches!(refused, Err(response) if response.status() == StatusCode::FORBIDDEN));
         let caller = store_caller(&principal);
-        assert!(!caller.scopes.contains(&Scope::ReadDirectoryRoots));
+        assert!(caller.scopes.contains(&Scope::ReadDirectoryRoots));
         assert!(!caller.scopes.contains(&Scope::EditDirectoryRoots));
     }
 }

@@ -41,11 +41,13 @@ pub enum Toolset {
     /// Koru AI chats, read-only.
     Chat,
     MiniApps,
+    /// Folders on disk a workspace holds (*External folder…*), read-only.
+    Folders,
 }
 
 impl Toolset {
     /// Every toolset, in the order they are listed and named.
-    pub const ALL: [Toolset; 7] = [
+    pub const ALL: [Toolset; 8] = [
         Toolset::Core,
         Toolset::Docs,
         Toolset::Files,
@@ -53,6 +55,7 @@ impl Toolset {
         Toolset::Tasks,
         Toolset::Chat,
         Toolset::MiniApps,
+        Toolset::Folders,
     ];
 
     /// The name `--toolsets` takes.
@@ -65,6 +68,7 @@ impl Toolset {
             Toolset::Tasks => "tasks",
             Toolset::Chat => "chat",
             Toolset::MiniApps => "mini-apps",
+            Toolset::Folders => "folders",
         }
     }
 
@@ -103,6 +107,7 @@ impl Toolset {
             Toolset::Tasks => &["list_tasks", "update_task"],
             Toolset::Chat => CHAT_TOOL_NAMES,
             Toolset::MiniApps => crate::mini_apps::NAMES,
+            Toolset::Folders => &crate::external_folders::NAMES,
         }
     }
 
@@ -255,7 +260,7 @@ impl fmt::Display for Toolsets {
 /// (see MCP.md). Growth past one is a decision to record in MCP.md's table,
 /// not a number to bump.
 #[cfg(test)]
-pub(crate) const BUDGETS: [(Toolset, usize); 7] = [
+pub(crate) const BUDGETS: [(Toolset, usize); 8] = [
     (Toolset::Core, 770),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
@@ -265,6 +270,9 @@ pub(crate) const BUDGETS: [(Toolset, usize); 7] = [
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
+    // Four read-only tools over folders on disk: 2,092 bytes measured
+    // 2026-12-03, budgeted at that plus about 10%. Recorded in MCP.md.
+    (Toolset::Folders, 2_300),
 ];
 
 /// What a `tools/list` reply line spends outside its tools: the JSON-RPC

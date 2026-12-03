@@ -131,9 +131,10 @@ mod tests {
         }
     }
 
-    /// **A window asking only for directory access is vouched for**, as one
+    /// **A window asking for directory access is vouched for**, as one
     /// asking for a workspace's removal is: every vouched scope sends the
-    /// grant to the Agent, and nothing else does.
+    /// grant to the Agent, and nothing else does — reading a folder alone
+    /// is an ordinary request.
     #[test]
     fn every_vouched_scope_asks_the_agent_and_no_other_does() {
         for scope in VOUCHED_SCOPES {
@@ -142,6 +143,9 @@ mod tests {
         assert!(asks_vouched(&hello(&[
             koru_api_wire::directory_roots::READ_SCOPE,
             koru_api_wire::directory_roots::WRITE_SCOPE,
+        ])));
+        assert!(!asks_vouched(&hello(&[
+            koru_api_wire::directory_roots::READ_SCOPE
         ])));
         assert!(!asks_vouched(&hello(&["store.read_documents"])));
         assert!(!asks_vouched(&hello(&[])));

@@ -9,8 +9,8 @@ use koru_ai_core::{
     AiToolResult, AiToolSafety, Cancellation, Timestamp,
 };
 use koru_mcp_server::{
-    EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend, RequestContext,
-    ToolError, WorkspaceToolExecutor, workspace_tool_catalog,
+    DISK_FOLDER_TOOLS, EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend,
+    RequestContext, ToolError, WorkspaceToolExecutor, workspace_tool_catalog,
 };
 use koru_store_core::ids::{DocumentId, HistoryEntryId, WorkspaceId};
 use koru_store_core::model::{Blob, BlobHash, DocumentEntry, Scope, Workspace};
@@ -42,6 +42,9 @@ impl StoreToolAdapter {
             executor: WorkspaceToolExecutor::new(backend),
             definitions: workspace_tool_catalog()
                 .into_iter()
+                // Folders on disk are read through the Agent's gateway, which
+                // this embedded executor does not dial.
+                .filter(|tool| !DISK_FOLDER_TOOLS.contains(&tool.name.as_str()))
                 .map(|tool| AiToolDefinition {
                     name: tool.name,
                     title: tool.title,

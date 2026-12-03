@@ -75,7 +75,7 @@ fn toolsets_parse_strictly_and_always_include_core() {
         1
     );
     assert!(
-        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps")
+        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps,folders")
             .expect("every name")
             .is_all()
     );
@@ -128,7 +128,7 @@ fn the_note_says_which_toolsets_are_on_only_when_some_are_off() {
         .expect("narrowed");
     assert!(note.contains("core, docs, tasks"), "{note}");
     assert!(
-        note.contains("files, versions, chat, mini-apps are off"),
+        note.contains("files, versions, chat, mini-apps, folders are off"),
         "{note}"
     );
 }

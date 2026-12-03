@@ -11,7 +11,7 @@ use koru_ai_core::{
     ReadChatToolRequest, SearchChatsToolRequest, list_chats, read_chat, search_chats,
 };
 use koru_ai_sqlite::Repository;
-use koru_mcp_server::{CHAT_TOOL_NAMES, workspace_tool_catalog};
+use koru_mcp_server::{CHAT_TOOL_NAMES, DISK_FOLDER_TOOLS, workspace_tool_catalog};
 
 use crate::StoreToolAdapter;
 
@@ -422,6 +422,8 @@ impl AiToolExecutor for AiToolDispatcher {
 fn catalog_definitions() -> Vec<AiToolDefinition> {
     workspace_tool_catalog()
         .into_iter()
+        // As `StoreToolAdapter`: no folders on disk through the embedded store.
+        .filter(|tool| !DISK_FOLDER_TOOLS.contains(&tool.name.as_str()))
         .map(|tool| AiToolDefinition {
             name: tool.name,
             title: tool.title,

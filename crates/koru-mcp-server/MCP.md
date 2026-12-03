@@ -168,7 +168,10 @@ An unknown field is an error, never an ignored no-op.
 leaves a link behind; `save_document_version`, `list_document_versions`,
 `compare_document_versions` and `restore_document_version` are history;
 `list_files`, `search_files`, `get_file`, `read_file` and `ensure_file_note`
-are files; `list_chats`, `search_chats` and `read_chat` read Koru AI chats.
+are files; `list_external_folders`, `list_external_folder`,
+`search_external_files` and `read_external_file` read the folders on disk a
+workspace holds ([Folders on disk](#folders-on-disk)); `list_chats`,
+`search_chats` and `read_chat` read Koru AI chats.
 The sections below have every rule. Before relying on a feature, read its
 section: [Creating a complete document](#creating-a-complete-document),
 [Typed blocks, text, and ordering](#typed-blocks-text-and-ordering),
@@ -320,6 +323,9 @@ The current tool surface is:
   `compare_document_versions`, and `restore_document_version` for history; and
 - `list_chats`, `search_chats`, and `read_chat` for bounded, read-only access to
   Koru AI chats; and
+- `list_external_folders`, `list_external_folder`, `search_external_files`,
+  and `read_external_file` for read-only access to the folders on disk a
+  workspace holds; and
 - `create_task_document_app`, `find_task_app_lists`, and
   `update_task_document_app` for a live native Koru chat host, under its
   expiring per-message permission; and
@@ -420,8 +426,9 @@ group (maintainers, 2026-11-02).
 | `tasks` | `list_tasks`, `update_task` | 3,350 | 838 | 3,410 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,483 | 371 | 1,510 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,738 | 2,935 | 12,900 |
+| `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file` | 2,092 | 523 | 2,300 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,511 | 378 | 1,650 |
-| every toolset on | the whole reply, envelope included | 37,699 | 9,425 | 40,100 |
+| every toolset on | the whole reply, envelope included | 39,791 | 9,948 | 42,400 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -429,6 +436,10 @@ adds about 45 bytes of envelope. Tokens are bytes over four. Measured
 `each_toolset_is_within_its_budget`, and the total by
 `the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
 decision recorded here.
+
+**The folders toolset was added on 2026-12-03** with a budget of its
+measured 2,092 bytes plus about 10%, and the total raised with it from
+40,100 to 42,400.
 
 **The mini-apps budget was raised on 2026-11-20**, from 5,550 to 12,900
 bytes, and the total with it from 32,750 to 40,100. The toolset had grown to
@@ -523,6 +534,10 @@ and as a test held them against real values. A failure is
 | `list_files`, `search_files` | `{ files: [file] }`, a file being `{ file_id, name, mime, size?, hash, root_node_id, note_id? }` |
 | `get_file` | a file |
 | `read_file` | `{ file, offset, length, total_bytes, eof, base64 }` |
+| `list_external_folders` | `{ folders: [{ folder_id, name, path }] }` |
+| `list_external_folder` | `{ entries: [{ name, path, kind, bytes }] }`, `kind` being `folder`, `file` or `link` |
+| `search_external_files` | `{ hits: [{ folder_id, path, name, kind, folder, snippet }] }` |
+| `read_external_file` | `{ folder_id, path, offset, length, total_bytes, eof }` plus `text` when those bytes are UTF-8, else `base64` |
 | `read_document`, `create_document` | `{ document_id, root_node_id, revision, schema_version, nodes }` — `nodes` in preorder, each with identity, parent, ordinal, depth, kind, typed metadata and typed content; a `code` node whose language is `mermaid` also carries `diagram` ([Diagrams](#diagrams)). `create_document` adds `created?` ([New node ids](#new-node-ids)) |
 | `add_image` | the edit's `{ revision, history }` plus `{ node_id, created?, hash, mime, width, height, size }` |
 | `ensure_file_note` | `{ note_id, created }` |
@@ -1567,6 +1582,41 @@ refuses it until then exactly as it refuses any unseeded document.
 One call returns at most 1 MiB as standard base64 plus `total_bytes` and `eof`;
 continue at `offset + length` until `eof`. The hash is metadata, never a public
 filesystem path.
+
+## Folders on disk
+
+A workspace can hold folders on this computer (in Koru, *External folder…*).
+They are **readable, never writable, through MCP**: `list_external_folders`,
+`list_external_folder`, `search_external_files` and `read_external_file`
+list, search and read them, and nothing creates, saves, renames or deletes
+on disk. They are the `folders` toolset, on by default. A hosted Koru has no
+disk; its answer is `external_folders_unavailable`.
+
+`list_external_folders` takes `workspace_id` and answers the folders that
+workspace holds and can reach now: `folder_id`, `name` and `path`, the
+folder's place on this computer. A folder whose disk is missing or not yet
+allowed is left out.
+
+Every other tool names a place as `folder_id` plus `path`, **relative to the
+folder with `/` between names**; an empty or absent `path` is the folder
+itself. A `path` that is absolute, names a drive or contains `..` is
+`invalid_request`, and so is a `folder_id` that is not one of
+`workspace_id`'s folders. A path inside the folder that leaves it through a
+link is refused by Koru as it is for the person.
+
+- `list_external_folder` answers the entries directly inside: `name`,
+  `path` (ready to pass back), `kind` and `bytes`.
+- `search_external_files` takes `workspace_id`, `query` and `limit` (at most
+  200, default 50) and searches names and file text in every folder of the
+  workspace; each hit carries `folder_id` and `path` for
+  `read_external_file`.
+- `read_external_file` reads up to 1 MiB from `offset` (default 0), as
+  `read_file` does; it answers `text` when those bytes are UTF-8 and
+  `base64` otherwise. Continue from `offset + length` until `eof`.
+
+The bridge reads through the Koru Agent on its own connection, which asks
+only for `directory_roots.read`; an ordinary session of this user may ask
+for that scope, and only Koru's own windows may write.
 
 ## Indexed document search
 

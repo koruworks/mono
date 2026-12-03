@@ -228,10 +228,11 @@ fn token_hash(bearer: &str) -> [u8; 32] {
 /// whether to ask the Agent at all — two lists drifted once, and a window
 /// asking for directory access alone was admitted ordinary and refused every
 /// file read and write.
+///
+/// Reading an attached folder is not here: it is requestable (see `ALLOWED`).
 pub const VOUCHED_SCOPES: &[&str] = &[
     WORKSPACE_DESTROY_SCOPE,
     WORKSPACE_MIGRATE_SCOPE,
-    DIRECTORY_READ_SCOPE,
     DIRECTORY_WRITE_SCOPE,
 ];
 
@@ -270,6 +271,14 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
         SETTINGS_READ_SCOPE,
         // Requestable but never default. See SETTINGS_WRITE_SCOPE.
         SETTINGS_WRITE_SCOPE,
+        // **Reading an attached folder is requestable, never default.** A
+        // folder added to a workspace is visible to agents connected through
+        // the local MCP (the user's decision of 2026-12-03, reversing the
+        // directory-workspaces deferral D05/D34): `koru-mcp` names this scope
+        // and lists, searches and reads. Changing anything on disk stays
+        // the vouched `directory_roots.write`; reading is what any process
+        // of this user could already do to the same files.
+        DIRECTORY_READ_SCOPE,
         koru_artifact_api::ArtifactScope::Read.as_str(),
         koru_artifact_api::ArtifactScope::Write.as_str(),
         koru_delegate_api::DelegateScope::Read.as_str(),
