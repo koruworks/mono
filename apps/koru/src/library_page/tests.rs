@@ -190,3 +190,34 @@ fn a_file_opens_on_a_double_click_and_a_page_on_a_click() {
     assert!(!page.mouse_double_click(&ws, x, y), "opened once");
     assert_eq!(page.take_request(), None);
 }
+
+/// **A card's picture is asked for as soon as its preview arrives**, before
+/// any draw: the shell asks a view what it wants before drawing it, and a
+/// page that only knew after drawing showed the placeholder until the next
+/// click.
+#[test]
+fn a_preview_names_its_picture_before_the_card_is_drawn() {
+    let packing = item("Packing", KIND_DOCUMENT);
+    let mut page = page_with(vec![packing.clone()]);
+    let _ = page.tree(&ImageCache::new());
+    assert!(page.wanted_images().is_empty(), "no preview yet");
+    let picture = koru_store_wire::previews::PreviewNode {
+        depth: 1,
+        kind: "image".into(),
+        text: String::new(),
+        heading: None,
+        list_style: None,
+        done: false,
+        blob: Some("fern".into()),
+        mime: Some("image/jpeg".into()),
+        place: None,
+    };
+    let preview = Arc::new(DocumentPreview {
+        document: koru_store_core::ids::DocumentId::from_uuid(packing.id.as_uuid()),
+        revision: "r1".into(),
+        modified_at: 0,
+        nodes: vec![picture],
+    });
+    assert!(page.set_previews(|_| Some(preview.clone())));
+    assert_eq!(page.wanted_images(), ["fern"]);
+}

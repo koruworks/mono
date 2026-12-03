@@ -255,11 +255,18 @@ impl LibraryPage {
 
     /// **The pictures the cards in view show**, by content hash — what the
     /// container asks the shell to load into the image cache.
+    ///
+    /// Read from the previews, never from the miniatures: a miniature is laid
+    /// out while drawing, and the shell asks for pictures *before* it draws.
+    /// Asked from the miniatures, the frame that brought a preview found no
+    /// picture, drew the placeholder, and nothing asked again until the next
+    /// event — the picture appeared only after a click elsewhere.
     pub fn wanted_images(&self) -> Vec<String> {
         self.in_view
             .iter()
-            .filter_map(|id| self.miniatures.get(id))
-            .flat_map(|(_, made)| made.images.iter().map(|(hash, _)| hash.clone()))
+            .filter_map(|id| self.previews.get(id))
+            .flat_map(|preview| preview.nodes.iter().filter_map(miniature::picture_of))
+            .cloned()
             .collect()
     }
 

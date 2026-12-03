@@ -481,6 +481,16 @@ impl MainView {
                 NotepadRequest::OpenInApp { target } => {
                     self.directory_action(crate::panes::directory_tree::Action::OpenInApp(target));
                 }
+                // Pressed by a screen reader: the menu a click on the `…`
+                // opens, under the same button — only for the tab in front,
+                // which is the only one that shows it.
+                NotepadRequest::OpenMenu => {
+                    if self.tabs().active_tab().id == tab
+                        && let Some(button) = self.document_ai_button()
+                    {
+                        self.open_document_menu(button.rect());
+                    }
+                }
             }
         }
         changed

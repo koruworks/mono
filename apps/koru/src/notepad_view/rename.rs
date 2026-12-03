@@ -51,7 +51,6 @@ impl NotepadView {
             queued_save: None,
         });
         self.notice = Some(label(koru_i18n::Key::DirectoryRenaming).into());
-        self.focus_action = None;
         true
     }
 
@@ -129,7 +128,6 @@ impl NotepadView {
         self.target_unconfirmed = true;
         self.status = FileStatus::Unavailable;
         self.notice = Some(label(message).into());
-        self.focus_action = None;
     }
 
     pub(super) fn abandon_rename(&mut self) {

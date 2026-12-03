@@ -103,7 +103,7 @@ pub fn paint(
 }
 
 /// The content hash of `node`'s picture, if it is one.
-fn picture_of(node: &PreviewNode) -> Option<&String> {
+pub(super) fn picture_of(node: &PreviewNode) -> Option<&String> {
     let image = node.kind == "image"
         || node
             .mime

@@ -5260,6 +5260,17 @@ impl MainView {
             // The page's `…`: opening it in a chat needs nothing but Koru AI,
             // which `shown_in_product` already answers.
             MenuSubject::Document { .. } => matches!(action, MenuAction::OpenInChat),
+            // The file's own answer: Save only with changes, Reload not
+            // while saving, and none of them while its folder is gone.
+            MenuSubject::File { tab } => match action {
+                MenuAction::File(action) => self
+                    .tabs()
+                    .iter()
+                    .find(|t| t.id == *tab)
+                    .and_then(|t| t.notepad_view())
+                    .is_some_and(|view| view.enabled(action)),
+                _ => false,
+            },
         }
     }
 
@@ -6010,6 +6021,19 @@ impl MainView {
             },
             MenuSubject::Document { document, title } => match action {
                 MenuAction::OpenInChat => self.open_document_in_chat(document, title),
+                _ => false,
+            },
+            MenuSubject::File { tab } => match action {
+                MenuAction::File(action) => {
+                    let Some(view) = self.file_view_mut(tab) else {
+                        return false;
+                    };
+                    view.action(action);
+                    // What it asked for — a read, a save, a copy's
+                    // destination — goes out in this press.
+                    self.maintain_directory_files();
+                    true
+                }
                 _ => false,
             },
         }

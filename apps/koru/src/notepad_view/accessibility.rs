@@ -9,7 +9,7 @@ use koru_workspace_host::accessibility::{
     ControlPart, Occurrence, Scope, SemanticNode, ViewSlot, WindowSlot,
 };
 
-use super::{Action, FileStatus, NotepadView, label};
+use super::{FileStatus, NotepadView, label};
 
 pub(crate) struct Context {
     pub window: WindowSlot,
@@ -35,25 +35,6 @@ impl Context {
     }
 }
 
-impl Action {
-    fn part(self) -> &'static str {
-        match self {
-            Self::Save => "save",
-            Self::Reload => "reload",
-            Self::SaveCopy => "save-copy",
-            Self::OpenInApp => "open-in-app",
-        }
-    }
-    fn label(self) -> &'static str {
-        label(match self {
-            Self::Save => koru_i18n::Key::DirectorySave,
-            Self::Reload => koru_i18n::Key::DirectoryReload,
-            Self::SaveCopy => koru_i18n::Key::DirectorySaveCopy,
-            Self::OpenInApp => koru_i18n::Key::DirectoryOpenInApp,
-        })
-    }
-}
-
 impl NotepadView {
     /// A modal or tab switch removes its text children from the client's tree.
     /// The next publish must supply them even if their cached layout is valid.
@@ -62,17 +43,14 @@ impl NotepadView {
     }
 
     pub(crate) fn semantics_at(&self, cx: &Context) -> SemanticNode {
-        let mut children: Vec<_> = self
-            .buttons
-            .iter()
-            .map(|(rect, action)| {
-                SemanticNode::new(cx.occurrence(action.part()), Role::Button)
-                    .with_label(action.label())
-                    .with_bounds(cx.bounds(*rect))
-                    .with_actions([AccessAction::Focus, AccessAction::Click])
-                    .disabled(!self.enabled(*action))
-            })
-            .collect();
+        // **The `…`**: the container draws it and opens its menu; a screen
+        // reader presses it here, and the menu that opens is the same one.
+        let mut children = vec![
+            SemanticNode::new(cx.occurrence("menu"), Role::Button)
+                .with_label(label(koru_i18n::Key::A11yMoreActions))
+                .with_bounds(cx.bounds(self.menu_rect()))
+                .with_action(AccessAction::Click),
+        ];
         if let Some(buffer) = &self.buffer {
             let occurrence = cx.occurrence("editor");
             let mut editor = SemanticNode::new(occurrence, Role::MultilineTextInput)
@@ -93,7 +71,7 @@ impl NotepadView {
                         selection,
                         (cx.pane.x + origin.0, cx.pane.y + origin.1),
                         cx.bounds(self.text_rect()),
-                        cx.active && self.focused && self.focus_action.is_none(),
+                        cx.active && self.focused,
                         cx.scope,
                     ));
             } else {
@@ -137,9 +115,6 @@ impl NotepadView {
         if !cx.active || !self.focused {
             return None;
         }
-        if let Some(action) = self.focus_action {
-            return Some(cx.occurrence(action.part()));
-        }
         self.buffer.as_ref().map(|_| cx.occurrence("editor"))
     }
 
@@ -158,7 +133,6 @@ impl NotepadView {
             .bool(self.is_dirty())
             .bool(self.is_saving())
             .u64(self.status as u64);
-        rev.str(self.focus_action.map_or("editor", Action::part));
         rev.str(self.recovery_label().as_deref().unwrap_or(""));
         if let Some(buffer) = &self.buffer {
             let origin = buffer.editor.layout_origin(self.text_rect());
@@ -212,28 +186,14 @@ impl NotepadView {
                     let selected = buffer
                         .editor
                         .select_byte_range(&mut self.engine, anchor, focus);
-                    if selected {
-                        self.focus_action = None;
-                    }
                     return selected;
                 }
                 _ => return false,
             }
         }
-        for button in [
-            Action::Save,
-            Action::Reload,
-            Action::SaveCopy,
-            Action::OpenInApp,
-        ] {
-            if target == cx.occurrence(button.part()) && self.enabled(button) {
-                match action {
-                    AccessAction::Focus => self.focus_action = Some(button),
-                    AccessAction::Click => self.action(button),
-                    _ => return false,
-                }
-                return true;
-            }
+        if target == cx.occurrence("menu") && action == AccessAction::Click {
+            self.requests.push(super::NotepadRequest::OpenMenu);
+            return true;
         }
         false
     }

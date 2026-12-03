@@ -14,10 +14,7 @@ pub use state::{ReadIntent, ReadTicket};
 use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::{ImageCache, geometry::Rect, scene, text::TextEngine, theme};
-use koru_ui::{
-    button::{ActionButton, ActionStyle},
-    text_field::{TextArea, Typed},
-};
+use koru_ui::text_field::{TextArea, Typed};
 use koru_workspace::Workspace;
 #[cfg(test)]
 use koru_workspace_host::directory_roots::text::TextError;
@@ -25,7 +22,7 @@ use koru_workspace_host::{View, directory_roots::text::FileText};
 use vello::{Scene, kurbo::Affine};
 use winit::{
     event::MouseScrollDelta,
-    keyboard::{Key, ModifiersState, NamedKey},
+    keyboard::{Key, ModifiersState},
     window::CursorIcon,
 };
 
@@ -50,6 +47,9 @@ pub enum NotepadRequest {
     OpenInApp {
         target: DirectoryTarget,
     },
+    /// The `…` was pressed through accessibility: the container opens the
+    /// file's menu under it, as a click on the button it draws there does.
+    OpenMenu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +92,6 @@ pub struct NotepadView {
     recovery_paths: Vec<DirectoryPath>,
     viewport: Rect,
     content_top: f32,
-    buttons: Vec<(Rect, Action)>,
-    focus_action: Option<Action>,
     dragging: bool,
     pointer: (f32, f32),
     focused: bool,
@@ -102,12 +100,24 @@ pub struct NotepadView {
     text_access: std::cell::RefCell<text_access::TextAccess>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
+/// What the file's `…` menu does. The menu is the container's — the same
+/// menu a page's `…` opens — and asks the view which rows can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
     Save,
     Reload,
     SaveCopy,
     OpenInApp,
+}
+
+impl Action {
+    /// The menu's rows, in order.
+    pub const ALL: [Action; 4] = [
+        Action::Save,
+        Action::Reload,
+        Action::SaveCopy,
+        Action::OpenInApp,
+    ];
 }
 
 fn label(key: koru_i18n::Key) -> &'static str {
@@ -155,8 +165,6 @@ impl NotepadView {
             recovery_paths: Vec::new(),
             viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             content_top: 76.0,
-            buttons: Vec::new(),
-            focus_action: None,
             dragging: false,
             pointer: (0.0, 0.0),
             focused: true,
@@ -261,15 +269,20 @@ impl NotepadView {
         Some(text)
     }
 
-    pub fn focus_editor(&mut self) {
-        self.focus_action = if self.buffer.is_some() || self.root_removed || self.is_renaming() {
-            None
-        } else {
-            Some(Action::Reload)
-        };
+    /// The keyboard goes to the text. Kept as the accessibility verb's name;
+    /// there is no other target in the pane to take it from since the
+    /// actions moved to the `…` menu.
+    pub fn focus_editor(&mut self) {}
+
+    /// **Where the `…` sits**, pane-local: the top right, the slot a page's
+    /// `…` takes in its title row. The container draws and presses it.
+    pub fn menu_rect(&self) -> Rect {
+        let side = koru_editor::rowlayout::TITLE_ACTION_SIDE;
+        Rect::new((self.viewport.w - 12.0 - side).max(0.0), 8.0, side, side)
     }
 
-    fn enabled(&self, action: Action) -> bool {
+    /// Whether the menu's `action` row can run now.
+    pub fn enabled(&self, action: Action) -> bool {
         if self.is_renaming() {
             return false;
         }
@@ -281,48 +294,6 @@ impl NotepadView {
             Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
             Action::OpenInApp => !self.root_removed && !self.target_unconfirmed,
         }
-    }
-
-    fn toolbar_key(&mut self, key: &Key, mods: ModifiersState) -> bool {
-        if mods.control_key() || mods.super_key() || mods.alt_key() {
-            return false;
-        }
-        if *key == Key::Named(NamedKey::Tab) {
-            if self.focus_action.is_none() && !mods.shift_key() {
-                return false;
-            }
-            let actions: Vec<_> = [
-                Action::Save,
-                Action::Reload,
-                Action::SaveCopy,
-                Action::OpenInApp,
-            ]
-            .into_iter()
-            .filter(|action| self.enabled(*action))
-            .collect();
-            let selected = self
-                .focus_action
-                .and_then(|a| actions.iter().position(|item| *item == a));
-            self.focus_action = if mods.shift_key() {
-                match selected {
-                    Some(0) => None,
-                    Some(at) => Some(actions[at - 1]),
-                    None => actions.last().copied(),
-                }
-            } else {
-                selected.and_then(|at| actions.get(at + 1).copied())
-            };
-            return true;
-        }
-        if let Some(action) = self.focus_action {
-            if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space)) && self.enabled(action)
-            {
-                self.action(action);
-            }
-            // A toolbar target never sends a printable key into the buffer.
-            return true;
-        }
-        false
     }
 
     fn request_id(&mut self) -> u64 {
@@ -489,12 +460,6 @@ impl NotepadView {
         });
         self.status = FileStatus::Unavailable;
         self.notice = Some(label(koru_i18n::Key::DirectoryRootRemoved).into());
-        if self
-            .focus_action
-            .is_some_and(|action| !self.enabled(action))
-        {
-            self.focus_action = None;
-        }
     }
 
     fn read(&mut self, intent: ReadIntent) {
@@ -648,7 +613,7 @@ impl NotepadView {
             .is_some_and(|b| b.editor.is_composing())
     }
     pub fn editor_input_active(&self) -> bool {
-        self.focused && self.focus_action.is_none() && self.buffer.is_some()
+        self.focused && self.buffer.is_some()
     }
 
     pub fn paste_text(&mut self, text: &str) -> bool {
@@ -744,7 +709,8 @@ impl NotepadView {
             (self.viewport.h - self.content_top - 12.0).max(1.0),
         )
     }
-    fn action(&mut self, action: Action) {
+    /// Run the menu's `action` row; a row that cannot run now does nothing.
+    pub fn action(&mut self, action: Action) {
         if !self.enabled(action) {
             return;
         }
@@ -783,9 +749,6 @@ impl View for NotepadView {
             self.request_save();
             return true;
         }
-        if self.toolbar_key(key, mods) {
-            return true;
-        }
         let handled = self
             .buffer
             .as_mut()
@@ -794,23 +757,7 @@ impl View for NotepadView {
         handled
     }
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
-        if let Some(action) = self
-            .buttons
-            .iter()
-            .find(|(r, _)| r.contains(x, y))
-            .map(|(_, a)| *a)
-        {
-            if !self.enabled(action) {
-                return true;
-            }
-            self.focus_action = Some(action);
-            self.action(action);
-            return true;
-        }
         let rect = self.text_rect();
-        if rect.contains(x, y) {
-            self.focus_action = None;
-        }
         self.dragging = self
             .buffer
             .as_mut()
@@ -895,37 +842,8 @@ impl View for NotepadView {
         _caret_on: bool,
         _pointer: (f32, f32),
     ) {
-        self.buttons.clear();
-        let mut x = 12.0;
-        let mut y = 12.0;
-        for (action, key) in [
-            (Action::Save, koru_i18n::Key::DirectorySave),
-            (Action::Reload, koru_i18n::Key::DirectoryReload),
-            (Action::SaveCopy, koru_i18n::Key::DirectorySaveCopy),
-            (Action::OpenInApp, koru_i18n::Key::DirectoryOpenInApp),
-        ] {
-            let button = ActionButton::new(label(key), ActionStyle::Secondary, None);
-            let width = button.width(&mut self.engine);
-            if x > 12.0 && x + width > self.viewport.w - 12.0 {
-                x = 12.0;
-                y += ActionButton::H + 8.0;
-            }
-            let rect = Rect::new(x, y, width, ActionButton::H);
-            if self.enabled(action) {
-                button.draw_focused(
-                    canvas,
-                    root,
-                    &mut self.engine,
-                    rect,
-                    rect.contains(self.pointer.0, self.pointer.1),
-                    self.focused && self.focus_action == Some(action),
-                );
-            } else {
-                button.draw_disabled(canvas, root, &mut self.engine, rect);
-            }
-            self.buttons.push((rect, action));
-            x += width + 8.0;
-        }
+        // Save, Reload, Save a copy and Open in app are the `…` menu's, at
+        // the top right (`menu_rect`); the status line keeps the row.
         let status = self.notice.as_deref().unwrap_or_else(|| {
             label(match self.status {
                 FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
@@ -942,24 +860,19 @@ impl View for NotepadView {
             status.push('\n');
             status.push_str(&recovery);
         }
-        let status_y = y + ActionButton::H + 8.0;
+        let menu = self.menu_rect();
         let layout = self.engine.simple_layout_wrapped(
             &status,
             theme::role::hint(),
-            (self.viewport.w - 24.0).max(1.0),
+            (menu.x - 12.0 - 8.0).max(1.0),
         );
+        let status_y = menu.y + ((menu.h - layout.height()) * 0.5).max(0.0);
         scene::draw_layout(canvas, root, &layout, 12.0, status_y, None);
-        self.content_top = status_y + layout.height() + 12.0;
+        self.content_top = (status_y + layout.height()).max(menu.y + menu.h) + 12.0;
         let rect = self.text_rect();
         if let Some(b) = &mut self.buffer {
-            b.editor.draw(
-                canvas,
-                root,
-                &mut self.engine,
-                rect,
-                None,
-                self.focused && self.focus_action.is_none(),
-            );
+            b.editor
+                .draw(canvas, root, &mut self.engine, rect, None, self.focused);
             self.painted_revision = Some(self.layout_revision);
         }
     }

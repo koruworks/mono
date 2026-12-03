@@ -178,6 +178,11 @@ pub enum MenuSubject {
         document: koru_core::DocumentId,
         title: String,
     },
+    /// **A file's `…`**, over its tab: the tab's id, taken when the menu
+    /// opens, for the reason `Document` takes its document.
+    File {
+        tab: u64,
+    },
 }
 
 /// Koru's social account exposed by Help. Its brand name is not translated.
@@ -306,6 +311,9 @@ pub enum MenuAction {
     /// **Open in chat**, on a document's `…`: a new Koru AI chat in a split
     /// beside the document, the document already a chip in its composer.
     OpenInChat,
+    /// A file's `…` (a file from an attached folder, open in its tab):
+    /// the four things the pane's button row used to offer.
+    File(crate::notepad_view::Action),
     NewSocialPost,
     Socials,
     /// Parent of the Move flyout on the `+` menu: the current document moves
@@ -1305,6 +1313,18 @@ impl MenuAction {
             MenuAction::OpenInChat => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocumentOpenInChat)
             }
+            MenuAction::File(action) => {
+                use crate::notepad_view::Action;
+                koru_i18n::t(
+                    crate::format::lang(),
+                    match action {
+                        Action::Save => koru_i18n::Key::DirectorySave,
+                        Action::Reload => koru_i18n::Key::DirectoryReload,
+                        Action::SaveCopy => koru_i18n::Key::DirectorySaveCopy,
+                        Action::OpenInApp => koru_i18n::Key::DirectoryOpenInApp,
+                    },
+                )
+            }
             MenuAction::NewSocialPost => {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::NewPost)
             }
@@ -1698,6 +1718,7 @@ impl MenuAction {
             MenuAction::Close => ShortcutId::CloseTab,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
+            MenuAction::File(crate::notepad_view::Action::Save) => ShortcutId::SaveDirectoryFile,
             MenuAction::MoveTo | MenuAction::MoveNodesTo(_) => ShortcutId::MoveDocument,
             MenuAction::WindowAlwaysOnTop | MenuAction::WindowUnpinTop => ShortcutId::PinWindow,
             MenuAction::HeaderSettings => ShortcutId::Settings,
@@ -1744,6 +1765,12 @@ impl MenuAction {
             MenuAction::NewAiChat => Some(koru_draw::icons::CHATS_CIRCLE),
             // Koru AI's mark, the one the ✦ button this menu replaced wore.
             MenuAction::OpenInChat => Some(koru_draw::icons::SPARKLE),
+            MenuAction::File(action) => Some(match action {
+                crate::notepad_view::Action::Save => koru_draw::icons::FLOPPY_DISK,
+                crate::notepad_view::Action::Reload => koru_draw::icons::ARROWS_CLOCKWISE,
+                crate::notepad_view::Action::SaveCopy => koru_draw::icons::COPY,
+                crate::notepad_view::Action::OpenInApp => koru_draw::icons::POP_OUT,
+            }),
             MenuAction::Socials | MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::OpenWelcome => Some(koru_draw::icons::HOUSE),
             MenuAction::ViewOpenTabs => Some(koru_draw::icons::TABS),
@@ -2753,6 +2780,12 @@ pub fn trash_items() -> Vec<MenuAction> {
 /// A document's `…`, in its title row. One row for now.
 pub fn document_items() -> Vec<MenuAction> {
     vec![MenuAction::OpenInChat]
+}
+
+/// A file's `…`: save, reload, a copy elsewhere, the system's app.
+pub fn open_file_items() -> Vec<MenuAction> {
+    let [save, reload, copy, open] = crate::notepad_view::Action::ALL.map(MenuAction::File);
+    vec![save, reload, MenuAction::Divider, copy, open]
 }
 
 /// A rail list's menu: the three things you can do to a list.

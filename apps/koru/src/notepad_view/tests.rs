@@ -198,11 +198,9 @@ fn root_removal_retires_reads_but_retains_save_ack_copy_and_later_edits() {
         .unwrap();
     view.paste_text("later");
     let text = view.raw_text().unwrap().to_string();
-    view.focus_action = Some(Action::Reload);
     view.root_removed();
     assert!(!view.enabled(Action::Reload));
     assert!(!view.enabled(Action::OpenInApp));
-    assert!(view.focus_action.is_none());
     assert!(!view.apply_read(
         check,
         DirectoryFile {

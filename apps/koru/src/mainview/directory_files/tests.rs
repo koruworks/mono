@@ -260,25 +260,66 @@ fn native_ime_commits_only_to_its_original_file_owner() {
 }
 
 #[test]
-fn native_ime_is_disabled_by_toolbar_focus_and_close_confirmation() {
-    let (mut view, mut workspace) = container();
+fn native_ime_is_disabled_by_the_close_confirmation() {
+    let (mut view, _workspace) = container();
     let tab = loaded(target(), "text");
     let id = tab.id;
     view.tabs_mut().push(tab);
     View::set_window_focused(&mut view, true);
     assert_eq!(View::ime_target(&view).unwrap().id.owner, id);
-    let file = view.file_view_mut(id).unwrap();
-    View::key(
-        file,
-        &mut workspace.ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        winit::keyboard::ModifiersState::SHIFT,
-    );
-    assert_eq!(View::ime_target(&view), None);
-    view.file_view_mut(id).unwrap().focus_editor();
     view.confirm_directory_reload(id);
     assert_eq!(View::ime_target(&view), None);
+}
+
+/// **A file's actions are its `…` menu's**, at the top right where a page
+/// keeps its own: Save, Reload, Save a copy and Open in app, Save only while
+/// there is something to save, and a row chosen acts on that file.
+#[test]
+fn a_files_actions_are_its_menu_at_the_top_right() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::notepad_view::Action;
+    let (mut view, mut workspace) = container();
+    let tab = loaded(target(), "text");
+    let id = tab.id;
+    view.tabs_mut().push(tab);
+    view.size_visible_groups();
+    let button = view
+        .document_ai_button()
+        .expect("a file has its `…`")
+        .rect();
+    let pane = view.focused_view_rect();
+    assert!(
+        button.x + button.w > pane.x + pane.w - 48.0 && button.y < pane.y + 48.0,
+        "top right: {button:?} in {pane:?}"
+    );
+    assert!(view.open_document_menu(button));
+    let menu = view.menu.as_ref().unwrap();
+    assert_eq!(menu.subject, MenuSubject::File { tab: id });
+    let rows: Vec<_> = menu
+        .items()
+        .iter()
+        .filter(|a| !matches!(a, MenuAction::Divider))
+        .copied()
+        .collect();
+    assert_eq!(rows, Action::ALL.map(MenuAction::File));
+    let enabled = view.enabled_items(view.menu.as_ref().unwrap());
+    assert!(!enabled[0], "nothing to save in an unchanged file");
+    assert!(enabled[1], "reload");
+    view.menu = None;
+
+    View::paste_text(&mut view, &mut workspace.ws, "more");
+    assert!(view.open_document_menu(button));
+    let enabled = view.enabled_items(view.menu.as_ref().unwrap());
+    assert!(enabled[0], "a changed file can be saved");
+    view.menu = None;
+    assert!(view.run_menu_action_for_test(
+        MenuSubject::File { tab: id },
+        MenuAction::File(Action::Save)
+    ));
+    assert!(
+        view.file_view_mut(id).unwrap().is_saving(),
+        "the save went out"
+    );
 }
 
 #[test]
