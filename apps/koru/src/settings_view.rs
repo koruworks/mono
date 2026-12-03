@@ -956,32 +956,39 @@ fn backend_label(backend: koru_window::RendererBackend) -> &'static str {
 /// arrives a whole launch later: when the next start draws on a different
 /// backend — or crashes on one — the log has to say that somebody asked for it,
 /// and a write that failed has to be distinguishable from a choice that never
-/// took.
-pub(crate) fn set_renderer_backend(token: &str) {
+/// took. Whether a different backend was recorded: what makes a restart worth
+/// offering.
+pub(crate) fn set_renderer_backend(token: &str) -> bool {
     let wanted = koru_window::RendererBackend::ALL
         .iter()
         .copied()
         .find(|backend| backend.key() == token);
     let Some(backend) = wanted else {
-        return;
+        return false;
     };
     let previous = koru_window::RendererBackend::load();
     if backend == previous {
-        return;
+        return false;
     }
     match backend.store() {
-        Ok(()) => tracing::info!(
-            target: "koru::settings",
-            from = previous.key(),
-            to = backend.key(),
-            "renderer backend changed; it applies on the next launch"
-        ),
-        Err(error) => tracing::error!(
-            target: "koru::settings",
-            to = backend.key(),
-            %error,
-            "the renderer backend could not be recorded; the next launch keeps the old one"
-        ),
+        Ok(()) => {
+            tracing::info!(
+                target: "koru::settings",
+                from = previous.key(),
+                to = backend.key(),
+                "renderer backend changed; it applies on the next launch"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::error!(
+                target: "koru::settings",
+                to = backend.key(),
+                %error,
+                "the renderer backend could not be recorded; the next launch keeps the old one"
+            );
+            false
+        }
     }
 }
 

@@ -16981,3 +16981,37 @@ fn copy_url_copies_canonical_koru_doc_links_from_sidebar_tabs_and_page_links() {
         Some(koru_link::document_link(doc_a.as_uuid(), None).as_str())
     );
 }
+
+/// **After a new graphics renderer, Koru asks to restart** (Steven,
+/// 2026-12-03: "Ask me if I want to restart"): *Restart now* asks the shell
+/// for a fresh Koru; *Later* asks for nothing and the pick waits for the
+/// next start.
+#[test]
+fn restart_now_relaunches_and_later_leaves_it_for_the_next_start() {
+    let mut v = MainView::new();
+    let ask = || {
+        koru_ui::Confirm::asking(
+            "Restart Koru now?",
+            "The new graphics renderer is used once Koru starts again.",
+            "Restart now",
+            "Later",
+        )
+    };
+    let _ = drain_pane_requests(&mut v);
+    v.confirm = Some((ask(), trash::ConfirmSubject::RestartForRenderer));
+    assert!(v.settle_confirm(false));
+    assert!(
+        drain_pane_requests(&mut v).is_empty(),
+        "Later asks for nothing"
+    );
+
+    v.confirm = Some((ask(), trash::ConfirmSubject::RestartForRenderer));
+    assert!(v.settle_confirm(true));
+    assert!(
+        matches!(
+            drain_pane_requests(&mut v).as_slice(),
+            [koru_workspace_host::PaneRequest::Relaunch]
+        ),
+        "Restart now relaunches"
+    );
+}

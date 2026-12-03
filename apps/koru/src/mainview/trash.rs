@@ -82,6 +82,11 @@ pub(super) enum ConfirmSubject {
     /// The first enabled Routine's opt-in device startup offer.
     RoutineStartup,
     ClearPersonalDictionary,
+    /// **Restart now, for the graphics renderer just picked** (Steven,
+    /// 2026-12-03: "Ask me if I want to restart"). A yes starts a fresh Koru
+    /// on this Profile and ends this one; a no keeps the pick for the next
+    /// start.
+    RestartForRenderer,
     /// A project in the Agents tree. Not a document at all: a yes sends the
     /// typed delete verb to the session host, which is the project registry's
     /// one authority (ADR-264) — nothing in this window's workspace moves.
@@ -976,6 +981,9 @@ impl MainView {
                 koru_workspace_host::spelling::edit(
                     koru_workspace_host::spelling::SpellEdit::ClearPersonal,
                 );
+            }
+            ConfirmSubject::RestartForRenderer => {
+                self.ask_pane(koru_workspace_host::PaneRequest::Relaunch);
             }
             ConfirmSubject::DeleteChats(chats) => {
                 for chat in chats {

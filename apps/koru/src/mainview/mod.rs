@@ -11052,13 +11052,29 @@ impl MainView {
             // file says so. Every Settings tab reads it back, so a write that
             // did not land is seen not to have switched rather than seeming to.
             Request::SetRenderer(token) => {
-                crate::settings_view::set_renderer_backend(&token);
+                let changed = crate::settings_view::set_renderer_backend(&token);
                 for (_, group) in self.panes.iter_groups_mut() {
                     for tab in group.tabs_mut().iter_mut() {
                         if let TabView::Settings(s) = &mut tab.view {
                             s.refresh_renderer();
                         }
                     }
+                }
+                // **Ask whether to restart now** (Steven, 2026-12-03): the
+                // pick only applies on the next start. Not destructive, so
+                // the answer is accented; Enter is still *Later*.
+                if changed {
+                    let lang = crate::format::lang();
+                    let words = |key| koru_i18n::t(lang, key);
+                    self.confirm = Some((
+                        koru_ui::Confirm::asking(
+                            words(koru_i18n::Key::SettingsRendererRestartTitle),
+                            words(koru_i18n::Key::SettingsRendererRestartBody),
+                            words(koru_i18n::Key::SettingsRendererRestartNow),
+                            words(koru_i18n::Key::SettingsRendererRestartLater),
+                        ),
+                        trash::ConfirmSubject::RestartForRenderer,
+                    ));
                 }
             }
             Request::SetVoiceLanguage(language) => {
