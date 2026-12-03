@@ -257,9 +257,9 @@ batch's counts.
 | domain crate lib.rs public modules | 126 |
 | domain crate modules excluded | 79 |
 | app crates baselined | 5 |
-| app source files | 391 |
+| app source files | 390 |
 | app files baselined | 31 |
-| app modules classified | 304 |
+| app modules classified | 303 |
 | app modules excluded | 155 |
 | records: app crates | 66 |
 | native files: Android | 30 |
@@ -292,8 +292,8 @@ batch's counts.
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 436 |
-| symbol story: nonvisual | 1718 |
+| symbol story: no story yet | 435 |
+| symbol story: nonvisual | 1719 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |

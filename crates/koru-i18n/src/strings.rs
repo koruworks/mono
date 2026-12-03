@@ -3422,7 +3422,6 @@ pub enum Key {
     ProfileWaitCredential,
     ProfileLeaveRemovedFailed,
     DirectoryRootsTitle,
-    DirectoryAddFolder,
     DirectoryChooseWorkspace,
     DirectoryNewWorkspace,
     DirectoryIncludeFolder,
@@ -4680,6 +4679,8 @@ pub enum Key {
     UiLabCardGridName,
     /// What the UI Lab says the card grid is for.
     UiLabCardGridPurpose,
+    /// The disk folder picker's title when a folder is added from the Library's +; {} is the workspace it joins.
+    LibraryAddExternalFolderTo,
 }
 
 impl Key {
@@ -7097,7 +7098,6 @@ impl Key {
         Key::ProfileWaitCredential,
         Key::ProfileLeaveRemovedFailed,
         Key::DirectoryRootsTitle,
-        Key::DirectoryAddFolder,
         Key::DirectoryChooseWorkspace,
         Key::DirectoryNewWorkspace,
         Key::DirectoryIncludeFolder,
@@ -8263,6 +8263,7 @@ impl Key {
         Key::LibraryAddExternalFolder,
         Key::UiLabCardGridName,
         Key::UiLabCardGridPurpose,
+        Key::LibraryAddExternalFolderTo,
     ];
 }
 
@@ -19370,7 +19371,6 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ProfileWaitCredential, en: "Koru needs to renew this workspace’s Cloud connection.", es: "Koru necesita renovar la conexión a la nube de este espacio de trabajo.", pt_br: "O Koru precisa renovar a conexão deste espaço de trabalho com a nuvem.", de: "Koru muss die Cloud-Verbindung dieses Arbeitsbereichs erneuern.", fr: "Koru doit renouveler la connexion cloud de cet espace de travail.", ar: "يحتاج Koru إلى تجديد اتصال مساحة العمل هذه بالسحابة.", zh_hans: "Koru 需要续期此工作区的云连接。", ja: "このワークスペースのクラウド接続を更新する必要があります。" },
     Row { key: Key::ProfileLeaveRemovedFailed, en: "Couldn't leave the removed workspace", es: "No se pudo salir del espacio de trabajo eliminado", pt_br: "Não foi possível sair do espaço de trabalho removido", de: "Der entfernte Arbeitsbereich konnte nicht verlassen werden", fr: "Impossible de quitter l’espace de travail supprimé", ar: "تعذّر مغادرة مساحة العمل المُزالة", zh_hans: "无法离开已移除的工作区", ja: "削除されたワークスペースから移動できませんでした" },
     Row { key: Key::DirectoryRootsTitle, en: "Local folders", es: "Carpetas locales", pt_br: "Pastas locais", de: "Lokale Ordner", fr: "Dossiers locaux", ar: "المجلدات المحلية", zh_hans: "本地文件夹", ja: "ローカルフォルダー" },
-    Row { key: Key::DirectoryAddFolder, en: "Add folder…", es: "Añadir carpeta…", pt_br: "Adicionar pasta…", de: "Ordner hinzufügen…", fr: "Ajouter un dossier…", ar: "إضافة مجلد…", zh_hans: "添加文件夹…", ja: "フォルダーを追加…" },
     Row { key: Key::DirectoryChooseWorkspace, en: "Choose a workspace", es: "Elige un espacio de trabajo", pt_br: "Escolha um espaço de trabalho", de: "Arbeitsbereich auswählen", fr: "Choisissez un espace de travail", ar: "اختر مساحة عمل", zh_hans: "选择工作区", ja: "ワークスペースを選択" },
     Row { key: Key::DirectoryNewWorkspace, en: "New workspace: {}", es: "Nuevo espacio de trabajo: {}", pt_br: "Novo espaço de trabalho: {}", de: "Neuer Arbeitsbereich: {}", fr: "Nouvel espace de travail : {}", ar: "مساحة عمل جديدة: {}", zh_hans: "新工作区：{}", ja: "新しいワークスペース: {}" },
     Row { key: Key::DirectoryIncludeFolder, en: "Include this folder and its files?", es: "¿Incluir esta carpeta y sus archivos?", pt_br: "Incluir esta pasta e seus arquivos?", de: "Diesen Ordner und seine Dateien einbeziehen?", fr: "Inclure ce dossier et ses fichiers ?", ar: "هل تريد تضمين هذا المجلد وملفاته؟", zh_hans: "包含此文件夹及其文件？", ja: "このフォルダーとそのファイルを含めますか？" },
@@ -20544,4 +20544,5 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LibraryAddExternalFolder, en: "External folder…", es: "Carpeta externa…", pt_br: "Pasta externa…", de: "Externer Ordner …", fr: "Dossier externe…", ar: "مجلد خارجي…", zh_hans: "外部文件夹…", ja: "外部フォルダー…" },
     Row { key: Key::UiLabCardGridName, en: "Card grid", es: "Cuadrícula de tarjetas", pt_br: "Grade de cartões", de: "Kartenraster", fr: "Grille de cartes", ar: "شبكة البطاقات", zh_hans: "卡片网格", ja: "カードグリッド" },
     Row { key: Key::UiLabCardGridPurpose, en: "Lays equal cards out in as many columns as fit and says which rows are in view, so a grid of thousands builds a screenful between two spacers.", es: "Coloca tarjetas iguales en tantas columnas como quepan e indica qué filas están a la vista, de modo que una cuadrícula de miles construye una pantalla entre dos espaciadores.", pt_br: "Dispõe cartões iguais em quantas colunas couberem e diz quais linhas estão à vista, para que uma grade de milhares construa uma tela entre dois espaçadores.", de: "Ordnet gleich große Karten in so vielen Spalten an, wie passen, und sagt, welche Zeilen sichtbar sind, sodass ein Raster aus Tausenden nur einen Bildschirm zwischen zwei Abstandshaltern aufbaut.", fr: "Dispose des cartes égales sur autant de colonnes qu’il en tient et indique quelles rangées sont visibles, pour qu’une grille de milliers n’en construise qu’un écran entre deux espaceurs.", ar: "يرتّب بطاقات متساوية في أكبر عدد من الأعمدة يتسع له المكان ويحدد الصفوف الظاهرة، فتبني شبكة من الآلاف شاشة واحدة فقط بين فاصلين.", zh_hans: "按能容纳的列数排列等大的卡片，并给出可见的行，使数千张卡片的网格只在两个间隔之间构建一屏。", ja: "同じ大きさのカードを収まるだけの列に並べ、表示中の行を示します。数千枚のグリッドでも、2 つのスペーサーの間に 1 画面分だけを組み立てます。" },
+    Row { key: Key::LibraryAddExternalFolderTo, en: "Add an external folder to {}", es: "Añadir una carpeta externa a {}", pt_br: "Adicionar uma pasta externa a {}", de: "Externen Ordner zu {} hinzufügen", fr: "Ajouter un dossier externe à {}", ar: "إضافة مجلد خارجي إلى {}", zh_hans: "将外部文件夹添加到 {}", ja: "{} に外部フォルダーを追加" },
 ];

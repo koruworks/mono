@@ -261,18 +261,6 @@ impl MainView {
             return true;
         }
         match key {
-            Key::Named(NamedKey::Tab)
-                if self.sidebar.is_open()
-                    && !mods.control_key()
-                    && !mods.alt_key()
-                    && !mods.super_key()
-                    && self.explore.directory_tree.enabled =>
-            {
-                self.chrome_focus = None;
-                self.explore.clear_focus();
-                let band = self.explore.directory_band(self.explore_area());
-                self.explore.directory_tree.focus(band)
-            }
             Key::Named(NamedKey::Escape) => {
                 self.chrome_focus = None;
                 true

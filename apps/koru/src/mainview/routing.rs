@@ -287,7 +287,7 @@ impl MainView {
         if self.profile_wait_visible() {
             return EditableTarget::None;
         }
-        if self.explore.directory_tree.has_focus() {
+        if self.explore.has_focus() && self.explore.focused_directory_row().is_some() {
             return EditableTarget::None;
         }
         // The AI composer, which sits below every chord and above the tab — the

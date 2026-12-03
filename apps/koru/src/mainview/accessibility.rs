@@ -958,24 +958,12 @@ impl MainView {
         }
         let area = self.explore_area();
         let viewport = self.viewport;
-        let directory_target = self.explore.directory_tree.is_accessibility_target(target);
         let Some(outcome) = self
             .explore
             .accessibility_action(area, target, action, viewport)
         else {
             return false;
         };
-        if directory_target
-            && matches!(
-                action,
-                Action::Focus | Action::Click | Action::Expand | Action::Collapse
-            )
-        {
-            self.chrome_focus = None;
-            self.ai_focused = false;
-            self.reminder_shell.blur_bell();
-            self.reminder_creation.blur_pill();
-        }
         // **The same two lines the key path runs.** An expand or a collapse
         // changed which rows there are, and the container is what notices —
         // see `MainView::key`'s explore-nav arm, which this mirrors exactly

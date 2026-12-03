@@ -1729,7 +1729,7 @@ impl MenuAction {
             MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
             MenuAction::NewFolder | MenuAction::LibraryAddFolder => Some(koru_draw::icons::FOLDER),
             MenuAction::LibraryAddDocument => Some(koru_draw::icons::DOCUMENT),
-            MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::LINK),
+            MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::FOLDER),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
@@ -1925,6 +1925,13 @@ impl koru_ui::MenuItem for MenuAction {
 
     fn icon(&self) -> Option<char> {
         (*self).icon()
+    }
+
+    /// An external folder wears the external-folder colour wherever it is
+    /// offered, the same colour its row wears in the tree.
+    fn icon_accent(&self) -> Option<&str> {
+        matches!(self, MenuAction::LibraryAddExternalFolder)
+            .then_some(crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT)
     }
 
     fn filled_icon(&self) -> bool {
@@ -2690,20 +2697,16 @@ pub fn session_items() -> Vec<MenuAction> {
     ]
 }
 
-/// The Library `+`: a document, a folder, the one Import list, and an
-/// external folder — what can be added where the person is (the user's
-/// 2026-12-02 note). The external folder is offered only where this build can
-/// attach one.
+/// The Library `+`: a document, a folder and an external folder, then the one
+/// Import list — what can be added where the person is (the user's 2026-12-02
+/// notes). The external folder sits under the folder, its sibling, in its own
+/// colour; it is offered only where this build can attach one.
 pub fn library_add_items(external_folders: bool) -> Vec<MenuAction> {
-    let mut items = vec![
-        MenuAction::LibraryAddDocument,
-        MenuAction::LibraryAddFolder,
-        MenuAction::Divider,
-        MenuAction::ImportAs,
-    ];
+    let mut items = vec![MenuAction::LibraryAddDocument, MenuAction::LibraryAddFolder];
     if external_folders {
         items.push(MenuAction::LibraryAddExternalFolder);
     }
+    items.extend([MenuAction::Divider, MenuAction::ImportAs]);
     items
 }
 

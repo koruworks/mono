@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! A local-files section composed from KoruNavList and SelectableList. Its
-//! targets never masquerade as native document nodes.
+//! **An external folder is a row like any other** (the user's 2026-12-02
+//! note): a disk folder attached to the workspace, and what is inside it, are
+//! rows of the Library's one tree, the same height, chevron and keyboard as a
+//! page or a Koru folder. Only colour says it lives on disk:
+//! [`EXTERNAL_FOLDER_ACCENT`].
 //!
-//! **Only attached folders are rows.** Attaching one is the Library's `+` ›
-//! *External folder…* ([`Action::Add`]), so the section has no add row of its
-//! own, and with nothing attached it takes no room at all.
+//! This module holds what the window knows about those rows — the flattened
+//! listing [`Tree::rows`], whether this build can attach folders at all, and
+//! what a press on one means ([`action_for`], [`menu_for`]). The tree draws
+//! them (`ExploreView`), and the window performs every [`Action`] on a worker.
+//! A row's target is never a document node.
 use koru_api_client::directory_roots::{DirectoryEntryKind, DirectoryTarget};
-use koru_draw::{geometry::Rect, icons, scene, text::TextEngine, theme};
-use koru_ui::{
-    nav_list::{NavItem, NavList},
-    selectable_list::SelectableList,
-};
-use vello::{Scene, kurbo::Affine, peniko::Fill};
-use winit::keyboard::{Key, NamedKey};
+
+/// The accent an external folder wears — its row's folder glyph in the tree
+/// and its entry in the Library's `+` — so a folder on disk reads apart from a
+/// Koru folder by colour alone (the user's 2026-12-02 note).
+pub const EXTERNAL_FOLDER_ACCENT: &str = "blue";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -24,7 +27,7 @@ pub enum Action {
     RootMenu(DirectoryTarget, (f32, f32)),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub target: DirectoryTarget,
     pub name: String,
@@ -34,307 +37,47 @@ pub struct Row {
     pub available: bool,
 }
 
+/// The attached folders of the workspace in front, flattened in tree order
+/// (each expanded folder followed by its listing).
+#[derive(Default)]
 pub struct Tree {
+    /// Whether the folder's entries may be renamed, moved or removed.
     pub can_mutate: bool,
+    /// A workspace is in front.
     pub enabled: bool,
+    /// This build can attach disk folders (the Library's `+` offers it).
     pub available: bool,
     pub rows: Vec<Row>,
-    ids: Vec<u64>,
-    next_id: u64,
-    list: SelectableList,
-    focused: bool,
-    hover: Option<usize>,
-    pub pointer_inside: bool,
 }
-impl Default for Tree {
-    fn default() -> Self {
-        Self {
-            can_mutate: false,
-            enabled: false,
-            available: false,
-            rows: Vec::new(),
-            ids: Vec::new(),
-            next_id: 1,
-            list: SelectableList::new(NavList::ROW_H + NavList::ROW_GAP),
-            focused: false,
-            hover: None,
-            pointer_inside: false,
-        }
-    }
-}
+
 impl Tree {
     pub fn set_rows(&mut self, rows: Vec<Row>) {
-        let selected = self
-            .rows
-            .get(self.list.selected)
-            .map(|row| row.target.clone());
-        let old: std::collections::HashMap<_, _> = self
-            .rows
-            .iter()
-            .zip(&self.ids)
-            .map(|(row, id)| (&row.target, *id))
-            .collect();
-        self.ids = rows
-            .iter()
-            .map(|row| {
-                old.get(&row.target).copied().unwrap_or_else(|| {
-                    let id = self.next_id;
-                    self.next_id = self
-                        .next_id
-                        .checked_add(1)
-                        .expect("directory row IDs exhausted");
-                    id
-                })
-            })
-            .collect();
         self.rows = rows;
-        self.list.selected = selected
-            .and_then(|target| self.rows.iter().position(|row| row.target == target))
-            .unwrap_or(0);
-    }
-    pub fn focus(&mut self, band: Rect) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        self.focused = true;
-        self.list.selected = self.list.selected.min(self.rows.len().saturating_sub(1));
-        self.list
-            .ensure_visible(self.rows.len(), (band.h - self.list.row_height).max(0.));
-        true
-    }
-    pub fn reveal(&mut self, target: &DirectoryTarget, band: Rect) -> bool {
-        let Some(index) = self.rows.iter().position(|row| &row.target == target) else {
-            return false;
-        };
-        self.list.selected = index;
-        self.focus(band)
-    }
-    fn row_rect(&self, band: Rect, index: usize) -> Rect {
-        Rect::new(
-            band.x,
-            self.list.row_y(band.y + self.list.row_height, index),
-            band.w,
-            self.list.row_height,
-        )
-    }
-    pub fn has_focus(&self) -> bool {
-        self.focused
-    }
-    pub fn root_menu(&self, band: Rect) -> Option<Action> {
-        let row = self.rows.get(self.list.selected)?;
-        if row.depth != 0 && !(self.can_mutate && row.available) {
-            return None;
-        }
-        let rect = self.row_rect(band, self.list.selected);
-        Some(Action::RootMenu(
-            row.target.clone(),
-            (rect.x + theme::NAV_PAD, rect.y + rect.h),
-        ))
-    }
-    pub fn context(&mut self, band: Rect, x: f32, y: f32) -> Option<Action> {
-        if !self.enabled || !band.contains(x, y) {
-            return None;
-        }
-        self.list.selected = self
-            .list
-            .row_at(band.y + self.list.row_height, y, self.rows.len())?;
-        self.focused = true;
-        self.root_menu(band).map(|action| match action {
-            Action::RootMenu(target, _) => Action::RootMenu(target, (x, y)),
-            other => other,
-        })
-    }
-    pub fn clear_focus(&mut self) -> bool {
-        std::mem::take(&mut self.focused)
-    }
-    pub fn height(&self, available: f32) -> f32 {
-        if !self.enabled || self.rows.is_empty() {
-            return 0.;
-        }
-        // The heading and the attached folders.
-        ((self.rows.len()) as f32 * self.list.row_height)
-            .min(available * 0.45)
-            .max(0.)
-    }
-    fn action(&self, index: usize) -> Option<Action> {
-        let row = self.rows.get(index)?;
-        if !row.available {
-            return (row.kind != DirectoryEntryKind::Directory)
-                .then(|| Action::OpenInApp(row.target.clone()));
-        }
-        Some(match row.kind {
-            DirectoryEntryKind::Directory => Action::Toggle(row.target.clone()),
-            DirectoryEntryKind::File => Action::Open(row.target.clone()),
-            DirectoryEntryKind::Link => Action::OpenInApp(row.target.clone()),
-        })
-    }
-    pub fn press(&mut self, band: Rect, x: f32, y: f32) -> Option<Action> {
-        self.focused = band.contains(x, y);
-        if !self.focused {
-            return None;
-        }
-        let index = self
-            .list
-            .row_at(band.y + self.list.row_height, y, self.rows.len())?;
-        self.list.selected = index;
-        self.action(index)
-    }
-    pub fn hover(&mut self, band: Rect, x: f32, y: f32) -> bool {
-        self.pointer_inside = band.contains(x, y);
-        let next = self
-            .pointer_inside
-            .then(|| {
-                self.list
-                    .row_at(band.y + self.list.row_height, y, self.rows.len())
-            })
-            .flatten();
-        let changed = self.hover != next;
-        self.hover = next;
-        changed
-    }
-    pub fn scroll(&mut self, band: Rect, dy: f32) {
-        self.list.scroll -= dy;
-        self.list
-            .clamp_scroll(self.rows.len(), (band.h - self.list.row_height).max(0.));
-    }
-    pub fn key(&mut self, band: Rect, key: &Key) -> Option<Option<Action>> {
-        if !self.focused {
-            return None;
-        }
-        match key {
-            Key::Named(NamedKey::ArrowUp) => {
-                self.list
-                    .step(-1, self.rows.len(), band.h - self.list.row_height);
-            }
-            Key::Named(NamedKey::ArrowDown) => {
-                self.list
-                    .step(1, self.rows.len(), band.h - self.list.row_height);
-            }
-            Key::Named(NamedKey::Home) => {
-                self.list.selected = 0;
-                self.list
-                    .ensure_visible(self.rows.len(), band.h - self.list.row_height);
-            }
-            Key::Named(NamedKey::End) => {
-                self.list.selected = self.rows.len().saturating_sub(1);
-                self.list
-                    .ensure_visible(self.rows.len(), band.h - self.list.row_height);
-            }
-            Key::Named(NamedKey::ArrowRight) => {
-                if let Some(row) = self.rows.get(self.list.selected)
-                    && row.kind == DirectoryEntryKind::Directory
-                    && !row.expanded
-                    && row.available
-                {
-                    return Some(Some(Action::Toggle(row.target.clone())));
-                }
-            }
-            Key::Named(NamedKey::ArrowLeft) => {
-                if let Some(row) = self.rows.get(self.list.selected)
-                    && row.kind == DirectoryEntryKind::Directory
-                    && row.expanded
-                {
-                    return Some(Some(Action::Toggle(row.target.clone())));
-                }
-            }
-            Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                return Some(self.action(self.list.selected));
-            }
-            Key::Named(NamedKey::Escape) => self.focused = false,
-            // A local file selection must not send editing or native-node
-            // mutation keys to the document behind the navigator.
-            _ => return Some(None),
-        }
-        Some(None)
-    }
-    pub fn draw(&mut self, canvas: &mut Scene, root: Affine, engine: &mut TextEngine, band: Rect) {
-        if !self.enabled || band.h <= 0. {
-            return;
-        }
-        let p = theme::p();
-        scene::fill(
-            canvas,
-            root,
-            p.panel_bg,
-            &scene::rect(band.x, band.y, band.w, band.h),
-        );
-        let heading = engine.simple_layout(
-            koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRootsTitle),
-            theme::role::hint(),
-        );
-        scene::draw_layout_first_line(
-            canvas,
-            root,
-            &heading,
-            band.x + theme::NAV_PAD,
-            band.y + theme::NAV_PAD,
-            Some(p.text_dim),
-        );
-        let top = band.y + self.list.row_height;
-        canvas.push_clip_layer(
-            Fill::NonZero,
-            root,
-            &scene::rect(band.x, top, band.w, (band.h - self.list.row_height).max(0.)),
-        );
-        for index in self.visible_range(band) {
-            let y = self.list.row_y(top, index);
-            if y + self.list.row_height < top || y >= band.y + band.h {
-                continue;
-            }
-            let row = &self.rows[index];
-            let (name, depth, kind, expanded, available) = (
-                row.name.as_str(),
-                row.depth,
-                Some(row.kind),
-                row.expanded,
-                row.available,
-            );
-            let mut item = NavItem::new(name).with_attention(!available);
-            item = match kind {
-                None => item.with_add(),
-                Some(DirectoryEntryKind::Directory) => item
-                    .with_glyph(icons::FOLDER)
-                    .with_trailing(if expanded { "−" } else { "+" }),
-                Some(DirectoryEntryKind::Link) => item.with_glyph(icons::LINK),
-                Some(DirectoryEntryKind::File) => item.with_glyph(icons::FILE),
-            };
-            if !available {
-                item = item.with_trailing(koru_i18n::t(
-                    crate::format::lang(),
-                    koru_i18n::Key::DirectoryUnavailable,
-                ));
-            }
-            let inset = depth as f32 * theme::NAV_PAD * 2.;
-            NavList::draw(
-                canvas,
-                root,
-                engine,
-                Rect::new(
-                    band.x + inset,
-                    y,
-                    (band.w - inset).max(0.),
-                    self.list.row_height,
-                ),
-                &[item],
-                None,
-                (self.hover == Some(index)).then_some(0),
-                (self.focused && self.list.selected == index).then_some(0),
-            );
-        }
-        canvas.pop_layer();
-    }
-
-    fn visible_range(&self, band: Rect) -> std::ops::Range<usize> {
-        let start = (self.list.scroll / self.list.row_height).floor().max(0.) as usize;
-        let end = (start
-            + ((band.h - self.list.row_height).max(0.) / self.list.row_height).ceil() as usize
-            + 1)
-        .min(self.rows.len());
-        start.min(end)..end
     }
 }
 
-mod accessibility;
+/// What a press, Enter or a screen reader's invoke on `row` does: a folder
+/// opens or shuts, a file opens, a link — and anything inside a folder that
+/// is no longer there — opens in the system's own app.
+pub fn action_for(row: &Row) -> Option<Action> {
+    if !row.available {
+        return (row.kind != DirectoryEntryKind::Directory)
+            .then(|| Action::OpenInApp(row.target.clone()));
+    }
+    Some(match row.kind {
+        DirectoryEntryKind::Directory => Action::Toggle(row.target.clone()),
+        DirectoryEntryKind::File => Action::Open(row.target.clone()),
+        DirectoryEntryKind::Link => Action::OpenInApp(row.target.clone()),
+    })
+}
+
+/// The menu `row` raises at `at`, if it has one: an attached folder always
+/// does (remove it, open it in the system's app); an entry inside one only
+/// where its files may be changed and the folder is reachable.
+pub fn menu_for(row: &Row, can_mutate: bool, at: (f32, f32)) -> Option<Action> {
+    (row.depth == 0 || (can_mutate && row.available))
+        .then(|| Action::RootMenu(row.target.clone(), at))
+}
 
 #[cfg(test)]
 mod tests;

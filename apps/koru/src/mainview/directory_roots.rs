@@ -138,6 +138,12 @@ pub(super) struct DirectoryUi {
     dormant: Option<DirectoryRootState>,
     release_dormant: Option<DirectoryRootId>,
     launch_path: Option<PathBuf>,
+    /// **The workspace a launch attaches to without asking.** Set when the
+    /// disk folder came from the Library's `+` › *External folder…*: that `+`
+    /// sits in a workspace, so which workspace is already answered and the
+    /// launch skips the chooser (the user's 2026-12-02 note: "don't show
+    /// anything, just add it to the list").
+    attach_here: Option<WorkspaceId>,
     reveal: Option<(u64, WorkspaceId, DirectoryTarget, bool)>,
     search_reveal: Option<DirectoryTarget>,
     pub(super) supported: Option<bool>,
@@ -295,6 +301,7 @@ impl DirectoryUi {
         self.chooser = None;
         self.dormant = None;
         self.launch_path = None;
+        self.attach_here = None;
         self.release_dormant = None;
         self.reveal = None;
     }
@@ -493,6 +500,16 @@ impl MainView {
         true
     }
 
+    /// A disk folder chosen from the Library's `+`: the same launch, told to
+    /// attach to the workspace in front instead of asking which.
+    pub(super) fn begin_external_folder(&mut self, path: PathBuf) -> bool {
+        if !self.begin_directory_launch(path) {
+            return false;
+        }
+        self.directory_ui.attach_here = self.current_workspace();
+        true
+    }
+
     fn cancel_directory_launch(&mut self) {
         self.directory_ui.cancel_launch();
     }
@@ -566,8 +583,13 @@ impl MainView {
                 self.open_directory_entry_menu(target, at);
                 true
             }
+            // The picker's own title says where the folder goes, so nothing
+            // has to ask again once it is chosen.
             Action::Add => self.ask_pane(PaneRequest::ChooseDirectoryRoot {
-                title: label(koru_i18n::Key::DirectoryAddFolder).into(),
+                title: koru_i18n::fill(
+                    label(koru_i18n::Key::LibraryAddExternalFolderTo),
+                    &[&self.explore.heading_label()],
+                ),
                 start: None,
             }),
             Action::Toggle(target) => {
@@ -666,6 +688,9 @@ impl MainView {
         let Some(intent) = self.directory_ui.generations.active_launch() else {
             return;
         };
+        if let Some(workspace) = self.directory_ui.attach_here.take() {
+            return self.attach_directory(intent, workspace, path);
+        }
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -1054,10 +1079,15 @@ impl MainView {
                         }
                     }
                 }
+                // The row it lands on is the one the tree shows chosen — a
+                // folder just added is selected where it now sits, a file is
+                // opened in its folder.
+                self.directory_ui.search_reveal = Some(item.clone());
                 if !is_directory {
                     self.directory_action(Action::Open(item));
                 }
                 self.cancel_directory_launch();
+                self.refresh_directory_tree();
             }
         }
         changed
@@ -1214,7 +1244,8 @@ impl MainView {
         mods: ModifiersState,
     ) -> bool {
         if !self.sidebar.is_open()
-            || !self.explore.directory_tree.has_focus()
+            || !self.explore.has_focus()
+            || self.explore.focused_directory_row().is_none()
             || self.directory_modal_open()
         {
             return false;
@@ -1228,8 +1259,7 @@ impl MainView {
         {
             return false;
         }
-        let band = self.explore.directory_band(self.explore_area());
-        if let Some(action) = self.explore.directory_tree.root_menu(band) {
+        if let Some(action) = self.explore.focused_directory_menu(self.explore_area()) {
             self.directory_action(action);
         }
         true
@@ -1334,10 +1364,10 @@ impl MainView {
         }
         self.explore.directory_tree.enabled = self.current_workspace().is_some();
         self.explore.directory_tree.available = self.directory_ui.supported == Some(true);
-        self.explore.directory_tree.set_rows(rows);
+        self.explore.set_directory_rows(rows);
         if let Some(target) = self.directory_ui.search_reveal.as_ref() {
-            let band = self.explore.directory_band(self.explore_area());
-            if self.explore.directory_tree.reveal(target, band) {
+            let area = self.explore_area();
+            if self.explore.reveal_directory(area, target) {
                 self.directory_ui.search_reveal = None;
             }
         }

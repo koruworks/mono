@@ -34,7 +34,7 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             painter("koru::panes::explore::ExploreView"),
             painter("koru::panes::explore::ExploreView::draw"),
-            painter("koru::panes::directory_tree::Tree::draw"),
+            support("koru::panes::directory_tree::Row"),
             painter("koru::panes::explore::actions::draw_dots"),
             support("koru::panes::explore::actions::Action"),
             support_with(

@@ -380,9 +380,9 @@ fn the_library_plus_offers_document_folder_import_and_external_folder() {
         vec![
             MenuAction::LibraryAddDocument,
             MenuAction::LibraryAddFolder,
+            MenuAction::LibraryAddExternalFolder,
             MenuAction::Divider,
             MenuAction::ImportAs,
-            MenuAction::LibraryAddExternalFolder,
         ]
     );
 

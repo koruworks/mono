@@ -2933,7 +2933,7 @@ impl MainView {
     fn rename_here(&mut self, ws: &mut WorkspaceDoc) -> bool {
         // A local file is not the native document still active behind its tab.
         // Filesystem rename has its own future action, never a NodeId fallback.
-        if self.explore.directory_tree.has_focus()
+        if self.explore.focused_directory_row().is_some()
             || (matches!(self.tabs().active_tab().view, TabView::Notepad(_))
                 && !self.explore.has_focus())
         {
@@ -12565,15 +12565,6 @@ impl View for MainView {
         if self.directory_modal_open() {
             return true;
         }
-        if self.sidebar.is_open() {
-            let band = self.explore.directory_band(self.explore_area());
-            if band.contains(x, y) {
-                if let Some(action) = self.explore.directory_tree.context(band, x, y) {
-                    self.directory_action(action);
-                }
-                return true;
-            }
-        }
         // **A right-click on a running session in the + menu's *Active* list**
         // is that session's own menu — Terminate among its rows, behind the
         // same confirmation the Agents navigator asks.
@@ -14067,8 +14058,10 @@ impl View for MainView {
         self.finish_root_removal(operation, root, snapshot);
     }
 
+    /// Only the Library's `+` › *External folder…* asks for a disk folder,
+    /// and it asks from inside a workspace: the folder attaches there.
     fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {
-        self.begin_directory_launch(path)
+        self.begin_external_folder(path)
     }
 
     fn prepare_directory_rename(

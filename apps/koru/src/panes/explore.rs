@@ -29,6 +29,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
+
+/// The `row_kinds` entry of an external row: no manifest kind, so
+/// `may_hold` gives it no `+` and nothing nests into it.
+const EXTERNAL_KIND: &str = "external";
 use koru_core::schema::{Parent, WorkspaceDoc};
 use koru_core::{DocumentId, Kind, NodeId, ProfileId, ProfileSummary, WorkspaceEntry, WorkspaceId};
 use koru_draw::anim::ease_out_cubic as ease;
@@ -727,7 +731,12 @@ pub struct RowParts {
 
 #[derive(Default)]
 pub struct ExploreView {
+    /// The workspace's attached disk folders, flattened — drawn as rows of
+    /// this tree in the Library ([`push_directory_rows`](Self::push_directory_rows)).
     pub directory_tree: super::directory_tree::Tree,
+    /// Each external row's node, to its index in `directory_tree.rows`. A
+    /// node here is a presentation identity, never a document's.
+    external_nodes: HashMap<NodeId, usize>,
     floating: bool,
     mode: NavigatorMode,
     /// Which rail control the pointer is on, if any.
@@ -1706,20 +1715,17 @@ impl ExploreView {
     // ------------------------------------------------------ keyboard the tree
 
     /// Which node the keyboard is on, if the tree has it.
+    /// An external row is not a node anything may rename, move or delete, so
+    /// with the keyboard on one this answers `None`; [`focused_directory_row`](Self::focused_directory_row)
+    /// is that row.
     pub fn focused(&self) -> Option<NodeId> {
-        if self.directory_tree.has_focus() {
-            None
-        } else {
-            self.focus
-        }
+        self.focus
+            .filter(|node| !self.external_nodes.contains_key(node))
     }
 
     /// Whether the tree holds the keyboard — and therefore whether the arrows
     /// and Enter belong to it rather than to the document.
     pub fn has_focus(&self) -> bool {
-        if self.directory_tree.has_focus() {
-            return true;
-        }
         // A filter with nothing under it still holds the keyboard, so Escape
         // reaches it. Cleared with the filter and with every other give-back.
         if self.quick_holds_keyboard && self.quick.is_some() {
@@ -1770,7 +1776,6 @@ impl ExploreView {
     /// Give the keyboard back. Returns whether the tree had it, so a caller can
     /// decide whether the press that did it was worth a repaint.
     pub fn clear_focus(&mut self) -> bool {
-        let local = self.directory_tree.clear_focus();
         self.focus_parked = None;
         let filter_had = self.quick_holds_keyboard;
         self.quick_holds_keyboard = false;
@@ -1789,7 +1794,7 @@ impl ExploreView {
         });
         let rail_had_focus = self.rail.clear_queue_focus();
         let tree_had_focus = self.focus.take().is_some();
-        local || tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
+        tree_had_focus || artifacts || chats || socials || rail_had_focus || filter_had
     }
 
     /// Take the keyboard, landing on the row that is already open if one is —
@@ -1797,7 +1802,6 @@ impl ExploreView {
     /// top of a list you would have to walk back down. Scrolled to, because a
     /// focus ring below the fold is a focus you cannot see.
     pub fn focus_tree(&mut self, area: Rect) -> bool {
-        self.directory_tree.clear_focus();
         // Coming in on the keyboard: letters filter.
         self.quick_armed = true;
         if self.showing_socials() {
@@ -1898,25 +1902,6 @@ impl ExploreView {
         key: &winit::keyboard::Key,
         mods: winit::keyboard::ModifiersState,
     ) -> Option<Outcome> {
-        let band = self.directory_band(area);
-        if *key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab)
-            && !mods.control_key()
-            && !mods.alt_key()
-            && !mods.super_key()
-            && self.directory_tree.enabled
-        {
-            if self.directory_tree.has_focus() {
-                self.directory_tree.clear_focus();
-                self.focus_tree(area);
-            } else {
-                self.clear_focus();
-                self.directory_tree.focus(band);
-            }
-            return Some(Outcome::Consumed);
-        }
-        if let Some(action) = self.directory_tree.key(band, key) {
-            return Some(action.map(Outcome::Directory).unwrap_or(Outcome::Consumed));
-        }
         let area = self.special_content_area(area);
         use winit::keyboard::{Key, NamedKey};
         // Moving by keyboard is being in the sidebar: letters filter from
@@ -1975,6 +1960,9 @@ impl ExploreView {
             return self.rail.queue_key(inner, top, key);
         }
         let i = self.focus_index()?;
+        if let Some(outcome) = self.directory_row_key(area, i, key) {
+            return Some(outcome);
+        }
         match key {
             Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::ArrowUp) => {
                 let down = matches!(key, Key::Named(NamedKey::ArrowDown));
@@ -2271,6 +2259,145 @@ impl ExploreView {
     /// working unchanged on rows that name a document rather than a node. The
     /// caller converts back before asking the shell to open one. It is a bridge
     /// and it goes when `Row` carries a `DocumentId` outright.
+    /// The attached folders of the workspace in front, flattened. In the
+    /// Library they are rows of this tree, so the rows are built again.
+    pub fn set_directory_rows(&mut self, rows: Vec<super::directory_tree::Row>) {
+        self.directory_tree.set_rows(rows);
+        if self.mode == NavigatorMode::Library {
+            self.rebuild_manifest_rows();
+        }
+    }
+
+    /// The external entry `node` stands for, if it is one.
+    pub fn directory_row(&self, node: NodeId) -> Option<&super::directory_tree::Row> {
+        self.external_nodes
+            .get(&node)
+            .and_then(|i| self.directory_tree.rows.get(*i))
+    }
+
+    /// The external entry the keyboard is on, if it is on one.
+    pub fn focused_directory_row(&self) -> Option<&super::directory_tree::Row> {
+        self.directory_row(self.focus?)
+    }
+
+    /// The menu of the external entry the keyboard is on, raised under its row
+    /// (Shift+F10, the context-menu key).
+    pub fn focused_directory_menu(&self, area: Rect) -> Option<super::directory_tree::Action> {
+        let node = self.focus?;
+        let entry = self.directory_row(node)?;
+        let i = self.rows.iter().position(|row| row.node == node)?;
+        let (_, r) = self.row_rects(area).into_iter().find(|(j, _)| *j == i)?;
+        super::directory_tree::menu_for(
+            entry,
+            self.directory_tree.can_mutate,
+            (r.x + theme::NAV_PAD, r.y + r.h),
+        )
+    }
+
+    /// Put the keyboard on `target`'s row and scroll to it, once the listing
+    /// that holds it has arrived. `false` until then.
+    pub fn reveal_directory(
+        &mut self,
+        area: Rect,
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> bool {
+        let node = Self::external_node(target);
+        let Some(i) = self.rows.iter().position(|row| row.node == node) else {
+            return false;
+        };
+        self.focus = Some(node);
+        self.scroll_into_view(self.special_content_area(area), i);
+        true
+    }
+
+    /// **A stable presentation identity for an external entry**: the same
+    /// folder or file is the same row across rebuilds, so the keyboard and a
+    /// caret's turn stay on it. Hashed from the target, the way the Agents
+    /// tree names its rows — never a document id, and never stored.
+    pub(crate) fn external_node(
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> NodeId {
+        use std::hash::{Hash, Hasher};
+        let half = |salt: u8| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            salt.hash(&mut h);
+            target.hash(&mut h);
+            h.finish()
+        };
+        let high = u128::from(half(0x45)) << 64;
+        NodeId::from_uuid(uuid::Uuid::from_u128(high | u128::from(half(0x58))))
+    }
+
+    /// The attached folders, after the workspace's own rows and in the same
+    /// tree: the external entry's depth is its depth in the tree.
+    fn push_directory_rows(&mut self) {
+        use koru_api_client::directory_roots::DirectoryEntryKind;
+        for (index, entry) in self.directory_tree.rows.iter().enumerate() {
+            let node = Self::external_node(&entry.target);
+            let folder = entry.kind == DirectoryEntryKind::Directory;
+            self.rows.push(Row {
+                node,
+                depth: u16::try_from(entry.depth).unwrap_or(u16::MAX),
+                label: entry.name.clone(),
+                kind: if folder || entry.kind == DirectoryEntryKind::Link {
+                    Kind::Document
+                } else {
+                    Kind::File
+                },
+                mime: None,
+                icon: None,
+                has_children: folder && entry.available,
+                expanded: entry.expanded,
+                file_state: FileState::Present,
+                note: None,
+            });
+            // Holds nothing the Library files: no `+`, no nesting.
+            self.row_kinds.insert(node, EXTERNAL_KIND);
+            self.external_nodes.insert(node, index);
+        }
+    }
+
+    /// An external row's keys, where they differ from a page's: Right and
+    /// Left open and shut the folder on disk, Left on an entry steps to its
+    /// folder, and Enter or Space does what a press does. `None` leaves the
+    /// key to the tree (the arrows up and down, Escape).
+    fn directory_row_key(
+        &mut self,
+        area: Rect,
+        i: usize,
+        key: &winit::keyboard::Key,
+    ) -> Option<Outcome> {
+        use koru_api_client::directory_roots::DirectoryEntryKind;
+        use winit::keyboard::{Key, NamedKey};
+        let entry = self.directory_row(self.rows.get(i)?.node)?.clone();
+        let folder = entry.kind == DirectoryEntryKind::Directory;
+        let toggle = || {
+            Some(Outcome::Directory(super::directory_tree::Action::Toggle(
+                entry.target.clone(),
+            )))
+        };
+        match key {
+            Key::Named(NamedKey::ArrowRight) if folder && entry.available && !entry.expanded => {
+                toggle()
+            }
+            Key::Named(NamedKey::ArrowRight) => Some(Outcome::Consumed),
+            Key::Named(NamedKey::ArrowLeft) if folder && entry.expanded => toggle(),
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(parent) = self.parent_of(i) {
+                    self.focus = Some(self.rows[parent].node);
+                    self.scroll_into_view(area, parent);
+                }
+                Some(Outcome::Consumed)
+            }
+            Key::Named(NamedKey::Enter | NamedKey::Space) => Some(
+                super::directory_tree::action_for(&entry)
+                    .map(Outcome::Directory)
+                    .unwrap_or(Outcome::Consumed),
+            ),
+            _ => None,
+        }
+    }
+
     pub fn rebuild_from_entries(&mut self, entries: &[ExploreEntry]) {
         self.manifest_entries = entries.to_vec();
         self.rebuild_manifest_rows();
@@ -2314,6 +2441,7 @@ impl ExploreView {
         self.rows.clear();
         self.slides.clear();
         self.row_kinds.clear();
+        self.external_nodes.clear();
         let keep = self.focus.take();
 
         let mut depth_of: HashMap<DocumentId, u16> = HashMap::new();
@@ -2440,6 +2568,9 @@ impl ExploreView {
                 note: entry.note.map(|note| NodeId::from_uuid(note.as_uuid())),
             });
             self.row_kinds.insert(node, listed_kind(&entry.kind));
+        }
+        if mode == NavigatorMode::Library {
+            self.push_directory_rows();
         }
 
         self.restore_focus(keep);
@@ -2736,6 +2867,11 @@ impl ExploreView {
     /// modes open the node; an Agents session row asks for its tab, and an
     /// Agents group row is a place, not a thing to open.
     fn open_row_outcome(&self, node: NodeId) -> Outcome {
+        if let Some(entry) = self.directory_row(node) {
+            return super::directory_tree::action_for(entry)
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         if self.mode != NavigatorMode::Agents {
             return Outcome::OpenNode(node);
         }
@@ -5363,19 +5499,10 @@ impl ExploreView {
     /// Where the library rows end. Four places used to say `area.y + area.h`;
     /// the pinned rows come out of the band once, here.
     fn rows_bottom(&self, area: Rect) -> f32 {
-        self.directory_band(area).y
-    }
-
-    pub(crate) fn directory_band(&self, area: Rect) -> Rect {
-        let bottom = self
-            .footer_rects(area)
+        self.footer_rects(area)
             .first()
             .map(|(_, r)| r.y)
-            .unwrap_or(area.y + area.h);
-        let height = self
-            .directory_tree
-            .height((bottom - self.rows_top(area)).max(0.));
-        Rect::new(area.x, bottom - height, area.w, height)
+            .unwrap_or(area.y + area.h)
     }
 
     /// These projections own their scrolling instead of using native rows.
@@ -5393,7 +5520,7 @@ impl ExploreView {
                 area.x,
                 area.y,
                 area.w,
-                (self.directory_band(area).y - area.y).max(0.),
+                (self.rows_bottom(area) - area.y).max(0.),
             )
         } else {
             area
@@ -5547,11 +5674,6 @@ impl ExploreView {
             // Anywhere else shuts it.
             self.close_popover();
             return Outcome::Consumed;
-        }
-        let band = self.directory_band(area);
-        let action = self.directory_tree.press(band, x, y);
-        if band.contains(x, y) {
-            return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
         }
         if let Some(out) = self.quick_press(area, x, y) {
             return out;
@@ -5717,6 +5839,23 @@ impl ExploreView {
         };
         let row = self.rows[i].clone();
         let parts = self.row_parts(&row, *r);
+        // **An external row is a row like any other to look at, and the
+        // window's to act on**: it joins no selection and seeds no drag, and
+        // its `…` is the attached folder's own menu.
+        if let Some(entry) = self.directory_row(row.node).cloned() {
+            self.selection.clear();
+            self.selection_anchor = None;
+            let action = if parts.dots.contains(x, y) {
+                super::directory_tree::menu_for(
+                    &entry,
+                    self.directory_tree.can_mutate,
+                    (parts.dots.x + parts.dots.w, parts.dots.y + parts.dots.h),
+                )
+            } else {
+                super::directory_tree::action_for(&entry)
+            };
+            return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
+        }
         // **The `…` before anything else in the row**, and — more to the point —
         // before the drag is seeded below. The lane is reserved on every row
         // whether the button shows or not, so a press inside it can only ever
@@ -5973,6 +6112,9 @@ impl ExploreView {
     /// the drag onto the bin) could act on. Without this the one selection
     /// model would hand a *Delete 4 runs* menu a project and a session.
     fn joins_selection(&self, node: NodeId) -> bool {
+        if self.external_nodes.contains_key(&node) {
+            return false;
+        }
         if self.mode != NavigatorMode::Agents {
             return true;
         }
@@ -6067,10 +6209,18 @@ impl ExploreView {
     /// Opening a menu is the container's job; this updates the pane's selection
     /// and reports the nodes the menu is about.
     pub fn context_menu(&mut self, area: Rect, x: f32, y: f32) -> Outcome {
-        if self.directory_band(area).contains(x, y) {
-            return Outcome::Consumed;
-        }
         let area = self.special_content_area(area);
+        if self.mode == NavigatorMode::Library
+            && let Some(i) = self.row_at(area, x, y)
+            && let Some(entry) = self.directory_row(self.rows[i].node).cloned()
+        {
+            self.focus = Some(self.rows[i].node);
+            self.selection.clear();
+            self.selection_anchor = None;
+            return super::directory_tree::menu_for(&entry, self.directory_tree.can_mutate, (x, y))
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         if let Some(apps_rail::Hit::Workspace(workspace)) = self.rail_hit(self.rail_of(area), x, y)
         {
             return Outcome::WorkspaceMenu {
@@ -6341,7 +6491,6 @@ impl ExploreView {
         if returned_to_parent {
             self.popover_part = None;
         }
-        let directory_band = self.directory_band(area);
         let area = self.special_content_area(area);
         // A grabbed thumb follows the pointer outside its narrow lane, exactly
         // like the document scrollbar and the row drag below.
@@ -6381,11 +6530,6 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
-        let local_changed = if popover.is_some() {
-            self.directory_tree.hover(directory_band, -1.0, -1.0)
-        } else {
-            self.directory_tree.hover(directory_band, x, y)
-        };
         let actions = popover.is_none() && self.actions_at(area, x, y);
         let on_new = popover.is_none() && self.new_at(area, x, y);
         let on_footer = if popover.is_some() {
@@ -6460,7 +6604,6 @@ impl ExploreView {
                 )
             });
         let mut moved = returned_to_parent
-            || local_changed
             || socials_moved
             || rail_moved
             || artifacts_moved
@@ -6948,9 +7091,13 @@ impl ExploreView {
             .iter()
             .filter_map(|node| self.row_kinds.get(node).copied())
             .collect();
+        // The external rows close the tree and are none of the workspace's
+        // own order, so a drop never lands among them: past the last
+        // manifest row is after it, as past the end of the tree always was.
         let rows: Vec<koru_ui::tree_drag::Row> = self
             .rows
             .iter()
+            .take_while(|r| !self.external_nodes.contains_key(&r.node))
             .map(|r| koru_ui::tree_drag::Row {
                 depth: usize::from(r.depth),
                 carried: carried.contains(&r.node),
@@ -7407,11 +7554,6 @@ impl ExploreView {
     }
 
     pub fn scroll_by(&mut self, area: Rect, dy: f32) {
-        if self.directory_tree.pointer_inside {
-            let band = self.directory_band(area);
-            self.directory_tree.scroll(band, dy);
-            return;
-        }
         let area = self.special_content_area(area);
         if self.showing_socials() {
             if let Some(surface) = &self.socials {
@@ -7709,8 +7851,6 @@ impl ExploreView {
         }
 
         let footer = self.draw_nodes(scene, root, engine, area, p);
-        let band = self.directory_band(area);
-        self.directory_tree.draw(scene, root, engine, band);
         if footer {
             self.draw_footer_rows(scene, root, engine, area, p);
         }
@@ -8256,6 +8396,23 @@ impl ExploreView {
             } else {
                 draw_icon(scene, root, engine, icons::FOLDER, slot, p.text_dim);
             }
+        } else if let Some(entry) = self.directory_row(row.node)
+            && entry.kind != koru_api_client::directory_roots::DirectoryEntryKind::File
+        {
+            let glyph = match entry.kind {
+                koru_api_client::directory_roots::DirectoryEntryKind::Link => icons::LINK,
+                _ => icons::FOLDER,
+            };
+            let colour = theme::accent_tone(super::directory_tree::EXTERNAL_FOLDER_ACCENT)
+                .map_or(p.text_dim, |tone| tone.swatch);
+            draw_icon(
+                scene,
+                root,
+                engine,
+                glyph,
+                Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h),
+                colour,
+            );
         } else if row.kind == Kind::File {
             // A file held elsewhere shows the download glyph in place of its
             // type glyph, because that is what pressing it does. Keeping the
@@ -8319,7 +8476,13 @@ impl ExploreView {
         };
         // While the quick filter is on: a row kept only for what is inside
         // it is dim, and a match wears its highlight.
-        let label_colour = if self.quick_dim.contains(&row.node) {
+        // A folder that is no longer where it was attached keeps its row (its
+        // menu removes it) and reads as a placeholder.
+        let label_colour = if self.quick_dim.contains(&row.node)
+            || self
+                .directory_row(row.node)
+                .is_some_and(|entry| !entry.available)
+        {
             p.placeholder
         } else {
             label_colour
@@ -8355,7 +8518,14 @@ impl ExploreView {
         // menu is open, or the button would vanish under the menu it opened.
         // Never in Agents mode: its menus open by right-click (Koru Terminal's
         // shape), and the trailing lane there belongs to the heading's `+`.
-        if self.mode != NavigatorMode::Agents && (hovered || self.menu_row == Some(row.node)) {
+        let has_menu = self.directory_row(row.node).is_none_or(|entry| {
+            super::directory_tree::menu_for(entry, self.directory_tree.can_mutate, (0.0, 0.0))
+                .is_some()
+        });
+        if self.mode != NavigatorMode::Agents
+            && has_menu
+            && (hovered || self.menu_row == Some(row.node))
+        {
             actions::draw_dots(scene, root, engine, parts.dots, false);
             if parts.plus.w > 0.0 {
                 draw_icon(scene, root, engine, icons::PLUS, parts.plus, p.text_dim);
@@ -9131,6 +9301,8 @@ pub(crate) mod workspace_menu_elements;
 
 use slides::RowSlides;
 
+#[cfg(test)]
+mod external_tests;
 pub(crate) mod help;
 #[cfg(test)]
 mod popover_baseline;

@@ -124,7 +124,7 @@ impl Context {
         Occurrence::surface(self.window, self.view, name, part)
     }
 
-    fn model(&self, id: uuid::Uuid, part: ControlPart) -> Occurrence {
+    pub(crate) fn model(&self, id: uuid::Uuid, part: ControlPart) -> Occurrence {
         Occurrence::model(self.window, self.view, id, part)
     }
 }
@@ -170,12 +170,6 @@ impl ExploreView {
             } else if !self.showing_socials() {
                 children.push(self.tree_semantics(cx));
             }
-            if self.directory_tree.enabled {
-                children.push(
-                    self.directory_tree
-                        .semantics(cx, self.directory_band(cx.area)),
-                );
-            }
             children.extend(self.footer_semantics(cx));
         }
         children.extend(self.popover_semantics(cx));
@@ -196,7 +190,6 @@ impl ExploreView {
     /// reader asks for a rectangle when it wants one rather than being told;
     /// rebuilding the tree for it is the per-frame cost §7.3 forbids.
     pub(crate) fn revise(&self, rev: &mut Revision) {
-        self.directory_tree.revise(rev);
         rev.bool(self.pins_menu_needed);
         let rail = self.rail_model();
         for item in rail
@@ -329,16 +322,15 @@ impl ExploreView {
                 None => cx.surface(POPOVER, parts::POPOVER),
             });
         }
-        if let Some(focus) = self.directory_tree.accessible_focus(cx) {
-            return Some(focus);
-        }
         if self.showing_tasks() {
             return self.rail.queue_focus_occurrence(cx);
         }
         if self.showing_chats() {
             return chats::focus_occurrence(&self.chats, cx);
         }
-        let node = self.focused()?;
+        // The row itself, an external one included: `focused` answers only
+        // for document nodes, and a reader's focus is on whatever row it is.
+        let node = self.focus?;
         Some(cx.model(node.as_uuid(), ControlPart::ROOT))
     }
 
@@ -361,12 +353,6 @@ impl ExploreView {
         }
         if area.w <= 0.0 {
             return None;
-        }
-        if let Some(action) =
-            self.directory_tree
-                .accessibility_action(target, action, self.directory_band(area))
-        {
-            return Some(action.map(Outcome::Directory).unwrap_or(Outcome::Consumed));
         }
         if let Some(outcome) = self.chrome_accessibility_action(target, action, area) {
             return Some(outcome);
@@ -413,7 +399,7 @@ impl ExploreView {
             }
             Action::Expand => {
                 let row = self.rows.get(i)?;
-                if !row.has_children || !self.fold_set_ref().contains(&node) {
+                if !row.has_children || !self.row_is_shut(row) {
                     return None;
                 }
                 self.focus = Some(node);
@@ -421,7 +407,7 @@ impl ExploreView {
             }
             Action::Collapse => {
                 let row = self.rows.get(i)?;
-                if !row.has_children || self.fold_set_ref().contains(&node) {
+                if !row.has_children || self.row_is_shut(row) {
                     return None;
                 }
                 self.focus = Some(node);
@@ -433,7 +419,21 @@ impl ExploreView {
                 self.scroll_into_view(area, i);
                 Some(Outcome::Consumed)
             }
+            // An external row's own menu, the one its `…` and Shift+F10 raise.
+            Action::ShowContextMenu => {
+                self.focus = Some(node);
+                self.focused_directory_menu(area).map(Outcome::Directory)
+            }
             _ => None,
+        }
+    }
+
+    /// Whether `row`'s fold is shut: the fold set for the workspace's own
+    /// rows, the listing's own state for an external folder's.
+    fn row_is_shut(&self, row: &super::Row) -> bool {
+        match self.directory_row(row.node) {
+            Some(entry) => !entry.expanded,
+            None => self.fold_set_ref().contains(&row.node),
         }
     }
 
@@ -484,6 +484,9 @@ impl ExploreView {
                     .with_level(row.depth as usize + 1)
                     .with_position(i)
                     .with_actions([Action::Click, Action::Focus, Action::ScrollIntoView]);
+                if self.directory_row(row.node).is_some() {
+                    node = node.with_action(Action::ShowContextMenu);
+                }
                 // **`Some(true)` on the open row, and nothing on the rest.**
                 // `selected` here means *this is the document the active tab
                 // shows*, and AccessKit's own guidance is to omit the flag
@@ -503,7 +506,7 @@ impl ExploreView {
                     // because setting it would take Invoke away and give
                     // nothing back. Left advertised so that the day the
                     // adapter grows the pattern, the routing is already here.
-                    node = node.with_action(if self.fold_set_ref().contains(&row.node) {
+                    node = node.with_action(if self.row_is_shut(row) {
                         Action::Expand
                     } else {
                         Action::Collapse

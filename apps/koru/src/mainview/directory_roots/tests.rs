@@ -35,8 +35,7 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
     if !view.sidebar.is_open() {
         view.toggle_sidebar();
     }
-    let band = view.explore.directory_band(view.explore_area());
-    assert!(view.explore.directory_tree.reveal(&item, band));
+    assert!(view.explore.reveal_directory(view.explore_area(), &item));
     assert!(view.directory_context_key(&Key::Named(NamedKey::F10), None, koru_keys::SHIFT));
     let chooser = view.directory_ui.chooser.as_ref().unwrap();
     assert!(
@@ -158,12 +157,16 @@ fn root_menu_assistive_action_uses_the_same_choice_and_retires_after_selection()
         viewport: view.viewport,
         lang: koru_i18n::Lang::En,
     };
-    let row = view
-        .explore
-        .directory_tree
-        .semantics(&cx, view.explore.directory_band(cx.area))
-        .children[0]
-        .occurrence;
+    let row = cx.model(
+        crate::panes::explore::ExploreView::external_node(&target(
+            view.directory_ui.snapshot.as_ref().unwrap().roots[0]
+                .root
+                .id,
+            Path::new(""),
+        ))
+        .as_uuid(),
+        koru_workspace_host::accessibility::ControlPart::ROOT,
+    );
     assert!(view.accessibility_action(
         &mut workspace.ws,
         row,
@@ -210,9 +213,9 @@ fn local_search_refuses_stale_workspace_and_reveals_the_typed_active_root() {
         item.clone(),
         DirectoryEntryKind::Directory
     ));
-    assert!(!view.explore.directory_tree.has_focus());
+    assert!(view.explore.focused_directory_row().is_none());
     assert!(view.open_directory_search_target(workspace, item, DirectoryEntryKind::Directory));
-    assert!(view.explore.directory_tree.has_focus());
+    assert!(view.explore.focused_directory_row().is_some());
     assert!(view.directory_ui.search_reveal.is_none());
 }
 
@@ -360,35 +363,11 @@ fn native_confirmation_buttons_block_content_and_retire_after_cancel() {
     assert!(!view.accessibility_action(&mut workspace.ws, cancel, accesskit::Action::Click, None));
 }
 
+/// **An attached folder's entry is a row of the one tree**: focused by a
+/// screen reader like any row, and while the keyboard is on it nothing types
+/// into the document behind.
 #[test]
-fn keyboard_enters_local_folders_from_chrome_and_leaves_with_tab() {
-    use crate::mainview::chrome_focus::{ChromeStop, LaneControl};
-    let (mut view, mut workspace) = crate::mainview::harness::container();
-    if !view.sidebar.is_open() {
-        view.toggle_sidebar();
-    }
-    view.explore.directory_tree.enabled = true;
-    view.explore.directory_tree.available = true;
-    view.chrome_focus = Some(ChromeStop::Lane(LaneControl::Toggle));
-    assert!(view.chrome_focus_key(
-        &mut workspace.ws,
-        &Key::Named(NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(view.explore.directory_tree.has_focus());
-    assert_eq!(
-        view.editable_target(),
-        koru_workspace_host::routing::EditableTarget::None
-    );
-    view.explore
-        .nav_key(view.explore_area(), &Key::Named(NamedKey::Tab));
-    assert!(!view.explore.directory_tree.has_focus());
-}
-
-#[test]
-fn assistive_local_row_focus_replaces_chrome_and_ai_focus() {
-    use crate::mainview::chrome_focus::{ChromeStop, LaneControl};
+fn an_external_entry_is_a_row_of_the_tree_and_takes_no_typing() {
     use koru_workspace_host::accessibility::{ViewSlot, WindowSlot};
     let (mut view, mut workspace) = crate::mainview::harness::container();
     if !view.sidebar.is_open() {
@@ -400,7 +379,7 @@ fn assistive_local_row_focus_replaces_chrome_and_ai_focus() {
     let root = state();
     view.explore.directory_tree.enabled = true;
     view.explore.directory_tree.available = true;
-    view.explore.directory_tree.set_rows(vec![Row {
+    view.explore.set_directory_rows(vec![Row {
         target: target(root.root.id, Path::new("file.txt")),
         name: "file.txt".into(),
         depth: 1,
@@ -416,16 +395,19 @@ fn assistive_local_row_focus_replaces_chrome_and_ai_focus() {
         viewport: view.viewport,
         lang: koru_i18n::Lang::En,
     };
-    let row = view
-        .explore
-        .directory_tree
-        .semantics(&cx, view.explore.directory_band(cx.area))
-        .children[0]
-        .occurrence;
-    view.chrome_focus = Some(ChromeStop::Lane(LaneControl::Toggle));
-    view.ai_focused = true;
+    let row = cx.model(
+        crate::panes::explore::ExploreView::external_node(&target(
+            root.root.id,
+            Path::new("file.txt"),
+        ))
+        .as_uuid(),
+        koru_workspace_host::accessibility::ControlPart::ROOT,
+    );
     assert!(view.accessibility_action(&mut workspace.ws, row, accesskit::Action::Focus, None));
-    assert!(view.chrome_focus.is_none());
-    assert!(!view.ai_focused);
     assert_eq!(view.accessibility_focus(slot), Some(row));
+    assert!(view.explore.focused().is_none(), "never a document node");
+    assert_eq!(
+        view.editable_target(),
+        koru_workspace_host::routing::EditableTarget::None
+    );
 }

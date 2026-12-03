@@ -780,10 +780,6 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/panes/directory_tree.rs"),
     ),
     (
-        "apps/koru/src/panes/directory_tree/accessibility.rs",
-        include_str!("../../../../../../../apps/koru/src/panes/directory_tree/accessibility.rs"),
-    ),
-    (
         "apps/koru/src/panes/explore.rs",
         include_str!("../../../../../../../apps/koru/src/panes/explore.rs"),
     ),
@@ -2056,7 +2052,7 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/panes/directory_tree.rs",
         own: &["C-EXPLORE"],
-        modules: &[("accessibility", Module::Records(&["C-EXPLORE"]))],
+        modules: &[],
     },
     Root {
         owner: "koru",
@@ -2773,6 +2769,10 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("log", Module::Records(&["C-STORE-FAILURE-DIALOG"])),
             (
+                "previews",
+                Module::Excluded("io: the Library's previews service"),
+            ),
+            (
                 "projection",
                 Module::Excluded("io: the projection layer beside the store"),
             ),
@@ -2813,10 +2813,6 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "tagnames",
                 Module::Excluded("data: the tag names the search index reads"),
-            ),
-            (
-                "previews",
-                Module::Excluded("io: the Library's previews service"),
             ),
             ("tasks", Module::Excluded("io: the tasks query service")),
             ("tray", Module::Records(&["C-STORE-TRAY"])),
