@@ -7471,7 +7471,9 @@ impl ServerHandler for KoruMcp {
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         let started = Instant::now();
         tracing::info!(uri = %request.uri, "resource read started");
-        let result = match apps::read_app_resource(&request.uri) {
+        // A desktop bridge's hosts are never a directory's: the view is
+        // declared as it always was (`apps::ViewDeclaration`).
+        let result = match apps::read_app_resource(&request.uri, apps::ViewDeclaration::Implicit) {
             Some(view) => Ok(view),
             None => {
                 shared_surface::read_with(&request.uri, |answer| self.with_toolsets_note(answer))

@@ -1959,6 +1959,22 @@ an empty one with Backspace. A block that holds a link or a reference to
 another document is read-only, because its text carries the link's anchor; a
 document reference opens that document in the view.
 
+**What its resource declares depends on who reads it**
+(`apps::ViewDeclaration`). Every host is sent `_meta.ui: { prefersBorder:
+true }` and nothing more: no `domain`, no `csp`, no `permissions`, so the
+host's default policy, no network at all, is the one the view runs under.
+Claude reads `_meta.ui.domain` only for a view that runs its own OAuth flow,
+and then as a hash of the connector's URL, so a domain it did not compute is
+not one to send it. **ChatGPT is the exception**: its app directory requires
+an app with a view to declare `domain`, as the app's own origin, and a `csp`
+listing exactly what the view loads. So the hosted server, when the
+connection's OAuth client is ChatGPT's (`https://chatgpt.com/oauth/client.json`),
+sends `domain: "https://www.koru.do"` and a `csp` whose `connectDomains`,
+`resourceDomains` and `frameDomains` are all empty: the same no-network
+policy, written out. The view opens no koru.do page of its own; a link in a
+document is opened through the host's `ui/open-link`. The local bridge
+always sends the first form. The HTML is the same either way.
+
 **Formatting.** The view draws the marks a read reports in `runs` and a
 block's `metadata.align` (`center` and `end`; `start` is the default). A
 person puts bold, italic, underline or strikethrough on a selection in one

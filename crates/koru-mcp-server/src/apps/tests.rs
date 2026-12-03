@@ -129,26 +129,59 @@ fn the_view_is_served_as_an_mcp_app_under_any_of_its_revisions() {
     assert_eq!(listed[0]["uri"], uri);
     assert_eq!(listed[0]["mimeType"], APP_VIEW_MIME);
 
-    let read = read_app_resource(uri).expect("the view");
+    let read = read_app_resource(uri, ViewDeclaration::Implicit).expect("the view");
     let contents = serde_json::to_value(read.contents).expect("contents JSON");
     assert_eq!(contents[0]["uri"], uri);
     assert_eq!(contents[0]["mimeType"], "text/html;profile=mcp-app");
-    assert_eq!(contents[0]["_meta"]["ui"]["prefersBorder"], true);
-    assert!(
-        contents[0]["_meta"]["ui"].get("csp").is_none(),
-        "the view asks for no network"
+    // Exactly what every host was sent before a directory asked for more:
+    // no `domain`, which Claude reads as its own hash, and no `csp`.
+    assert_eq!(
+        contents[0]["_meta"],
+        json!({ "ui": { "prefersBorder": true } }),
+        "the view asks for no network and names no domain"
     );
     let html = contents[0]["text"].as_str().expect("the document");
     assert!(html.starts_with("<!doctype html>"));
 
     // A host that kept an older tools/list asks for the URI it was given.
-    let older = read_app_resource("ui://koru/document-00000000.html").expect("an older revision");
+    let older = read_app_resource(
+        "ui://koru/document-00000000.html",
+        ViewDeclaration::Implicit,
+    )
+    .expect("an older revision");
     let older = serde_json::to_value(older.contents).expect("contents JSON");
     assert_eq!(older[0]["uri"], "ui://koru/document-00000000.html");
     assert_eq!(older[0]["text"], contents[0]["text"]);
 
-    assert!(read_app_resource("koru://docs/model").is_none());
-    assert!(read_app_resource("ui://other/view.html").is_none());
+    assert!(read_app_resource("koru://docs/model", ViewDeclaration::Implicit).is_none());
+    assert!(read_app_resource("ui://other/view.html", ViewDeclaration::Implicit).is_none());
+}
+
+/// A directory host is told the view's origin and, written out, the same
+/// no-network policy; the view is the same view.
+#[test]
+fn an_explicit_declaration_names_the_domain_and_an_empty_csp() {
+    let uri = document_view_uri();
+    let explicit = ViewDeclaration::Explicit {
+        domain: "https://www.koru.do",
+    };
+    let read = read_app_resource(uri, explicit).expect("the view");
+    let contents = serde_json::to_value(read.contents).expect("contents JSON");
+    assert_eq!(
+        contents[0]["_meta"],
+        json!({
+            "ui": {
+                "prefersBorder": true,
+                "domain": "https://www.koru.do",
+                "csp": { "connectDomains": [], "resourceDomains": [], "frameDomains": [] },
+            },
+        })
+    );
+    let implicit = read_app_resource(uri, ViewDeclaration::Implicit).expect("the view");
+    let implicit = serde_json::to_value(implicit.contents).expect("contents JSON");
+    assert_eq!(contents[0]["text"], implicit[0]["text"]);
+    assert_eq!(contents[0]["mimeType"], implicit[0]["mimeType"]);
+    assert_eq!(ViewDeclaration::default(), ViewDeclaration::Implicit);
 }
 
 /// What the view's resource metadata promises a host: nothing is loaded and
