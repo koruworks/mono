@@ -283,6 +283,7 @@ notes, and hosted-service operations remain in the private `docs/` submodule.
 | Building, testing, Rust, and library behavior | [Contributor guides](guide/contributing/README.md) |
 | The local API and wire schemas | [Generated references](reference/README.md) |
 | The document model and MCP server | [MCP model and tools](crates/koru-mcp-server/MCP.md) |
+| Connecting an AI agent to the hosted MCP server at mcp.koru.do | [llms-install.md](llms-install.md) |
 | Environment variables, events, and shortcuts | [reference/](reference/README.md) |
 | Licensing and third-party attribution | [licensing/](licensing/README.md) |
 
