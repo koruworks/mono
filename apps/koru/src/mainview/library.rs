@@ -20,6 +20,15 @@ use koru_workspace::Workspace;
 use koru_workspace_host::{PaneRequest, View};
 
 use super::MainView;
+
+mod previews;
+pub(super) use previews::LibraryPreviews;
+
+/// `KORU_LIBRARY_DEBUG`: the Library's fetches, cache and miniature timings.
+pub(crate) fn library_debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| koru_env::switch(koru_env::name::KORU_LIBRARY_DEBUG))
+}
 use super::new_document::NewDocument;
 use super::tab::TabView;
 use crate::library_page::{Item, LibraryPage, Request};
@@ -72,6 +81,34 @@ impl MainView {
         let parent = self.folder_in_front();
         self.new_document = Some(NewDocument::library_folder(&mut self.engine, parent));
         true
+    }
+
+    /// **The cards' previews, each maintenance pass**: take what has arrived,
+    /// ask for what the folder in front has in view, and hand every folder
+    /// page the previews it has. A folder coming to the front asks again, so
+    /// a page edited elsewhere shows its new first screen. Nothing here waits.
+    pub(super) fn maintain_library_previews(&mut self) -> bool {
+        let mut changed = self.library_previews.poll();
+        let front = match &self.tabs().active_tab().view {
+            TabView::Library(page) => Some((page.folder, page.in_view().to_vec())),
+            _ => None,
+        };
+        if front.as_ref().map(|(folder, _)| *folder) != self.library_front {
+            self.library_front = front.as_ref().map(|(folder, _)| *folder);
+            self.library_previews.refresh();
+        }
+        if let Some((_, wanted)) = front {
+            self.library_previews.want(&wanted);
+        }
+        let previews = &self.library_previews;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Library(page) = &mut tab.view {
+                    changed |= page.set_previews(|id| previews.get(id));
+                }
+            }
+        }
+        changed
     }
 
     /// The Library `+` menu, hung under the button.

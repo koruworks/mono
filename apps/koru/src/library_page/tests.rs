@@ -111,3 +111,33 @@ fn columns_follow_the_width_and_never_reach_zero() {
     assert_eq!(LibraryPage::columns_for(200.0), 1);
     assert!(LibraryPage::columns_for(1600.0) >= 6);
 }
+
+/// **A folder of thousands builds a screenful** (PLAN.final §6): the grid
+/// lays out the rows in view and an overscan, and only those are asked for.
+#[test]
+fn a_large_folder_builds_and_asks_for_only_the_rows_in_view() {
+    let items: Vec<Item> = (0..2_500)
+        .map(|i| item(&format!("P{i}"), KIND_DOCUMENT))
+        .collect();
+    let mut page = page_with(items);
+    let _ = page.tree();
+    let in_view = page.in_view().len();
+    assert!(in_view > 0);
+    assert!(in_view <= 6 * page.columns, "{in_view} built of 2,500");
+}
+
+/// **A preview is handed over once per revision**; the same revision again
+/// is no change, so an unchanged answer re-lays out nothing.
+#[test]
+fn a_preview_is_taken_once_per_revision() {
+    let packing = item("Packing", KIND_DOCUMENT);
+    let mut page = page_with(vec![packing.clone()]);
+    let preview = Arc::new(DocumentPreview {
+        document: koru_store_core::ids::DocumentId::from_uuid(packing.id.as_uuid()),
+        revision: "r1".into(),
+        modified_at: 0,
+        nodes: Vec::new(),
+    });
+    assert!(page.set_previews(|_| Some(preview.clone())));
+    assert!(!page.set_previews(|_| Some(preview.clone())));
+}

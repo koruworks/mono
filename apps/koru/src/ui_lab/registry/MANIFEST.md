@@ -247,7 +247,7 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 61 |
+| koru-ui public modules | 62 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 20 |
 | koru-draw theme public submodules | 5 |
@@ -259,8 +259,8 @@ batch's counts.
 | app crates baselined | 5 |
 | app source files | 391 |
 | app files baselined | 31 |
-| app modules classified | 303 |
-| app modules excluded | 154 |
+| app modules classified | 304 |
+| app modules excluded | 155 |
 | records: app crates | 66 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -269,38 +269,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 337 |
+| records | 338 |
 | records: foundations | 61 |
-| records: controls | 89 |
+| records: controls | 90 |
 | records: application compositions | 187 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 61 |
-| kind: support | 73 |
+| kind: support | 74 |
 | kind: domain composition | 57 |
 | kind: app-local | 61 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2471 |
+| symbols | 2473 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
 | disposition: story exists | 21 |
 | disposition: no story yet | 194 |
-| disposition: nonvisual | 63 |
+| disposition: nonvisual | 64 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 436 |
-| symbol story: nonvisual | 1716 |
+| symbol story: nonvisual | 1718 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2419 |
+| A2UI: not supported | 2421 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -309,11 +309,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 269 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 289 | 0 | 1 | 3 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 289 | 0 | 0 | 7 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 198 | 28 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 214 | 34 | 6 | 1 |
+| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 290 | 0 | 1 | 3 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 290 | 0 | 0 | 7 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 199 | 28 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 215 | 34 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens

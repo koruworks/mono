@@ -261,6 +261,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../crates/koru-ui/src/tree_drag.rs"),
     ),
     (
+        "crates/koru-ui/src/card_grid.rs",
+        include_str!("../../../../../../crates/koru-ui/src/card_grid.rs"),
+    ),
+    (
         "crates/koru-ui/src/typography.rs",
         include_str!("../../../../../../crates/koru-ui/src/typography.rs"),
     ),
@@ -460,6 +464,7 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
     ("button_group", Module::Records(&["C-BUTTON-GROUP"])),
     ("caption", Module::Records(&["C-CAPTION"])),
     ("card", Module::Records(&["C-CARD", "C-CARD-ROW"])),
+    ("card_grid", Module::Records(&["H-CARD-GRID"])),
     ("chip", Module::Records(&["C-CHIP"])),
     ("choice", Module::Records(&["C-CHOICE-DIALOG"])),
     ("clipboard", Module::Records(&["H-CLIPBOARD"])),
@@ -676,7 +681,7 @@ fn every_koru_ui_module_is_classified() {
         .iter()
         .filter(|(_, public)| *public)
         .count();
-    assert_eq!(public, 61, "the inventory's baseline is 61 public modules");
+    assert_eq!(public, 62, "the inventory's baseline is 62 public modules");
     // Each record of the shared widgets sits in the module that names it,
     // and every koru-ui record is reached from a module.
     for (name, module) in KORU_UI_MODULES {

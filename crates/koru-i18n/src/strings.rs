@@ -4676,13 +4676,17 @@ pub enum Key {
     LibraryAddFolder,
     /// The Library `+` menu's row that attaches a folder on this computer's disk (a directory root).
     LibraryAddExternalFolder,
+    /// The UI Lab's name for the card grid's layout.
+    UiLabCardGridName,
+    /// What the UI Lab says the card grid is for.
+    UiLabCardGridPurpose,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3574] = [
+    pub const ALL: [Key; 3576] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -8257,6 +8261,8 @@ impl Key {
         Key::LibraryAddDocument,
         Key::LibraryAddFolder,
         Key::LibraryAddExternalFolder,
+        Key::UiLabCardGridName,
+        Key::UiLabCardGridPurpose,
     ];
 }
 
@@ -20536,4 +20542,6 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LibraryAddDocument, en: "Document", es: "Documento", pt_br: "Documento", de: "Dokument", fr: "Document", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
     Row { key: Key::LibraryAddFolder, en: "Folder…", es: "Carpeta…", pt_br: "Pasta…", de: "Ordner …", fr: "Dossier…", ar: "مجلد…", zh_hans: "文件夹…", ja: "フォルダー…" },
     Row { key: Key::LibraryAddExternalFolder, en: "External folder…", es: "Carpeta externa…", pt_br: "Pasta externa…", de: "Externer Ordner …", fr: "Dossier externe…", ar: "مجلد خارجي…", zh_hans: "外部文件夹…", ja: "外部フォルダー…" },
+    Row { key: Key::UiLabCardGridName, en: "Card grid", es: "Cuadrícula de tarjetas", pt_br: "Grade de cartões", de: "Kartenraster", fr: "Grille de cartes", ar: "شبكة البطاقات", zh_hans: "卡片网格", ja: "カードグリッド" },
+    Row { key: Key::UiLabCardGridPurpose, en: "Lays equal cards out in as many columns as fit and says which rows are in view, so a grid of thousands builds a screenful between two spacers.", es: "Coloca tarjetas iguales en tantas columnas como quepan e indica qué filas están a la vista, de modo que una cuadrícula de miles construye una pantalla entre dos espaciadores.", pt_br: "Dispõe cartões iguais em quantas colunas couberem e diz quais linhas estão à vista, para que uma grade de milhares construa uma tela entre dois espaçadores.", de: "Ordnet gleich große Karten in so vielen Spalten an, wie passen, und sagt, welche Zeilen sichtbar sind, sodass ein Raster aus Tausenden nur einen Bildschirm zwischen zwei Abstandshaltern aufbaut.", fr: "Dispose des cartes égales sur autant de colonnes qu’il en tient et indique quelles rangées sont visibles, pour qu’une grille de milliers n’en construise qu’un écran entre deux espaceurs.", ar: "يرتّب بطاقات متساوية في أكبر عدد من الأعمدة يتسع له المكان ويحدد الصفوف الظاهرة، فتبني شبكة من الآلاف شاشة واحدة فقط بين فاصلين.", zh_hans: "按能容纳的列数排列等大的卡片，并给出可见的行，使数千张卡片的网格只在两个间隔之间构建一屏。", ja: "同じ大きさのカードを収まるだけの列に並べ、表示中の行を示します。数千枚のグリッドでも、2 つのスペーサーの間に 1 画面分だけを組み立てます。" },
 ];

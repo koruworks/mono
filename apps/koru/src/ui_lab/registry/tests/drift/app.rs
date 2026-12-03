@@ -2814,6 +2814,10 @@ pub(super) const ROOTS: &[Root] = &[
                 "tagnames",
                 Module::Excluded("data: the tag names the search index reads"),
             ),
+            (
+                "previews",
+                Module::Excluded("io: the Library's previews service"),
+            ),
             ("tasks", Module::Excluded("io: the tasks query service")),
             ("tray", Module::Records(&["C-STORE-TRAY"])),
         ],

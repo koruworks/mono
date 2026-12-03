@@ -16,6 +16,7 @@ mod derived;
 mod events_feed;
 pub mod host;
 pub mod log;
+mod previews;
 mod projection;
 mod readings;
 mod replication;

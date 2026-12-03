@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod debug;
 pub mod directory_roots;
 pub mod meta;
+pub mod previews;
 pub mod reader;
 pub mod readings;
 pub mod reminders;

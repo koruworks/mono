@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **A card's miniature** (Library PLAN.final §5.4): a page drawn as its first
+//! screen and a canvas as its layout, from a store preview — never from the
+//! document itself.
+//!
+//! A miniature is laid out once, at a fixed virtual sheet [`SHEET_W`] wide,
+//! into its own `Scene`; a card scales that scene to its preview area and
+//! appends it. So scrolling, hovering and resizing re-lay out nothing: the
+//! page's cache keeps the scene until the document's revision moves.
+
+use std::sync::Arc;
+
+use koru_draw::geometry::Rect;
+use koru_draw::scene;
+use koru_draw::text::TextEngine;
+use koru_draw::theme;
+use koru_store_wire::previews::{DocumentPreview, PreviewNode};
+use vello::Scene;
+use vello::kurbo::Affine;
+
+/// The virtual sheet a miniature is laid out on: a page's text column.
+pub const SHEET_W: f32 = 520.0;
+const PAD: f32 = 36.0;
+const INDENT: f32 = 22.0;
+const BLOCK_GAP: f32 = 8.0;
+/// A canvas card left to size itself has no height; this stands in for it.
+const CANVAS_CARD_H: f32 = 80.0;
+
+/// What a card scales and appends.
+pub struct Miniature {
+    pub scene: Arc<Scene>,
+    /// The sheet height it was laid out for.
+    pub sheet_h: f32,
+}
+
+/// Paint `miniature` into `area`: scaled from the sheet to the area's width,
+/// clipped to it.
+pub fn paint(miniature: &Miniature, scene_out: &mut Scene, root: Affine, area: Rect) {
+    if area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
+    let scale = (area.w / SHEET_W) as f64;
+    scene_out.push_clip_layer(
+        vello::peniko::Fill::NonZero,
+        root,
+        &scene::rect(area.x, area.y, area.w, area.h),
+    );
+    scene_out.append(
+        &miniature.scene,
+        Some(root * Affine::translate((area.x as f64, area.y as f64)) * Affine::scale(scale)),
+    );
+    scene_out.pop_layer();
+}
+
+/// The sheet height that keeps `area`'s proportions.
+pub fn sheet_h_for(area_w: f32, area_h: f32) -> f32 {
+    if area_w <= 0.0 {
+        return SHEET_W;
+    }
+    SHEET_W * area_h / area_w
+}
+
+/// A page's first screen: its title, then its blocks — headings larger, list
+/// items marked, a checked task checked, a picture or a table as a block.
+pub fn page(engine: &mut TextEngine, preview: &DocumentPreview, sheet_h: f32) -> Miniature {
+    let mut out = Scene::new();
+    let p = theme::p();
+    let root = Affine::IDENTITY;
+    let width = SHEET_W - 2.0 * PAD;
+    let mut y = PAD;
+    let mut numbered = 0usize;
+    for node in &preview.nodes {
+        if y > sheet_h {
+            break;
+        }
+        if node.depth == 0 {
+            // The document's root: its title.
+            if !node.text.is_empty() {
+                let title = engine.simple_layout_wrapped(&node.text, theme::role::title(), width);
+                scene::draw_layout(&mut out, root, &title, PAD, y, Some(p.text));
+                y += title.height() + BLOCK_GAP * 2.0;
+            }
+            continue;
+        }
+        let x = PAD + INDENT * node.depth.saturating_sub(1) as f32;
+        let line_w = (SHEET_W - PAD - x).max(INDENT);
+        y += block(engine, &mut out, node, x, y, line_w, &mut numbered) + BLOCK_GAP;
+    }
+    Miniature {
+        scene: Arc::new(out),
+        sheet_h,
+    }
+}
+
+/// One block of a page at (`x`, `y`); answers the height it took.
+fn block(
+    engine: &mut TextEngine,
+    out: &mut Scene,
+    node: &PreviewNode,
+    x: f32,
+    y: f32,
+    width: f32,
+    numbered: &mut usize,
+) -> f32 {
+    let p = theme::p();
+    let root = Affine::IDENTITY;
+    match node.kind.as_str() {
+        "image" | "file" => {
+            let h = 110.0;
+            scene::fill(
+                out,
+                root,
+                p.panel_border,
+                &scene::rrect(x, y, width, h, 6.0),
+            );
+            return h;
+        }
+        "table" => {
+            let h = 72.0;
+            for row in 0..4 {
+                let ry = y + row as f32 * 18.0;
+                scene::fill(out, root, p.panel_border, &scene::rect(x, ry, width, 1.0));
+            }
+            for col in 0..4 {
+                let cx = x + col as f32 * width / 3.0;
+                scene::fill(
+                    out,
+                    root,
+                    p.panel_border,
+                    &scene::rect(cx.min(x + width - 1.0), y, 1.0, 54.0),
+                );
+            }
+            return h;
+        }
+        "divider" => {
+            scene::fill(
+                out,
+                root,
+                p.panel_border,
+                &scene::rect(x, y + 6.0, width, 1.0),
+            );
+            return 12.0;
+        }
+        _ => {}
+    }
+    if node.text.is_empty() {
+        return if node.kind == "paragraph" { 10.0 } else { 0.0 };
+    }
+    let style = match node.heading {
+        Some(1) => theme::role::subtitle(),
+        Some(2) => theme::role::section_heading(),
+        Some(_) => theme::role::ui().with_weight(theme::FontWeight::SemiBold),
+        None => theme::role::body(),
+    };
+    let mut text_x = x;
+    let marker = 16.0;
+    match node.list_style.as_deref() {
+        Some("checkbox") => {
+            let s = 10.0;
+            let box_y = y + 4.0;
+            let shape = scene::rrect(x, box_y, s, s, 2.0);
+            if node.done {
+                scene::fill(out, root, p.accent, &shape);
+            } else {
+                scene::stroke(out, root, p.text_dim, 1.2, &shape);
+            }
+            text_x += marker;
+            *numbered = 0;
+        }
+        Some("bullet") => {
+            scene::fill(
+                out,
+                root,
+                p.text_dim,
+                &scene::rrect(x + 3.0, y + 7.0, 4.0, 4.0, 2.0),
+            );
+            text_x += marker;
+            *numbered = 0;
+        }
+        Some("numbered") => {
+            *numbered += 1;
+            let n = engine.simple_layout(&format!("{numbered}."), theme::role::body());
+            scene::draw_layout(out, root, &n, x, y, Some(p.text_dim));
+            text_x += marker + 4.0;
+        }
+        _ => *numbered = 0,
+    }
+    let text = engine.simple_layout_wrapped(&node.text, style, (x + width - text_x).max(INDENT));
+    let colour = if node.done { p.text_dim } else { p.text };
+    scene::draw_layout(out, root, &text, text_x, y, Some(colour));
+    text.height()
+}
+
+/// A canvas's layout: each card where it sits, scaled to the sheet, with the
+/// start of its text. `None` when nothing on it has a place yet.
+pub fn canvas(
+    engine: &mut TextEngine,
+    preview: &DocumentPreview,
+    sheet_h: f32,
+) -> Option<Miniature> {
+    let placed: Vec<(&PreviewNode, f32, f32, f32, f32)> = preview
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let place = node.place?;
+            let w = if place.w > 0 { place.w as f32 } else { 160.0 };
+            let h = place.h.map_or(CANVAS_CARD_H, |h| h as f32);
+            Some((node, place.x as f32, place.y as f32, w, h))
+        })
+        .collect();
+    if placed.is_empty() {
+        return None;
+    }
+    let min_x = placed.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+    let min_y = placed.iter().map(|c| c.2).fold(f32::INFINITY, f32::min);
+    let max_x = placed
+        .iter()
+        .map(|c| c.1 + c.3)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = placed
+        .iter()
+        .map(|c| c.2 + c.4)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let (span_w, span_h) = ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
+    let inner_w = SHEET_W - 2.0 * PAD;
+    let inner_h = (sheet_h - 2.0 * PAD).max(1.0);
+    let k = (inner_w / span_w).min(inner_h / span_h).min(1.0);
+    let off_x = PAD + (inner_w - span_w * k) * 0.5;
+    let off_y = PAD + (inner_h - span_h * k) * 0.5;
+    let mut out = Scene::new();
+    let p = theme::p();
+    let root = Affine::IDENTITY;
+    for (node, x, y, w, h) in placed {
+        let rect = Rect::new(
+            off_x + (x - min_x) * k,
+            off_y + (y - min_y) * k,
+            w * k,
+            h * k,
+        );
+        let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, 6.0 * k.max(0.3));
+        scene::fill(&mut out, root, p.panel_bg, &shape);
+        scene::stroke(&mut out, root, p.panel_border, 1.0, &shape);
+        if !node.text.is_empty() && rect.w > 24.0 && rect.h > 16.0 {
+            let text = engine.simple_layout_wrapped(&node.text, theme::role::ui(), rect.w - 12.0);
+            out.push_clip_layer(
+                vello::peniko::Fill::NonZero,
+                root,
+                &scene::rect(rect.x, rect.y, rect.w, rect.h),
+            );
+            scene::draw_layout(
+                &mut out,
+                root,
+                &text,
+                rect.x + 6.0,
+                rect.y + 4.0,
+                Some(p.text),
+            );
+            out.pop_layer();
+        }
+    }
+    Some(Miniature {
+        scene: Arc::new(out),
+        sheet_h,
+    })
+}
+
+#[cfg(test)]
+mod tests;

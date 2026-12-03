@@ -1874,6 +1874,26 @@ impl Client {
         self.post("/v1/tasks/query", query)
     }
 
+    /// **What a Library card draws**, for the cards in view (Library
+    /// PLAN.final §5.4): each document's first nodes from the read model, with
+    /// the revision to cache on. No document is opened; a document the read
+    /// model has not reached is absent from the answer.
+    pub fn previews(
+        &self,
+        query: &koru_store_wire::previews::PreviewQuery,
+    ) -> Result<koru_store_wire::previews::PreviewResponse> {
+        self.post("/v1/previews", query)
+    }
+
+    /// **When every document of a workspace last changed** — what a grid
+    /// sorts by before it knows which cards are in view.
+    pub fn modified_times(
+        &self,
+        query: &koru_store_wire::previews::ModifiedTimesQuery,
+    ) -> Result<koru_store_wire::previews::ModifiedTimesResponse> {
+        self.post("/v1/previews/times", query)
+    }
+
     /// The document a client joins to see what a workspace contains.
     pub fn manifest(&self, workspace: WorkspaceId) -> Result<DocumentId> {
         let reference: ManifestRef = self.get(&format!(

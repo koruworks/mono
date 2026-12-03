@@ -238,6 +238,11 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // a second scope on one route would be half a permission model
             // whose whole is deferred.
             _ if route.path == "/v1/tasks/query" => {}
+            // **The Library's previews and times** read the same derived
+            // model and change nothing. A POST because a request names up to
+            // a screenful of document ids, which do not belong in a URL the
+            // access log keeps (Library PLAN.final §5.4).
+            _ if route.path == "/v1/previews" || route.path == "/v1/previews/times" => {}
             // Reminder category queries carry explicit device time context in
             // the body; they are reads despite using POST.
             _ if route.path == "/v1/profiles/{id}/reminders/query" => {}
@@ -388,8 +393,9 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // rows over two more paths. Final document removal adds two internal
     // adapter paths for freezing and releasing the local source.
     // Device-local directory bindings add three scoped operations over two internal paths.
-    assert_eq!(ROUTES.len(), 139, "a row was added or removed");
-    assert_eq!(paths.len(), 114, "a path was added or removed");
+    // The Library's previews and times are two public rows over two paths.
+    assert_eq!(ROUTES.len(), 141, "a row was added or removed");
+    assert_eq!(paths.len(), 116, "a path was added or removed");
 }
 
 #[test]

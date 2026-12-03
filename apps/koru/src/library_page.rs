@@ -15,10 +15,16 @@
 //! [`Request`] the container answers. It owns only what it draws — the cards'
 //! geometry, the pointer, the keyboard's card and the scroll.
 //!
-//! P1 draws each card as its title over the kind's glyph; P2 puts a preview
-//! where the glyph is, and P2's `CardGrid` takes over the rows so only the
-//! cards in view are built.
+//! **P2: previews.** A page's card is a miniature of its first screen, a
+//! canvas's a miniature of its layout ([`miniature`]), from a store preview
+//! the container fetched off the frame thread; each is laid out once per
+//! revision and kept as a `Scene`. Until a preview arrives, and for a file or
+//! a folder, the card wears its kind's glyph. The rows are a
+//! [`CardGrid`](koru_ui::card_grid::CardGrid): only the rows in view, and an
+//! overscan, are built, between two spacers that keep the scroll honest.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use koru_core::explore::{KIND_CANVAS, KIND_FILE, KIND_FOLDER};
@@ -29,6 +35,8 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Space};
 use koru_draw::{ImageCache, el, icons};
 use koru_i18n::{Key as Label, t};
+use koru_store_wire::previews::DocumentPreview;
+use koru_ui::card_grid::{CardGrid, GridLayout};
 use koru_ui::preview_tile::PreviewTile;
 use koru_workspace_host::View;
 use vello::Scene;
@@ -37,8 +45,17 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+pub mod miniature;
+
 /// The narrowest a card is allowed to get before the grid drops a column.
 const CARD_MIN_W: f32 = 168.0;
+/// A card's thumbnail height: a page's first screen at card size.
+const PREVIEW_H: f32 = 132.0;
+/// The gap between cards, across and down: [`Space::S3`], which the rows
+/// are laid out with — the grid has to count in the same step.
+const CARD_GAP: f32 = 12.0;
+/// Rows built beyond the screen, above and below.
+const OVERSCAN_ROWS: usize = 1;
 /// The page's side margin, as the column count is decided before layout; the
 /// layout itself pads with [`Space::S8`], which this mirrors.
 const PAGE_PAD_W: f32 = 32.0;
@@ -67,17 +84,29 @@ pub enum Request {
     OpenFolder(DocumentId),
 }
 
-/// A card: the shared [`PreviewTile`] with the kind's glyph where P2's
-/// preview goes.
+/// A card: the shared [`PreviewTile`] at card size, its preview area showing
+/// the item's miniature once there is one, its kind's glyph until then.
 struct Card {
     title: String,
     glyph: char,
     selected: bool,
+    miniature: Option<Arc<miniature::Miniature>>,
+}
+
+fn card_tile(title: &str, selected: bool, glyph: char) -> PreviewTile<'_> {
+    PreviewTile::new(title, selected)
+        .with_preview_height(PREVIEW_H)
+        .with_glyph(glyph)
+}
+
+/// A card's height, from the tile it draws.
+fn card_h() -> f32 {
+    card_tile("", false, icons::DOCUMENT).height()
 }
 
 impl el::Leaf for Card {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
-        (CARD_MIN_W, PreviewTile::H)
+        (CARD_MIN_W, card_h())
     }
 
     fn paint(
@@ -89,19 +118,28 @@ impl el::Leaf for Card {
         _: &el::FrameCx,
         state: el::ElState,
     ) {
-        PreviewTile::new(&self.title, self.selected || state.focused).draw(
+        let tile = card_tile(&self.title, self.selected, self.glyph).focused(state.focused);
+        let miniature = self.miniature.clone();
+        tile.draw(
             scene,
             root,
             engine,
             at,
             state.hovered,
             1.0,
-            |_, _, _| {},
+            |scene, root, area| {
+                if let Some(miniature) = &miniature {
+                    miniature::paint(miniature, scene, root, area);
+                }
+            },
         );
+        if self.miniature.is_some() {
+            return;
+        }
         // The glyph over the preview area, drawn after the tile with the same
         // engine: the tile's closure cannot borrow it, and the ring and the
         // label never reach the middle of the preview.
-        let area = PreviewTile::preview_rect(at);
+        let area = tile.preview_area(at);
         let size = GLYPH;
         let slot = Rect::new(
             area.x + (area.w - size) * 0.5,
@@ -120,8 +158,8 @@ impl el::Leaf for Card {
     }
 }
 
-/// The glyph a card of `kind` wears until P2 gives it a preview — the same
-/// marks the Library tree uses for each kind.
+/// The glyph a card of `kind` wears beside its name, and over its preview
+/// area until a preview arrives — the same marks the Library tree uses.
 fn glyph_of(item: &Item) -> char {
     match item.kind {
         KIND_FOLDER => icons::FOLDER,
@@ -156,6 +194,15 @@ pub struct LibraryPage {
     /// Columns at the last layout, for the arrow keys.
     columns: usize,
     pending: Option<Request>,
+    /// The store previews the container has handed this page, by item.
+    previews: HashMap<DocumentId, Arc<DocumentPreview>>,
+    /// Miniatures laid out from them, kept until the revision moves.
+    miniatures: HashMap<DocumentId, (String, Arc<miniature::Miniature>)>,
+    /// Where the grid starts inside the scrolled sheet, from the last frame —
+    /// what turns the scroll offset into the grid's visible band.
+    grid_top: f32,
+    /// The items the last layout built — what the container fetches for.
+    in_view: Vec<DocumentId>,
 }
 
 impl LibraryPage {
@@ -176,7 +223,75 @@ impl LibraryPage {
             focus: None,
             columns: 1,
             pending: None,
+            previews: HashMap::new(),
+            miniatures: HashMap::new(),
+            grid_top: 0.0,
+            in_view: Vec::new(),
         }
+    }
+
+    /// **The items the last layout built** — the cards in view and the
+    /// overscan — whose previews the container fetches. Pages and canvases
+    /// only: a file and a folder draw no miniature yet.
+    pub fn in_view(&self) -> &[DocumentId] {
+        &self.in_view
+    }
+
+    /// Hand the page the previews it has: `preview_of` answers for each item.
+    /// Answers whether a card will draw differently.
+    pub fn set_previews(
+        &mut self,
+        preview_of: impl Fn(DocumentId) -> Option<Arc<DocumentPreview>>,
+    ) -> bool {
+        let mut changed = false;
+        for item in &self.items {
+            if !matches!(item.kind, koru_core::explore::KIND_DOCUMENT | KIND_CANVAS) {
+                continue;
+            }
+            let Some(preview) = preview_of(item.id) else {
+                continue;
+            };
+            let same = self
+                .previews
+                .get(&item.id)
+                .is_some_and(|had| had.revision == preview.revision);
+            if !same {
+                self.previews.insert(item.id, preview);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The miniature for `item`, laid out now if its preview moved since.
+    fn miniature_of(&mut self, item: &Item, area_w: f32) -> Option<Arc<miniature::Miniature>> {
+        let preview = self.previews.get(&item.id)?.clone();
+        let sheet_h = miniature::sheet_h_for(area_w.max(1.0), PREVIEW_H);
+        // Kept until the document moves — or the card's shape does enough
+        // that the sheet would show a different amount of the page.
+        if let Some((revision, made)) = self.miniatures.get(&item.id)
+            && *revision == preview.revision
+            && (made.sheet_h - sheet_h).abs() < miniature::SHEET_W * 0.1
+        {
+            return Some(made.clone());
+        }
+        let started = Instant::now();
+        let made = if item.kind == KIND_CANVAS {
+            miniature::canvas(&mut self.engine, &preview, sheet_h)?
+        } else {
+            miniature::page(&mut self.engine, &preview, sheet_h)
+        };
+        if crate::mainview::library_debug() {
+            eprintln!(
+                "[library] miniature laid out in {} us ({} nodes)",
+                started.elapsed().as_micros(),
+                preview.nodes.len()
+            );
+        }
+        let made = Arc::new(made);
+        self.miniatures
+            .insert(item.id, (preview.revision.clone(), made.clone()));
+        Some(made)
     }
 
     /// The folder's title, the folders above it and what it holds, read by the
@@ -227,10 +342,30 @@ impl LibraryPage {
         el::Key::model(id.as_uuid().as_u128(), "crumb")
     }
 
+    fn grid() -> CardGrid {
+        CardGrid {
+            min_card_w: CARD_MIN_W,
+            gap: CARD_GAP,
+            card_h: card_h(),
+            overscan_rows: OVERSCAN_ROWS,
+        }
+    }
+
+    fn grid_layout(&self) -> GridLayout {
+        let width = (self.viewport.0 - 2.0 * PAGE_PAD_W).max(0.0);
+        Self::grid().layout(
+            width,
+            self.items.len(),
+            self.scroll - self.grid_top,
+            self.viewport.1,
+        )
+    }
+
+    #[cfg(test)]
     fn columns_for(width: f32) -> usize {
-        let usable = (width - 2.0 * PAGE_PAD_W).max(CARD_MIN_W);
-        let gap = PreviewTile::GAP;
-        (((usable + gap) / (CARD_MIN_W + gap)).floor() as usize).max(1)
+        Self::grid()
+            .layout((width - 2.0 * PAGE_PAD_W).max(0.0), 0, 0.0, 0.0)
+            .columns
     }
 
     fn tree(&mut self) -> el::El {
@@ -279,27 +414,45 @@ impl LibraryPage {
                     .name_text(name(&self.title)),
             );
 
-        let columns = Self::columns_for(self.viewport.0);
+        let layout = self.grid_layout();
+        let columns = layout.columns;
         self.columns = columns;
+        // **The grid builds the rows in view**, and replaces its whole
+        // accessibility subtree with them (`ATTENTION.document-delete.md`):
+        // a row scrolled out is not patched, it is simply not built.
         let mut grid = el::col("Library cards")
-            .gap(Space::S3)
             .semantics(el::Role::List)
             .name(Label::LibraryContents);
         if self.items.is_empty() {
             grid =
                 grid.child(el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT));
         }
-        for (r, chunk) in self.items.chunks(columns).enumerate() {
+        if layout.space_above > 0.0 {
+            grid = grid.child(el::boxed("Library rows above").h(el::Length::Runtime(
+                layout.space_above,
+                "card rows above the view",
+            )));
+        }
+        let built = layout.items(self.items.len());
+        self.in_view = self.items[built.clone()]
+            .iter()
+            .filter(|item| matches!(item.kind, koru_core::explore::KIND_DOCUMENT | KIND_CANVAS))
+            .map(|item| item.id)
+            .collect();
+        let card_w = layout.card_w;
+        let items: Vec<Item> = self.items[built.clone()].to_vec();
+        for chunk in items.chunks(columns) {
             let mut row = el::row("Library card row").gap(Space::S3);
-            for (c, item) in chunk.iter().enumerate() {
-                let index = r * columns + c;
+            for item in chunk {
+                let miniature = self.miniature_of(item, card_w);
                 row = row.child(
                     el::leaf(
                         "Library card",
                         Card {
                             title: name(&item.title),
                             glyph: glyph_of(item),
-                            selected: self.focus == Some(index),
+                            selected: false,
+                            miniature,
                         },
                     )
                     .semantic()
@@ -316,7 +469,13 @@ impl LibraryPage {
             for _ in chunk.len()..columns {
                 row = row.child(el::spacer().fill());
             }
-            grid = grid.child(row);
+            grid = grid.child(row.pad_bottom(Space::S3));
+        }
+        if layout.space_below > 0.0 {
+            grid = grid.child(el::boxed("Library rows below").h(el::Length::Runtime(
+                layout.space_below,
+                "card rows below the view",
+            )));
         }
 
         el::col("Library page").child(
@@ -445,6 +604,8 @@ impl View for LibraryPage {
 
     fn invalidate(&mut self) {
         self.cache.clear();
+        // Colours and fonts are baked into a miniature's scene.
+        self.miniatures.clear();
     }
 
     fn animating(&self) -> bool {
@@ -495,6 +656,9 @@ impl View for LibraryPage {
             }),
         );
         frame.paint(&tree, scene, root, &mut self.engine);
+        if let Some(grid) = frame.rect_of("Library cards") {
+            self.grid_top = grid.y + self.scroll;
+        }
         self.frame = Some(frame);
     }
 }

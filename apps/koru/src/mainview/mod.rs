@@ -98,6 +98,7 @@ mod keys;
 mod launcher;
 pub(crate) mod layout;
 mod library;
+pub(crate) use library::library_debug;
 mod link_device;
 pub(crate) mod linked_devices;
 mod mini_app;
@@ -1000,6 +1001,10 @@ pub struct MainView {
     /// The centred **Move to…** picker, when open.
     move_to: Option<move_to::MoveToSurface>,
     directory_ui: directory_roots::DirectoryUi,
+    /// The Library cards' previews, fetched off the frame thread.
+    library_previews: library::LibraryPreviews,
+    /// The folder whose page was in front at the last maintenance pass.
+    library_front: Option<koru_core::DocumentId>,
     directory_files: directory_files::DirectoryFiles,
     directory_removal: directory_removal::State,
     directory_mutations: directory_mutations::State,
@@ -2128,6 +2133,8 @@ impl MainView {
             move_undo: None,
             move_to: None,
             directory_ui: directory_roots::DirectoryUi::default(),
+            library_previews: library::LibraryPreviews::default(),
+            library_front: None,
             directory_files: directory_files::DirectoryFiles::default(),
             directory_removal: directory_removal::State::default(),
             directory_mutations: directory_mutations::State::default(),
@@ -15181,6 +15188,8 @@ impl View for MainView {
             self.entity_trashed.remove(&key);
         }
         self.entries = Some(entries);
+        // The listing moved: a card's document may have too.
+        self.library_previews.refresh();
         self.adopt_canvas_kinds();
         self.adopt_folder_kinds();
         self.refresh_library_pages();
@@ -17124,6 +17133,9 @@ impl View for MainView {
 
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
+            self.library_previews
+                .busy()
+                .then(|| Instant::now() + Duration::from_millis(30)),
             self.directory_ui.deadline(),
             self.directory_files.deadline(),
             self.directory_mutations.deadline(),
@@ -17211,7 +17223,7 @@ impl View for MainView {
         let directories_changed = self.maintain_directories()
             | self.maintain_directory_files()
             | self.maintain_directory_file_close();
-        let preview_changed = self.maintain_explore_preview(now);
+        let preview_changed = self.maintain_explore_preview(now) | self.maintain_library_previews();
         let files_reader_changed = self.maintain_files_reader();
         self.refresh_help();
         if self.support.is_some() || self.fab.is_some() {

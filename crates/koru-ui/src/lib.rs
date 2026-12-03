@@ -32,6 +32,7 @@ pub mod button;
 pub mod button_group;
 pub mod caption;
 pub mod card;
+pub mod card_grid;
 pub mod chip;
 pub mod choice;
 pub mod clipboard;
