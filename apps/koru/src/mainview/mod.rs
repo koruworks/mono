@@ -13063,8 +13063,9 @@ impl View for MainView {
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
             TabView::Notepad(view) => View::mouse_double_click(view, doc, lx, ly),
         };
-        // A Profile page's double-clicked workspace opens through the window.
-        handled | self.drain_manage_requests()
+        // A Profile page's double-clicked workspace opens through the window,
+        // and a folder page's double-clicked file.
+        handled | self.drain_manage_requests() | self.drain_library_request(ws)
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {

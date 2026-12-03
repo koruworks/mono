@@ -1493,7 +1493,7 @@ pub const ROUTES: &[Route] = &[
         response: Some(|g| g.subschema_for::<PreviewResponse>()),
         scope: Some(Scope::ReadDocuments),
         summary: "What a Library card draws, from the read model",
-        returns: "for each document named — the cards in view, at most 120 — its first                   nodes in reading order with a card's worth of their text, heading level,                   list style, checkbox, image blob and, on a canvas, each card's place; the                   read model's revision to cache on; and when its content last changed. No                   document is opened. A document the read model has not reached is absent,                   and `projected: false` says this store has no read model at all",
+        returns: "for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all",
     },
     Route {
         method: "POST",
@@ -1504,7 +1504,7 @@ pub const ROUTES: &[Route] = &[
         response: Some(|g| g.subschema_for::<ModifiedTimesResponse>()),
         scope: Some(Scope::ReadDocuments),
         summary: "When every document of a workspace last changed, from the read model",
-        returns: "every document the read model holds in the workspace, with when its                   content last changed in milliseconds — what a grid sorts by before it                   knows which cards are in view. One indexed scan; no node is read",
+        returns: "every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read",
     },
     Route {
         method: "POST",

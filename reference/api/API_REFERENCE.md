@@ -662,6 +662,18 @@ What is outstanding, across workspaces, from the read model
 
 Returns: a page of tasks — each carrying workspace, document and node together, the `task:` reference that is both its identity and the page cursor, its lifecycle, its title, the breadcrumb that says where it lives, both trash answers under their own names, and every attribute the node holds — plus the attribute definitions and tag tables in scope, so a row draws without a second request. A POST for the same reason the attribute query is one: the filter travels in the body rather than in a URL that is written to the access log. Paging is a keyset on the task reference, so `next_after` continues and `restarted` says the cursor named a row the filter no longer matches. `updating_workspaces` names any workspace the answer may be behind on rather than waiting for it
 
+## POST `/v1/previews`
+
+What a Library card draws, from the read model
+
+Returns: for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all
+
+## POST `/v1/previews/times`
+
+When every document of a workspace last changed, from the read model
+
+Returns: every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read
+
 ## POST `/v1/search/navigated`
 
 Record that a search led somewhere

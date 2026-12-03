@@ -114,6 +114,8 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/import` — Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile> (Public)
 - POST `/v1/attributes/query` — Which nodes carry these attributes, across workspaces, from the read model (Public)
 - POST `/v1/tasks/query` — What is outstanding, across workspaces, from the read model (Public)
+- POST `/v1/previews` — What a Library card draws, from the read model (Public)
+- POST `/v1/previews/times` — When every document of a workspace last changed, from the read model (Public)
 - POST `/v1/search` — Search every workspace this store holds (Public)
 - POST `/v1/search/navigated` — Record that a search led somewhere (Public)
 - GET `/v1/readings/reader` — The reader that finds words in pictures, on this computer (Internal)

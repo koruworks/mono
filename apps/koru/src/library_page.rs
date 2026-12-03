@@ -594,6 +594,12 @@ impl View for LibraryPage {
         };
         if let Some(i) = self.items.iter().position(|i| Self::card_key(i) == hit) {
             self.focus = Some(i);
+            // **A file is chosen by a click and opened by a double-click**:
+            // it opens in another app, and a single click sending the person
+            // out of Koru is the surprise the Library row never made either.
+            if self.items[i].kind == KIND_FILE {
+                return true;
+            }
         }
         self.press(hit)
     }
@@ -609,8 +615,19 @@ impl View for LibraryPage {
         false
     }
 
-    fn mouse_double_click(&mut self, _: &WorkspaceDoc, _: f32, _: f32) -> bool {
-        false
+    fn mouse_double_click(&mut self, _: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
+            return false;
+        };
+        // The file a click only chose. Anything else opened on the first
+        // click, and opening it again would be a second tab's worth of work.
+        match self.items.iter().find(|i| Self::card_key(i) == hit) {
+            Some(item) if item.kind == KIND_FILE => {
+                self.pending = Some(Request::Open(item.clone()));
+                true
+            }
+            _ => false,
+        }
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {

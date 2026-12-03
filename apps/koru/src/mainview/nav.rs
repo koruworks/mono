@@ -20,6 +20,10 @@ use koru_editor::Editing;
 pub(super) enum UtilitySpot {
     Welcome,
     Settings(koru_settings_ui::PageId),
+    /// **Home**: the folder page of the workspace's top level. A folder's
+    /// page is a document stop — the folder is a document — but Home is no
+    /// document, so it is a page of the window's own, as Welcome is.
+    Home,
 }
 
 /// One place in the workspace, as back and forward understand it.
@@ -123,6 +127,7 @@ impl MainView {
         let utility = match &tab.view {
             TabView::Welcome(_) => Some(UtilitySpot::Welcome),
             TabView::Settings(view) => Some(UtilitySpot::Settings(view.page())),
+            TabView::Library(page) if page.folder.is_none() => Some(UtilitySpot::Home),
             _ => None,
         };
         if let Some(utility) = utility {
@@ -236,6 +241,28 @@ impl MainView {
             });
         }
         let doc = tab.view.root()?;
+        // **A folder's page is a place**: the folder is a document, and its
+        // page is where a card click leaves from. Without this arm the `else`
+        // below forgot it, and Back from the folder or page a card opened
+        // went past the grid it was opened from. No row and no caret: the
+        // grid's scroll is all there is to put back.
+        if let TabView::Library(_) = &tab.view {
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: tab.home.or(route.map(|route| route.1)),
+                document: tab.document,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                doc,
+                row: doc,
+                caret: 0,
+                selection: None,
+                scroll: tab.view.scroll(),
+            });
+        }
         let TabView::Leaf(leaf) = &tab.view else {
             return None;
         };
@@ -309,6 +336,15 @@ impl MainView {
     /// would walk Back into the bin; `step_history` already skips rather than
     /// stops, so refusing here is all it takes.
     pub(super) fn restore_spot(&mut self, ws: &WorkspaceDoc, spot: Spot) -> bool {
+        if spot.utility == Some(UtilitySpot::Home) {
+            self.restoring = true;
+            let restored = self.restore_home(spot.tab);
+            if restored {
+                self.tabs_mut().active_view().set_scroll(spot.scroll);
+            }
+            self.restoring = false;
+            return restored;
+        }
         if let Some(utility) = spot.utility {
             self.restoring = true;
             let found = self.panes.iter_groups().find_map(|(path, group)| {
@@ -336,6 +372,7 @@ impl MainView {
                     UtilitySpot::Settings(_) => {
                         self.open_settings_tab();
                     }
+                    UtilitySpot::Home => unreachable!("answered above"),
                 }
             }
             if let (UtilitySpot::Settings(page), TabView::Settings(view)) =
@@ -529,6 +566,48 @@ impl MainView {
         }
         self.restoring = false;
         ok
+    }
+
+    /// Back on Home: the tab the stop was made in, showing Home again. A card
+    /// opened in that tab replaced Home in it, so the tab is put back on Home
+    /// — the way Back re-points a tab a card click re-pointed. A tab since
+    /// closed, or now holding something Back must not replace, leaves Home a
+    /// tab of its own. `false` with no workspace: Home is a workspace's.
+    fn restore_home(&mut self, tab_id: u64) -> bool {
+        if self.current_workspace().is_none() {
+            return false;
+        }
+        let found = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.id == tab_id)
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            self.select(index);
+            let tab = self.tabs().active_tab();
+            if matches!(&tab.view, TabView::Library(page) if page.folder.is_none()) {
+                return true;
+            }
+            if tab.is_reusable() {
+                let home = self.library_home_tab();
+                let tab = self.tabs_mut().active_mut();
+                tab.view = home.view;
+                tab.label = home.label;
+                tab.document = None;
+                tab.invalidate_size();
+                self.mark_tab_widths_stale();
+                return true;
+            }
+        }
+        let home = self.library_home_tab();
+        self.tabs_mut().push(home);
+        self.mark_tab_widths_stale();
+        self.size_visible_groups();
+        self.ensure_tab_visible(self.tabs().active());
+        true
     }
 
     /// Back on a chat: the tab the stop was made in while it still shows

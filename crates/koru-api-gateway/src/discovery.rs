@@ -13,9 +13,7 @@
 use std::sync::Arc;
 
 use koru_api_discovery::{ClientHello, GatewayHello, GatewayResponse, SessionCredential};
-use koru_api_gateway_core::{
-    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MIGRATE_SCOPE, now_millis,
-};
+use koru_api_gateway_core::{Admission, GatewayState, VOUCHED_SCOPES, now_millis};
 
 /// **Ordering (2): claim the root before Store opens.**
 ///
@@ -84,18 +82,11 @@ impl Policy {
     /// mismatch, a spent grant. A destructive permission is never granted
     /// because a check could not be made.
     fn admit(&self, hello: &ClientHello) -> Admission {
-        // **Every vouched scope, not just the first one.** This named only
-        // `workspace.destroy` and worked because the manager asks for all of
-        // them together — a window naming only `workspace.migrate` was admitted
-        // ordinary and lost the scope it asked for, silently. A third scope made
-        // that a bug waiting rather than a latent one, so the predicate now
-        // names the set `effective_scopes` gates on.
-        let asks = hello
-            .requested_scopes
-            .iter()
-            .any(|scope| scope == WORKSPACE_DESTROY_SCOPE || scope == WORKSPACE_MIGRATE_SCOPE);
-        let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
-        else {
+        let (Some(agent), Some(grant), true) = (
+            self.agent.as_ref(),
+            hello.grant.clone(),
+            asks_vouched(hello),
+        ) else {
             return Admission::Ordinary;
         };
         if koru_api_client::grants::validate(agent, grant) {
@@ -106,10 +97,53 @@ impl Policy {
     }
 }
 
+/// **Whether `hello` names any scope only a vouched session gets** — every
+/// one of them, from the same list `effective_scopes` gates on. This named
+/// the workspace scopes alone, so a window asking only for directory access
+/// was admitted ordinary and refused every file it read or wrote.
+fn asks_vouched(hello: &ClientHello) -> bool {
+    hello
+        .requested_scopes
+        .iter()
+        .any(|scope| VOUCHED_SCOPES.contains(&scope.as_str()))
+}
+
 /// This run's correlation id.
 ///
 /// The instance id is correlation state, not document or account identity.
 /// Reusing the bearer entropy source also keeps this executable leaf small.
 pub(crate) fn instance_id() -> String {
     format!("{}-{}", std::process::id(), now_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello(scopes: &[&str]) -> ClientHello {
+        ClientHello {
+            product: "koru".into(),
+            client_version: "0".into(),
+            segment: "dev".into(),
+            api_version: 1,
+            requested_scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            grant: None,
+        }
+    }
+
+    /// **A window asking only for directory access is vouched for**, as one
+    /// asking for a workspace's removal is: every vouched scope sends the
+    /// grant to the Agent, and nothing else does.
+    #[test]
+    fn every_vouched_scope_asks_the_agent_and_no_other_does() {
+        for scope in VOUCHED_SCOPES {
+            assert!(asks_vouched(&hello(&[scope])), "{scope}");
+        }
+        assert!(asks_vouched(&hello(&[
+            koru_api_wire::directory_roots::READ_SCOPE,
+            koru_api_wire::directory_roots::WRITE_SCOPE,
+        ])));
+        assert!(!asks_vouched(&hello(&["store.read_documents"])));
+        assert!(!asks_vouched(&hello(&[])));
+    }
 }

@@ -5851,8 +5851,15 @@ impl ExploreView {
                     self.directory_tree.can_mutate,
                     (parts.dots.x + parts.dots.w, parts.dots.y + parts.dots.h),
                 )
-            } else {
+            } else if entry.kind == koru_api_client::directory_roots::DirectoryEntryKind::Directory
+            {
                 super::directory_tree::action_for(&entry)
+            } else {
+                // **A file on disk is chosen by a click and opened by a
+                // double-click** (`mouse_double_click`), as a file manager
+                // does: a click that opened a tab for every file the pointer
+                // passed through was the user's note of 2026-12-03.
+                None
             };
             return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
         }
@@ -6464,6 +6471,16 @@ impl ExploreView {
             return Outcome::Consumed;
         };
         let row = &self.rows[i];
+        // A file on disk: the first click chose it, this one opens it. A
+        // folder toggled on each press already.
+        if let Some(entry) = self.directory_row(row.node) {
+            if entry.kind == koru_api_client::directory_roots::DirectoryEntryKind::Directory {
+                return Outcome::Consumed;
+            }
+            return super::directory_tree::action_for(entry)
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         // The note glyph answered on the first click — opening the note — so
         // its lane is not the row's: a double-click that lands there must not
         // also open the file in its OS app on the way down.

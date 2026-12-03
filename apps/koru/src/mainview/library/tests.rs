@@ -471,3 +471,104 @@ fn closing_the_last_tab_shows_the_workspaces_top_level_as_cards() {
         .collect();
     assert_eq!(titles, ["Trips"]);
 }
+
+/// Press the card `nth` from the left on the folder page in front, with the
+/// keyboard, and say which document the window asked the shell for.
+fn open_card(v: &mut MainView, ws: &mut WorkspaceDoc, nth: usize) -> Option<DocumentId> {
+    let _ = requests(v);
+    for _ in 0..=nth {
+        v.key(
+            ws,
+            &Key::Named(NamedKey::ArrowRight),
+            None,
+            ModifiersState::empty(),
+        );
+    }
+    enter(v, ws);
+    requests(v).into_iter().find_map(|request| match request {
+        PaneRequest::Navigate {
+            target: koru_workspace_host::NavigationTarget::Document { document, .. },
+            ..
+        } => Some(document),
+        _ => None,
+    })
+}
+
+/// **A folder page is a stop in the history**: a card opens the folder it
+/// shows in the same tab, and Back returns to the page it was opened from.
+#[test]
+fn back_returns_from_a_folder_to_the_folder_page_it_was_opened_from() {
+    let (mut v, _) = container();
+    let (mut trips_ws, _) = a_folder("Trips");
+    let (mut japan_ws, _) = a_folder("Japan");
+    let trips = DocumentId::new();
+    let japan = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(japan, "Japan", KIND_FOLDER, Some(trips)),
+        ],
+        Some(trips),
+    );
+    assert!(View::show_active_document(&mut v, &trips_ws, Some(trips)));
+    let tab = v.tabs().active_tab().id;
+    assert_eq!(open_card(&mut v, &mut trips_ws, 0), Some(japan));
+    assert!(View::show_active_document(&mut v, &japan_ws, Some(japan)));
+    assert_eq!(active_page(&v).folder, Some(japan));
+    assert_eq!(
+        v.tabs().active_tab().id,
+        tab,
+        "the card opened in its own tab"
+    );
+
+    assert!(v.step_history(&japan_ws, -1));
+    assert!(View::show_active_document(&mut v, &trips_ws, Some(trips)));
+    assert_eq!(active_page(&v).folder, Some(trips));
+    assert_eq!(v.tabs().active_tab().id, tab);
+
+    assert!(v.step_history(&trips_ws, 1));
+    assert!(View::show_active_document(&mut v, &japan_ws, Some(japan)));
+    assert_eq!(
+        active_page(&v).folder,
+        Some(japan),
+        "and Forward goes back in"
+    );
+    let _ = &mut japan_ws;
+}
+
+/// **Home is a stop too**: Back from the folder a Home card opened puts the
+/// tab back on Home, and Forward goes into the folder again.
+#[test]
+fn back_returns_from_a_folder_to_home() {
+    let (mut v, mut workspace) = container();
+    let (trips_ws, _) = a_folder("Trips");
+    let trips = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![listed(trips, "Trips", KIND_FOLDER, None)],
+        None,
+    );
+    while v.tabs().len() > 1 {
+        assert!(v.close_requested(v.tabs().active()));
+    }
+    assert!(v.close_requested(v.tabs().active()));
+    assert_eq!(active_page(&v).folder, None, "Home");
+    let tab = v.tabs().active_tab().id;
+    assert_eq!(open_card(&mut v, &mut workspace.ws, 0), Some(trips));
+    assert!(View::show_active_document(&mut v, &trips_ws, Some(trips)));
+    assert_eq!(active_page(&v).folder, Some(trips));
+
+    assert!(v.step_history(&trips_ws, -1));
+    assert_eq!(active_page(&v).folder, None, "Back lands on Home");
+    assert_eq!(v.tabs().active_tab().id, tab, "in the same tab");
+    assert_eq!(v.tabs().active_tab().document, None);
+
+    assert!(v.step_history(&trips_ws, 1));
+    let _ = View::show_active_document(&mut v, &trips_ws, Some(trips));
+    assert_eq!(
+        active_page(&v).folder,
+        Some(trips),
+        "Forward goes into it again"
+    );
+}

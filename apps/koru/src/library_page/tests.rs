@@ -141,3 +141,52 @@ fn a_preview_is_taken_once_per_revision() {
     assert!(page.set_previews(|_| Some(preview.clone())));
     assert!(!page.set_previews(|_| Some(preview.clone())));
 }
+
+/// Lay `page` out as a draw would, so a pointer can find its cards.
+fn laid_out(page: &mut LibraryPage) {
+    let tree = page.tree(&ImageCache::new());
+    page.frame = Some(tree.layout(
+        &mut page.engine,
+        &mut page.cache,
+        Rect::new(0.0, 0.0, page.viewport.0, page.viewport.1),
+        el::FrameCx::root(),
+    ));
+}
+
+fn card_centre(page: &LibraryPage, item: &Item) -> (f32, f32) {
+    let rect = page
+        .frame
+        .as_ref()
+        .and_then(|frame| frame.node(LibraryPage::card_key(item)))
+        .map(|node| node.rect)
+        .expect("the card is laid out");
+    (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+}
+
+/// **A file's card is chosen by a click and opened by a double-click**: it
+/// opens in another app, so one click must not send the person out of Koru.
+/// A page's card still opens on the first click, as its Library row does.
+#[test]
+fn a_file_opens_on_a_double_click_and_a_page_on_a_click() {
+    let packing = item("Packing", KIND_DOCUMENT);
+    let map = item("map.png", KIND_FILE);
+    let mut page = page_with(vec![packing.clone(), map.clone()]);
+    laid_out(&mut page);
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+
+    let (x, y) = card_centre(&page, &map);
+    assert!(
+        page.mouse_down(&mut ws, x, y, false),
+        "the click chooses it"
+    );
+    assert_eq!(page.focus, Some(1));
+    assert_eq!(page.take_request(), None, "and opens nothing");
+    assert!(page.mouse_double_click(&ws, x, y));
+    assert_eq!(page.take_request(), Some(Request::Open(map)));
+
+    let (x, y) = card_centre(&page, &packing);
+    assert!(page.mouse_down(&mut ws, x, y, false));
+    assert_eq!(page.take_request(), Some(Request::Open(packing)));
+    assert!(!page.mouse_double_click(&ws, x, y), "opened once");
+    assert_eq!(page.take_request(), None);
+}

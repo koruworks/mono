@@ -5533,6 +5533,36 @@
         ],
         "type": "object"
       },
+      "DocumentPreview": {
+        "description": "One document as a card draws it.",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "modified_at": {
+            "description": "When its content last changed, in milliseconds since the epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewNode"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "description": "The read model's revision of the document, hex-encoded: what a cache\nkeys on, so a card is laid out again only when the document moved.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "revision",
+          "modified_at",
+          "nodes"
+        ],
+        "type": "object"
+      },
       "DocumentReference": {
         "additionalProperties": false,
         "properties": {
@@ -9606,6 +9636,53 @@
         ],
         "type": "object"
       },
+      "ModifiedTime": {
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "modified_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "modified_at"
+        ],
+        "type": "object"
+      },
+      "ModifiedTimesQuery": {
+        "description": "`POST /v1/previews/times`.",
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "type": "object"
+      },
+      "ModifiedTimesResponse": {
+        "description": "The answer to [`ModifiedTimesQuery`]: every document the read model holds\nin the workspace, with when its content last changed.",
+        "properties": {
+          "projected": {
+            "type": "boolean"
+          },
+          "times": {
+            "items": {
+              "$ref": "#/components/schemas/ModifiedTime"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "times",
+          "projected"
+        ],
+        "type": "object"
+      },
       "MouseEncoding": {
         "enum": [
           "legacy",
@@ -9858,6 +9935,34 @@
         "required": [
           "invocation",
           "answers"
+        ],
+        "type": "object"
+      },
+      "NodePlace": {
+        "description": "A node's place on a canvas, in canvas units.",
+        "properties": {
+          "h": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "w": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "w"
         ],
         "type": "object"
       },
@@ -10574,6 +10679,111 @@
           "restore"
         ],
         "type": "string"
+      },
+      "PreviewNode": {
+        "description": "One node of a preview.",
+        "properties": {
+          "blob": {
+            "description": "The content hash an image's (or a file's) bytes live at.",
+            "nullable": true,
+            "type": "string"
+          },
+          "depth": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "heading": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "The node kind's stored token: `paragraph`, `image`, `table`, …",
+            "type": "string"
+          },
+          "list_style": {
+            "nullable": true,
+            "type": "string"
+          },
+          "mime": {
+            "nullable": true,
+            "type": "string"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodePlace"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Where a canvas puts the node; absent on a page."
+          },
+          "text": {
+            "description": "The node's text, cut to a card's worth of characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "depth",
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "PreviewQuery": {
+        "description": "`POST /v1/previews`.",
+        "properties": {
+          "documents": {
+            "description": "The documents whose cards are in view, at most [`MAX_DOCUMENTS`].",
+            "items": {
+              "$ref": "#/components/schemas/DocumentId"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "description": "The most nodes each preview carries. Clamped by the store.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "documents",
+          "nodes"
+        ],
+        "type": "object"
+      },
+      "PreviewResponse": {
+        "description": "The answer to [`PreviewQuery`].",
+        "properties": {
+          "previews": {
+            "description": "One per document the read model holds, in the order asked. A document\nit has not reached yet is absent, and its card keeps showing its title.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentPreview"
+            },
+            "type": "array"
+          },
+          "projected": {
+            "description": "`false` when this store has no read model at all: nothing will arrive,\nand a card should not wait for it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "previews",
+          "projected"
+        ],
+        "type": "object"
       },
       "PriorAttempt": {
         "description": "What recovery could prove about the attempt a restart interrupted (§7.6).",
@@ -28715,6 +28925,116 @@
         },
         "security": [],
         "summary": "This document"
+      }
+    },
+    "/v1/previews": {
+      "post": {
+        "description": "for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponse"
+                }
+              }
+            },
+            "description": "for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "What a Library card draws, from the read model"
+      }
+    },
+    "/v1/previews/times": {
+      "post": {
+        "description": "every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModifiedTimesQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModifiedTimesResponse"
+                }
+              }
+            },
+            "description": "every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "When every document of a workspace last changed, from the read model"
       }
     },
     "/v1/profiles": {

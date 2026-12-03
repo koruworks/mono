@@ -222,6 +222,19 @@ fn token_hash(bearer: &str) -> [u8; 32] {
     *blake3::hash(bearer.as_bytes()).as_bytes()
 }
 
+/// **The scopes only a vouched session gets**: in neither list below, and
+/// minted only after the Agent has spent the caller's first-party grant. One
+/// list, read by [`effective_scopes`] and by the admission that decides
+/// whether to ask the Agent at all — two lists drifted once, and a window
+/// asking for directory access alone was admitted ordinary and refused every
+/// file read and write.
+pub const VOUCHED_SCOPES: &[&str] = &[
+    WORKSPACE_DESTROY_SCOPE,
+    WORKSPACE_MIGRATE_SCOPE,
+    DIRECTORY_READ_SCOPE,
+    DIRECTORY_WRITE_SCOPE,
+];
+
 fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
     const DEFAULT: &[&str] = &[
         "store.read_documents",
@@ -282,14 +295,7 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
             ALLOWED.contains(&scope.as_str())
                 || koru_session_api::ALL_SCOPES.contains(&scope.as_str())
                 || scope.as_str() == CONTROL_SCOPE
-                || (vouched
-                    && matches!(
-                        scope.as_str(),
-                        WORKSPACE_DESTROY_SCOPE
-                            | WORKSPACE_MIGRATE_SCOPE
-                            | DIRECTORY_READ_SCOPE
-                            | DIRECTORY_WRITE_SCOPE
-                    ))
+                || (vouched && VOUCHED_SCOPES.contains(&scope.as_str()))
         })
         .cloned()
         .collect()
