@@ -332,15 +332,14 @@ impl Leaf for ReadoutLeaf {
     }
 }
 
-/// A checkbox's side.
-pub const CHECK_BOX: koru_draw::theme::Metric =
-    koru_draw::theme::Metric::new("NOTE_CHECK_BOX", 16.0);
-/// The (i)'s side.
-pub const INFO_SIZE: koru_draw::theme::Metric =
-    koru_draw::theme::Metric::new("NOTE_INFO_SIZE", 16.0);
-/// A real button's height: the app's compact action's.
-pub const ACTION_H: koru_draw::theme::Metric =
-    koru_draw::theme::Metric::new("ACTION_BUTTON_H", koru_ui::button::ActionButton::H);
+/// A checkbox's side: the 16 px step.
+pub const CHECK_BOX: koru_draw::theme::Space = koru_draw::theme::Space::S4;
+/// The (i)'s side, the checkbox's.
+pub const INFO_SIZE: koru_draw::theme::Space = CHECK_BOX;
+/// A real button's height: the app's compact action's, which its type
+/// size and padding make.
+pub const ACTION_H: koru_draw::el::Length =
+    koru_draw::el::Length::Runtime(koru_ui::button::ActionButton::H, "ActionButton::H");
 
 /// **A checkbox** (2026-12-02): a rounded square, outlined when off,
 /// filled in the accent with a check in the accent's ink when on.
@@ -350,7 +349,10 @@ pub struct CheckLeaf {
 
 impl Leaf for CheckLeaf {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (CHECK_BOX.value, CHECK_BOX.value)
+        {
+            let side = CHECK_BOX.px(koru_draw::theme::Profile::Desktop);
+            (side, side)
+        }
     }
 
     fn paint(
@@ -386,7 +388,10 @@ pub struct InfoLeaf;
 
 impl Leaf for InfoLeaf {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (INFO_SIZE.value, INFO_SIZE.value)
+        {
+            let side = INFO_SIZE.px(koru_draw::theme::Profile::Desktop);
+            (side, side)
+        }
     }
 
     fn paint(

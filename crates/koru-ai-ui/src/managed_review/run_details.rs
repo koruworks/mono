@@ -699,13 +699,13 @@ impl koru_draw::el::Leaf for Mono {
         _: koru_draw::el::ElState,
     ) {
         let layout = engine.simple_layout_in(&self.words, crate::role::meta(), theme::code_stack());
-        let colour = if self.failed {
+        let color = if self.failed {
             theme::p().close_hover
         } else {
             theme::p().text
         };
         let y = at.y + (at.h - layout.height()) * 0.5;
-        scene::draw_layout(canvas, root, &layout, at.x, y, Some(colour));
+        scene::draw_layout(canvas, root, &layout, at.x, y, Some(color));
     }
 }
 

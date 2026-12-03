@@ -103,12 +103,12 @@ impl MainView {
                     .bots()
                     .menu_row(bot)
                     .is_some_and(|row| row.archived);
+                // **Settings, and the Bot's lifecycle** (Steven, 2026-12-03:
+                // "only show settings, everything else is inside the
+                // settings page"): name, face, role, model and folder are
+                // all edited there. Archive and Trash are not on that page,
+                // so they stay here.
                 vec![
-                    MenuAction::BotNewConversation,
-                    MenuAction::EditBotIdentity,
-                    MenuAction::EditBotRole,
-                    MenuAction::SwitchBotModel,
-                    MenuAction::MoveBotFolder,
                     MenuAction::BotSettings,
                     MenuAction::Divider,
                     if archived {

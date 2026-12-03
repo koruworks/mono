@@ -833,7 +833,7 @@ impl Leaf for CloseButton {
                 disabled: false,
             })
             .draw(canvas, root, engine);
-        if self.1 {
+        if self.1 && koru_draw::focus::shown() {
             scene::stroke(
                 canvas,
                 root,

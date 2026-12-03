@@ -596,7 +596,7 @@ impl VoiceSurface {
                     &scene::rrect(item.rect.x, item.rect.y, item.rect.w, item.rect.h, 8.0),
                 );
             }
-            if self.focus == item.control {
+            if self.focus == item.control && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     Affine::IDENTITY,

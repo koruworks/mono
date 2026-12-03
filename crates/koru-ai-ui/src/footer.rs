@@ -188,7 +188,7 @@ impl ChatSurface {
                     },
                     METRICS,
                 );
-                if self.focus == Focus::DismissNotice {
+                if self.focus == Focus::DismissNotice && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,

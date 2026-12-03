@@ -1549,7 +1549,7 @@ fn draw_choice(
             &scene::rrect(rect.x, rect.y, rect.w, rect.h, 6.0),
         );
     }
-    if focused {
+    if focused && koru_draw::focus::shown() {
         scene::stroke(
             canvas,
             root,

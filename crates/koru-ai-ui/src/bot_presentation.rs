@@ -140,7 +140,7 @@ pub(crate) fn draw_status(
         }),
     );
     frame.paint(&tree, canvas, root, engine);
-    if focused == Some(hit) {
+    if focused == Some(hit) && koru_draw::focus::shown() {
         let rect = status_rect(work, at.x, at.y, at.w);
         scene::stroke(
             canvas,

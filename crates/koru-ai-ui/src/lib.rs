@@ -275,7 +275,9 @@ enum FooterLink {
     Failure(managed_failure::FailureAction),
 }
 /// The chat column's widest (2026-11-24: "let's try 900px", from 800).
-const CONTENT_MAX_W: f32 = 900.0;
+/// Public so a host page beside a chat — a Bot's settings — keeps the same
+/// measure.
+pub const CONTENT_MAX_W: f32 = 900.0;
 const USER_MESSAGE_MAX_FRACTION: f32 = 0.70;
 /// The composer's toolbar row — the private mark, the spaces, the mode, the
 /// model chip and the send button: one control tall.

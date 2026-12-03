@@ -1946,6 +1946,7 @@ impl Lab {
                     // wears the window's ring while the keyboard is on it.
                     if let Some(part) = pointed.focused.and_then(|at| parts.get(at))
                         && !part.own_focus
+                        && koru_draw::focus::shown()
                     {
                         let gap = FOCUS_INSET.token.px(Profile::Desktop);
                         scene::stroke(

@@ -52,7 +52,7 @@ use koru_ai_ui::agent_catalog::config::modes;
 use koru_draw::el::{El, Frame, Key, Role, col, leaf, row, scroll_y, spacer, text};
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{Ink, Radius, Space, Surface, alias, roles};
+use koru_draw::theme::{Ink, Metric, Radius, Space, Surface, alias, roles};
 use koru_i18n::{Key as Words, t};
 use koru_ui::button::{ActionStyle, Lead};
 use koru_ui::text_field::Typed;
@@ -63,6 +63,11 @@ use super::controls::{ButtonLeaf, ChoiceLeaf, FieldLeaf, ToggleLeaf};
 use super::{BotView, SURFACE};
 use crate::bots::settings::Change;
 
+/// The widest the settings are set: the chat column's measure.
+const SETTINGS_W: Metric = Metric::new("BOT_SETTINGS_W", koru_ai_ui::CONTENT_MAX_W);
+/// A margin's share of the width beside the settings, next to the column's
+/// 1: next to nothing until the column reaches [`SETTINGS_W`].
+const MARGIN_WEIGHT: f32 = 1e-4;
 /// The region, a scroll viewport.
 pub(crate) const SETTINGS: Key = Key::surface(SURFACE, "settings");
 /// The header's *Settings*, which opens and closes the region.
@@ -361,7 +366,12 @@ impl BotView {
     /// Bot as the owner holds it; before that, the header's notice says the
     /// Bot is being read.
     pub(super) fn region(&self, engine: &mut TextEngine) -> El {
+        // **As wide as the conversation** (Steven, 2026-12-03: "a max width
+        // so it uses more or less the same width as the chat surface"),
+        // centred in a wider tab.
         let mut content = col("Bot settings content")
+            .fill()
+            .max_w(SETTINGS_W)
             .pad_x(alias::NAV_PAD)
             .pad_y(Space::S3)
             .gap(Space::S4)
@@ -411,7 +421,14 @@ impl BotView {
             .fill()
             .semantics(Role::Group)
             .name(Words::BotsSettings)
-            .child(content)
+            .child(
+                // The margins share only what the capped column leaves: a
+                // narrow tab gives the settings all of its width.
+                row("Bot settings measure")
+                    .child(spacer().fill_weight(MARGIN_WEIGHT))
+                    .child(content)
+                    .child(spacer().fill_weight(MARGIN_WEIGHT)),
+            )
     }
 
     fn about_card(&self, engine: &mut TextEngine) -> El {

@@ -4,7 +4,7 @@
 //! 2026-12-02: "The account selection should mimic the settings approach and
 //! list the account inside the model picker"; the board
 //! *koru-bots-model-picker*). Under *Account*, a row each: its tile — one or
-//! two initials in its own colour — its name, and under it its plan and when
+//! two initials in its own color — its name, and under it its plan and when
 //! its tightest limit resets; at the row's end that limit's bar and *N%
 //! left*, and a ✓ on the one this chat runs on. *Add account* ends the list.
 //! It replaced the strip of tiles at the popover's foot (2026-11-30), which

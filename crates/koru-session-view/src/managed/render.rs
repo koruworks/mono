@@ -706,7 +706,7 @@ fn draw_dynamic_approval(
         scene::stroke(
             canvas,
             root,
-            if focused {
+            if focused && koru_draw::focus::shown() {
                 theme::p().focus_ring
             } else {
                 theme::p().panel_border
@@ -764,7 +764,7 @@ fn draw_button(
     scene::stroke(
         canvas,
         root,
-        if focused {
+        if focused && koru_draw::focus::shown() {
             p.focus_ring
         } else if consequential {
             p.close_hover

@@ -220,7 +220,7 @@ impl ManageView {
             let b = history.back;
             let shape = scene::rrect(b.x - 6.0, b.y, b.w + 12.0, b.h, 6.0);
             scene::fill(canvas, root, p.hover_tint, &shape);
-            if self.page_focus == Some(Control::HistoryBack) {
+            if self.page_focus == Some(Control::HistoryBack) && koru_draw::focus::shown() {
                 scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &shape);
             }
         }
@@ -252,7 +252,7 @@ impl ManageView {
                 if event.opens && self.page_hover == Some(control) {
                     scene::fill(canvas, root, p.hover_tint, &inner);
                 }
-                if self.page_focus == Some(control) {
+                if self.page_focus == Some(control) && koru_draw::focus::shown() {
                     scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &inner);
                 }
                 koru_ui::text_paragraph::draw_line(

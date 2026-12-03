@@ -1767,3 +1767,40 @@ fn a_changed_bot_rereads_its_routines_instead_of_dropping_them() {
     f.view.take(Err(Failure::Unanswered));
     assert!(f.view.routines.held.is_none(), "an unread Bot lets them go");
 }
+
+/// **The settings are as wide as the conversation** (Steven, 2026-12-03:
+/// "a max width so it uses more or less the same width as the chat
+/// surface"): in a wide tab the cards stop at the chat column's measure,
+/// centred; in a narrow one they take the whole width.
+#[test]
+fn the_settings_keep_the_chat_columns_measure() {
+    let mut f = Fixture::opened(unpaused());
+    f.view.set_viewport(2000.0, 1600.0);
+    let (region, content) = f.view.with_frame(|_, frame| {
+        (
+            frame.node(SETTINGS).expect("the region").rect,
+            frame
+                .rect_of("Bot settings content")
+                .expect("the settings column"),
+        )
+    });
+    assert!(
+        (content.w - koru_ai_ui::CONTENT_MAX_W).abs() < 0.5,
+        "the chat column's measure: {content:?}"
+    );
+    let left = content.x - region.x;
+    let right = region.x + region.w - (content.x + content.w);
+    assert!((left - right).abs() < 16.0, "centred: {left} and {right}");
+
+    f.view.set_viewport(500.0, 1600.0);
+    let (region, content) = f.view.with_frame(|_, frame| {
+        (
+            frame.node(SETTINGS).expect("the region").rect,
+            frame.rect_of("Bot settings content").expect("the column"),
+        )
+    });
+    assert!(
+        content.w > region.w - 24.0,
+        "a narrow tab gives the settings its width: {content:?} in {region:?}"
+    );
+}

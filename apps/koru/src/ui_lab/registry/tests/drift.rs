@@ -571,6 +571,12 @@ const KORU_DRAW_MODULES: &[(&str, Module)] = &[
             "Bots branch: the animated Bot face drawn in avatars and activity rows; UI Lab record pending",
         ),
     ),
+    (
+        "focus",
+        Module::Excluded(
+            "whether focus rings show (keyboard) or hide (pointer), read by whatever paints a ring; no visual of its own",
+        ),
+    ),
     ("geometry", Module::Records(&["H-GEOMETRY"])),
     ("icons", Module::Records(&["P-ICONS"])),
     ("image", Module::Records(&["P-IMAGE"])),

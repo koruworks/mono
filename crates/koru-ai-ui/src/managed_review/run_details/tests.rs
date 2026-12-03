@@ -166,6 +166,19 @@ fn the_header_s_facts_open_the_details_above_the_result() {
     );
     assert!(target(&view, Part::RunFailedOnly).is_some());
     assert_eq!(view.review.cursor, Part::RunDetails);
+    assert_eq!(
+        view.focus,
+        Focus::Composer,
+        "a click leaves Enter to Done, not to the facts"
+    );
+    let enter = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, winit::keyboard::ModifiersState::empty()),
+        Some(true),
+        "Enter answers the result"
+    );
+    assert!(view.review.run_open, "and leaves the details as they were");
+    draw(&mut view);
     assert!(
         view.review_parts().contains(&Part::RunShowAll),
         "Tab reaches it"

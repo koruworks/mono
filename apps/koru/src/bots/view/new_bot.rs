@@ -130,7 +130,7 @@ pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
 /// *Join the waitlist*, after the cloud note (Steven, 2026-12-03).
 pub(crate) const JOIN_WAITLIST: Key = Key::surface(SURFACE, "join-waitlist");
 /// The site's Bot page, where the waitlist for Bots in the cloud is.
-pub(crate) const WAITLIST_URL: &str = "https://koru.do/bot";
+pub(crate) const WAITLIST_URL: &str = "https://koru.do/bots";
 pub(crate) const AGENTS: Key = Key::surface(SURFACE, "agents");
 pub(crate) const MANAGE_AGENTS: Key = Key::surface(SURFACE, "manage-agents");
 pub(crate) const AGENT_SETTINGS: Key = Key::surface(SURFACE, "agent-settings");

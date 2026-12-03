@@ -2378,7 +2378,7 @@ impl SettingsSurface {
         let on_row = row.rect.contains(pointer.0, pointer.1) && self.open.is_none();
         let focused = self.agent_focus_index() == Some(n);
         let dragged = self.agent_drag.is_some_and(|(from, _)| from == n);
-        if focused {
+        if focused && koru_draw::focus::shown() {
             scene::stroke(
                 scene_out,
                 root,

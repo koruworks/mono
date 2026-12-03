@@ -526,7 +526,7 @@ impl<'a> Face<'a> {
         }
         let row = face_row(self.face);
         let tone = &p.accents[usize::from(row.accent) % p.accents.len()];
-        let (fill, ink) = face_colours(tone, p);
+        let (fill, ink) = face_colors(tone, p);
         let g = geometry(self.face, size, self.pose);
         let here = root * Affine::translate((f64::from(at.x), f64::from(at.y)));
         // Another style's face: its own picture on the same rounded tile,
@@ -600,7 +600,7 @@ impl<'a> Face<'a> {
     }
 }
 
-/// How much more colour a face's tile has than its accent tone's fill.
+/// How much more color a face's tile has than its accent tone's fill.
 const FACE_SATURATION: f32 = 1.7;
 /// How far a face's tile goes towards the theme's text, so even the gray
 /// one stands off the page.
@@ -616,20 +616,20 @@ const FACE_INK_TO_TEXT: f32 = 0.35;
 /// go towards the theme's text — darker on a light theme, lighter on a dark
 /// one. The tones themselves stay: the editor's chips and highlights share
 /// them.
-pub fn face_colours(tone: &theme::AccentTone, p: &theme::Palette) -> (Color, Color) {
+pub fn face_colors(tone: &theme::AccentTone, p: &theme::Palette) -> (Color, Color) {
     (
         deepen(tone.fill, p),
         mix(tone.ink, p.text, FACE_INK_TO_TEXT),
     )
 }
 
-/// A tile's `colour` with more of its hue — each channel's distance from
-/// the colour's grey grown by [`FACE_SATURATION`] — and a step towards the
+/// A tile's `color` with more of its hue — each channel's distance from
+/// the color's gray grown by [`FACE_SATURATION`] — and a step towards the
 /// theme's text.
-fn deepen(colour: Color, p: &theme::Palette) -> Color {
-    let [r, g, b, a] = colour.components;
-    let grey = (r + g + b) / 3.0;
-    let more = |v: f32| (grey + (v - grey) * FACE_SATURATION).clamp(0.0, 1.0);
+fn deepen(color: Color, p: &theme::Palette) -> Color {
+    let [r, g, b, a] = color.components;
+    let gray = (r + g + b) / 3.0;
+    let more = |v: f32| (gray + (v - gray) * FACE_SATURATION).clamp(0.0, 1.0);
     mix(
         Color::new([more(r), more(g), more(b), a]),
         p.text.with_alpha(a),

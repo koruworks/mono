@@ -196,7 +196,7 @@ impl ChatSurface {
                     disabled,
                 })
                 .draw(canvas, root, &mut self.engine);
-            if focused && action == ReplyAction::Details {
+            if focused && action == ReplyAction::Details && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     root,

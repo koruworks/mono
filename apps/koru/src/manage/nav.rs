@@ -524,7 +524,7 @@ impl ManageView {
             scene::rect(line.x, line.y, line.w, line.h),
             |r| r.property("count", self.c.hidden_profile_count(), "controller"),
         );
-        if self.focus == Some(Entry::Hidden) {
+        if self.focus == Some(Entry::Hidden) && koru_draw::focus::shown() {
             scene::stroke(
                 canvas,
                 root,

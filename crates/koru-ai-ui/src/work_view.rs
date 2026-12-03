@@ -515,7 +515,7 @@ pub(crate) fn draw(
                 Some(p.text_dim),
             );
         }
-        if focused == Some(header_hit) {
+        if focused == Some(header_hit) && koru_draw::focus::shown() {
             let ring = header_rect(work, x, y);
             scene::stroke(
                 canvas,
@@ -675,6 +675,10 @@ pub(crate) fn hit(work: &WorkLayout, x: f32, y: f32, w: f32, px: f32, py: f32) -
 }
 
 fn draw_focus(canvas: &mut Scene, root: Affine, rect: Rect) {
+    // Only for the keyboard (koru_draw::focus).
+    if !koru_draw::focus::shown() {
+        return;
+    }
     scene::stroke(
         canvas,
         root,

@@ -308,7 +308,7 @@ pub(crate) fn draw(
                 &scene::rrect(rect.x, rect.y, rect.w, rect.h, ROW_RADIUS),
             );
         }
-        if focused(Hit::Preset(index)) {
+        if focused(Hit::Preset(index)) && koru_draw::focus::shown() {
             scene::stroke(
                 scene,
                 root,

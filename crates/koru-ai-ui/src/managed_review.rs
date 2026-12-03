@@ -2333,7 +2333,12 @@ impl ChatSurface {
                 })
                 .map(|(part, _, _)| *part)
         {
-            self.focus = Focus::RoutineReview;
+            // **A click leaves the keyboard in the composer** (Steven,
+            // 2026-12-03: "after I opened the run usage I'm not able to move
+            // ahead with enter, it keeps opening/closing the pane"): Enter
+            // stays Done's, as when the page opens. The cursor still marks
+            // the control, so Shift+Tab lands on it.
+            self.open_with_keys_in_composer();
             self.review.cursor = part;
             return Some(self.review_action(part));
         }

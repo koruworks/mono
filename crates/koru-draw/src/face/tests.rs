@@ -366,7 +366,7 @@ fn a_face_has_more_contrast_than_its_accent_tone() {
     for theme in crate::theme::themes::registered() {
         let p = theme.palette(crate::theme::Contrast::Standard);
         for tone in &p.accents {
-            let (fill, ink) = super::face_colours(tone, p);
+            let (fill, ink) = super::face_colors(tone, p);
             assert!(
                 (luma(fill) - luma(ink)).abs() > (luma(tone.fill) - luma(tone.ink)).abs(),
                 "{}",

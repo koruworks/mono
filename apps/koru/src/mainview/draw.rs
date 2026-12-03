@@ -1445,7 +1445,9 @@ impl MainView {
             Some(super::chrome_focus::LaneControl::New) if rects.new.w > 0.0 => Some(rects.new),
             _ => None,
         };
-        if let Some(slot) = focused {
+        if let Some(slot) = focused
+            && koru_draw::focus::shown()
+        {
             let chip = koru_ui::icon_button::hover_chip(slot);
             scene::stroke(
                 scene,
