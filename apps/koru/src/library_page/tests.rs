@@ -14,7 +14,7 @@ fn item(title: &str, kind: &'static str) -> Item {
 
 fn page_with(items: Vec<Item>) -> LibraryPage {
     let mut page = LibraryPage::new(DocumentId::new(), NodeId::new());
-    page.set_contents("Trips".into(), Vec::new(), items);
+    page.set_contents("Personal".into(), "Trips".into(), Vec::new(), items);
     page.set_viewport(900.0, 600.0);
     page
 }
@@ -25,8 +25,8 @@ fn page_with(items: Vec<Item>) -> LibraryPage {
 fn the_same_contents_twice_is_not_a_change() {
     let items = vec![item("Packing", KIND_DOCUMENT)];
     let mut page = page_with(items.clone());
-    assert!(!page.set_contents("Trips".into(), Vec::new(), items.clone()));
-    assert!(page.set_contents("Travel".into(), Vec::new(), items));
+    assert!(!page.set_contents("Personal".into(), "Trips".into(), Vec::new(), items.clone()));
+    assert!(page.set_contents("Personal".into(), "Travel".into(), Vec::new(), items));
 }
 
 /// **Enter on the keyboard's card opens it**, through the container: the

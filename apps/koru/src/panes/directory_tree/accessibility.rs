@@ -10,55 +10,37 @@ use koru_workspace_host::accessibility::{
 
 const SURFACE: &str = "directory-tree";
 const ROW: &str = "directory-row";
-const ADD: ControlPart = ControlPart::new("add");
 
 impl Tree {
     pub(crate) fn is_accessibility_target(&self, target: Occurrence) -> bool {
         self.enabled && self.index_of(target).is_some()
     }
     fn occurrence(&self, cx: &Context, index: usize) -> Option<Occurrence> {
-        if index == 0 {
-            Some(Occurrence::surface(cx.window, cx.view, SURFACE, ADD))
-        } else {
-            self.ids
-                .get(index - 1)
-                .map(|id| Occurrence::instance(cx.window, cx.view, ROW, *id, ControlPart::ROOT))
-        }
+        self.ids
+            .get(index)
+            .map(|id| Occurrence::instance(cx.window, cx.view, ROW, *id, ControlPart::ROOT))
     }
     fn index_of(&self, target: Occurrence) -> Option<usize> {
         match target.object {
-            ObjectKey::Surface(SURFACE) if target.part == ADD => Some(0),
-            ObjectKey::Instance { kind: ROW, id } if target.part == ControlPart::ROOT => self
-                .ids
-                .iter()
-                .position(|row| *row == id)
-                .map(|index| index + 1),
+            ObjectKey::Instance { kind: ROW, id } if target.part == ControlPart::ROOT => {
+                self.ids.iter().position(|row| *row == id)
+            }
             _ => None,
         }
     }
     pub(crate) fn semantics(&self, cx: &Context, band: Rect) -> SemanticNode {
-        let mut children = Vec::with_capacity(self.rows.len() + 1);
-        let add = SemanticNode::new(self.occurrence(cx, 0).unwrap(), Role::Button)
-            .with_label(koru_i18n::t(cx.lang, koru_i18n::Key::DirectoryAddFolder))
-            .with_bounds(self.row_rect(band, 0))
-            .with_actions([A11yAction::Click, A11yAction::Focus])
-            .disabled(!self.available);
-        children.push(if self.available {
-            add
-        } else {
-            add.with_description(koru_i18n::t(cx.lang, koru_i18n::Key::DirectoryUnavailable))
-        });
+        let mut children = Vec::with_capacity(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
-            let Some(occurrence) = self.occurrence(cx, index + 1) else {
+            let Some(occurrence) = self.occurrence(cx, index) else {
                 continue;
             };
             let mut node = SemanticNode::new(occurrence, Role::TreeItem)
                 .with_label(&row.name)
-                .with_bounds(self.row_rect(band, index + 1))
+                .with_bounds(self.row_rect(band, index))
                 .with_level(row.depth + 1)
                 .with_position(index)
                 .with_actions([A11yAction::Focus, A11yAction::ScrollIntoView]);
-            if self.action(index + 1).is_some() {
+            if self.action(index).is_some() {
                 node = node.with_action(A11yAction::Click);
             }
             if row.depth == 0 || (self.can_mutate && row.available) {
@@ -124,7 +106,7 @@ impl Tree {
         let index = self.index_of(target)?;
         self.list.selected = index;
         self.list
-            .ensure_visible(self.rows.len() + 1, (band.h - self.list.row_height).max(0.));
+            .ensure_visible(self.rows.len(), (band.h - self.list.row_height).max(0.));
         match action {
             A11yAction::ShowContextMenu => {
                 self.focused = true;
@@ -140,7 +122,7 @@ impl Tree {
                 Some(self.action(index))
             }
             A11yAction::Expand | A11yAction::Collapse => {
-                let row = self.rows.get(index.checked_sub(1)?)?;
+                let row = self.rows.get(index)?;
                 if row.kind != DirectoryEntryKind::Directory
                     || !row.available
                     || row.expanded == (action == A11yAction::Expand)

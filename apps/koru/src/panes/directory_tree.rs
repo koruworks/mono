@@ -2,6 +2,10 @@
 
 //! A local-files section composed from KoruNavList and SelectableList. Its
 //! targets never masquerade as native document nodes.
+//!
+//! **Only attached folders are rows.** Attaching one is the Library's `+` ›
+//! *External folder…* ([`Action::Add`]), so the section has no add row of its
+//! own, and with nothing attached it takes no room at all.
 use koru_api_client::directory_roots::{DirectoryEntryKind, DirectoryTarget};
 use koru_draw::{geometry::Rect, icons, scene, text::TextEngine, theme};
 use koru_ui::{
@@ -61,10 +65,8 @@ impl Default for Tree {
 impl Tree {
     pub fn set_rows(&mut self, rows: Vec<Row>) {
         let selected = self
-            .list
-            .selected
-            .checked_sub(1)
-            .and_then(|index| self.rows.get(index))
+            .rows
+            .get(self.list.selected)
             .map(|row| row.target.clone());
         let old: std::collections::HashMap<_, _> = self
             .rows
@@ -88,23 +90,23 @@ impl Tree {
         self.rows = rows;
         self.list.selected = selected
             .and_then(|target| self.rows.iter().position(|row| row.target == target))
-            .map_or(0, |index| index + 1);
+            .unwrap_or(0);
     }
     pub fn focus(&mut self, band: Rect) -> bool {
         if !self.enabled {
             return false;
         }
         self.focused = true;
-        self.list.selected = self.list.selected.min(self.rows.len());
+        self.list.selected = self.list.selected.min(self.rows.len().saturating_sub(1));
         self.list
-            .ensure_visible(self.rows.len() + 1, (band.h - self.list.row_height).max(0.));
+            .ensure_visible(self.rows.len(), (band.h - self.list.row_height).max(0.));
         true
     }
     pub fn reveal(&mut self, target: &DirectoryTarget, band: Rect) -> bool {
         let Some(index) = self.rows.iter().position(|row| &row.target == target) else {
             return false;
         };
-        self.list.selected = index + 1;
+        self.list.selected = index;
         self.focus(band)
     }
     fn row_rect(&self, band: Rect, index: usize) -> Rect {
@@ -119,7 +121,7 @@ impl Tree {
         self.focused
     }
     pub fn root_menu(&self, band: Rect) -> Option<Action> {
-        let row = self.rows.get(self.list.selected.checked_sub(1)?)?;
+        let row = self.rows.get(self.list.selected)?;
         if row.depth != 0 && !(self.can_mutate && row.available) {
             return None;
         }
@@ -133,9 +135,9 @@ impl Tree {
         if !self.enabled || !band.contains(x, y) {
             return None;
         }
-        self.list.selected =
-            self.list
-                .row_at(band.y + self.list.row_height, y, self.rows.len() + 1)?;
+        self.list.selected = self
+            .list
+            .row_at(band.y + self.list.row_height, y, self.rows.len())?;
         self.focused = true;
         self.root_menu(band).map(|action| match action {
             Action::RootMenu(target, _) => Action::RootMenu(target, (x, y)),
@@ -146,18 +148,16 @@ impl Tree {
         std::mem::take(&mut self.focused)
     }
     pub fn height(&self, available: f32) -> f32 {
-        if !self.enabled {
+        if !self.enabled || self.rows.is_empty() {
             return 0.;
         }
-        ((self.rows.len() + 2) as f32 * self.list.row_height)
+        // The heading and the attached folders.
+        ((self.rows.len()) as f32 * self.list.row_height)
             .min(available * 0.45)
             .max(0.)
     }
     fn action(&self, index: usize) -> Option<Action> {
-        if index == 0 {
-            return self.available.then_some(Action::Add);
-        }
-        let row = self.rows.get(index - 1)?;
+        let row = self.rows.get(index)?;
         if !row.available {
             return (row.kind != DirectoryEntryKind::Directory)
                 .then(|| Action::OpenInApp(row.target.clone()));
@@ -175,7 +175,7 @@ impl Tree {
         }
         let index = self
             .list
-            .row_at(band.y + self.list.row_height, y, self.rows.len() + 1)?;
+            .row_at(band.y + self.list.row_height, y, self.rows.len())?;
         self.list.selected = index;
         self.action(index)
     }
@@ -185,7 +185,7 @@ impl Tree {
             .pointer_inside
             .then(|| {
                 self.list
-                    .row_at(band.y + self.list.row_height, y, self.rows.len() + 1)
+                    .row_at(band.y + self.list.row_height, y, self.rows.len())
             })
             .flatten();
         let changed = self.hover != next;
@@ -195,7 +195,7 @@ impl Tree {
     pub fn scroll(&mut self, band: Rect, dy: f32) {
         self.list.scroll -= dy;
         self.list
-            .clamp_scroll(self.rows.len() + 1, (band.h - self.list.row_height).max(0.));
+            .clamp_scroll(self.rows.len(), (band.h - self.list.row_height).max(0.));
     }
     pub fn key(&mut self, band: Rect, key: &Key) -> Option<Option<Action>> {
         if !self.focused {
@@ -204,28 +204,24 @@ impl Tree {
         match key {
             Key::Named(NamedKey::ArrowUp) => {
                 self.list
-                    .step(-1, self.rows.len() + 1, band.h - self.list.row_height);
+                    .step(-1, self.rows.len(), band.h - self.list.row_height);
             }
             Key::Named(NamedKey::ArrowDown) => {
                 self.list
-                    .step(1, self.rows.len() + 1, band.h - self.list.row_height);
+                    .step(1, self.rows.len(), band.h - self.list.row_height);
             }
             Key::Named(NamedKey::Home) => {
                 self.list.selected = 0;
                 self.list
-                    .ensure_visible(self.rows.len() + 1, band.h - self.list.row_height);
+                    .ensure_visible(self.rows.len(), band.h - self.list.row_height);
             }
             Key::Named(NamedKey::End) => {
-                self.list.selected = self.rows.len();
+                self.list.selected = self.rows.len().saturating_sub(1);
                 self.list
-                    .ensure_visible(self.rows.len() + 1, band.h - self.list.row_height);
+                    .ensure_visible(self.rows.len(), band.h - self.list.row_height);
             }
             Key::Named(NamedKey::ArrowRight) => {
-                if let Some(row) = self
-                    .list
-                    .selected
-                    .checked_sub(1)
-                    .and_then(|index| self.rows.get(index))
+                if let Some(row) = self.rows.get(self.list.selected)
                     && row.kind == DirectoryEntryKind::Directory
                     && !row.expanded
                     && row.available
@@ -234,11 +230,7 @@ impl Tree {
                 }
             }
             Key::Named(NamedKey::ArrowLeft) => {
-                if let Some(row) = self
-                    .list
-                    .selected
-                    .checked_sub(1)
-                    .and_then(|index| self.rows.get(index))
+                if let Some(row) = self.rows.get(self.list.selected)
                     && row.kind == DirectoryEntryKind::Directory
                     && row.expanded
                 {
@@ -289,31 +281,14 @@ impl Tree {
             if y + self.list.row_height < top || y >= band.y + band.h {
                 continue;
             }
-            let (name, depth, kind, expanded, available) = if index == 0 {
-                (
-                    koru_i18n::t(
-                        crate::format::lang(),
-                        if self.available {
-                            koru_i18n::Key::DirectoryAddFolder
-                        } else {
-                            koru_i18n::Key::DirectoryUnavailable
-                        },
-                    ),
-                    0,
-                    None,
-                    false,
-                    self.available,
-                )
-            } else {
-                let row = &self.rows[index - 1];
-                (
-                    row.name.as_str(),
-                    row.depth,
-                    Some(row.kind),
-                    row.expanded,
-                    row.available,
-                )
-            };
+            let row = &self.rows[index];
+            let (name, depth, kind, expanded, available) = (
+                row.name.as_str(),
+                row.depth,
+                Some(row.kind),
+                row.expanded,
+                row.available,
+            );
             let mut item = NavItem::new(name).with_attention(!available);
             item = match kind {
                 None => item.with_add(),
@@ -354,7 +329,7 @@ impl Tree {
         let end = (start
             + ((band.h - self.list.row_height).max(0.) / self.list.row_height).ceil() as usize
             + 1)
-        .min(self.rows.len() + 1);
+        .min(self.rows.len());
         start.min(end)..end
     }
 }

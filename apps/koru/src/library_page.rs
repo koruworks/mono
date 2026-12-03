@@ -140,6 +140,8 @@ pub struct LibraryPage {
     /// the container's document-tab bookkeeping holds for this tab too.
     root: NodeId,
     title: String,
+    /// The path's first step: the workspace's own name (the user, 2026-12-02).
+    root_label: String,
     /// The folders above this one, outermost first.
     path: Vec<(DocumentId, String)>,
     items: Vec<Item>,
@@ -162,6 +164,7 @@ impl LibraryPage {
             folder,
             root,
             title: String::new(),
+            root_label: String::new(),
             path: Vec::new(),
             items: Vec::new(),
             engine: TextEngine::new(),
@@ -181,13 +184,19 @@ impl LibraryPage {
     /// an unchanged listing costs no layout.
     pub fn set_contents(
         &mut self,
+        root_label: String,
         title: String,
         path: Vec<(DocumentId, String)>,
         items: Vec<Item>,
     ) -> bool {
-        if self.title == title && self.path == path && self.items == items {
+        if self.root_label == root_label
+            && self.title == title
+            && self.path == path
+            && self.items == items
+        {
             return false;
         }
+        self.root_label = root_label;
         self.title = title;
         self.path = path;
         self.items = items;
@@ -239,7 +248,14 @@ impl LibraryPage {
         let mut crumbs = el::row("Library breadcrumb")
             .gap(Space::S1)
             .items_center()
-            .child(el::text(t(lang, Label::LibraryTitle)).role(theme::roles::HINT));
+            .child(
+                el::text(if self.root_label.is_empty() {
+                    t(lang, Label::LibraryTitle).to_owned()
+                } else {
+                    self.root_label.clone()
+                })
+                .role(theme::roles::HINT),
+            );
         for (id, title) in &self.path {
             crumbs = crumbs.child(el::text("/").role(theme::roles::HINT)).child(
                 el::text(name(title))

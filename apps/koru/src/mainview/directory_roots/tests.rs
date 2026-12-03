@@ -162,7 +162,7 @@ fn root_menu_assistive_action_uses_the_same_choice_and_retires_after_selection()
         .explore
         .directory_tree
         .semantics(&cx, view.explore.directory_band(cx.area))
-        .children[1]
+        .children[0]
         .occurrence;
     assert!(view.accessibility_action(
         &mut workspace.ws,
@@ -420,7 +420,7 @@ fn assistive_local_row_focus_replaces_chrome_and_ai_focus() {
         .explore
         .directory_tree
         .semantics(&cx, view.explore.directory_band(cx.area))
-        .children[1]
+        .children[0]
         .occurrence;
     view.chrome_focus = Some(ChromeStop::Lane(LaneControl::Toggle));
     view.ai_focused = true;

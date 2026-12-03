@@ -4648,7 +4648,7 @@ pub enum Key {
     UiLabTreeDragPurpose,
     UiLabQuickSwitchName,
     UiLabQuickSwitchPurpose,
-    /// The Library: pages, canvases, files and folders in one tree — the rail entry, its heading and the breadcrumb's first step (Library PLAN.final §5.2).
+    /// The view of one workspace's pages, canvases, files and folders: the rail tooltip, and the heading while no workspace is open (its heading is otherwise the workspace's own name).
     LibraryTitle,
     /// An empty Library's column, read out to a screen reader.
     LibraryEmpty,
@@ -4668,13 +4668,21 @@ pub enum Key {
     UiLabLibraryPageName,
     /// What the UI Lab says the folder page is for.
     UiLabLibraryPagePurpose,
+    /// The accessible name of the Library heading's `+`: add something here.
+    LibraryAdd,
+    /// The Library `+` menu's row that makes a page where the person is.
+    LibraryAddDocument,
+    /// The Library `+` menu's row that asks for a new folder's name.
+    LibraryAddFolder,
+    /// The Library `+` menu's row that attaches a folder on this computer's disk (a directory root).
+    LibraryAddExternalFolder,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3570] = [
+    pub const ALL: [Key; 3574] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -8245,6 +8253,10 @@ impl Key {
         Key::LibraryFolderEmpty,
         Key::UiLabLibraryPageName,
         Key::UiLabLibraryPagePurpose,
+        Key::LibraryAdd,
+        Key::LibraryAddDocument,
+        Key::LibraryAddFolder,
+        Key::LibraryAddExternalFolder,
     ];
 }
 
@@ -20510,8 +20522,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabTreeDragPurpose, en: "Where a row dragged in an indented list would land, when a closed row under it opens, and how fast the list scrolls at its edges. The document tree and the Lists section of the tasks rail share it.", es: "Dónde caería una fila arrastrada en una lista con sangría, cuándo se abre una fila cerrada bajo ella y a qué velocidad se desplaza la lista en sus bordes. Lo comparten el árbol de documentos y la sección Listas del panel de tareas.", pt_br: "Onde uma linha arrastada numa lista recuada cairia, quando uma linha fechada sob ela se abre e com que velocidade a lista rola nas bordas. A árvore de documentos e a seção Listas do painel de tarefas o compartilham.", de: "Wo eine in einer eingerückten Liste gezogene Zeile landen würde, wann sich eine geschlossene Zeile darunter öffnet und wie schnell die Liste an ihren Rändern scrollt. Der Dokumentbaum und der Bereich Listen der Aufgabenleiste teilen sie.", fr: "Où tomberait une ligne glissée dans une liste indentée, quand une ligne fermée sous elle s’ouvre et à quelle vitesse la liste défile à ses bords. L’arborescence des documents et la section Listes du rail des tâches le partagent.", ar: "أين سيستقر صف يُسحب في قائمة متدرجة، ومتى يُفتح صف مغلق تحته، وبأي سرعة تتمرر القائمة عند حوافها. تتشاركه شجرة المستندات وقسم القوائم في شريط المهام.", zh_hans: "在缩进列表中拖动一行时它会落在哪里、其下方折叠的行何时展开，以及列表在边缘滚动的速度。文档树和任务栏的“列表”部分共用它。", ja: "インデントされたリストでドラッグした行がどこに入るか、その下の閉じた行がいつ開くか、リストの端でどの速さでスクロールするかを決めます。ドキュメントツリーとタスクレールのリスト欄が共有します。" },
     Row { key: Key::UiLabQuickSwitchName, en: "Quick switch", es: "Cambio rápido", pt_br: "Troca rápida", de: "Schnellwechsel", fr: "Changement rapide", ar: "التبديل السريع", zh_hans: "快速切换", ja: "クイック切り替え" },
     Row { key: Key::UiLabQuickSwitchPurpose, en: "The list Ctrl+Tab shows of every open tab, most recently used first: hold Control and press Tab to move through it, let go to switch, and hover a row to close that tab.", es: "La lista que muestra Ctrl+Tab con todas las pestañas abiertas, la usada más recientemente primero: mantén Control y pulsa Tab para recorrerla, suelta para cambiar y pasa el puntero sobre una fila para cerrar esa pestaña.", pt_br: "A lista que Ctrl+Tab mostra com todas as abas abertas, a usada mais recentemente primeiro: segure Control e pressione Tab para percorrê-la, solte para trocar e passe o ponteiro sobre uma linha para fechar essa aba.", de: "Die Liste aller offenen Tabs, die Strg+Tab zeigt, der zuletzt benutzte zuerst: Strg halten und Tab drücken, um durchzugehen, loslassen, um zu wechseln, und mit dem Zeiger über eine Zeile fahren, um diesen Tab zu schließen.", fr: "La liste que Ctrl+Tab affiche de tous les onglets ouverts, le plus récemment utilisé d’abord : maintenez Ctrl et appuyez sur Tab pour la parcourir, relâchez pour changer, et survolez une ligne pour fermer cet onglet.", ar: "القائمة التي يعرضها Ctrl+Tab لكل التبويبات المفتوحة، الأحدث استخدامًا أولًا: اضغط مع الاستمرار على Control واضغط Tab للتنقل فيها، ثم اترك للتبديل، ومرّر المؤشر فوق صف لإغلاق ذلك التبويب.", zh_hans: "按 Ctrl+Tab 显示的所有已打开标签页列表，最近使用的在前：按住 Control 并按 Tab 在其中移动，松开即切换，将指针悬停在某一行上可关闭该标签页。", ja: "Ctrl+Tab で表示される、開いているすべてのタブのリストです。最近使ったものが先頭に並びます。Control を押したまま Tab を押して移動し、離すと切り替わります。行にポインターを合わせるとそのタブを閉じられます。" },
-    Row { key: Key::LibraryTitle, en: "Library", es: "Biblioteca", pt_br: "Biblioteca", de: "Bibliothek", fr: "Bibliothèque", ar: "المكتبة", zh_hans: "资料库", ja: "ライブラリ" },
-    Row { key: Key::LibraryEmpty, en: "Nothing in your library yet. Pages, canvases, files and folders you add appear here.", es: "Tu biblioteca aún está vacía. Las páginas, lienzos, archivos y carpetas que añadas aparecerán aquí.", pt_br: "Sua biblioteca ainda está vazia. As páginas, telas, arquivos e pastas que você adicionar aparecerão aqui.", de: "Deine Bibliothek ist noch leer. Seiten, Leinwände, Dateien und Ordner, die du hinzufügst, erscheinen hier.", fr: "Votre bibliothèque est encore vide. Les pages, canevas, fichiers et dossiers que vous ajoutez apparaîtront ici.", ar: "مكتبتك فارغة بعد. ستظهر هنا الصفحات واللوحات والملفات والمجلدات التي تضيفها.", zh_hans: "资料库中还没有内容。你添加的页面、画布、文件和文件夹会显示在这里。", ja: "ライブラリはまだ空です。追加したページ、キャンバス、ファイル、フォルダーがここに表示されます。" },
+    Row { key: Key::LibraryTitle, en: "Workspace", es: "Espacio de trabajo", pt_br: "Espaço de trabalho", de: "Arbeitsbereich", fr: "Espace de travail", ar: "مساحة العمل", zh_hans: "工作区", ja: "ワークスペース" },
+    Row { key: Key::LibraryEmpty, en: "Nothing in this workspace yet. Pages, canvases, files and folders you add appear here.", es: "Este espacio de trabajo aún está vacío. Las páginas, lienzos, archivos y carpetas que añadas aparecerán aquí.", pt_br: "Este espaço de trabalho ainda está vazio. As páginas, telas, arquivos e pastas que você adicionar aparecerão aqui.", de: "Dieser Arbeitsbereich ist noch leer. Seiten, Leinwände, Dateien und Ordner, die du hinzufügst, erscheinen hier.", fr: "Cet espace de travail est encore vide. Les pages, canevas, fichiers et dossiers que vous ajoutez apparaîtront ici.", ar: "مساحة العمل هذه فارغة بعد. ستظهر هنا الصفحات واللوحات والملفات والمجلدات التي تضيفها.", zh_hans: "此工作区中还没有内容。你添加的页面、画布、文件和文件夹会显示在这里。", ja: "このワークスペースにはまだ何もありません。追加したページ、キャンバス、ファイル、フォルダーがここに表示されます。" },
     Row { key: Key::LibraryNewFolder, en: "New folder", es: "Nueva carpeta", pt_br: "Nova pasta", de: "Neuer Ordner", fr: "Nouveau dossier", ar: "مجلد جديد", zh_hans: "新建文件夹", ja: "新しいフォルダー" },
     Row { key: Key::LibraryNewFolderMenu, en: "New folder…", es: "Nueva carpeta…", pt_br: "Nova pasta…", de: "Neuer Ordner …", fr: "Nouveau dossier…", ar: "مجلد جديد…", zh_hans: "新建文件夹…", ja: "新しいフォルダー…" },
     Row { key: Key::LibraryFolderName, en: "Folder name", es: "Nombre de la carpeta", pt_br: "Nome da pasta", de: "Ordnername", fr: "Nom du dossier", ar: "اسم المجلد", zh_hans: "文件夹名称", ja: "フォルダー名" },
@@ -20520,4 +20532,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LibraryFolderEmpty, en: "This folder is empty. Drag pages, canvases or files onto it in the sidebar.", es: "Esta carpeta está vacía. Arrastra páginas, lienzos o archivos sobre ella en la barra lateral.", pt_br: "Esta pasta está vazia. Arraste páginas, telas ou arquivos para ela na barra lateral.", de: "Dieser Ordner ist leer. Ziehe Seiten, Leinwände oder Dateien in der Seitenleiste darauf.", fr: "Ce dossier est vide. Faites glisser des pages, canevas ou fichiers dessus dans la barre latérale.", ar: "هذا المجلد فارغ. اسحب إليه صفحات أو لوحات أو ملفات في الشريط الجانبي.", zh_hans: "此文件夹为空。在侧边栏中将页面、画布或文件拖到它上面。", ja: "このフォルダーは空です。サイドバーでページ、キャンバス、ファイルをドラッグしてください。" },
     Row { key: Key::UiLabLibraryPageName, en: "Folder page", es: "Página de carpeta", pt_br: "Página de pasta", de: "Ordnerseite", fr: "Page de dossier", ar: "صفحة المجلد", zh_hans: "文件夹页面", ja: "フォルダーページ" },
     Row { key: Key::UiLabLibraryPagePurpose, en: "A Library folder opened as a grid of cards, one for each page, canvas, file and folder it holds, under the path to it. A card opens its item.", es: "Una carpeta de la Biblioteca abierta como una cuadrícula de tarjetas, una por cada página, lienzo, archivo y carpeta que contiene, bajo la ruta hasta ella. Una tarjeta abre su elemento.", pt_br: "Uma pasta da Biblioteca aberta como uma grade de cartões, um para cada página, tela, arquivo e pasta que ela contém, sob o caminho até ela. Um cartão abre seu item.", de: "Ein Bibliotheksordner als Raster aus Karten, eine für jede Seite, Leinwand, Datei und jeden Ordner darin, unter dem Pfad dorthin. Eine Karte öffnet ihr Element.", fr: "Un dossier de la Bibliothèque ouvert comme une grille de cartes, une pour chaque page, canevas, fichier et dossier qu’il contient, sous le chemin qui y mène. Une carte ouvre son élément.", ar: "مجلد في المكتبة يُفتح كشبكة من البطاقات، بطاقة لكل صفحة ولوحة وملف ومجلد يحتويه، تحت المسار المؤدي إليه. تفتح البطاقة عنصرها.", zh_hans: "以卡片网格打开的资料库文件夹：其中的每个页面、画布、文件和文件夹各占一张卡片，上方是通往它的路径。点按卡片即可打开对应项目。", ja: "ライブラリのフォルダーをカードのグリッドとして開いたものです。含まれるページ、キャンバス、ファイル、フォルダーごとに 1 枚のカードがあり、上にそこまでのパスが表示されます。カードを開くとその項目が開きます。" },
+    Row { key: Key::LibraryAdd, en: "Add", es: "Añadir", pt_br: "Adicionar", de: "Hinzufügen", fr: "Ajouter", ar: "إضافة", zh_hans: "添加", ja: "追加" },
+    Row { key: Key::LibraryAddDocument, en: "Document", es: "Documento", pt_br: "Documento", de: "Dokument", fr: "Document", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
+    Row { key: Key::LibraryAddFolder, en: "Folder…", es: "Carpeta…", pt_br: "Pasta…", de: "Ordner …", fr: "Dossier…", ar: "مجلد…", zh_hans: "文件夹…", ja: "フォルダー…" },
+    Row { key: Key::LibraryAddExternalFolder, en: "External folder…", es: "Carpeta externa…", pt_br: "Pasta externa…", de: "Externer Ordner …", fr: "Dossier externe…", ar: "مجلد خارجي…", zh_hans: "外部文件夹…", ja: "外部フォルダー…" },
 ];

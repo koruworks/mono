@@ -7517,3 +7517,22 @@ fn a_page_dragged_onto_the_folder_below_it_lands_inside() {
         other => panic!("expected MoveNodes, got {other:?}"),
     }
 }
+
+/// **The Library is headed with its workspace's own name** (the user,
+/// 2026-12-02): the column is exactly that workspace's contents. With no
+/// workspace open it reads the mode's word; another mode keeps its own.
+#[test]
+fn the_library_heading_is_the_open_workspaces_name() {
+    let mut view = ExploreView::new();
+    view.show_library();
+    assert_eq!(
+        view.heading_label(),
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryTitle)
+    );
+    let personal = WorkspaceEntry::new(koru_core::WorkspaceId::new(), "Personal", 0);
+    let current = personal.id;
+    view.set_context(vec![], ProfileId::new(), vec![personal], current);
+    assert_eq!(view.heading_label(), "Personal");
+    view.show_tasks();
+    assert_eq!(view.heading_label(), NavigatorMode::Tasks.label());
+}

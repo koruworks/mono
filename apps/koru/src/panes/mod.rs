@@ -293,6 +293,12 @@ pub enum Outcome {
     /// in front, else at the root (Library PLAN.final §5.1, Q6). The container
     /// knows which tab is in front, so the pane only reports the intent.
     NewFolder,
+    /// The Library's `+` was pressed: the container opens what can be added
+    /// — a document, a folder, an import, an external folder — hung under
+    /// the button at `at`.
+    LibraryNew {
+        at: (f32, f32),
+    },
     /// A row of the context column's **Tasks** section: go to that task's row
     /// in the document the column is about.
     ///

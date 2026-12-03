@@ -76,6 +76,8 @@ pub(crate) mod parts {
     /// The heading band's title: the app's name.
     /// The library heading's `…` and magnifier.
     pub const ACTIONS: ControlPart = ControlPart::new("actions");
+    /// The Library heading's `+`.
+    pub const NEW: ControlPart = ControlPart::new("new");
     /// The tree of rows, and what stands in its place when there are none.
     pub const TREE: ControlPart = ControlPart::new("tree");
     pub const EMPTY: ControlPart = ControlPart::new("empty");
@@ -968,6 +970,12 @@ impl ExploreView {
                     Some(Outcome::Consumed)
                 }
                 p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
+                p if p == parts::NEW => {
+                    let button = self.new_button(area);
+                    Some(Outcome::LibraryNew {
+                        at: (button.x, button.y + button.h),
+                    })
+                }
                 p if p == parts::TRASH => Some(Outcome::OpenTrash),
                 p if p == parts::EMPTY_ACTION => Some(self.empty_state().2),
                 _ => None,

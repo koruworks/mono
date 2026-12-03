@@ -41,7 +41,7 @@ fn typed_search_reveal_waits_for_row_then_focuses_and_scrolls_it() {
     assert!(!tree.reveal(&target, band));
     tree.set_rows((0..100).map(file).collect());
     assert!(tree.reveal(&target, band));
-    assert_eq!(tree.list.selected, 100);
+    assert_eq!(tree.list.selected, 99);
     assert!(tree.list.scroll > 0.);
     assert!(tree.has_focus());
 }
@@ -59,26 +59,28 @@ fn unavailable_root_context_action_is_typed_and_never_applies_to_child_files() {
     let band = Rect::new(0., 0., 300., 260.);
     assert!(tree.reveal(&target, band));
     assert!(matches!(tree.root_menu(band), Some(Action::RootMenu(found, _)) if found == target));
-    let row = tree.row_rect(band, 1);
+    let row = tree.row_rect(band, 0);
     assert!(
         matches!(tree.context(band, row.x + 1., row.y + 1.), Some(Action::RootMenu(found, _)) if found == target)
     );
-    tree.list.selected = 2;
+    tree.list.selected = 1;
     assert!(tree.root_menu(band).is_none());
 }
 
+/// **The section has no add row** — attaching a folder is the Library `+`'s
+/// *External folder…* — so the first row is the first attached folder, and a
+/// link in it only opens outside.
 #[test]
-fn unavailable_capability_cannot_add_and_links_only_open_externally() {
+fn the_first_row_is_the_first_attached_folder_and_links_only_open_externally() {
     let mut tree = Tree::default();
     tree.enabled = true;
-    assert_eq!(tree.action(0), None);
     tree.available = true;
-    assert_eq!(tree.action(0), Some(Action::Add));
+    assert_eq!(tree.action(0), None, "nothing attached, nothing to press");
     let mut row = file(0);
     row.kind = DirectoryEntryKind::Link;
     let target = row.target.clone();
     tree.rows.push(row);
-    assert_eq!(tree.action(1), Some(Action::OpenInApp(target)));
+    assert_eq!(tree.action(0), Some(Action::OpenInApp(target)));
 }
 
 #[test]
@@ -86,6 +88,7 @@ fn root_section_is_bounded_and_hidden_without_workspace() {
     let mut tree = Tree::default();
     assert_eq!(tree.height(400.), 0.);
     tree.enabled = true;
+    assert_eq!(tree.height(400.), 0., "nothing attached takes no room");
     tree.rows = (0..100).map(file).collect();
     assert_eq!(tree.height(400.), 180.);
     assert_eq!(tree.height(0.), 0.);
@@ -110,17 +113,17 @@ fn semantic_row_opens_typed_target_and_stale_row_cannot_open_replacement() {
     tree.available = true;
     tree.set_rows(vec![file(1), file(2)]);
     let cx = context();
-    let old = tree.semantics(&cx, cx.area).children[1].occurrence;
+    let old = tree.semantics(&cx, cx.area).children[0].occurrence;
     assert_eq!(
         tree.accessibility_action(old, accesskit::Action::Click, cx.area),
         Some(Some(Action::Open(file(1).target)))
     );
     tree.set_rows(vec![file(2), file(1)]);
-    assert_eq!(tree.semantics(&cx, cx.area).children[2].occurrence, old);
-    assert_eq!(tree.list.selected, 2);
+    assert_eq!(tree.semantics(&cx, cx.area).children[1].occurrence, old);
+    assert_eq!(tree.list.selected, 1);
     tree.set_rows(vec![file(2)]);
     tree.set_rows(vec![file(1), file(2)]);
-    assert_ne!(tree.semantics(&cx, cx.area).children[1].occurrence, old);
+    assert_ne!(tree.semantics(&cx, cx.area).children[0].occurrence, old);
     assert_eq!(
         tree.accessibility_action(old, accesskit::Action::Click, cx.area),
         None
@@ -138,7 +141,7 @@ fn semantic_unavailable_folder_is_named_and_cannot_expand() {
     let cx = context();
     let semantics = tree.semantics(&cx, cx.area);
     assert!(
-        !semantics.children[1]
+        !semantics.children[0]
             .description
             .as_deref()
             .unwrap_or_default()
@@ -146,7 +149,7 @@ fn semantic_unavailable_folder_is_named_and_cannot_expand() {
     );
     assert_eq!(
         tree.accessibility_action(
-            semantics.children[1].occurrence,
+            semantics.children[0].occurrence,
             accesskit::Action::Expand,
             cx.area
         ),

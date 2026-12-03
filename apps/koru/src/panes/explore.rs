@@ -942,6 +942,8 @@ pub struct ExploreView {
     pending_fold: Option<fold::Fold>,
     /// Whether the library heading's `…` actions button is under the pointer.
     actions_hover: bool,
+    /// The pointer is on the Library's `+`.
+    new_hover: bool,
     /// The row the active tab is showing, so the tree says where you are.
     selected: Option<NodeId>,
     /// The row the **keyboard** is on, which is not the same thing.
@@ -1189,6 +1191,29 @@ impl ExploreView {
     #[cfg(test)]
     pub fn row_kind(&self, node: NodeId) -> Option<&'static str> {
         self.row_kinds.get(&node).copied()
+    }
+
+    /// **What the Library is called where a person reads it**: the open
+    /// workspace's own name — the column is exactly that workspace's contents
+    /// (the user, 2026-12-02) — or the mode's word while no workspace is open.
+    /// Every other mode is its own word.
+    pub fn heading_label(&self) -> String {
+        if self.mode == NavigatorMode::Library
+            && let Some(name) = self.current_workspace_name()
+        {
+            return name.to_owned();
+        }
+        self.mode.label().to_owned()
+    }
+
+    /// The open workspace's name, when there is one and it has a name.
+    pub fn current_workspace_name(&self) -> Option<&str> {
+        let current = self.current?;
+        self.workspaces
+            .iter()
+            .find(|entry| entry.id == current)
+            .map(|entry| entry.name.as_str())
+            .filter(|name| !name.trim().is_empty())
     }
 
     pub fn show_library(&mut self) {
@@ -4903,6 +4928,16 @@ impl ExploreView {
         self.heading_part_rect(area, heading_elements::ACTIONS)
     }
 
+    /// The Library's `+`, left of the `…`; zero-sized in every other mode.
+    fn new_button(&self, area: Rect) -> Rect {
+        self.heading_part_rect(area, heading_elements::NEW)
+    }
+
+    fn new_at(&self, area: Rect, x: f32, y: f32) -> bool {
+        let button = self.new_button(area);
+        button.w > 0.0 && button.contains(x, y)
+    }
+
     fn actions_at(&self, area: Rect, x: f32, y: f32) -> bool {
         let button = self.actions_button(area);
         button.w > 0.0 && button.contains(x, y)
@@ -5538,6 +5573,13 @@ impl ExploreView {
             return Outcome::Consumed;
         }
 
+        if self.new_at(area, x, y) {
+            self.close_popover();
+            let button = self.new_button(area);
+            return Outcome::LibraryNew {
+                at: (button.x, button.y + button.h),
+            };
+        }
         if self.actions_at(area, x, y) {
             // The Chats heading's button is *New chat* (the review's note), not
             // a menu: the row that was at the list's head moved up here.
@@ -6345,6 +6387,7 @@ impl ExploreView {
             self.directory_tree.hover(directory_band, x, y)
         };
         let actions = popover.is_none() && self.actions_at(area, x, y);
+        let on_new = popover.is_none() && self.new_at(area, x, y);
         let on_footer = if popover.is_some() {
             None
         } else {
@@ -6355,7 +6398,7 @@ impl ExploreView {
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
             popover.is_none() && self.scrollbar_geom(area).is_some_and(|g| g.in_gutter(x, y));
-        let hover = if popover.is_some() || actions || on_footer.is_some() || scrollbar {
+        let hover = if popover.is_some() || actions || on_new || on_footer.is_some() || scrollbar {
             None
         } else {
             self.row_at(area, x, y)
@@ -6425,6 +6468,7 @@ impl ExploreView {
             || hover != self.hover
             || popover_part != self.popover_part
             || actions != self.actions_hover
+            || on_new != self.new_hover
             || on_footer != self.footer_hover
             || on_cta != self.cta_hover
             || on_subscribe != self.subscribe_hover
@@ -6432,6 +6476,7 @@ impl ExploreView {
         self.hover = hover;
         self.popover_part = popover_part;
         self.actions_hover = actions;
+        self.new_hover = on_new;
         self.footer_hover = on_footer;
         self.cta_hover = on_cta;
         self.subscribe_hover = on_subscribe;
@@ -7342,6 +7387,7 @@ impl ExploreView {
             || self.hover.is_some()
             || self.rail_hover.is_some()
             || self.actions_hover
+            || self.new_hover
             || self.footer_hover.is_some()
             || self.cta_hover
             || self.subscribe_hover
@@ -7349,6 +7395,7 @@ impl ExploreView {
         self.hover = None;
         self.rail_hover = None;
         self.actions_hover = false;
+        self.new_hover = false;
         self.footer_hover = None;
         self.cta_hover = false;
         self.subscribe_hover = false;
@@ -7460,6 +7507,7 @@ impl ExploreView {
         // it can be pressed.
         if self.hover.is_some()
             || self.actions_hover
+            || self.new_hover
             || self.cta_hover
             || self.subscribe_hover
             || self.footer_hover.is_some()

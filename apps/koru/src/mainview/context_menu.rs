@@ -235,6 +235,11 @@ pub enum MenuAction {
     /// *New folder…*: ask for a name, then file a folder where the person is
     /// (Library PLAN.final §5.1).
     NewFolder,
+    /// The Library `+` menu's rows (the user's 2026-12-02 note): a page in
+    /// the folder in front, a folder, and an attached disk folder.
+    LibraryAddDocument,
+    LibraryAddFolder,
+    LibraryAddExternalFolder,
     /// The last row of the Documents flyout when it lists recents: forget
     /// them. It moved here from the Welcome page, which no longer lists them.
     ClearRecents,
@@ -1252,6 +1257,16 @@ impl MenuAction {
             MenuAction::NewFolder => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryNewFolderMenu)
             }
+            MenuAction::LibraryAddDocument => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryAddDocument)
+            }
+            MenuAction::LibraryAddFolder => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryAddFolder)
+            }
+            MenuAction::LibraryAddExternalFolder => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::LibraryAddExternalFolder,
+            ),
             MenuAction::OpenRecentDocument(id) => {
                 return Cow::Owned(plus_recent_title(id));
             }
@@ -1712,7 +1727,9 @@ impl MenuAction {
             MenuAction::Documents | MenuAction::NewDocument => Some(koru_draw::icons::DOCUMENT),
             MenuAction::OpenRecentFile(_) => Some(koru_draw::icons::FILE),
             MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
-            MenuAction::NewFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::NewFolder | MenuAction::LibraryAddFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::LibraryAddDocument => Some(koru_draw::icons::DOCUMENT),
+            MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::LINK),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
@@ -2671,6 +2688,23 @@ pub fn session_items() -> Vec<MenuAction> {
         MenuAction::SessionMoveToProject,
         MenuAction::SessionTerminate,
     ]
+}
+
+/// The Library `+`: a document, a folder, the one Import list, and an
+/// external folder — what can be added where the person is (the user's
+/// 2026-12-02 note). The external folder is offered only where this build can
+/// attach one.
+pub fn library_add_items(external_folders: bool) -> Vec<MenuAction> {
+    let mut items = vec![
+        MenuAction::LibraryAddDocument,
+        MenuAction::LibraryAddFolder,
+        MenuAction::Divider,
+        MenuAction::ImportAs,
+    ];
+    if external_folders {
+        items.push(MenuAction::LibraryAddExternalFolder);
+    }
+    items
 }
 
 /// Formats behind *Import…* / *Import content…*. A projection of the shell's

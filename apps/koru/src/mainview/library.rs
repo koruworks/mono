@@ -74,12 +74,39 @@ impl MainView {
         true
     }
 
+    /// The Library `+` menu, hung under the button.
+    pub(super) fn open_library_add_menu(&mut self, at: (f32, f32)) -> bool {
+        let items = super::context_menu::library_add_items(self.explore.directory_tree.available);
+        let mut menu = super::context_menu::ContextMenu::new(
+            &mut self.engine,
+            super::context_menu::MenuSubject::NewTab,
+            at,
+            items,
+        );
+        let enabled = self.enabled_items(&menu);
+        menu.step(&enabled, 1);
+        self.menu = Some(menu);
+        true
+    }
+
+    /// *Document* from the Library `+`: a page inside the folder whose page
+    /// is in front (Q6), else the ordinary new page.
+    pub(super) fn new_document_here(&mut self) -> bool {
+        match self.folder_in_front() {
+            Some(parent) => self.ask_pane(PaneRequest::CreateDocumentIn {
+                parent,
+                title: String::new(),
+            }),
+            None => self.new_tab(),
+        }
+    }
+
     /// The folder page for `document`, already holding what the listing says
     /// is in it.
     pub(super) fn library_view(&self, document: DocumentId, root: NodeId) -> TabView {
         let mut page = LibraryPage::new(document, root);
         let (title, path, items) = self.folder_contents(document);
-        page.set_contents(title, path, items);
+        page.set_contents(self.library_root_label(), title, path, items);
         TabView::Library(Box::new(page))
     }
 
@@ -98,6 +125,14 @@ impl MainView {
                 .is_some_and(|kind| kind == KIND_FOLDER),
         };
         folder.then(|| self.library_view(document, root))
+    }
+
+    /// The first step of a folder page's path: the open workspace's name.
+    fn library_root_label(&self) -> String {
+        self.explore
+            .current_workspace_name()
+            .unwrap_or_default()
+            .to_owned()
     }
 
     /// A folder's title, the folders above it (outermost first) and what it
@@ -161,13 +196,14 @@ impl MainView {
             .into_iter()
             .map(|folder| (folder, self.folder_contents(folder)))
             .collect();
+        let root = self.library_root_label();
         let mut changed = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::Library(page) = &mut tab.view
                     && let Some((title, path, items)) = contents.get(&page.folder).cloned()
                 {
-                    changed |= page.set_contents(title, path, items);
+                    changed |= page.set_contents(root.clone(), title, path, items);
                 }
             }
         }

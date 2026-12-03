@@ -10,9 +10,13 @@ use koru_draw::theme::{IconSize, Ink, Radius, Space, metrics, roles};
 
 pub(super) const TITLE: Key = Key::surface("explore", "heading");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
+/// The Library's `+`: what can be added here — a document, a folder, an
+/// import, an external folder (Library P1, the user's 2026-12-02 note).
+pub(super) const NEW: Key = Key::surface("explore", "new");
 
 impl ExploreView {
     fn heading_tree(&self, width: f32) -> El {
+        let label = self.heading_label();
         let mut heading = row("Navigator heading")
             .pad_start(theme::Tagged::new(
                 "NAV_TITLE_PAD",
@@ -20,17 +24,36 @@ impl ExploreView {
             ))
             .gap(Space::S2)
             .child(
-                text(self.mode.label())
+                text(label.clone())
                     .id(TITLE)
                     .role(roles::PANE_TITLE)
                     .ink(Ink::Secondary)
                     .fill()
                     .truncate()
                     .semantics(Role::Heading)
-                    .name_text(self.mode.label()),
+                    .name_text(label),
             );
-        if width >= metrics::RAIL_SQUARE.value + Space::S3.px(theme::Profile::Desktop)
-            && (!actions::available(self.mode).is_empty() || self.mode == NavigatorMode::Chats)
+        let room = width >= metrics::RAIL_SQUARE.value + Space::S3.px(theme::Profile::Desktop);
+        if room && self.mode == NavigatorMode::Library {
+            heading = heading.child(
+                boxed("Navigator new")
+                    .id(NEW)
+                    .w(metrics::RAIL_SQUARE)
+                    .h(metrics::RAIL_SQUARE)
+                    .items_center()
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name(koru_i18n::Key::LibraryAdd)
+                    .action(Action::Click)
+                    .radius(Radius::M)
+                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
+                    .child(spacer())
+                    .child(icon(icons::PLUS, IconSize::Caption).decorative())
+                    .child(spacer()),
+            );
+        }
+        if room && (!actions::available(self.mode).is_empty() || self.mode == NavigatorMode::Chats)
         {
             let (glyph, name) = if self.mode == NavigatorMode::Chats {
                 (icons::NOTE_PENCIL, koru_i18n::Key::ChatsNew)
@@ -93,7 +116,11 @@ impl ExploreView {
         let band = self.heading_band(area);
         let tree = self.heading_tree(band.w);
         let interaction = Interaction {
-            hot: self.actions_hover.then_some(ACTIONS),
+            hot: if self.new_hover {
+                Some(NEW)
+            } else {
+                self.actions_hover.then_some(ACTIONS)
+            },
             ..Interaction::default()
         };
         let frame = tree.layout(

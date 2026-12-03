@@ -335,3 +335,101 @@ fn a_page_dragged_onto_a_folder_row_in_the_window_is_filed_in_it() {
         "the page is filed in the folder"
     );
 }
+
+/// **One row looks chosen, not two** (the user, 2026-12-02): with a page
+/// open, selecting a file in the Library takes the open page's highlight
+/// away; selecting the page again brings it back.
+#[test]
+fn a_selected_file_takes_the_open_pages_highlight() {
+    let (mut v, workspace) = container();
+    let page = DocumentId::new();
+    let file = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(page, "What Koru means", KIND_DOCUMENT, None),
+            listed(file, "certificate.pdf", KIND_FILE, None),
+        ],
+        Some(page),
+    );
+    let row = |id: DocumentId| NodeId::from_uuid(id.as_uuid());
+    v.refresh_explore(&workspace.ws, true);
+    assert_eq!(v.explore.selected(), Some(row(page)), "the open page");
+
+    v.explore.select_only(row(file));
+    v.refresh_explore(&workspace.ws, true);
+    assert_eq!(v.explore.selected(), None, "the file is the one selection");
+
+    v.explore.select_only(row(page));
+    v.refresh_explore(&workspace.ws, true);
+    assert_eq!(v.explore.selected(), Some(row(page)));
+}
+
+/// **The Library `+`** (the user's 2026-12-02 note): Document, Folder…, the
+/// one Import list and External folder…; a folder asks for its name, a
+/// document lands in the folder in front, an external folder asks the shell
+/// for a disk folder.
+#[test]
+fn the_library_plus_offers_document_folder_import_and_external_folder() {
+    let (mut v, mut workspace) = container();
+    v.explore.directory_tree.available = true;
+    assert!(v.apply(&workspace.ws, Outcome::LibraryNew { at: (200.0, 60.0) }));
+    let items = v.menu.as_ref().unwrap().items().to_vec();
+    assert_eq!(
+        items,
+        vec![
+            MenuAction::LibraryAddDocument,
+            MenuAction::LibraryAddFolder,
+            MenuAction::Divider,
+            MenuAction::ImportAs,
+            MenuAction::LibraryAddExternalFolder,
+        ]
+    );
+
+    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::LibraryAddExternalFolder));
+    assert!(matches!(
+        requests(&mut v).as_slice(),
+        [PaneRequest::ChooseDirectoryRoot { .. }]
+    ));
+
+    let (folder_ws, _) = a_folder("Trips");
+    let trips = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![listed(trips, "Trips", KIND_FOLDER, None)],
+        Some(trips),
+    );
+    assert!(View::show_active_document(&mut v, &folder_ws, Some(trips)));
+    let _ = requests(&mut v);
+    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::LibraryAddDocument));
+    assert_eq!(
+        requests(&mut v),
+        vec![PaneRequest::CreateDocumentIn {
+            parent: trips,
+            title: String::new(),
+        }],
+        "a document lands in the folder in front"
+    );
+
+    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::LibraryAddFolder));
+    typed(&mut v, &mut workspace.ws, "Japan");
+    enter(&mut v, &mut workspace.ws);
+    assert_eq!(
+        requests(&mut v),
+        vec![PaneRequest::CreateFolder {
+            title: "Japan".into(),
+            parent: Some(trips),
+        }]
+    );
+
+    // Where no disk folder can be attached, the row is not offered.
+    v.explore.directory_tree.available = false;
+    assert!(v.apply(&workspace.ws, Outcome::LibraryNew { at: (200.0, 60.0) }));
+    assert!(
+        !v.menu
+            .as_ref()
+            .unwrap()
+            .items()
+            .contains(&MenuAction::LibraryAddExternalFolder)
+    );
+}

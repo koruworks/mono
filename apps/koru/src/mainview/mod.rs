@@ -419,6 +419,7 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::NewDocument
             | Outcome::NewCanvas
             | Outcome::NewFolder
+            | Outcome::LibraryNew { .. }
             | Outcome::Tasks(
                 TasksRailRequest::OpenBucket { .. }
                     | TasksRailRequest::OpenList { .. }
@@ -4857,6 +4858,9 @@ impl MainView {
                         | MenuAction::Canvases
                         | MenuAction::NewCanvas
                         | MenuAction::NewFolder
+                        | MenuAction::LibraryAddDocument
+                        | MenuAction::LibraryAddFolder
+                        | MenuAction::LibraryAddExternalFolder
                         | MenuAction::NewShell
                         | MenuAction::NewAgent
                         | MenuAction::ManageAgents
@@ -5275,7 +5279,11 @@ impl MainView {
                 MenuAction::Socials => self.open_socials_tab(),
                 MenuAction::Delegate => self.begin_delegation(delegate::DelegationOrigin::Blank),
                 MenuAction::NewCanvas => self.new_canvas(),
-                MenuAction::NewFolder => self.new_folder(),
+                MenuAction::NewFolder | MenuAction::LibraryAddFolder => self.new_folder(),
+                MenuAction::LibraryAddDocument => self.new_document_here(),
+                MenuAction::LibraryAddExternalFolder => {
+                    self.directory_action(crate::panes::directory_tree::Action::Add)
+                }
                 MenuAction::OpenRecentDocument(id) => self.open_recent_document(id),
                 MenuAction::OpenRecentFile(id) => context_menu::plus_file(id)
                     .is_some_and(|target| self.open_directory_file(target)),
@@ -8973,6 +8981,7 @@ impl MainView {
             }
             Outcome::NewCanvas => self.new_canvas(),
             Outcome::NewFolder => self.new_folder(),
+            Outcome::LibraryNew { at } => self.open_library_add_menu(at),
             // **Import is one choice everywhere**: files or content, from
             // the same list, whichever navigator mode the `…` was in.
             // **The task is in the document this column is about**, so this is
@@ -9743,6 +9752,25 @@ impl MainView {
                     .map(|id| NodeId::from_uuid(id.as_uuid()))
             } else {
                 self.document_root()
+            };
+        // **A file a person selected is the one selection shown.** The Library
+        // holds pages and files in one tree, so the open page's highlight and a
+        // clicked file's selection would both paint — two rows that each look
+        // chosen (the Files view, which had no open page in it, never met
+        // this). While the sidebar's own selection holds a file and not the
+        // open page, the open page's highlight steps aside; a click on a page
+        // makes the page the selection, and it comes back.
+        let selected =
+            if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library {
+                let chosen = self.explore.selection_nodes();
+                let a_file = chosen.iter().any(|node| self.is_listed_file(*node));
+                if a_file && selected.is_some_and(|open| !chosen.contains(&open)) {
+                    None
+                } else {
+                    selected
+                }
+            } else {
+                selected
             };
         // A pending Reveal wins over the active-document highlight once the
         // home workspace's tree actually holds the row — applying earlier
