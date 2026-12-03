@@ -352,3 +352,26 @@ fn a_face_takes_its_two_colors_from_the_palette_it_is_given() {
         assert!(!scene.encoding().path_tags.is_empty());
     }
 }
+
+/// **A face stands out more than its tone** (Steven, 2026-12-03: "Can we
+/// increase the contrast of the colors?"): its eyes are further from its
+/// tile than the tone's ink is from the tone's fill, in every tone of the
+/// light theme and the dark.
+#[test]
+fn a_face_has_more_contrast_than_its_accent_tone() {
+    fn luma(c: vello::peniko::Color) -> f32 {
+        let [r, g, b, _] = c.components;
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    for theme in crate::theme::themes::registered() {
+        let p = theme.palette(crate::theme::Contrast::Standard);
+        for tone in &p.accents {
+            let (fill, ink) = super::face_colours(tone, p);
+            assert!(
+                (luma(fill) - luma(ink)).abs() > (luma(tone.fill) - luma(tone.ink)).abs(),
+                "{}",
+                theme.key
+            );
+        }
+    }
+}

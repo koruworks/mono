@@ -420,7 +420,7 @@ impl Solver<'_> {
             ring: el
                 .states
                 .and_then(|recipe| recipe.focus)
-                .filter(|_| state.focused && !el.decorative),
+                .filter(|_| state.focused && !el.decorative && crate::focus::shown()),
             viewport: None,
             scrollbar: None,
             step: None,

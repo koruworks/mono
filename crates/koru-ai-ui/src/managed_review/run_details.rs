@@ -488,12 +488,24 @@ fn tools_section(
     } else {
         FIRST_TOOLS.min(shown.len())
     };
+    // **One kind column for every row** (Steven, 2026-12-03: "the right
+    // columns are nicely aligned"): as wide as the widest kind the run
+    // used, filtered out or not, so the times line up and stay put.
+    let kind_w = report
+        .tools
+        .iter()
+        .map(|tool| {
+            engine
+                .simple_layout(t(lang, kind(&tool.kind).1), crate::role::hint())
+                .width()
+        })
+        .fold(0.0, f32::max);
     let mut list = col("Routine run tool list");
     for (at, tool) in shown.iter().take(limit).enumerate() {
         if at > 0 {
             list = list.child(divider(Line::Divider));
         }
-        list = list.child(tool_row(engine, lang, tool, inner));
+        list = list.child(tool_row(engine, lang, tool, inner, kind_w));
     }
     let mut el = section("Routine run tools").child(head).child(list);
     if limit < shown.len() {
@@ -540,17 +552,25 @@ fn kind(kind: &str) -> (char, Words) {
     }
 }
 
-fn tool_row(engine: &mut TextEngine, lang: Lang, tool: &RunToolTime, inner: f32) -> El {
+/// One call: its kind's glyph, its words, then three columns every row
+/// shares — its kind (`kind_w` wide), its time and its mark.
+fn tool_row(
+    engine: &mut TextEngine,
+    lang: Lang,
+    tool: &RunToolTime,
+    inner: f32,
+    kind_w: f32,
+) -> El {
     let (glyph, words) = kind(&tool.kind);
     let kind_words = t(lang, words);
     let icon_w = IconSize::S.px(Profile::Desktop);
     let gap = Space::S2_5.px(Profile::Desktop);
-    let kind_w = engine
-        .simple_layout(kind_words, crate::role::hint())
-        .width();
-    // The call's own words give way to its kind, time and mark.
+    // The call's words take what the columns leave, the same in every row,
+    // on one line (Steven, 2026-12-03: "make sure the description doesn't
+    // grow multiple lines"): a command's lines run together, cut with an
+    // ellipsis.
     let room = (inner - 2.0 * icon_w - kind_w - DURATION_W.value - 4.0 * gap).max(0.0);
-    let (label, label_w) = mono_fit(engine, &tool.label, room);
+    let (label, _) = mono_fit(engine, &one_line(&tool.label), room);
     row("Routine run tool")
         .pad_y(Space::S2)
         .gap(Space::S2_5)
@@ -566,14 +586,18 @@ fn tool_row(engine: &mut TextEngine, lang: Lang, tool: &RunToolTime, inner: f32)
             )
             .semantic()
             .name_text(&tool.label)
-            .w(Length::Runtime(label_w, "measured tool name"))
+            .w(Length::Runtime(room, "tool name column"))
             .h(Length::Runtime(
                 crate::role::meta().metrics.line_height,
                 "tool name line",
             )),
         )
-        .child(spacer())
-        .child(text(kind_words).role(roles::HINT).ink(Ink::Hint))
+        .child(
+            text(kind_words)
+                .role(roles::HINT)
+                .ink(Ink::Hint)
+                .w(Length::Runtime(kind_w, "tool kind column")),
+        )
         .child(
             row("Routine run tool time")
                 .w(DURATION_W)
@@ -621,6 +645,12 @@ impl koru_draw::el::Leaf for Failed {
         let y = at.y + (at.h - layout.height()) * 0.5;
         scene::draw_layout(canvas, root, &layout, x, y, Some(theme::p().close_hover));
     }
+}
+
+/// A call's words on one line: every run of spaces and line breaks one
+/// space.
+fn one_line(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A tool call's words in the code face, cut to `room` with an ellipsis.

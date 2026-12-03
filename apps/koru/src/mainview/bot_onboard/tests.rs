@@ -289,7 +289,7 @@ fn an_ended_setup_survives_the_session_file() {
     assert!(tab(&mut v).setup_shown());
     assert!(!onboard::dismissed(bot.id));
 
-    assert!(tab(&mut v).accessibility_action(ui::CANCEL, true));
+    assert!(tab(&mut v).accessibility_action(ui::SKIP, true));
     assert!(v.maintain_bot_setup(), "the pass writes the book");
     assert!(onboard::dismissed(bot.id));
 

@@ -775,6 +775,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
+            JOIN_WAITLIST,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -794,6 +795,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
+            JOIN_WAITLIST,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -803,7 +805,7 @@ fn tab_follows_the_visual_order() {
     );
     // From the name field, forward through every stop and round again.
     let mut walked = vec![fx.dialog.focus()];
-    for _ in 0..13 {
+    for _ in 0..14 {
         assert_eq!(fx.key(NamedKey::Tab), Outcome::Changed);
         walked.push(fx.dialog.focus());
     }
@@ -817,6 +819,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
+            JOIN_WAITLIST,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -1111,6 +1114,7 @@ fn every_new_word_is_in_all_eight_languages() {
         Words::BotsNewBotCloudUnavailable,
         Words::BotsNewBotLocalNote,
         Words::BotsNewBotCloudNote,
+        Words::BotsNewBotJoinWaitlist,
         Words::BotsNewBotCreate,
         Words::BotsChangeFolder,
         Words::AiPickerManageAgents,
@@ -1130,7 +1134,11 @@ fn every_new_word_is_in_all_eight_languages() {
     // The rewordings: nothing the product does not do.
     let en = |key| t(Lang::En, key).to_lowercase();
     assert!(!en(Words::BotsNewBotLocalNote).contains("nothing leaves"));
-    assert!(en(Words::BotsNewBotLocalNote).contains("model provider"));
+    // Steven's wording (2026-12-03): where it runs, and while what.
+    assert_eq!(
+        t(Lang::En, Words::BotsNewBotLocalNote),
+        "Runs on this computer while Koru is running."
+    );
     assert!(!en(Words::BotsNewBotCloudNote).contains("plus"));
     assert!(!en(Words::BotsIntroBody).contains("cloud"));
     for promise in ["weekly", "every ", "when "] {
@@ -1362,5 +1370,20 @@ fn the_faces_credit_dicebear_and_link_to_their_site() {
     assert_eq!(
         koru_editor::browser::last_launch().map(|(url, _)| url),
         Some(DICEBEAR_URL.to_owned())
+    );
+}
+
+/// **Cloud's waitlist** (Steven, 2026-12-03): after "Cloud isn't available
+/// yet.", *Join the waitlist* opens the site's Bot page.
+#[test]
+fn the_cloud_note_offers_the_waitlist() {
+    let mut fx = open();
+    assert!(fx.has(CLOUD_NOTE));
+    assert!(fx.has(JOIN_WAITLIST));
+    koru_editor::browser::clear_last_launch();
+    assert_eq!(fx.press(JOIN_WAITLIST), Outcome::Changed);
+    assert_eq!(
+        koru_editor::browser::last_launch().map(|(url, _)| url),
+        Some(WAITLIST_URL.to_owned())
     );
 }

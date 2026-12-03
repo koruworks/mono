@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Point, RoundedRect, Shape};
+use vello::peniko::Color;
 
 use crate::geometry::Rect;
 use crate::text::TextEngine;
@@ -525,6 +526,7 @@ impl<'a> Face<'a> {
         }
         let row = face_row(self.face);
         let tone = &p.accents[usize::from(row.accent) % p.accents.len()];
+        let (fill, ink) = face_colours(tone, p);
         let g = geometry(self.face, size, self.pose);
         let here = root * Affine::translate((f64::from(at.x), f64::from(at.y)));
         // Another style's face: its own picture on the same rounded tile,
@@ -541,7 +543,7 @@ impl<'a> Face<'a> {
                     r.property("style", styles::STYLES[style].0, "koru_draw::face::styles");
                 },
             );
-            let ground = styles::background(style, nth).unwrap_or(tone.fill);
+            let ground = styles::background(style, nth).map_or(fill, |ground| deepen(ground, p));
             scene::fill(scene, here, ground, &g.tile);
             scene.push_clip_layer(peniko::Fill::NonZero, here, &g.tile);
             styles::draw(
@@ -570,9 +572,9 @@ impl<'a> Face<'a> {
                 r.property("moving", self.pose != FacePose::STILL, "FacePose");
             },
         );
-        scene::fill(scene, here, tone.fill, &g.tile);
-        scene::fill(scene, here * g.left_eye, tone.ink, g.eye);
-        scene::fill(scene, here * g.right_eye, tone.ink, g.eye);
+        scene::fill(scene, here, fill, &g.tile);
+        scene::fill(scene, here * g.left_eye, ink, g.eye);
+        scene::fill(scene, here * g.right_eye, ink, g.eye);
 
         let letter = initial(self.name);
         if letter.is_empty() {
@@ -594,8 +596,55 @@ impl<'a> Face<'a> {
         );
         // The ink color for every glyph, an emoji included: the mouth is
         // part of the face, drawn in its ink.
-        scene::draw_layout(scene, here * g.head, &layout, x, y, Some(tone.ink));
+        scene::draw_layout(scene, here * g.head, &layout, x, y, Some(ink));
     }
+}
+
+/// How much more colour a face's tile has than its accent tone's fill.
+const FACE_SATURATION: f32 = 1.7;
+/// How far a face's tile goes towards the theme's text, so even the gray
+/// one stands off the page.
+const FACE_TILE_TO_TEXT: f32 = 0.05;
+/// How far a face's features go from the tone's ink towards the theme's
+/// text.
+const FACE_INK_TO_TEXT: f32 = 0.35;
+
+/// **A face's tile and features, stronger than the accent tone's**
+/// (Steven, 2026-12-03: "Can we increase the contrast of the colors?"): the
+/// tones' pastel fills and mid inks suit a chip's words but left a face's
+/// eyes faint on its tile. The tile takes more of its hue and the features
+/// go towards the theme's text — darker on a light theme, lighter on a dark
+/// one. The tones themselves stay: the editor's chips and highlights share
+/// them.
+pub fn face_colours(tone: &theme::AccentTone, p: &theme::Palette) -> (Color, Color) {
+    (
+        deepen(tone.fill, p),
+        mix(tone.ink, p.text, FACE_INK_TO_TEXT),
+    )
+}
+
+/// A tile's `colour` with more of its hue — each channel's distance from
+/// the colour's grey grown by [`FACE_SATURATION`] — and a step towards the
+/// theme's text.
+fn deepen(colour: Color, p: &theme::Palette) -> Color {
+    let [r, g, b, a] = colour.components;
+    let grey = (r + g + b) / 3.0;
+    let more = |v: f32| (grey + (v - grey) * FACE_SATURATION).clamp(0.0, 1.0);
+    mix(
+        Color::new([more(r), more(g), more(b), a]),
+        p.text.with_alpha(a),
+        FACE_TILE_TO_TEXT,
+    )
+}
+
+fn mix(from: Color, to: Color, t: f32) -> Color {
+    let (a, b) = (from.components, to.components);
+    Color::new([
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ])
 }
 
 #[cfg(test)]

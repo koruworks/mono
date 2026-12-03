@@ -4218,6 +4218,7 @@ pub enum Key {
     BotsNewBotLocalNote,
     /// Under the control: why *Cloud* cannot be chosen. No plan or purchase is named, because none exists. Non-English columns machine-written, awaiting a native read.
     BotsNewBotCloudNote,
+    BotsNewBotJoinWaitlist,
     /// The dialog's primary button. Non-English columns machine-written, awaiting a native read.
     BotsNewBotCreate,
     /// The dialog's disclosure while closed: the agent and the folder are under it. Non-English columns machine-written, awaiting a native read.
@@ -4627,6 +4628,9 @@ pub enum Key {
     BotsSetupRolePlaceholder,
     /// Step 1's sentence when the Role could not be written. Non-English columns machine-written, awaiting a native read.
     BotsSetupRoleFailed,
+    BotsSetupSkip,
+    BotsSetupSkipMessage,
+    BotsSetupRoutinesRequest,
     /// The History label before the card replaces a Role page's text. Non-English columns machine-written, awaiting a native read.
     BotsSetupHistoryBefore,
     /// The History label after the card replaced a Role page's text. Non-English columns machine-written, awaiting a native read.
@@ -5959,7 +5963,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4305] = [
+    pub const ALL: [Key; 4309] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8848,6 +8852,7 @@ impl Key {
         Key::BotsNewBotCloudUnavailable,
         Key::BotsNewBotLocalNote,
         Key::BotsNewBotCloudNote,
+        Key::BotsNewBotJoinWaitlist,
         Key::BotsNewBotCreate,
         Key::BotsNewBotMore,
         Key::BotsNewBotLess,
@@ -9098,6 +9103,9 @@ impl Key {
         Key::BotsSetupRoleLabel,
         Key::BotsSetupRolePlaceholder,
         Key::BotsSetupRoleFailed,
+        Key::BotsSetupSkip,
+        Key::BotsSetupSkipMessage,
+        Key::BotsSetupRoutinesRequest,
         Key::BotsSetupHistoryBefore,
         Key::BotsSetupHistoryAfter,
         Key::BotsChildAsked,
@@ -24671,8 +24679,9 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsNewBotThisDevice, en: "This device", es: "Este dispositivo", pt_br: "Este dispositivo", de: "Dieses Gerät", fr: "Cet appareil", ar: "هذا الجهاز", zh_hans: "此设备", ja: "このデバイス" },
     Row { key: Key::BotsNewBotCloud, en: "Cloud", es: "Nube", pt_br: "Nuvem", de: "Cloud", fr: "Cloud", ar: "السحابة", zh_hans: "云端", ja: "クラウド" },
     Row { key: Key::BotsNewBotCloudUnavailable, en: "Cloud, not available yet", es: "Nube, aún no disponible", pt_br: "Nuvem, ainda não disponível", de: "Cloud, noch nicht verfügbar", fr: "Cloud, pas encore disponible", ar: "السحابة، غير متاحة بعد", zh_hans: "云端，暂不可用", ja: "クラウド（まだ利用できません）" },
-    Row { key: Key::BotsNewBotLocalNote, en: "Runs on this computer while Koru is open. What it reads goes to its agent's model provider.", es: "Se ejecuta en este equipo mientras Koru esté abierto. Lo que lee se envía al proveedor del modelo de su agente.", pt_br: "É executado neste computador enquanto o Koru estiver aberto. O que ele lê é enviado ao provedor do modelo do agente.", de: "Läuft auf diesem Computer, solange Koru geöffnet ist. Was er liest, geht an den Modellanbieter seines Agenten.", fr: "S’exécute sur cet ordinateur tant que Koru est ouvert. Ce qu’il lit est envoyé au fournisseur du modèle de son agent.", ar: "يعمل على هذا الكمبيوتر ما دام Koru مفتوحًا. ما يقرؤه يُرسل إلى مزوّد نموذج وكيله.", zh_hans: "Koru 开着时在这台电脑上运行。它读取的内容会发送给其智能体的模型提供商。", ja: "Koru を開いている間、このコンピューターで実行されます。読み取った内容は、エージェントのモデル提供元に送信されます。" },
+    Row { key: Key::BotsNewBotLocalNote, en: "Runs on this computer while Koru is running.", es: "Se ejecuta en este equipo mientras Koru está en marcha.", pt_br: "É executado neste computador enquanto o Koru estiver em execução.", de: "Läuft auf diesem Computer, solange Koru läuft.", fr: "S’exécute sur cet ordinateur tant que Koru est lancé.", ar: "يعمل على هذا الكمبيوتر ما دام Koru قيد التشغيل.", zh_hans: "Koru 运行时在这台电脑上运行。", ja: "Koru の実行中、このコンピューターで実行されます。" },
     Row { key: Key::BotsNewBotCloudNote, en: "Cloud isn't available yet.", es: "La nube aún no está disponible.", pt_br: "A nuvem ainda não está disponível.", de: "Die Cloud ist noch nicht verfügbar.", fr: "Le cloud n’est pas encore disponible.", ar: "السحابة غير متاحة بعد.", zh_hans: "云端暂不可用。", ja: "クラウドはまだ利用できません。" },
+    Row { key: Key::BotsNewBotJoinWaitlist, en: "Join the waitlist", es: "Unirse a la lista de espera", pt_br: "Entrar na lista de espera", de: "Auf die Warteliste", fr: "Rejoindre la liste d’attente", ar: "انضم إلى قائمة الانتظار", zh_hans: "加入候补名单", ja: "ウェイトリストに登録" },
     Row { key: Key::BotsNewBotCreate, en: "Create", es: "Crear", pt_br: "Criar", de: "Erstellen", fr: "Créer", ar: "إنشاء", zh_hans: "创建", ja: "作成" },
     Row { key: Key::BotsNewBotMore, en: "More", es: "Más", pt_br: "Mais", de: "Mehr", fr: "Plus", ar: "المزيد", zh_hans: "更多", ja: "その他" },
     Row { key: Key::BotsNewBotLess, en: "Less", es: "Menos", pt_br: "Menos", de: "Weniger", fr: "Moins", ar: "أقل", zh_hans: "收起", ja: "折りたたむ" },
@@ -24926,6 +24935,9 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsSetupRoleLabel, en: "What should {} do?", es: "¿Qué debe hacer {}?", pt_br: "O que {} deve fazer?", de: "Was soll {} tun?", fr: "Que doit faire {} ?", ar: "ماذا ينبغي أن يفعل \u{2068}{}\u{2069}؟", zh_hans: "{} 应该做什么？", ja: "{} に何をしてほしいですか？" },
     Row { key: Key::BotsSetupRolePlaceholder, en: "Describe my role, the way you'd brief a person.", es: "Describe mi función como se la explicarías a una persona.", pt_br: "Descreva minha função como você explicaria a uma pessoa.", de: "Beschreibe meine Rolle so, wie du sie einem Menschen erklären würdest.", fr: "Décrivez mon rôle comme vous l'expliqueriez à une personne.", ar: "صِف دوري كما تشرحه لشخص.", zh_hans: "像向一个人交代工作那样，描述我的角色。", ja: "人に説明するように、私の役割を書いてください。" },
     Row { key: Key::BotsSetupRoleFailed, en: "The role wasn't saved. Try again.", es: "No se guardó el rol. Inténtalo de nuevo.", pt_br: "A função não foi salva. Tente novamente.", de: "Die Rolle wurde nicht gespeichert. Versuche es erneut.", fr: "Le rôle n'a pas été enregistré. Réessayez.", ar: "لم يُحفظ الدور. حاول مجددًا.", zh_hans: "职责未保存。请重试。", ja: "役割を保存できませんでした。もう一度お試しください。" },
+    Row { key: Key::BotsSetupSkip, en: "Skip", es: "Omitir", pt_br: "Pular", de: "Überspringen", fr: "Passer", ar: "تخطٍّ", zh_hans: "跳过", ja: "スキップ" },
+    Row { key: Key::BotsSetupSkipMessage, en: "Let's skip the role for now. Learn what I need as I send you requests.", es: "Dejemos el rol para más adelante. Aprende lo que necesito a medida que te pida cosas.", pt_br: "Vamos pular a função por enquanto. Aprenda do que preciso conforme eu te fizer pedidos.", de: "Lassen wir die Rolle vorerst weg. Lerne aus meinen Anfragen, was ich brauche.", fr: "Passons le rôle pour l’instant. Apprends ce dont j’ai besoin au fil de mes demandes.", ar: "لنتخطَّ الدور الآن. تعلّم ما أحتاجه من الطلبات التي أرسلها إليك.", zh_hans: "先跳过角色设定吧。在我给你发请求的过程中了解我的需要。", ja: "役割はひとまず置いておこう。私の依頼から、必要なことを学んでいって。" },
+    Row { key: Key::BotsSetupRoutinesRequest, en: "Which routines could you set up for me? For example, a daily brief from my tasks for today, a Friday review of my week, or morning news on a topic I follow.", es: "¿Qué rutinas podrías configurarme? Por ejemplo, un resumen diario de mis tareas de hoy, un repaso de mi semana los viernes o noticias cada mañana sobre un tema que sigo.", pt_br: "Que rotinas você poderia configurar para mim? Por exemplo, um resumo diário das minhas tarefas de hoje, uma revisão da minha semana às sextas ou notícias pela manhã sobre um tema que eu acompanho.", de: "Welche Routinen könntest du für mich einrichten? Zum Beispiel ein tägliches Briefing zu meinen heutigen Aufgaben, einen Wochenrückblick am Freitag oder morgens Nachrichten zu einem Thema, das ich verfolge.", fr: "Quelles routines pourrais-tu configurer pour moi ? Par exemple un point quotidien sur mes tâches du jour, un bilan de ma semaine le vendredi ou l’actualité chaque matin sur un sujet que je suis.", ar: "ما المهام الروتينية التي يمكنك إعدادها لي؟ مثلًا موجز يومي لمهامي لهذا اليوم، أو مراجعة لأسبوعي كل جمعة، أو أخبار صباحية عن موضوع أتابعه.", zh_hans: "你能为我设置哪些例行任务？比如根据我今天的任务做每日简报、每周五回顾我的一周，或每天早上汇总我关注的某个话题的新闻。", ja: "どんなルーティンを設定できる？たとえば、今日のタスクをもとにした毎日のブリーフィング、金曜日の週の振り返り、フォローしているトピックの朝のニュースなど。" },
     Row { key: Key::BotsSetupHistoryBefore, en: "Before quick setup changed the role", es: "Antes de que la configuración rápida cambiara el rol", pt_br: "Antes de a configuração rápida mudar a função", de: "Bevor die Schnelleinrichtung die Rolle geändert hat", fr: "Avant que la configuration rapide ne modifie le rôle", ar: "قبل أن يغيّر الإعداد السريع الدور", zh_hans: "快速设置更改职责之前", ja: "クイック設定が役割を変更する前" },
     Row { key: Key::BotsSetupHistoryAfter, en: "Role from quick setup", es: "Rol desde la configuración rápida", pt_br: "Função da configuração rápida", de: "Rolle aus der Schnelleinrichtung", fr: "Rôle issu de la configuration rapide", ar: "الدور من الإعداد السريع", zh_hans: "来自快速设置的职责", ja: "クイック設定で設定した役割" },
     // ------------------------------- one Bot asks another (M6, contract 7.7)

@@ -13,8 +13,15 @@
 //!       Bot setup greeting text            *Hi, I'm {name}. What would you like me to do?*
 //!       Bot setup role text                the text area, under the greeting's words
 //!       Bot setup role status              *Saving…*, or why it was not saved
-//!       row  Bot setup role actions        Save, Cancel
+//!       row  Bot setup role actions        Save, Skip
 //! ```
+//!
+//! **Either way the Bot speaks first** (Steven, 2026-12-03): Save and Skip
+//! each send the person's first message — the role as typed, or *Let's skip
+//! the role for now…* — and that message asks which Routines the Bot could
+//! set up, with three examples. It is the first turn, so Koru's session
+//! instructions go out with it, and the Bot's reply asks about Routines
+//! ([`first_message`]).
 //!
 //! **It is a presentation, never a message.** The shared chat hands the tab
 //! the room where an empty chat's greeting would be
@@ -26,7 +33,7 @@
 //! **Where it shows**: the Bot's main conversation, read and empty, on an
 //! active Bot whose Role page is empty, while the setup has not ended on
 //! this install ([`crate::bots::onboard`]). Save (once the Store took it),
-//! Cancel and a first message each end it for good.
+//! Skip and a first message each end it for good.
 //!
 //! **What it writes**: Save leaves one [`RoleWrite`] for the window, which
 //! replaces the Role page's text off its thread.
@@ -42,7 +49,7 @@ use koru_draw::el::{El, Frame, FrameCx, Key, Object, Role, col, leaf, row, scrol
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{Ink, Space, roles};
-use koru_i18n::{Key as Words, fill, t};
+use koru_i18n::{Key as Words, Lang, fill, t};
 use koru_ui::button::ActionStyle;
 use koru_ui::text_field::{TextArea, Typed};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
@@ -60,8 +67,21 @@ pub(crate) const ROLE_FIELD: Key = Key::surface(SURFACE, "setup-role");
 /// *Saving…*, or the failure's sentence.
 pub(crate) const ROLE_STATUS: Key = Key::surface(SURFACE, "setup-role-status");
 pub(crate) const SAVE_ROLE: Key = Key::surface(SURFACE, "setup-save-role");
-pub(crate) const CANCEL: Key = Key::surface(SURFACE, "setup-cancel");
+/// *Skip*: no role for now, and the first message goes anyway.
+pub(crate) const SKIP: Key = Key::surface(SURFACE, "setup-skip");
 
+/// **The person's first message, from Save or Skip** (Steven, 2026-12-03:
+/// "even if the user presses cancel, send" something, "important is the
+/// system message to go out and so we can move on"): the role as typed, or
+/// that there is none yet, and then which Routines the Bot could set up,
+/// with three examples — so the Bot's first reply asks about them.
+pub(crate) fn first_message(lang: Lang, role: Option<&str>) -> String {
+    let opening = match role.map(str::trim).filter(|role| !role.is_empty()) {
+        Some(role) => role.to_owned(),
+        None => t(lang, Words::BotsSetupSkipMessage).to_owned(),
+    };
+    format!("{opening}\n\n{}", t(lang, Words::BotsSetupRoutinesRequest))
+}
 /// Whether `key` is one of the setup's own.
 pub(crate) fn is_setup_key(key: Key) -> bool {
     match key.object {
@@ -236,7 +256,7 @@ impl BotView {
         // 2026-11-23: "I should have seen" it sent, and the Bot's answer).
         // The Role page holds it from now on; the Bot reads it on its turn.
         if answered && ok {
-            let text = self.card.setup.text().to_owned();
+            let text = first_message(self.lang, Some(self.card.setup.text()));
             if let Some(conversation) = self.conversation_mut() {
                 conversation.send_to_bot(&text);
             }
@@ -402,9 +422,9 @@ impl BotView {
                 ))
                 .child(self.button(
                     engine,
-                    "Bot setup cancel",
-                    CANCEL,
-                    self.words(Words::BotsDialogCancel),
+                    "Bot setup skip",
+                    SKIP,
+                    self.words(Words::BotsSetupSkip),
                     ActionStyle::Ghost,
                     self.card.setup.role_save() == RoleSave::Saving,
                 )),
@@ -499,12 +519,27 @@ impl BotView {
         self.card.setup.save(id, page, title, before, after)
     }
 
+    /// **Skip**: the setup ends with no role written, and the first
+    /// message goes to the Bot all the same.
+    fn setup_skip(&mut self) -> bool {
+        if !self.card.setup.cancel() {
+            return false;
+        }
+        let text = first_message(self.lang, None);
+        if let Some(conversation) = self.conversation_mut()
+            && !conversation.send_to_bot(&text)
+        {
+            tracing::warn!(target: "koru::bots", "setup skip: the first message was not sent");
+        }
+        true
+    }
+
     /// **Do what pressing `key` asks.** `true` when anything changed.
     pub(super) fn setup_act(&mut self, key: Key) -> bool {
         if key == SAVE_ROLE {
             self.setup_save_role()
-        } else if key == CANCEL {
-            self.card.setup.cancel()
+        } else if key == SKIP {
+            self.setup_skip()
         } else {
             false
         }

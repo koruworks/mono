@@ -561,6 +561,10 @@ pub(crate) fn focus_stroke(
     radius: f32,
     alpha: f32,
 ) {
+    // Only for the keyboard (koru_draw::focus).
+    if !koru_draw::focus::shown() {
+        return;
+    }
     scene::stroke(
         canvas,
         root,
@@ -840,7 +844,7 @@ fn draw_button_surface(
     if enabled && hot {
         scene::fill(scene, root, hover, &shape);
     }
-    if enabled && focused {
+    if enabled && focused && koru_draw::focus::shown() {
         // Outside the button, so it reads as a ring around it rather than as a
         // second border on it — and so it does not eat a pixel of the fill.
         scene::stroke(

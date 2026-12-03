@@ -138,6 +138,8 @@ impl Toggle {
             },
         );
         let p = theme::p();
+        // Its ring only for the keyboard (koru_draw::focus).
+        let focused = focused && koru_draw::focus::shown();
         let track = self.track(rect, rtl);
         let shape = scene::rrect(track.x, track.y, track.w, track.h, track.h * 0.5);
         let live = self.enabled && !self.pending;

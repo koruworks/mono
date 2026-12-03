@@ -728,6 +728,28 @@ fn drop_unfocused_key_press(pane_focused: Option<bool>) -> bool {
 /// Ctrl/Shift/Alt/Super: holding them auto-repeats, and a repeat is not a new
 /// chord. Dispatching each one is how a Ctrl+click's held Ctrl flooded the
 /// log and kept `down_keys` from noticing the key had already come up.
+/// **Focus rings for the keyboard only** (Steven, 2026-12-03: "The active
+/// effect stays even if I click somewhere outside"): a pointer press hides
+/// them, the next key that is not a modifier shows them again
+/// ([`koru_draw::focus`]). The press and the key repaint the window anyway.
+fn note_focus_modality(event: &WindowEvent) {
+    match event {
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } => {
+            koru_draw::focus::pointer_pressed();
+        }
+        WindowEvent::KeyboardInput { event, .. }
+            if event.state == ElementState::Pressed
+                && !is_modifier_key(event.physical_key, &event.logical_key) =>
+        {
+            koru_draw::focus::key_pressed();
+        }
+        _ => {}
+    }
+}
+
 fn is_modifier_key(physical: PhysicalKey, logical: &Key) -> bool {
     matches!(
         physical,
@@ -5381,6 +5403,7 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         if self.live.as_ref().is_none_or(|live| live.window.id() != id) {
             return;
         }
+        note_focus_modality(&event);
         // **The adapter sees a window event before the application does.**
         // Documented on `Adapter::process_event`; empty on Windows, where the
         // provider is a subclass on the HWND, and used by the other adapters.
@@ -19024,6 +19047,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // and it names the *kind* of event, never its content: a log somebody
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
+        note_focus_modality(&event);
         if self.inspector_event(event_loop, id, &event) {
             return;
         }

@@ -234,7 +234,7 @@ impl NavList {
             if state.here { p.accent } else { p.panel_border },
             &scene::rect(row.x, row.y, Self::RULE_W, row.h),
         );
-        if state.focused {
+        if state.focused && koru_draw::focus::shown() {
             let x = row.x + Self::RULE_W + Self::RULE_GAP;
             let w = (row.w - Self::RULE_W - Self::RULE_GAP).max(0.0);
             scene::stroke(
@@ -503,7 +503,7 @@ impl ChipNav {
                     &shape,
                 );
             }
-            if focused == Some(index) {
+            if focused == Some(index) && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     root,

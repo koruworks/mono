@@ -267,3 +267,70 @@ fn the_open_panel_is_spaced_as_the_canvas_draws_it() {
     let calls = keys.iter().map(|(part, _, _)| *part).collect::<Vec<_>>();
     assert_eq!(calls, vec![Part::RunFailedOnly, Part::RunShowAll]);
 }
+
+/// **One line each, the columns aligned** (Steven, 2026-12-03: "make sure
+/// the description doesn't grow multiple lines and the right columns are
+/// nicely aligned"): a two-line command and a long path run on one line,
+/// cut short, and every row's kind and time start where the others' do.
+#[test]
+fn every_call_is_one_line_and_its_columns_line_up() {
+    let mut run = report();
+    run.tools = vec![
+        tool(
+            "cd C:/Users/Public; date -u +%Y-%m-%dT%H:%M:%SZ\necho \"== HN\"; curl -s \"https://hn.algolia.com/api/v1/search_by_date?tags\"",
+            "command_execution",
+            22_300,
+            true,
+        ),
+        tool("mcp__treg__call", "mcp_tool", 41_200, true),
+        tool(
+            &format!("F=\"D:/projects/{}/agent\"", "deep/".repeat(40)),
+            "command_execution",
+            1_600,
+            true,
+        ),
+        tool("mcp__koru_run__edit_document", "mcp_tool", 38_800, false),
+    ];
+    let mut engine = TextEngine::new();
+    let spec = Spec {
+        id: Uuid::new_v4(),
+        lang: Lang::En,
+        report: run,
+        failed_only: false,
+        all: true,
+        provider: None,
+    };
+    let tree = tree(&mut engine, &spec, 680.0, &mut vec![]).unwrap();
+    let frame = questions::elements::layout(
+        &tree,
+        Rect::new(0.0, 0.0, 680.0, 2000.0),
+        koru_draw::el::FrameCx::root(),
+    );
+    let rows: Vec<Rect> = frame.named("Routine run tool").map(|n| n.rect).collect();
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter().all(|r| (r.h - rows[1].h).abs() < 0.5),
+        "every row one line high: {rows:?}"
+    );
+    let column = |name: &str| -> Vec<(f32, f32)> {
+        frame
+            .named(name)
+            .map(|n| (n.rect.x, n.rect.x + n.rect.w))
+            .collect()
+    };
+    for (name, at) in [
+        ("Routine run tool time", column("Routine run tool time")),
+        ("Routine run tool name", column("Routine run tool name")),
+    ] {
+        assert_eq!(at.len(), 4, "{name}");
+        assert!(
+            at.iter()
+                .all(|(x, end)| (x - at[0].0).abs() < 0.5 && (end - at[0].1).abs() < 0.5),
+            "{name} lines up: {at:?}"
+        );
+    }
+    let right = rows[0].x + rows[0].w;
+    let time_end = column("Routine run tool time")[0].1;
+    assert!(time_end < right, "the times stay inside the row");
+    assert_eq!(one_line("a\n  b\tc"), "a b c");
+}

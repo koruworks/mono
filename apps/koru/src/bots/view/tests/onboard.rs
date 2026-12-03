@@ -105,7 +105,8 @@ const SHORT: f32 = 300.0;
 
 /// **The greeting and the text area show in a Bot's empty main
 /// conversation** (2026-11-23: nothing else — no steps, no examples, no
-/// second step), and nowhere else: not before the window has said, not
+/// second step; the Routines are asked about in the Bot's first reply,
+/// 2026-12-03), and nowhere else: not before the window has said, not
 /// once the setup is over on this install, not on a conversation that
 /// holds something, not on another conversation of the Bot, not on an
 /// archived Bot, not under the settings, and never in an ordinary chat.
@@ -118,7 +119,7 @@ fn the_greeting_and_the_text_area_show_in_an_empty_main_conversation_only() {
         ui::GREETING,
         ui::ROLE_FIELD,
         ui::SAVE_ROLE,
-        ui::CANCEL,
+        ui::SKIP,
     ] {
         assert!(drawn(&f, key), "{key:?} is drawn");
     }
@@ -143,7 +144,7 @@ fn the_greeting_and_the_text_area_show_in_an_empty_main_conversation_only() {
     );
     let (save, cancel) = (
         rect_of(&f, ui::SAVE_ROLE).unwrap(),
-        rect_of(&f, ui::CANCEL).unwrap(),
+        rect_of(&f, ui::SKIP).unwrap(),
     );
     assert!(
         save.y >= field.y + field.h && save.x < cancel.x,
@@ -329,7 +330,7 @@ fn save_writes_the_role_once_and_ends_the_setup() {
         "pending: no second write"
     );
     assert!(
-        control(&f, ui::CANCEL).disabled,
+        control(&f, ui::SKIP).disabled,
         "pending: the write's answer decides"
     );
     press(&mut f, ui::SAVE_ROLE);
@@ -350,7 +351,7 @@ fn save_writes_the_role_once_and_ends_the_setup() {
     let retry = control(&f, ui::SAVE_ROLE);
     assert_eq!(retry.label, t(f.view.lang, Words::BotsRetry));
     assert!(!retry.disabled);
-    assert!(!control(&f, ui::CANCEL).disabled);
+    assert!(!control(&f, ui::SKIP).disabled);
 
     assert!(press(&mut f, ui::SAVE_ROLE));
     let again = f.view.take_role_write().expect("the retry");
@@ -374,11 +375,15 @@ fn save_writes_the_role_once_and_ends_the_setup() {
 /// window's book holds of it survives the session file: the same Bot's tab,
 /// made again and told from the book as read back, shows nothing.
 #[test]
-fn cancel_and_a_first_message_end_the_setup_and_it_stays_ended() {
+fn skip_and_a_first_message_end_the_setup_and_it_stays_ended() {
     let mut f = shown(unpaused());
     f.view
         .accessibility_set_value(ui::ROLE_FIELD, "Half a thought");
-    assert!(press(&mut f, ui::CANCEL));
+    assert_eq!(
+        control(&f, ui::SKIP).label,
+        t(f.view.lang, Words::BotsSetupSkip)
+    );
+    assert!(press(&mut f, ui::SKIP));
     assert!(f.view.take_setup_ended());
     assert!(!f.view.setup_shown(), "gone at once");
     assert!(setup_controls(&f).is_empty());
@@ -418,7 +423,7 @@ fn the_keyboard_reaches_every_control_and_escape_gives_it_back() {
     let mut f = shown(unpaused());
     assert_eq!(
         f.view.setup_focus_order(),
-        [ui::ROLE_FIELD, ui::CANCEL],
+        [ui::ROLE_FIELD, ui::SKIP],
         "the order it is drawn in; Save waits for words"
     );
     for control in setup_controls(&f) {
@@ -445,7 +450,7 @@ fn the_keyboard_reaches_every_control_and_escape_gives_it_back() {
     f.view.settle_setup();
     assert_eq!(
         f.view.setup_focus_order(),
-        [ui::ROLE_FIELD, ui::SAVE_ROLE, ui::CANCEL],
+        [ui::ROLE_FIELD, ui::SAVE_ROLE, ui::SKIP],
         "words: Save joins the walk"
     );
     assert!(key(&mut f.view, named(NamedKey::Tab), None));
@@ -464,7 +469,7 @@ fn the_keyboard_reaches_every_control_and_escape_gives_it_back() {
     assert_eq!(f.view.setup().text(), "a");
 
     // Enter on Cancel ends it.
-    assert!(f.view.accessibility_action(ui::CANCEL, false));
+    assert!(f.view.accessibility_action(ui::SKIP, false));
     assert!(key(&mut f.view, named(NamedKey::Enter), None));
     f.view.settle_setup();
     assert!(!f.view.setup_shown());
@@ -487,7 +492,7 @@ fn an_assistive_technology_drives_the_setup() {
         "not drawn"
     );
     assert!(
-        !f.view.accessibility_set_value(ui::CANCEL, "x"),
+        !f.view.accessibility_set_value(ui::SKIP, "x"),
         "not a field"
     );
     assert!(
@@ -500,7 +505,7 @@ fn an_assistive_technology_drives_the_setup() {
     assert_eq!(write.markdown, "Keep a digest.");
     f.view.settle_setup();
     assert!(
-        !f.view.accessibility_action(ui::CANCEL, true),
+        !f.view.accessibility_action(ui::SKIP, true),
         "inert while the write is out"
     );
     assert!(f.view.role_written(write.serial, true));
@@ -624,4 +629,33 @@ fn ctrl_enter_saves_the_role_and_enter_is_a_new_line() {
     let write = f.view.take_role_write().expect("Ctrl+Enter saved");
     assert_eq!(write.markdown, "Hi\n");
     assert_eq!(f.view.setup().text(), "Hi\n", "and added no line");
+}
+
+/// **Save and Skip both send the first message, and it asks about
+/// Routines** (Steven, 2026-12-03: "even if the user presses cancel, send"
+/// a message, "important is the system message to go out and so we can
+/// move on"; then "have the bot ask" about Routines): the role as typed, or
+/// that there is none yet, then which Routines the Bot could set up, with a
+/// daily brief from today's tasks among the examples. Every language.
+#[test]
+fn save_and_skip_send_a_first_message_that_asks_about_routines() {
+    let request = t(Lang::En, Words::BotsSetupRoutinesRequest);
+    assert!(request.contains("daily brief") && request.contains("today"));
+    assert_eq!(
+        ui::first_message(Lang::En, Some("  Keep a digest.  ")),
+        format!("Keep a digest.\n\n{request}"),
+        "Save: the role, then the request"
+    );
+    for skipped in [None, Some("   ")] {
+        assert_eq!(
+            ui::first_message(Lang::En, skipped),
+            format!("{}\n\n{request}", t(Lang::En, Words::BotsSetupSkipMessage)),
+            "Skip, or no words: that there is no role yet"
+        );
+    }
+    for lang in Lang::ALL {
+        let message = ui::first_message(lang, None);
+        assert!(message.starts_with(t(lang, Words::BotsSetupSkipMessage)));
+        assert!(message.ends_with(t(lang, Words::BotsSetupRoutinesRequest)));
+    }
 }

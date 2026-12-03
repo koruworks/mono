@@ -59,6 +59,12 @@ pub(super) struct FirstBot {
     /// The dialog, while it stands. Boxed: it holds a whole Bot tab.
     pub(super) dialog: Option<Box<NewBotDialog>>,
     opener: Opener,
+    /// **The dialog put aside while its agents are set up** (Steven,
+    /// 2026-12-03: "When I click manage, it opens settings and also opens
+    /// the old new bot page"): its draft — name, face, agent — for the
+    /// workspace it was opened in, and what opened it. *New bot* there
+    /// brings it back as it was.
+    pub(super) parked: Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId, Opener)>,
     pub(super) empty: EmptyView,
     /// **The window's one face clock.** Every face in the roster and in a
     /// Bot tab's header is posed from it, so they share one deadline.
@@ -88,6 +94,13 @@ impl MainView {
         else {
             return false;
         };
+        // A draft put aside for Settings comes back in its own workspace;
+        // another workspace starts afresh, and the draft is let go.
+        let parked = self
+            .first_bot
+            .parked
+            .take()
+            .filter(|(_, at, _)| *at == home);
         self.dismiss_settings_menus();
         self.nested = None;
         self.submenu = None;
@@ -95,12 +108,22 @@ impl MainView {
         self.launcher = None;
         self.place_chooser = None;
         self.tooltip.clear();
-        self.first_bot.dialog = Some(Box::new(NewBotDialog::open(
-            home,
-            self.workspace_name(home),
-            crate::bots::first_bot::channel_root_here(),
-            self.viewport,
-        )));
+        let (dialog, opener) = match parked {
+            Some((mut dialog, _, first)) => {
+                dialog.set_viewport(self.viewport);
+                (dialog, first)
+            }
+            None => (
+                Box::new(NewBotDialog::open(
+                    home,
+                    self.workspace_name(home),
+                    crate::bots::first_bot::channel_root_here(),
+                    self.viewport,
+                )),
+                opener,
+            ),
+        };
+        self.first_bot.dialog = Some(dialog);
         self.first_bot.opener = opener;
         // The picked face moves from the dialog's first frame: the clock is
         // told the dialog stands now, not at the next pass.
@@ -129,9 +152,18 @@ impl MainView {
             }
             Outcome::OpenForm => self.new_bot_into_tab(),
             Outcome::ManageAgents => {
-                // Keep name, avatar and runtime on the same draft while the
-                // person configures their agents in the existing settings tab.
-                self.new_bot_into_tab_preserving_defaults(true);
+                // **Settings, and only Settings** (Steven, 2026-12-03): the
+                // dialog steps aside with its draft — name, face, agent —
+                // and *New bot* brings it back as it was. It no longer
+                // becomes the old create tab.
+                if let (Some(dialog), Some(home)) = (
+                    self.first_bot.dialog.take(),
+                    self.current_workspace()
+                        .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())),
+                ) {
+                    self.first_bot.empty.blur();
+                    self.first_bot.parked = Some((dialog, home, self.first_bot.opener));
+                }
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
         }
@@ -142,20 +174,12 @@ impl MainView {
     /// create form on the same draft when the person asked for it, or
     /// closed the dialog while the owner may hold the creation.
     fn new_bot_into_tab(&mut self) -> bool {
-        self.new_bot_into_tab_preserving_defaults(false)
-    }
-
-    fn new_bot_into_tab_preserving_defaults(&mut self, preserve_defaults: bool) -> bool {
         let Some(dialog) = self.first_bot.dialog.take() else {
             return false;
         };
         self.first_bot.empty.blur();
         self.record_jump();
-        self.tabs_mut().push(Tab::bot(if preserve_defaults {
-            dialog.into_setup_tab()
-        } else {
-            dialog.into_tab()
-        }));
+        self.tabs_mut().push(Tab::bot(dialog.into_tab()));
         self.mark_tab_widths_stale();
         true
     }

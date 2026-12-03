@@ -127,6 +127,10 @@ pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
+/// *Join the waitlist*, after the cloud note (Steven, 2026-12-03).
+pub(crate) const JOIN_WAITLIST: Key = Key::surface(SURFACE, "join-waitlist");
+/// The site's Bot page, where the waitlist for Bots in the cloud is.
+pub(crate) const WAITLIST_URL: &str = "https://koru.do/bot";
 pub(crate) const AGENTS: Key = Key::surface(SURFACE, "agents");
 pub(crate) const MANAGE_AGENTS: Key = Key::surface(SURFACE, "manage-agents");
 pub(crate) const AGENT_SETTINGS: Key = Key::surface(SURFACE, "agent-settings");
@@ -385,7 +389,8 @@ pub(crate) enum Outcome {
     /// tab: the person closed the dialog while the owner may hold the
     /// creation.
     OpenForm,
-    /// Preserve the draft as a tab and open the existing runtime settings.
+    /// Put the dialog aside with its draft and open the agents settings;
+    /// *New bot* brings it back.
     ManageAgents,
 }
 
@@ -916,7 +921,9 @@ impl NewBotDialog {
                             CLOUD,
                             icons::CLOUD_SLASH,
                             Words::BotsNewBotCloud,
-                            Ink::Hint,
+                            // Readable though not offered (Steven,
+                            // 2026-12-03: "increase the contrast").
+                            Ink::Secondary,
                         )
                         .disabled(true)
                         .selected(false)
@@ -930,12 +937,40 @@ impl NewBotDialog {
                 self.words(Words::BotsNewBotLocalNote),
                 Ink::Secondary,
             ))
-            .child(Self::sentence(
-                "New bot cloud note",
-                CLOUD_NOTE,
-                self.words(Words::BotsNewBotCloudNote),
-                Ink::Hint,
-            ))
+            .child(
+                // **Cloud is not here yet; its waitlist is** (Steven,
+                // 2026-12-03): the note, then the site's Bot page.
+                row("New bot cloud line")
+                    .items_center()
+                    .gap(Space::S1)
+                    .child(
+                        text(self.words(Words::BotsNewBotCloudNote))
+                            .named("New bot cloud note")
+                            .id(CLOUD_NOTE)
+                            .role(roles::META)
+                            .ink(Ink::Secondary)
+                            .semantics(Role::Group)
+                            .name(Words::BotsNewBotCloudNote),
+                    )
+                    .child(
+                        text(self.words(Words::BotsNewBotJoinWaitlist))
+                            .named("New bot join waitlist")
+                            .id(JOIN_WAITLIST)
+                            .role(roles::META)
+                            .ink(Ink::Accent)
+                            .pad_x(Space::S1)
+                            .pad_y(Space::S0_5)
+                            .radius(Radius::S)
+                            .states(&QUIET_STATES)
+                            .hit()
+                            .focusable()
+                            .action(Action::Click)
+                            .action(Action::Focus)
+                            .semantics(Role::Button)
+                            .name(Words::BotsNewBotJoinWaitlist),
+                    )
+                    .child(spacer()),
+            )
     }
 
     /// The dialog as elements.
@@ -1497,6 +1532,12 @@ impl NewBotDialog {
                 }
                 return Outcome::Changed;
             }
+            k if k == JOIN_WAITLIST => {
+                if let Err(error) = koru_editor::browser::open(WAITLIST_URL) {
+                    tracing::warn!(target: "koru::bots", "waitlist link: {error}");
+                }
+                return Outcome::Changed;
+            }
             k if k == STYLE => {
                 if self.style_menu.take().is_none() {
                     self.open_style_menu();
@@ -1587,6 +1628,7 @@ impl NewBotDialog {
             STYLE,
             OTHERS,
             CREDIT,
+            JOIN_WAITLIST,
             MANAGE_AGENTS,
             AGENT_SETTINGS,
             CHANGE_FOLDER,

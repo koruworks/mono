@@ -275,9 +275,12 @@ fn the_heading_opens_the_dialog() {
     );
 }
 
-/// Runtime configuration opens Settings without abandoning the new Bot draft.
+/// **Manage opens Settings, and only Settings** (Steven, 2026-12-03:
+/// "When I click manage, it opens settings and also opens the old new bot
+/// page"): the dialog steps aside with its draft, no create tab is put in
+/// the strip, and *New bot* brings the same draft back.
 #[test]
-fn new_bot_runtime_setup_opens_agent_providers_and_keeps_the_draft_tab() {
+fn new_bot_runtime_setup_opens_agent_providers_and_keeps_the_draft_aside() {
     let (mut v, _) = on_bots();
     let tabs = v.tabs().len();
     assert!(v.open_new_bot_dialog(Opener::Elsewhere));
@@ -288,17 +291,22 @@ fn new_bot_runtime_setup_opens_agent_providers_and_keeps_the_draft_tab() {
     assert_eq!(outcome, Outcome::ManageAgents);
     assert!(v.settle_new_bot(outcome));
     assert!(!v.new_bot_open());
-    assert_eq!(v.tabs().len(), tabs + 2);
+    assert_eq!(v.tabs().len(), tabs + 1, "Settings, and no create tab");
     assert!(
         matches!(&v.tabs().active_tab().view, TabView::Settings(settings)
         if settings.page() == koru_settings_ui::PageId::AgentProviders)
     );
     assert!(
-        v.tabs()
+        !v.tabs()
             .iter()
-            .any(|tab| matches!(&tab.view, TabView::Bot(bot)
-        if bot.create_bot() == draft && tab.label == "Grok bot"))
+            .any(|tab| matches!(&tab.view, TabView::Bot(_)))
     );
+
+    assert!(v.open_new_bot_dialog(Opener::Elsewhere));
+    let dialog = v.first_bot.dialog.as_ref().unwrap();
+    assert_eq!(dialog.name(), "Grok bot", "the draft comes back");
+    assert_eq!(dialog.draft_bot(), draft);
+    assert!(v.first_bot.parked.is_none());
 }
 
 /// **On success the dialog closes and the new Bot's chat opens**: the

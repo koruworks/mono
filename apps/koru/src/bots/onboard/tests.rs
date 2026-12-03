@@ -267,7 +267,9 @@ fn every_word_is_in_all_eight_languages() {
         Words::BotsSetupRoleFailed,
         Words::BotsSetupHistoryBefore,
         Words::BotsSetupHistoryAfter,
-        Words::BotsDialogCancel,
+        Words::BotsSetupSkip,
+        Words::BotsSetupSkipMessage,
+        Words::BotsSetupRoutinesRequest,
     ];
     for key in words {
         let english = t(Lang::En, key);

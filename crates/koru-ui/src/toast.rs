@@ -780,7 +780,7 @@ impl Toast {
             );
             for (index, (label, rect)) in self.line_actions().iter().zip(answers).enumerate() {
                 let (x, y) = (line_x + rect.x, line_y + rect.y);
-                if self.line_focus == Some(index) {
+                if self.line_focus == Some(index) && koru_draw::focus::shown() {
                     scene::stroke(
                         scene,
                         root,

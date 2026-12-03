@@ -91,6 +91,8 @@ impl<'a> Chip<'a> {
             },
         );
         let p = theme::p();
+        // Its ring only for the keyboard (koru_draw::focus).
+        let focused = focused && koru_draw::focus::shown();
         let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, Self::RADIUS);
         scene::fill(
             canvas,
