@@ -136,7 +136,7 @@ pub fn app_tools() -> Vec<Tool> {
             std::sync::Arc::new(object(input)),
         )
         .with_title("Show a Koru document")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(meta))),
         Tool::new(
             READ_IMAGE,
@@ -153,7 +153,7 @@ pub fn app_tools() -> Vec<Tool> {
             }))),
         )
         .with_title("Read a Koru image")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(json!({ "ui": { "visibility": ["app"] } })))),
         Tool::new(
             WATCH_DOCUMENT,
@@ -170,7 +170,7 @@ pub fn app_tools() -> Vec<Tool> {
             }))),
         )
         .with_title("Watch a Koru document")
-        .with_annotations(ToolAnnotations::new().read_only(true).open_world(false))
+        .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
         .with_meta(MetaObject(object(json!({ "ui": { "visibility": ["app"] } })))),
     ]
 }

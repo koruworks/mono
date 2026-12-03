@@ -343,9 +343,19 @@ nothing else ([ADR-433-compacttools](../../docs/decisions/ADR-433-compacttools.m
 This file is the long form; the reply points here.
 
 - **Each tool:** its name, a title, one description, an input schema and
-  safety hints. A read-only tool publishes `readOnlyHint: true` and
-  `openWorldHint: false` only — MCP defines `destructiveHint` and
-  `idempotentHint` as meaningful only when `readOnlyHint` is false.
+  safety hints. **Every tool publishes `readOnlyHint`, `destructiveHint` and
+  `openWorldHint` as booleans**, the view and mini-app tools included,
+  because OpenAI's app directory refuses a submission in which any tool
+  lacks one (`annotations_required`). A read-only tool's `destructiveHint` is
+  `false`, and it publishes no `idempotentHint`, which MCP defines as
+  meaningful only when `readOnlyHint` is false. `openWorldHint` is `false`
+  everywhere: every tool reaches only the person's own Koru data.
+- **Destructive means it can overwrite, remove or restore over content**,
+  even though the document's history keeps what was replaced:
+  `edit_document`, `extract_to_document`, `replace_image`,
+  `restore_document_version` and `update_task`. Creating a document, an
+  image, a file's note, an upload or a saved version only adds, and a hosted
+  claim changes no content, so those are `destructiveHint: false`.
 - **No `outputSchema`.** Every result is still a JSON object in
   `structuredContent` beside a text copy; its shape is the table under
   [Results](#results) below. A field marked `?` may be `null` or absent.
@@ -413,22 +423,30 @@ group (maintainers, 2026-11-02).
 
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
-| `core` — always on | `get_documentation`, `list_workspaces` | 735 | 184 | 770 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,440 | 3,610 | 15,010 |
-| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,323 | 581 | 2,500 |
-| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,074 | 519 | 2,250 |
-| `tasks` | `list_tasks`, `update_task` | 3,350 | 838 | 3,410 |
-| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,483 | 371 | 1,510 |
-| `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,738 | 2,935 | 12,900 |
-| the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,511 | 378 | 1,650 |
-| every toolset on | the whole reply, envelope included | 37,699 | 9,425 | 40,100 |
+| `core` — always on | `get_documentation`, `list_workspaces` | 783 | 196 | 860 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,511 | 3,628 | 15,010 |
+| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,419 | 605 | 2,500 |
+| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,122 | 531 | 2,250 |
+| `tasks` | `list_tasks`, `update_task` | 3,373 | 844 | 3,410 |
+| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
+| `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
+| the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
+| every toolset on | the whole reply, envelope included | 38,201 | 9,550 | 40,390 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-11-13; the new mini-apps budget is its measured size plus about 10%; existing group budgets are retained, held by
+2026-12-03; the mini-apps budget is its 2026-11-20 size plus about 10%; existing group budgets are retained, held by
 `each_toolset_is_within_its_budget`, and the total by
 `the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
 decision recorded here.
+
+**The `core` and `chat` budgets were raised on 2026-12-03**, from 770 to
+860 and from 1,510 to 1,710 bytes, and the total with them from 40,100 to
+40,390. Every read-only tool began publishing `destructiveHint: false`, 24
+bytes a tool, because OpenAI's app directory refuses a tool without it
+(above); both toolsets are all reads and had less headroom than that. Each
+is its measured size plus about 10%. The other toolsets absorbed the same
+bytes within their budgets, and the view tools within theirs.
 
 **The mini-apps budget was raised on 2026-11-20**, from 5,550 to 12,900
 bytes, and the total with it from 32,750 to 40,100. The toolset had grown to
@@ -446,8 +464,7 @@ toolset's budget; the first two were paid for out of the toolsets' headroom
 and had used all but 42 bytes of it, which made the next tool in *any*
 toolset a refusal about tools it did not add. The line is measured the way
 a toolset's is, and held by `the_view_tool_names_its_view_and_the_tool_it_runs_as`.
-The whole reply and the view tools' row were measured on that day; the six
-toolset rows are 2026-11-02's.
+Every row of the table was measured again on 2026-12-03.
 
 - **Every tool is in exactly one toolset**, and `core` is in every bridge:
   nothing else can be called without the documentation and a workspace id.
@@ -2030,8 +2047,8 @@ is in no router and no catalog either; a host serves it wherever it serves
 `read_document`, and both are listed with the `docs` toolset. A host without the extension ignores `_meta.ui` and can still call
 `show_document`; the text says to use `read_document`.
 
-The three add 1,511 bytes to `tools/list` (`show_document` 621,
-`read_image` 435, `watch_document` 452, a separator each), under a budget
+The three add 1,583 bytes to `tools/list` (`show_document` 645,
+`read_image` 459, `watch_document` 476, a separator each), under a budget
 line of their own ([Toolsets](#toolsets)). Every agent reads them, including
 one that renders no view.
 

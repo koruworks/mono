@@ -58,6 +58,8 @@ fn the_view_tool_names_its_view_and_the_tool_it_runs_as() {
     assert_eq!(tool["_meta"]["ui"]["resourceUri"], document_view_uri());
     assert_eq!(tool["_meta"]["ui"]["visibility"], json!(["model", "app"]));
     assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["annotations"]["destructiveHint"], false);
+    assert_eq!(tool["annotations"]["openWorldHint"], false);
     assert_eq!(
         tool["inputSchema"]["required"],
         json!(["workspace_id", "document_id"])
@@ -74,6 +76,8 @@ fn the_view_tool_names_its_view_and_the_tool_it_runs_as() {
     assert_eq!(image["_meta"]["ui"]["visibility"], json!(["app"]));
     assert!(image["_meta"]["ui"].get("resourceUri").is_none());
     assert_eq!(image["annotations"]["readOnlyHint"], true);
+    assert_eq!(image["annotations"]["destructiveHint"], false);
+    assert_eq!(image["annotations"]["openWorldHint"], false);
     assert_eq!(
         image["inputSchema"]["required"],
         json!(["workspace_id", "document_id", "node_id"])
@@ -83,7 +87,7 @@ fn the_view_tool_names_its_view_and_the_tool_it_runs_as() {
     let image_bytes = serde_json::to_vec(&tools[1]).expect("tool JSON").len();
     println!("read_image: {image_bytes} bytes in tools/list");
     assert!(
-        image_bytes < 450,
+        image_bytes < 480,
         "read_image publishes {image_bytes} bytes"
     );
 
@@ -91,6 +95,9 @@ fn the_view_tool_names_its_view_and_the_tool_it_runs_as() {
     let watch = serde_json::to_value(&tools[2]).expect("tool JSON");
     assert_eq!(watch["name"], WATCH_DOCUMENT);
     assert_eq!(watch["_meta"]["ui"]["visibility"], json!(["app"]));
+    assert_eq!(watch["annotations"]["readOnlyHint"], true);
+    assert_eq!(watch["annotations"]["destructiveHint"], false);
+    assert_eq!(watch["annotations"]["openWorldHint"], false);
     assert_eq!(
         watch["inputSchema"]["required"],
         json!(["workspace_id", "document_id", "revision"])
