@@ -192,7 +192,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "List an owned Bot's Routines with revisions, timing, on/off state, objective and model/effort. Pass next as after for another page."
             }
             CallerKind::Bot => {
-                "List your Routines, their exact revisions, timing, on/off state, and the model and effort each runs as (absent: the agent's default). bot_id is optional and must equal yourself if given. Pass next as after for another page."
+                "List your Routines with exact revisions, timing, state, and model/effort (absent: agent default). Optional bot_id must equal yourself. Pass next as after for another page."
             }
         },
         bot_scoped_schema(
@@ -209,7 +209,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_routine",
         "Create routine",
-        "Create an enabled Routine for yourself with default narrow access. Use a five-field cron and either the device's floating time or an explicit IANA zone. Schedules use Koru's five-field cron, minute hour day-of-month month day-of-week, with month always *: hourly M * * * *, */N * * * * or M1,M2 * * * *; daily M H * * *, every N hours M */N * * * (N is 2, 3, 4, 6, 8 or 12) or several hours M H1,H2 * * *; weekly M H * * DAYS, where DAYS are names MON..SUN or standard numbers 0-7 (0 and 7 are Sunday), as a list (MON,WED,FRI or 1,3,5) or one range (MON-FRI or 1-5); monthly M H D * *. Not a day of the month and weekdays together; no seconds, @macros, or other steps. invalid_schedule means the cron or the zone is outside these rules; its message names the rule it broke. Obtain expected_bot_revision from list_routines. Reuse id and identical arguments after uncertainty. Explain the timing and task. It runs on your agent's default model and effort unless you give model and effort, as the person asked or as the work needs: a lighter model for a quick check, more effort for careful work. The person can review timing, model and effort, pause it or change access in Routines; do not broaden its access or restart an existing paused Routine.",
+        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -230,7 +230,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "edit_routine",
         "Edit routine",
-        "Update your Routine's name, objective and timing, and its model and effort when given, using the revision from list_routines. Its on/off setting and separate access grant stay unchanged. Schedules use Koru's five-field cron, minute hour day-of-month month day-of-week, with month always *: hourly M * * * *, */N * * * * or M1,M2 * * * *; daily M H * * *, every N hours M */N * * * (N is 2, 3, 4, 6, 8 or 12) or several hours M H1,H2 * * *; weekly M H * * DAYS, where DAYS are names MON..SUN or standard numbers 0-7 (0 and 7 are Sunday), as a list (MON,WED,FRI or 1,3,5) or one range (MON-FRI or 1-5); monthly M H D * *. Not a day of the month and weekdays together; no seconds, @macros, or other steps. invalid_schedule means the cron or the zone is outside these rules; its message names the rule it broke. Reuse id and identical arguments after uncertainty.",
+        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -252,7 +252,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "delete_routine",
         "Delete routine",
-        "Delete one of your Routines for good, using its revision from list_routines, when the person asks for it to be removed. It stops and leaves the list; a run already under way finishes, and the results and cards it made stay. There is no undo, so confirm with the person first unless they named this Routine. To stop it for a while instead, the person pauses it in Routines. Reuse id and identical arguments after uncertainty.",
+        "Permanently delete your Routine at its exact revision from list_routines (confirm first unless named). Running work and past results stay. Reuse id and identical arguments after uncertainty.",
         json!({
             "type": "object",
             "properties": {
@@ -269,7 +269,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "run_routine",
         "Run routine",
-        "Request one run of your existing Routine using its revision from list_routines, without changing its on/off setting or access. Reuse id and identical arguments after uncertainty. The returned occurrence is the durable queued or skipped receipt, not a completed result. Queued work waits for capacity: briefly acknowledge its actual state and finish this main turn. Do not perform the Routine objective here or poll while holding capacity. Results remain readable in Routine history; results needing the person enter this Bot's review queue.",
+        "Request one run of your Routine at its exact revision from list_routines without changing on/off state or access. Returns a durable queued or skipped occurrence receipt, not a completed result: acknowledge state and finish this turn without polling. Reuse id and identical arguments after uncertainty.",
         json!({
             "type": "object",
             "properties": {
@@ -286,7 +286,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "set_routine_attention",
         "Set routine attention",
-        "Before finishing a Routine result, declare whether the person needs to review or act on it. Use the occurrence from the delivered Routine message. Set needs_person=false when there is nothing new to report (no changes, nothing found) or the result is purely informational: the run is recorded, and no card is shown to the person. Set true only when the person should read or act on it. Omission shows a card conservatively, so always call this once per Routine run. This does not answer the Routine: finish with your result as usual. Reuse id and identical arguments after uncertainty.",
+        "Declare before finishing a Routine run whether the person needs to review or act on it, using occurrence from the delivered Routine message. Set needs_person=false when purely informational or unchanged (no card shown); omission shows a card conservatively. Still finish with your result text. Reuse id and identical arguments after uncertainty.",
         json!({
             "type": "object",
             "properties": {
@@ -303,7 +303,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "read_routine_result",
         "Read routine result",
-        "Read the exact retained Routine result attached to a person's message in this Bot's main conversation. Use routine_context.occurrence and pass next as offset until complete. The excerpt can be partial; this tool reads the full result without granting access to linked documents or other Bots.",
+        "Read the full retained Routine result attached to a person's message using routine_context.occurrence; pass next as offset until complete.",
         json!({
             "type": "object",
             "properties": {
@@ -319,7 +319,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "show_card",
         "Show card",
-        "Show the person this Routine result as a card in their review queue, instead of writing a card out as text. Use the occurrence from the delivered Routine message, call it before finishing, and still finish with your result as usual: your words appear under the card. A card always needs the person. title: the question or news in one line. body: a few words of context (Markdown). documents: Koru documents it is about, each shown with Open. draft: text you prepared for them (editable unless editable=false). actions: up to 3 answers, at most one primary; Not now is always offered, so do not add one. When the person presses an action, you receive their reply to this result as 'label [id]' followed by the draft as they left it; then do the work. Nothing happens before that press. invalid_card means the card is outside these bounds. Reuse id and identical arguments after uncertainty.",
+        "Show this Routine result as a review card. Use occurrence from the delivered Routine message and call before finishing; still finish with result text. A card always needs the person. Actions are answers (up to 3, at most one primary; Not now is automatic): do no proposed work until pressed. Follow schema bounds (invalid_card if exceeded). Reuse id and identical arguments after uncertainty.",
         json!({
             "type": "object",
             "properties": {
@@ -384,10 +384,10 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         "Read bot memory",
         match caller {
             CallerKind::Person => {
-                "Read an owned Bot's bound Memory page (or null when unbound) and seen-list summaries. A missing or trashed bound page returns an explicit refusal rather than null."
+                "Read an owned Bot's bound Memory page (null if unbound) and seen-list summaries. Missing or trashed bound pages refuse explicitly."
             }
             CallerKind::Bot => {
-                "Read your own bound Memory page (or null when unbound) and seen-list summaries. bot_id is optional and must equal yourself if given."
+                "Read your bound Memory page (null if unbound) and seen-list summaries. Optional bot_id must equal yourself."
             }
         },
         bot_scoped_schema(caller, vec![], &[]),
@@ -399,10 +399,10 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         "List seen",
         match caller {
             CallerKind::Person => {
-                "Without list: an owned Bot's seen-list summaries. With list: its items in lexicographic order, optionally starting with prefix; pass next as after for another page."
+                "Without list: an owned Bot's seen-list summaries. With list: items in lexicographic order (optional prefix); pass next as after."
             }
             CallerKind::Bot => {
-                "Without list: your seen lists, each with how many items it holds. With list: its items in order, optionally only those starting with prefix; pass next as after for the next page. bot_id is optional and must equal yourself if given."
+                "Without list: your seen-list summaries. With list: items in order (optional prefix); pass next as after. Optional bot_id must equal yourself."
             }
         },
         bot_scoped_schema(
@@ -424,7 +424,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         "mark_seen",
         "Mark seen",
         &format!(
-            "Record items in one of your seen lists and get back only those that were not already there: report those, skip the rest. One step, so two overlapping runs never both report an item. Use it for what a Routine must not report twice (handles, post ids, links). A list is yours by name, shared by all your Routines; name it after what it holds, e.g. reported-handles. Up to {SEEN_ITEMS_PER_CALL} items of up to {SEEN_ITEM_MAX} characters per call; a list keeps the newest {SEEN_LIST_CAP} and you have at most {SEEN_LISTS_PER_BOT} lists. The person can read and change these lists. Not for facts to remember: those are Memory. Reuse id and identical arguments after uncertainty."
+            "Record items in a named seen list (shared across your Routines) and return only items not already present, preventing duplicate reports. Max {SEEN_ITEMS_PER_CALL} items of {SEEN_ITEM_MAX} chars per call; lists keep newest {SEEN_LIST_CAP} ({SEEN_LISTS_PER_BOT} lists max). Not for facts (use Memory). Reuse id and identical arguments after uncertainty."
         ),
         json!({
             "type": "object",
@@ -465,7 +465,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "List active Bots in a workspace (including paused ones), paged by Bot ID. Pass next as after for another page."
             }
             CallerKind::Bot => {
-                "List active Bots in your workspace, with addresses usable by message_bot. workspace_id is optional and must equal your home workspace if given. Pass next as after for another page."
+                "List active Bots in your workspace for message_bot. Optional workspace_id must equal your home workspace. Pass next as after for another page."
             }
         },
         match caller {
@@ -493,7 +493,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_bot",
         "Create bot",
-        "Create a Bot in a workspace using the person's default configured agent, managed folder, Default access and optional Role Markdown. Supply a UUID idempotency_key; reuse the same key and intent to retry safely.",
+        "Create a Bot in a workspace with the person's default agent, managed folder, Default access and optional Role Markdown. Reuse idempotency_key and intent to retry safely.",
         json!({
             "type": "object",
             "properties": {
@@ -513,10 +513,10 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         "Message bot",
         match caller {
             CallerKind::Person => {
-                "Send a durable message to an owned Bot without waiting for its reply. Omit thread to message the Bot's main conversation. Returns an accepted receipt; read actual replies with read_conversation. Reuse id and identical arguments after uncertainty."
+                "Send a durable message to an owned Bot without waiting. Omit thread for its main conversation. Read replies with read_conversation. Reuse id and identical arguments after uncertainty."
             }
             CallerKind::Bot => {
-                "Ask another Bot without waiting. Briefly tell the person which Bots you are asking and why before calling this tool. Omit thread to open a side thread; its answer continues your originating conversation. After acceptance, give one short confirmation for the group of requests. When replies arrive, answer the person's original question using their actual contents; say which replies are still outstanding and never claim a Bot replied without a received message. The UI shows delivery and reply progress, so do not repeat those status lines. source_message must name a work item offered to this turn. Reuse id and identical arguments after uncertainty."
+                "Send another Bot a message without waiting. Omit thread to open a side thread whose answer continues your originating conversation; source_message must name work offered to this turn. Never claim a reply from acceptance alone; see get_documentation section native-bot-tools. Reuse id and identical arguments after uncertainty."
             }
         },
         match caller {
@@ -581,10 +581,10 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         "List conversations",
         match caller {
             CallerKind::Person => {
-                "List an owned Bot's conversations, main conversation first then newest activity. Pass next as before for an older page (Person cursor: {main, updated_at_ms, thread})."
+                "List an owned Bot's conversations, main first then newest activity. Pass next as before ({main, updated_at_ms, thread}) for an older page."
             }
             CallerKind::Bot => {
-                "List your other conversations, newest activity first: side threads with other Bots, each Routine's own conversation, conversations the person opened, and your main one. Each has its id, kind, title, the other Bots in it, its Routine when it is one, how many messages it holds and when it last moved. When the person refers to something said elsewhere, or a thread reference in this conversation names one, find it here and read it with read_conversation instead of asking them to repeat it. bot_id is optional and must equal yourself if given. Pass next as before for an older page (Bot cursor: {at_ms, id})."
+                "List your other active conversations, newest activity first, with kind, title, participants, Routine, and message count. Optional bot_id must equal yourself. Pass next as before ({at_ms, id}) for an older page."
             }
         },
         bot_scoped_schema(caller, vec![("before", conversation_cursor_union)], &[]),
@@ -599,7 +599,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "Read an ordered page of messages in a conversation an owned Bot participates in. Pass next as after for the next page."
             }
             CallerKind::Bot => {
-                "Read an ordered page of messages in another conversation you take part in, by its id from list_conversations or from a thread reference in this conversation. Each message says who sent it. Use the last sequence as after to read the next page. bot_id is optional and must equal yourself if given. Reading changes nothing there; answer the person here."
+                "Read an ordered page of messages in a conversation you take part in. Optional bot_id must equal yourself. Pass next as after for the next page."
             }
         },
         bot_scoped_schema(
@@ -630,7 +630,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "open_terminal",
         "Open terminal",
-        "Open a terminal tab in the person's Koru window, in a folder on this computer, so they can run something there themselves: a shell (platform-shell is Command Prompt on Windows, powershell, bash is Git Bash on Windows) or an agent's command line (claude, codex-cli, opencode, grok, kimi, copilot, qwen, antigravity, muse, devin). Use it when the person asks you to open a terminal, command prompt, shell or an agent in a folder. You cannot type into the tab: tell them what to run. It opens by itself only in a conversation the person is in; elsewhere the answer gives you a link to write for them to click.",
+        "Open a terminal tab (shell or agent CLI) in an absolute folder on this computer in the person's Koru window. You cannot type into it; tell them what to run. Opens automatically only in conversations the person is in; elsewhere returns a koru-terminal: link to write for them to click. Omit program for the usual shell.",
         json!({
             "type": "object",
             "properties": {

@@ -425,28 +425,37 @@ group (maintainers, 2026-11-02).
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
 | `core` — always on | `get_documentation`, `list_workspaces` | 783 | 196 | 860 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,511 | 3,628 | 15,010 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 13,999 | 3,500 | 15,010 |
 | `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,419 | 605 | 2,500 |
 | `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,122 | 531 | 2,250 |
 | `tasks` | `list_tasks`, `update_task` | 3,373 | 844 | 3,410 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
+| `routines` | `list_routines` (external Person — not enabled at M2) | — | — | — |
+| `memory` | `read_bot_memory`, `list_seen` (external Person — not enabled at M2) | — | — | — |
+| `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` (external Person — not enabled at M2) | — | — | — |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every toolset on | the whole reply, envelope included | 38,201 | 9,550 | 40,390 |
+| every M2-active external toolset on | the whole `tools/list` reply, envelope included | 37,689 | 9,423 | 40,390 |
+| native Bot default catalog (M2: 32 tools; `read_bot_memory` not enabled at M2) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,562), `bots` (3,364) | 22,490 | 5,623 | 24,740 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-12-03; the mini-apps budget is its 2026-11-20 size plus about 10%; existing group budgets are retained, held by
-`each_toolset_is_within_its_budget`, and the total by
-`the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
-decision recorded here.
+2026-12-03 after trimming `edit_document` and compacting Bot-domain
+descriptions into the shared registry; existing external group budgets are
+retained (held by `each_toolset_is_within_its_budget` and
+`the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
+default total is held by `bot_default_catalog_is_within_its_budget`. Raising
+one is a decision recorded here.
 
-The external Bot task tools and `bots` toolset were retired on 2026-11-20.
-Their `bots.read`, `bots.run` and `bots.configure` scopes are no longer part of
-the public capability surface. Native first-party Bot conversations and
-Routines remain separate APIs. The complete 28-tool reply measured 25,961 bytes
-on 2026-11-20 and passed the compactness budget test. The older per-toolset
-measurements above remain historical values, not a new measurement of each group.
+The legacy external Bot task tools and their `bots.read`, `bots.run` and
+`bots.configure` scopes remain retired (since 2026-11-20). The unified registry
+now defines the `routines`, `memory` and `bots` toolsets across native Bots and
+external MCP: native Bots receive their 32 M2-active tools (`core`, `docs`,
+`files`, `tasks`, `chat`, `routines`, `memory`, `bots`, excluding `versions`,
+`mini-apps`, and `read_bot_memory`) through `bots_workspace.rs`, while external
+MCP `routines`, `memory`, and `bots` (and Bot `read_bot_memory`) stay disabled
+at M2 until the supervised M3 MCP worker and restricted private service
+adapters land (without re-exposing `bots.manage` to ordinary bearer tokens).
 
 **The `core` and `chat` budgets were raised on 2026-12-03**, from 770 to
 860 and from 1,510 to 1,710 bytes, and the total with them from 40,100 to
@@ -2167,33 +2176,43 @@ listing is needed for this targeted validation.
 
 Bot conversations run in the native engine. Their provider tools are bound to
 an authenticated worker, turn generation, Bot and conversation at arrival;
-provider arguments cannot substitute another caller. These tools are separate
-from the public bridge catalog and from the ordinary Run artifact endpoint.
-There is no legacy Bot runtime selector or per-Run Bot tool server.
+provider arguments cannot substitute another caller. All Bot-domain tool
+declarations live in [`bot_tools.rs`](src/bot_tools.rs) alongside the shared
+registry in [`registry.rs`](src/registry.rs) and are delivered to Bots in one
+complete catalog over workspace IPC (`bots_workspace.rs`). Arguments are closed;
+unknown fields are refused.
 
-### Memory and workspace pages
+### Memory and seen lists
 
 Role, Knowledge and Memory are ordinary workspace pages in the Bot's Library.
 Memory is selected or cleared in the Bot's Library using the existing page
 picker; its page opens in the ordinary editor. Binding or clearing Memory is an
 exact-revision, idempotent native change that preserves the current Role and
-Knowledge, including retries. There is no fact browser, lazy Memory-page
-creation protocol or special fact-operation tool family. Reading and editing
-pages uses the shared native workspace operations and their current authority.
+Knowledge, including retries. Reading and editing pages uses the shared native
+workspace operations and their current authority.
 
-### Conversation history and collaboration
+Seen lists track items a Bot's Routines have already reported (handles, post
+ids, links) so overlapping runs never report the same item twice. Keep durable
+facts in Memory, not in seen lists.
 
-The engine's own tool schemas live in
-[`own_tools.rs`](../koru-bots-engine/src/own_tools.rs). Arguments are closed;
-unknown fields are refused.
+| Tool | Arguments | Result and behavior |
+| --- | --- | --- |
+| `mark_seen` | `{ id, list, items }` | Atomically records items in `list` and returns `{ list, already_seen, new }`, reporting only items not already present. Up to 100 items of up to 200 characters per call; each list keeps the newest 2,000 items, at most 32 lists per Bot, list names up to 64 characters. |
+| `list_seen` | `{ bot_id?, list?, prefix?, after? }` | Without `list`: seen-list summaries. With `list`: items in lexicographic order, optionally filtered by literal `prefix`; pass `next` as `after` for another page. For Bots, `bot_id` is optional and must equal self. |
+| `forget_seen` | `{ id, list, items }` | Removes items from `list` so they count as new again. Reuse `id` and identical arguments after uncertainty. |
+
+### Conversation history, collaboration and terminals
 
 | Tool | Arguments | Result and behavior |
 | --- | --- | --- |
 | `read_older_messages` | `{ after? }`, a nonnegative sequence, default `0` | `{ messages }`, an ordered page from the bound conversation. Use the last sequence as `after` to continue. |
-| `list_bots` | `{ after? }`, a Bot UUID cursor or `null` | `{ items: [{ id, name }], next }`, at most 64 active Bots with the same owner and workspace, excluding the caller. Listing is discovery, not permission to send. |
-| `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation; if supplied it must be the caller's own conversation. |
+| `list_bots` | `{ workspace_id?, after? }`, UUIDs or `null` | `{ items: [{ id, name }], next }`, at most 64 active Bots with the same owner and workspace (Bots omit themselves; `workspace_id` is optional for Bots and must equal their home workspace). Listing is discovery, not permission to send. |
+| `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` (Bot) | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation; if supplied it must be the caller's own conversation. |
+| `list_conversations` | `{ bot_id?, before? }` | Active conversations, newest activity first for Bots (omitting the current thread, cursor `{ at_ms, id }`) or main-first for Persons (cursor `{ main, updated_at_ms, thread }`). Each entry carries id, kind, title, other Bots, Routine name, message count, and last activity time. Pass `next` as `before` for an older page. |
+| `read_conversation` | `{ bot_id?, conversation, after? }` | Ordered page of messages in a conversation the Bot participates in, each labelled with who sent it. Pass `next` as `after` for another page. Reading changes nothing there; answer the person in the current conversation. |
+| `open_terminal` | `{ directory, program? }` | Opens a terminal tab in an absolute folder on this computer in the person's Koru window (`platform-shell` for Command Prompt on Windows, `powershell`, `bash` for Git Bash, or agent CLIs `claude`, `codex-cli`, `opencode`, `grok`, `kimi`, `copilot`, `qwen`, `antigravity`, `muse`, `devin`). You cannot type into it; tell the person what to run. Opens automatically only in conversations the person is in (`main`, `conversation`, `branch`); elsewhere returns a `koru-terminal:` Markdown link for them to click. |
 
-`source_message` must identify work offered to the current turn. Current
+`source_message` must identify work offered to the current Bot turn. Current
 collaboration access, the caller's *May ask other bots* setting, and bounded
 conversation accounting are checked by the engine. Reuse `id` and identical
 arguments after an uncertain reply. Acceptance does not mean the recipient has
@@ -2202,10 +2221,11 @@ answered.
 `message_bot` returns without waiting. A side conversation's answer continues
 the originating conversation; the UI groups actual delivery and reply receipts
 under the originating turn and can show the exact returned message. Tell the
-person briefly whom you are asking and why, then acknowledge acceptance once.
-When replies arrive, use their contents and identify any outstanding replies.
-Do not claim completion from a tool's acceptance receipt or repeat the UI's
-progress lines.
+person briefly whom you are asking and why before calling, then give one short
+confirmation for the group of accepted requests. When replies arrive, answer
+the person's original question using their actual contents and say which
+replies are still outstanding. Never claim a Bot replied without a received
+message, and do not repeat the UI's delivery/progress status lines.
 
 A person's `@Bot` mention carries a structured Bot identity. The engine checks
 collaboration access and routes that message to the named participants; it does
@@ -2214,24 +2234,40 @@ conversation is observation and does not itself join it or start work.
 
 ### Routines
 
-The native Routine schemas live in
-[`routines/tools.rs`](../koru-bots-engine/src/routines/tools.rs). A recurrence is
-`{ type: "floating", cron }` or `{ type: "zoned", cron, zone }`, using a
-five-field cron and, for a zoned rule, an IANA time zone.
+A recurrence is `{ type: "floating", cron }` (device local time) or
+`{ type: "zoned", cron, zone }` (explicit IANA time zone).
+
+Koru uses a five-field cron dialect — `minute hour day-of-month month day-of-week` — with `month` always `*`:
+
+- **Hourly:** `M * * * *`, `*/N * * * *`, or `M1,M2 * * * *`
+- **Daily:** `M H * * *`, every `N` hours `M */N * * *` (`N` in `2, 3, 4, 6, 8, 12`), or several hours `M H1,H2 * * *`
+- **Weekly:** `M H * * DAYS`, where `DAYS` are names `MON..SUN` or standard numbers `0-7` (`0` and `7` are Sunday), as a list (`MON,WED,FRI` or `1,3,5`) or one range (`MON-FRI` or `1-5`)
+- **Monthly:** `M H D * *`
+
+Do not combine day-of-month and weekdays; seconds, `@macros`, and other step
+forms are unsupported. `invalid_schedule` means the cron expression or IANA
+zone broke one of these rules, and its message names the rule.
 
 | Tool | Arguments | Result and behavior |
 | --- | --- | --- |
-| `list_routines` | `{ after? }`, a Routine UUID cursor or `null` | `{ bot_revision, items, next }`, with exact definition revisions, timing and on/off state. |
-| `create_routine` | `{ id, expected_bot_revision, name, objective, recurrence }` | `{ routine }`. Creates an enabled Routine for the bound Bot with default narrow access. Read `expected_bot_revision` from `list_routines`. |
-| `edit_routine` | `{ id, routine, revision, name, objective, recurrence }` | `{ routine }`. Changes the definition under its exact revision, preserving on/off state and the separate access grant. |
+| `list_routines` | `{ bot_id?, after? }`, UUIDs or `null` | `{ bot_revision, items, next }`, with exact definition revisions, timing, on/off state, and model/effort (absent: agent default). |
+| `create_routine` | `{ id, expected_bot_revision, name, objective, recurrence, model?, effort? }` | `{ routine }`. Creates an enabled Routine for the bound Bot with default narrow access. Read `expected_bot_revision` from `list_routines`. |
+| `edit_routine` | `{ id, routine, revision, name, objective, recurrence, model?, effort? }` | `{ routine }`. Changes the definition under its exact revision, preserving on/off state and the separate access grant. |
+| `delete_routine` | `{ id, routine, revision }` | Permanently removes the Routine at its exact revision (confirm with the person unless named). In-flight runs and past results/cards remain. |
 | `run_routine` | `{ id, routine, revision }` | The durable queued or skipped occurrence receipt, not a completed result. Keeps the existing on/off setting and access. |
+| `set_routine_attention` | `{ id, occurrence, needs_person }` | Declares before finishing a Routine run whether the person needs to review or act on it (`false` hides the review card for purely informational or no-change runs; omission shows a card conservatively). Still finish with your result text. |
+| `read_routine_result` | `{ occurrence, offset? }` | Reads the full retained Routine result attached to a person's message using `routine_context.occurrence`; pass `next` as `offset` until complete. |
+| `show_card` | `{ id, occurrence, card }` | Shows the Routine result as a review card (`title` 1–200 chars, optional `body` ≤2,000 chars Markdown, up to 4 `documents` with label/detail ≤60 chars, optional `draft` ≤4,000 chars editable by default, up to 3 `actions` with at most one `primary`; *Not now* is always supplied). A card always needs the person. When the person presses an action, you receive `'label [id]'` followed by the draft as they left it; do no proposed work before that press. `invalid_card` means a bound was exceeded. |
 
 Mutation identities are UUIDs and revisions are positive integers. Reuse the
 same `id` and exact arguments after uncertainty. Providers cannot choose another
-Bot, owner, model, working folder or access grant. New Routines start on; later
-pause/enable and access changes are the person's controls. Explain the task and
-timing so the person can review them. Do not broaden access or restart an
-existing paused Routine through another tool.
+Bot, owner, working folder or access grant. Optional `model` names one of the
+agent's models (or `default`) and `effort` picks a reasoning level (`default`,
+`off`, `on`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); omitting
+either leaves the agent's default (or current value on edit). New Routines
+start on; later pause/enable and access changes are the person's controls.
+Explain the task and timing so the person can review them. Do not broaden
+access or restart an existing paused Routine through another tool.
 
 Queued Routine work waits for capacity. Acknowledge its actual receipt and
 finish the main turn; do not perform the Routine objective there or poll while

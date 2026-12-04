@@ -181,19 +181,24 @@ impl AiToolExecutor for ChatToolAdapter {
                 false,
             ));
         }
-        tracing::info!(
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group = "chat",
+            caller = "person",
             "AI chat tool started"
         );
         let content = self.invoke_read(context, call)?;
-        tracing::info!(
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group = "chat",
+            caller = "person",
+            outcome = "ok",
             "AI chat tool completed"
         );
         Ok(AiToolResult {

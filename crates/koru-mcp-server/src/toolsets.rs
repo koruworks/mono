@@ -325,6 +325,13 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
+/// The complete M2 Bot-default catalog (32 tools: 15 native workspace/chat +
+/// 17 engine tools, including `operation_id` on narrowed native writes).
+/// Measured at 22,490 bytes (2026-12-03), budgeted at +10% (24,740 bytes).
+/// Updated in Plan 3.5 when `read_bot_memory` joins.
+#[cfg(test)]
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 24_740;
+
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.
 #[cfg(test)]

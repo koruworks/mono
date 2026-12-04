@@ -168,3 +168,54 @@ fn each_toolset_is_within_its_budget() {
         );
     }
 }
+
+/// Complete M2 Bot-default catalog (32 tools: 15 native workspace/chat + 17
+/// engine tools, including `operation_id` on narrowed native writes), measured
+/// per group and held under `BOT_DEFAULT_BUDGET`.
+#[test]
+fn bot_default_catalog_is_within_its_budget() {
+    let mut tools = crate::native::native_tool_catalog();
+    assert_eq!(tools.len(), 32);
+    let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    let mut total_bytes = 0usize;
+    for tool in &mut tools {
+        if matches!(tool.name.as_str(), "create_document" | "edit_document") {
+            tool.input_schema["properties"]["operation_id"] = json!({
+                "type": "string",
+                "format": "uuid",
+                "description": "New UUID v4 for a new logical write. Reuse this exact ID only to query or retry the same intent; never change its arguments."
+            });
+            tool.input_schema["required"]
+                .as_array_mut()
+                .expect("native write required fields")
+                .push(serde_json::Value::String("operation_id".into()));
+        }
+        let wire = json!({
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": tool.input_schema,
+        });
+        let bytes = serde_json::to_vec(&wire).expect("bot tool JSON").len() + 1;
+        let group = Toolset::of(&tool.name).expect("registered").name();
+        let entry = by_group.entry(group).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += bytes;
+        total_bytes += bytes;
+    }
+    for (group, (count, bytes)) in &by_group {
+        println!(
+            "bot[{group}]: {count} tools, {bytes} bytes, ~{} tokens",
+            bytes.div_ceil(4)
+        );
+    }
+    println!(
+        "bot[total]: {} tools, {total_bytes} bytes, ~{} tokens",
+        tools.len(),
+        total_bytes.div_ceil(4)
+    );
+    assert!(
+        total_bytes <= BOT_DEFAULT_BUDGET,
+        "Bot-default M2 catalog is {total_bytes} bytes, over its {BOT_DEFAULT_BUDGET}-byte budget"
+    );
+}

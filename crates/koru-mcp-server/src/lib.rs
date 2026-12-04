@@ -6791,7 +6791,8 @@ impl KoruMcp {
     }
     fn call<T: serde::Serialize>(&self, name: &str, value: T) -> CallToolResult {
         let started = Instant::now();
-        tracing::info!(tool = name, "tool started");
+        let group = Toolset::of(name).map(Toolset::name).unwrap_or("unknown");
+        tracing::debug!(tool = name, group, caller = "person", "tool started");
         let value = serde_json::to_value(value).map_err(|e| ToolError::invalid(e.to_string()));
         // rmcp dispatches this synchronous handler on its Tokio runtime. The
         // local backend deliberately uses the Store's blocking client, so run
@@ -6821,16 +6822,22 @@ impl KoruMcp {
             // named envelopes; this fallback keeps every future backend and
             // error path protocol-shaped even if one returns a scalar/array.
             Ok(value @ Value::Object(_)) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
                 CallToolResult::structured(value)
             }
             Ok(value) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
@@ -6839,9 +6846,10 @@ impl KoruMcp {
             Err(e) => {
                 tracing::warn!(
                     tool = name,
-                    code = %e.code,
+                    group,
+                    caller = "person",
+                    outcome = %e.code,
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
-                    error = %e.message,
                     "tool failed"
                 );
                 let mut error = json!({"code":e.code,"message":e.message});
@@ -7036,7 +7044,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "Edit a Koru document",
-        description = "Apply operations atomically, in order, at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. An op on an existing node sends expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. A new node_id is omitted or a local name later ops use; created maps it to the minted UUID. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling, null for first; numeric ordinals are unsupported. *_utf8 are UTF-8 byte offsets into expected, on character boundaries. highlight: yellow, green, blue, pink, null clears. Callout icon: one emoji; color: red, orange, yellow, green, teal, blue, purple, pink, gray; null restores the default, absent keeps it. Link url: http, https or mailto. set_attribute koru.due: date {value:YYYY-MM-DD} or datetime_zoned {instant_ms, timezone:IANA}; koru.priority: text low, medium, high or urgent; other keys take the shape read_document reports. add_tag/remove_tag: tag (a name) or tag_id. Rules: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
+        description = "Apply operations atomically at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. Existing-node ops send expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. New node_id is omitted or a local name mapped in created. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling or null for first (numeric ordinals are unsupported). *_utf8 are UTF-8 byte offsets on char boundaries. Value shapes & colors: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -7344,7 +7352,7 @@ impl ServerHandler for KoruMcp {
             })
         };
         match &page {
-            Ok(page) => tracing::info!(
+            Ok(page) => tracing::debug!(
                 cursor = cursor.as_deref().unwrap_or(""),
                 tools = page.tools.len(),
                 next_cursor = page.next_cursor.as_deref().unwrap_or(""),
@@ -7409,7 +7417,7 @@ impl ServerHandler for KoruMcp {
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         let started = Instant::now();
-        tracing::info!(uri = %request.uri, "resource read started");
+        tracing::debug!(uri = %request.uri, "resource read started");
         // A desktop bridge's hosts are never a directory's: the view is
         // declared as it always was (`apps::ViewDeclaration`).
         let result = match apps::read_app_resource(&request.uri, apps::ViewDeclaration::Implicit) {
@@ -7420,7 +7428,7 @@ impl ServerHandler for KoruMcp {
         }
         .map(Into::into);
         match &result {
-            Ok(_) => tracing::info!(
+            Ok(_) => tracing::debug!(
                 uri = %request.uri,
                 elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
                 "resource read completed"

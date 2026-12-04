@@ -123,22 +123,30 @@ impl AiToolExecutor for StoreToolAdapter {
             [Scope::ReadDocuments, Scope::EditDocuments],
             self.readable_workspaces(context)?,
         );
-        tracing::info!(
+        let group = koru_mcp_server::Toolset::of(&call.name)
+            .map(koru_mcp_server::Toolset::name)
+            .unwrap_or("unknown");
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group,
+            caller = "person",
             "AI workspace tool started"
         );
         let result = self
             .executor
             .invoke(&request, &call.name, call.arguments.clone())
             .map_err(tool_failure)?;
-        tracing::info!(
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group,
+            caller = "person",
+            outcome = "ok",
             "AI workspace tool completed"
         );
         Ok(AiToolResult {
