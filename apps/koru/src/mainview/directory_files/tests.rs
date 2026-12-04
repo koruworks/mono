@@ -274,6 +274,20 @@ fn native_ime_is_disabled_by_the_close_confirmation() {
 /// **A file's actions are its `…` menu's**, at the top right where a page
 /// keeps its own: Save, Reload, Save a copy and Open in app, Save only while
 /// there is something to save, and a row chosen acts on that file.
+/// **The tree marks the file in front** (the user, 2026-12-03), as it marks
+/// an open page: a folder's file tab is its row's highlight.
+#[test]
+fn the_file_in_front_is_its_rows_highlight() {
+    let (mut view, workspace) = container();
+    let file = target();
+    view.tabs_mut().push(loaded(file.clone(), "text"));
+    view.refresh_explore(&workspace.ws, true);
+    assert_eq!(
+        view.explore.selected(),
+        Some(crate::panes::explore::ExploreView::external_node(&file))
+    );
+}
+
 #[test]
 fn a_files_actions_are_its_menu_at_the_top_right() {
     use crate::mainview::context_menu::{MenuAction, MenuSubject};

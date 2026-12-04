@@ -219,16 +219,23 @@ fn local_search_refuses_stale_workspace_and_reveals_the_typed_active_root() {
     assert!(!view.open_directory_search_target(
         workspace,
         item.clone(),
-        DirectoryEntryKind::Directory
+        DirectoryEntryKind::Directory,
+        None
     ));
     view.search_only = false;
     assert!(!view.open_directory_search_target(
         WorkspaceId::new(),
         item.clone(),
-        DirectoryEntryKind::Directory
+        DirectoryEntryKind::Directory,
+        None
     ));
     assert!(view.explore.focused_directory_row().is_none());
-    assert!(view.open_directory_search_target(workspace, item, DirectoryEntryKind::Directory));
+    assert!(view.open_directory_search_target(
+        workspace,
+        item,
+        DirectoryEntryKind::Directory,
+        None
+    ));
     assert!(view.explore.focused_directory_row().is_some());
     assert!(view.directory_ui.search_reveal.is_none());
 }

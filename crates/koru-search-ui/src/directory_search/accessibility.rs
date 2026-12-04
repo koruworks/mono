@@ -60,10 +60,7 @@ impl SearchSurface {
             .take(end.saturating_sub(start))
             .map(|(index, (hit, id))| DirectorySemanticRow {
                 id,
-                label: format!(
-                    "{} · {} · {} · {}",
-                    hit.name, hit.root_label, hit.path_label, hit.snippet
-                ),
+                label: format!("{} · {} · {}", hit.name, hit.path_label, hit.snippet),
                 bounds: self.directory_row_bounds(self.page.hits.len() + 1 + index),
                 enabled: enabled
                     && !self.directory.page.as_ref().is_some_and(|page| {

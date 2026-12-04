@@ -2310,6 +2310,21 @@ impl ExploreView {
         true
     }
 
+    /// Scroll an external entry's row into view without giving it the
+    /// keyboard: the row of a file that was just opened elsewhere.
+    pub fn show_directory_row(
+        &mut self,
+        area: Rect,
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> bool {
+        let node = Self::external_node(target);
+        let Some(i) = self.rows.iter().position(|row| row.node == node) else {
+            return false;
+        };
+        self.scroll_into_view(self.special_content_area(area), i);
+        true
+    }
+
     /// **A stable presentation identity for an external entry**: the same
     /// folder or file is the same row across rebuilds, so the keyboard and a
     /// caret's turn stay on it. Hashed from the target, the way the Agents

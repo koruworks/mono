@@ -559,6 +559,7 @@ impl MainView {
                                     request.workspace,
                                     made.clone(),
                                     info.entry.kind,
+                                    None,
                                 );
                                 if then_rename {
                                     self.directory_mutations.rename_when_shown = Some(made.clone());

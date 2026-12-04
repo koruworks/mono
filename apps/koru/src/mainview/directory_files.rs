@@ -274,6 +274,17 @@ impl MainView {
             .find(|tab| tab.id == id)
             .and_then(Tab::notepad_view_mut)
     }
+    /// The tab editing the file at `target`, in any group.
+    pub(super) fn directory_file_tab_mut(
+        &mut self,
+        target: &DirectoryTarget,
+    ) -> Option<&mut NotepadView> {
+        self.panes
+            .iter_groups_mut()
+            .flat_map(|(_, group)| group.tabs_mut().iter_mut())
+            .filter_map(Tab::notepad_view_mut)
+            .find(|view| !view.is_preview() && view.target() == target)
+    }
     pub(super) fn open_directory_file(&mut self, target: DirectoryTarget) -> bool {
         if let Some(file) = FileTabRef::new(target.root, target.relative.clone()) {
             self.directory_files.recents.record(file);

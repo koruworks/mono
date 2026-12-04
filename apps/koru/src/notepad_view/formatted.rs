@@ -271,7 +271,8 @@ impl NotepadView {
         }
     }
 
-    /// Give the page the pane below the status line.
+    /// Give the page the pane below the status line — and, once it has a
+    /// size to centre in, land on what a search asked for.
     pub(super) fn size_page(&mut self) {
         let size = (
             self.viewport.w,
@@ -279,10 +280,14 @@ impl NotepadView {
         );
         if let Some(formatted) = &mut self.formatted
             && let Some(page) = &mut formatted.page
-            && formatted.size != size
         {
-            formatted.size = size;
-            page.set_viewport(size.0, size.1);
+            if formatted.size != size {
+                formatted.size = size;
+                page.set_viewport(size.0, size.1);
+            }
+            if let Some(text) = self.landing.take() {
+                page.reveal_text(&text);
+            }
         }
     }
 

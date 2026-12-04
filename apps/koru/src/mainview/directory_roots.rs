@@ -178,6 +178,9 @@ pub(super) struct DirectoryUi {
     attach_here: Option<WorkspaceId>,
     reveal: Option<(u64, WorkspaceId, DirectoryTarget, bool)>,
     search_reveal: Option<DirectoryTarget>,
+    /// A file opened from a search hit: its row is scrolled into view once
+    /// listed, without taking the keyboard.
+    file_reveal: Option<DirectoryTarget>,
     pub(super) supported: Option<bool>,
     pub(super) refresh_requested: std::cell::Cell<bool>,
     indexed_roots: std::collections::HashSet<DirectoryRootId>,
@@ -1227,6 +1230,7 @@ impl MainView {
         workspace: WorkspaceId,
         item: DirectoryTarget,
         kind: DirectoryEntryKind,
+        match_text: Option<String>,
     ) -> bool {
         if self.search_only
             || self.current_workspace() != Some(workspace)
@@ -1260,7 +1264,17 @@ impl MainView {
                 }
             }
             if kind == DirectoryEntryKind::File {
-                self.directory_action(Action::Open(item));
+                self.directory_action(Action::Open(item.clone()));
+                // **The row, on screen, and the words, in the file** — what a
+                // document's hit does. The row is scrolled to and marked, not
+                // given the keyboard: that stays with the file just opened.
+                self.directory_ui.file_reveal = Some(item.clone());
+                if let Some(text) = match_text
+                    && let Some(file) = self.directory_file_tab_mut(&item)
+                {
+                    file.land_on_text(&text);
+                }
+                self.refresh_directory_tree();
             } else {
                 if !self.sidebar.is_open() {
                     self.toggle_sidebar();
@@ -1504,6 +1518,12 @@ impl MainView {
             let area = self.explore_area();
             if self.explore.reveal_directory(area, target) {
                 self.directory_ui.search_reveal = None;
+            }
+        }
+        if let Some(target) = self.directory_ui.file_reveal.as_ref() {
+            let area = self.explore_area();
+            if self.explore.show_directory_row(area, target) {
+                self.directory_ui.file_reveal = None;
             }
         }
         self.directory_rows_shown();

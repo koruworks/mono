@@ -812,6 +812,7 @@ pub trait View {
         _workspace: WorkspaceId,
         _target: koru_api_client::directory_roots::DirectoryTarget,
         _kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        _match_text: Option<String>,
     ) -> bool {
         false
     }
@@ -3266,6 +3267,8 @@ pub enum PaneRequest {
         workspace: WorkspaceId,
         target: koru_api_client::directory_roots::DirectoryTarget,
         kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        /// What was searched for: a file opens at its first occurrence.
+        match_text: Option<String>,
     },
     ChooseDirectoryRoot {
         title: String,

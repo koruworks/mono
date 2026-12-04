@@ -10734,6 +10734,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 workspace,
                 target,
                 kind,
+                match_text,
             } => {
                 let mut opened = false;
                 if self.runtime.live_workspace && self.runtime.current == workspace {
@@ -10742,10 +10743,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let Some(pane) = self.panes.get_mut(&id) else {
                             continue;
                         };
-                        if pane
-                            .view
-                            .open_directory_target(workspace, target.clone(), kind)
-                        {
+                        if pane.view.open_directory_target(
+                            workspace,
+                            target.clone(),
+                            kind,
+                            match_text.clone(),
+                        ) {
                             pane.quarantine
                                 .suppress_all(self.down_keys.iter().copied(), Instant::now());
                             self.foreground_pane(id);

@@ -157,12 +157,9 @@ impl SearchSurface {
             DirectoryMatchedField::Name => Key::DirectorySearchName,
             DirectoryMatchedField::Contents => Key::DirectorySearchContents,
         };
-        let context = format!(
-            "{} · {} · {}",
-            hit.root_label,
-            hit.path_label,
-            t(current(), field)
-        );
+        // Where the file sits inside its folder, never the folder's own
+        // path on disk (the user, 2026-12-03).
+        let context = format!("{} · {}", hit.path_label, t(current(), field));
         for (text, offset) in [(context.as_str(), 27.), (hit.snippet.as_str(), 45.)] {
             let text = self.engine.elided(text, theme::role::meta(), text_w);
             let layout = self.engine.simple_layout(&text, theme::role::meta());

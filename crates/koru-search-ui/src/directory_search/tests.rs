@@ -71,7 +71,13 @@ fn local_selection_uses_only_its_typed_output_and_refuses_new_window() {
     surface.request_open(Disposition::NewWindow);
     assert!(surface.take_directory_target().is_none());
     surface.request_open(Disposition::CurrentWindow);
-    assert_eq!(surface.take_directory_target().unwrap().target, target);
+    let selection = surface.take_directory_target().unwrap();
+    assert_eq!(selection.target, target);
+    assert_eq!(
+        selection.match_text.as_deref(),
+        Some("needle"),
+        "the file opens at what was searched for"
+    );
     assert!(surface.take_target().is_none());
     assert!(
         surface.page.hits.is_empty(),

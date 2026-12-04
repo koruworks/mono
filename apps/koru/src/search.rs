@@ -436,6 +436,7 @@ impl View for SearchSurface {
                 workspace: WorkspaceId::from_uuid(selection.workspace.as_uuid()),
                 target: selection.target,
                 kind: selection.kind,
+                match_text: selection.match_text,
             });
         }
         self.0.take_target().and_then(pane_request)

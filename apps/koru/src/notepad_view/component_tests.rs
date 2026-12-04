@@ -390,7 +390,11 @@ fn an_edit_saves_itself_after_a_pause_and_typing_during_a_write_follows_it() {
     let [(first, _)] = saves(&mut view)[..] else {
         panic!("one write after the pause")
     };
-    assert_eq!(view.status_label(later(1.5)), None, "no label while it is quick");
+    assert_eq!(
+        view.status_label(later(1.5)),
+        None,
+        "no label while it is quick"
+    );
     assert_eq!(
         view.status_label(later(2.5)).map(|(t, _)| t),
         Some("Saving…"),
@@ -522,4 +526,35 @@ fn a_failure_with_nothing_to_say_has_no_reason_line() {
     let banner = view.banner().unwrap();
     assert_eq!(banner.reason, None);
     assert!(!view.enabled(Action::CopyDetails), "no details to copy");
+}
+
+/// **A search hit opens the file at its words**, as a document's hit does:
+/// asked before the text is read, it lands once the text arrives — the
+/// file's own spelling, whatever the case typed.
+#[test]
+fn a_search_hit_lands_on_its_words_once_the_text_is_read() {
+    // A real text engine: selecting needs a laid-out line, and the font-less
+    // one the other tests use lays out none.
+    let fonted = || {
+        NotepadView::loading_with_engine(
+            loading().target().clone(),
+            "note.txt".into(),
+            TextEngine::new(),
+        )
+    };
+    let mut view = fonted();
+    view.land_on_text("feature flags");
+    let ticket = read_ticket(&mut view);
+    let text = "# Notes\n\nSee Feature Flags below.\n";
+    assert!(view.apply_read(ticket, file(text.as_bytes(), "f")));
+    let selected = view.buffer.as_ref().unwrap().editor.selection_range();
+    let start = text.find("Feature Flags").unwrap();
+    assert_eq!(selected, start..start + "Feature Flags".len());
+
+    // Words the file does not hold leave it at the top.
+    let mut view = fonted();
+    view.land_on_text("absent");
+    let ticket = read_ticket(&mut view);
+    assert!(view.apply_read(ticket, file(b"nothing here", "f")));
+    assert_eq!(view.buffer.as_ref().unwrap().editor.selection_range(), 0..0);
 }

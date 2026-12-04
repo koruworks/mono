@@ -247,6 +247,16 @@ impl ResultDocument {
         View::animating(&self.leaf)
     }
 
+    /// **Land on the first row holding `text`**, ignoring ASCII case, and
+    /// light the words the way a search hit lights them in a document.
+    /// `false` when no row holds it.
+    pub fn reveal_text(&mut self, text: &str) -> bool {
+        let hit = Editing::body(&self.leaf).rows.iter().find_map(|row| {
+            find_ignoring_case(&row.text, text).map(|range| (row.id, row.text[range].to_owned()))
+        });
+        hit.is_some_and(|(node, words)| self.leaf.reveal_search_match(node, &words))
+    }
+
     pub fn set_viewport(&mut self, w: f32, h: f32) {
         Leaf::set_viewport(&mut self.leaf, w, h);
     }
@@ -333,3 +343,40 @@ fn first_document(ws: &WorkspaceDoc) -> Option<NodeId> {
 
 #[cfg(test)]
 mod tests;
+
+/// Where `needle` first occurs in `haystack`, ASCII case ignored: the byte
+/// range of the haystack's own spelling, so the words lit are the ones there.
+/// ASCII folding keeps every byte where it was, which is what lets the range
+/// found in the folded copy name the same bytes in the original.
+pub(crate) fn find_ignoring_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let start = haystack.find(needle).or_else(|| {
+        haystack
+            .to_ascii_lowercase()
+            .find(&needle.to_ascii_lowercase())
+    })?;
+    Some(start..start + needle.len())
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_ignoring_case;
+
+    #[test]
+    fn finds_the_haystacks_own_spelling_ignoring_ascii_case() {
+        assert_eq!(
+            find_ignoring_case("See Feature Flags", "feature flags"),
+            Some(4..17)
+        );
+        assert_eq!(
+            find_ignoring_case("exact feature", " feature "),
+            Some(6..13)
+        );
+        assert_eq!(find_ignoring_case("naïve Café", "café"), Some(7..12));
+        assert_eq!(find_ignoring_case("anything", "  "), None);
+        assert_eq!(find_ignoring_case("anything", "missing"), None);
+    }
+}

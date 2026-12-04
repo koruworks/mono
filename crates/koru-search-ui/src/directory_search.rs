@@ -19,6 +19,9 @@ pub struct DirectorySelection {
     pub workspace: WorkspaceId,
     pub target: DirectoryTarget,
     pub kind: DirectoryEntryKind,
+    /// What was searched for, so the file opens at it as a document's hit
+    /// does. `None` when the query is blank.
+    pub match_text: Option<String>,
 }
 
 #[derive(Default)]
@@ -352,10 +355,13 @@ impl SearchSurface {
         }) {
             return;
         }
+        let query = self.query.value();
+        let query = query.trim();
         self.directory.selection = Some(DirectorySelection {
             workspace,
             target: hit.target.clone(),
             kind: hit.kind,
+            match_text: (!query.is_empty()).then(|| query.to_owned()),
         });
     }
 }

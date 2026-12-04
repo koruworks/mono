@@ -122,6 +122,9 @@ pub struct NotepadView {
     surface_buttons: Vec<(Rect, Action)>,
     /// Where the banner ended when last drawn; the status row starts there.
     banner_bottom: f32,
+    /// What a search hit asked to land on, until there is text to land in:
+    /// the file's, once read, or its page's, once built and sized.
+    landing: Option<String>,
     recovery_paths: Vec<DirectoryPath>,
     viewport: Rect,
     content_top: f32,
@@ -231,6 +234,7 @@ impl NotepadView {
             unsupported: None,
             surface_buttons: Vec::new(),
             banner_bottom: 0.0,
+            landing: None,
             recovery_paths: Vec::new(),
             viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             content_top: 76.0,
@@ -856,6 +860,35 @@ impl NotepadView {
         // The page is rebuilt from the text that was just read.
         if self.formatted.is_some() {
             self.build_page();
+        }
+        self.land_in_text();
+    }
+
+    /// **Open at what was searched for**, the way a document's search hit
+    /// does: the first occurrence is selected and scrolled to (ASCII case
+    /// ignored). Waits for the text when the file is still being read, and
+    /// for the page when it is shown formatted.
+    pub fn land_on_text(&mut self, text: &str) {
+        self.landing = Some(text.to_owned());
+        self.land_in_text();
+    }
+
+    /// The plain text's half of [`land_on_text`](Self::land_on_text); a page
+    /// lands when it is sized (`size_page`).
+    fn land_in_text(&mut self) {
+        if self.formatted.is_some() {
+            return;
+        }
+        let Some(b) = &mut self.buffer else {
+            return;
+        };
+        let Some(text) = self.landing.take() else {
+            return;
+        };
+        if let Some(range) = crate::result_document::find_ignoring_case(b.editor.raw_text(), &text)
+        {
+            b.editor
+                .select_byte_range(&mut self.engine, range.start, range.end);
         }
     }
 

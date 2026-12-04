@@ -9824,6 +9824,14 @@ impl MainView {
                     .as_ref()
                     .and_then(|d| d.library_anchor)
                     .filter(|&id| ws.read(id).is_ok())
+            } else if let TabView::Notepad(file) = &self.tabs().active_tab().view
+                && !file.is_preview()
+            {
+                // **A folder's file in front is its row** (the user,
+                // 2026-12-03): the tree marks it as it marks an open page.
+                Some(crate::panes::explore::ExploreView::external_node(
+                    file.target(),
+                ))
             } else if self.entries.is_some() {
                 // **From the manifest's coordinate system, matching the rows.**
                 // `rebuild_from_entries` keys every row by `NodeId::from_uuid(
@@ -14114,8 +14122,9 @@ impl View for MainView {
         workspace: WorkspaceId,
         target: koru_api_client::directory_roots::DirectoryTarget,
         kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        match_text: Option<String>,
     ) -> bool {
-        self.open_directory_search_target(workspace, target, kind)
+        self.open_directory_search_target(workspace, target, kind, match_text)
     }
 
     fn prepare_directory_removal(
