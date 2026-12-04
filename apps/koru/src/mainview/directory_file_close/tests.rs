@@ -153,7 +153,7 @@ fn a_tab_that_cannot_save_asks_before_its_edits_are_lost() {
         "{}",
         choice.body()
     );
-    assert_eq!(choice.labels(), ["Save a copy…", "Discard edits", "Cancel"]);
+    assert_eq!(choice.labels(), ["Save a copy", "Discard edits", "Cancel"]);
     view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(0));
     assert!(!view.file_close_open(), "the copy is the answer for now");
     assert!(

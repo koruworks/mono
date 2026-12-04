@@ -211,7 +211,9 @@ impl NotepadView {
             FileStatus::Ready if self.timers.updated_until.is_some_and(|until| now < until) => {
                 quiet(Key::FileStatusUpdated)
             }
-            FileStatus::Ready => quiet(Key::DirectorySaved),
+            // At rest the label says nothing (the user, 2026-12-03): saved
+            // is what a file is unless something here says otherwise.
+            FileStatus::Ready => None,
         }
     }
 

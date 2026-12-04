@@ -390,7 +390,7 @@ fn an_edit_saves_itself_after_a_pause_and_typing_during_a_write_follows_it() {
     let [(first, _)] = saves(&mut view)[..] else {
         panic!("one write after the pause")
     };
-    assert_eq!(view.status_label(later(1.5)).map(|(t, _)| t), Some("Saved"));
+    assert_eq!(view.status_label(later(1.5)), None, "no label while it is quick");
     assert_eq!(
         view.status_label(later(2.5)).map(|(t, _)| t),
         Some("Saving…"),

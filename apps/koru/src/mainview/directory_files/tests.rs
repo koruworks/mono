@@ -303,7 +303,7 @@ fn a_files_actions_are_its_menu_at_the_top_right() {
         .collect();
     assert_eq!(rows, Action::ALL.map(MenuAction::File), "no Save row");
     let labels: Vec<_> = rows.iter().map(|row| row.label()).collect();
-    assert_eq!(labels[..3], ["Save a copy…", "Rename…", "Reload from disk"]);
+    assert_eq!(labels[..3], ["Save a copy", "Rename", "Reload from disk"]);
     assert_eq!(labels[4..], ["Open in default app", "Copy path"]);
     view.menu = None;
 
