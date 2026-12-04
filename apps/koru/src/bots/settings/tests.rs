@@ -933,9 +933,9 @@ fn a_move_names_what_a_program_holds_open() {
     bot.folder_frozen_at_ms = Some(1);
     settings.know(bot);
     let folder = std::path::PathBuf::from(if cfg!(windows) {
-        r"D:\projects\weware.ai"
+        r"D:\work\project-a"
     } else {
-        "/projects/weware.ai"
+        "/work/project-a"
     });
     let (request, _) = write(settings.folder_chosen(&folder).unwrap());
     settings.answer(

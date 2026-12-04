@@ -494,7 +494,7 @@ pub(crate) fn tile_letter(label: &str) -> String {
 /// **An account's initials** (2026-11-30: "show one or two initials"): a
 /// name's first two words' first letters (*Day job* → *DJ*, *Work* → *W*);
 /// for an account known only by its email, the first letters of the name
-/// part and of the domain (*steven@koru.do* → *SK*), so two addresses of one
+/// part and of the domain (*sam@example.com* → *SE*), so two addresses of one
 /// person still differ.
 pub(crate) fn initials(account: &Account) -> String {
     let first = |text: &str| -> String {

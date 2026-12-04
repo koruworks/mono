@@ -170,10 +170,11 @@ impl Stack {
             .unwrap();
         let endpoint = workspace::endpoint(root, koru_channel::segment()).unwrap();
         let (stop, stopping) = oneshot::channel();
-        let service = runtime.block_on(async {
+        let service = {
+            let _enter = runtime.enter();
             let listener = koru_ipc::AsyncListener::bind(endpoint).unwrap();
-            tokio::spawn(serve(listener, boundary, stopping))
-        });
+            runtime.spawn(serve(listener, boundary, stopping))
+        };
         let (http_stop, http_stopping) = oneshot::channel();
         let (endpoint, http_service) = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))

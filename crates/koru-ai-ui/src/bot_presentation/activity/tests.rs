@@ -298,7 +298,7 @@ fn provider_live_description_is_reused_but_results_and_sensitive_labels_are_not(
         "Successfully read the page",
         "Checking https://example.test/?token=private",
         "Running curl private",
-        "Reading /home/person/private",
+        "Reading /home/user/private",
         "Reading SECRET_TOKEN",
         "Checking bearer private",
         "Reading password private",

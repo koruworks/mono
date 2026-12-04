@@ -434,13 +434,13 @@ mod tests {
             paths(
                 None,
                 &[
-                    r#""C:\Users\person\AppData\Local\Microsoft\Edge\Application\msedge.exe""#,
+                    r#""C:\Users\alice\AppData\Local\Microsoft\Edge\Application\msedge.exe""#,
                     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 ],
                 &[r"C:\Program Files (x86)\", r"C:\Program Files"],
             ),
             [
-                r"C:\Users\person\AppData\Local\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Users\alice\AppData\Local\Microsoft\Edge\Application\msedge.exe",
                 r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             ]
@@ -550,11 +550,11 @@ mod tests {
             assert!(!code.contains(forbidden), "{forbidden}");
         }
         let browser = InstalledBrowser {
-            executable: PathBuf::from(r"C:\Users\person\AppData\Local\app.exe"),
+            executable: PathBuf::from(r"C:\Users\alice\AppData\Local\app.exe"),
             version: BrowserVersion::new(131, 0, 2903, 86),
         };
         let shown = format!("{:?}", Probe::Found(browser));
-        assert!(!shown.contains("person"), "{shown}");
+        assert!(!shown.contains("alice"), "{shown}");
         assert!(shown.contains("131.0.2903.86"), "{shown}");
     }
 }

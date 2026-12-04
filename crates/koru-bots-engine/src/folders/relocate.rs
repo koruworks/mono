@@ -110,9 +110,9 @@ pub fn move_back(names: &[OsString], from: &Path, to: &Path) -> io::Result<()> {
     first
 }
 
-/// **Koru's own files, when one folder holds the other** (Steven,
-/// 2026-12-02: a Bot in `D:\projects\169\169.video` moved to
-/// `D:\projects\169`). The person's files are already where the Bot will
+/// **Koru's own files, when one folder holds the other** (2026-12-02: a Bot
+/// in `D:\work\nested\child` moved to `D:\work\nested`). The person's files
+/// are already where the Bot will
 /// work, or stay outside it on purpose, so none of them move: only the
 /// handoff notes in `from`'s [`crate::handoff::FOLDER`] go to `to`'s, when
 /// `from` has them and `to` has none. Returns whether they moved, which

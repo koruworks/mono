@@ -696,6 +696,13 @@ fn the_agent_owned_search_window_hosts_the_physical_dictation_hold() {
     assert!(agent.physical_key_pressed(&mut engine, physical, &key, Some("d"), chord.mods, false,));
     assert!(agent.dictation.is_live());
     assert_eq!(agent.dictation_key, Some(physical));
+    let session = agent.dictation.session().expect("dictation session");
+    let generation = agent.dictation.generation().expect("dictation generation");
+    agent.dictation.observe(koru_dictation::Event::State {
+        session,
+        generation,
+        state: koru_dictation::State::Listening,
+    });
 
     agent.physical_key_released(physical);
     assert_eq!(agent.dictation.stage(), koru_dictation::Stage::Finalising);

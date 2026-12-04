@@ -70,7 +70,7 @@ fn private_and_local_addresses_are_never_asked() {
         "http://[::ffff:192.168.0.1]/",
         "http://printer.local/",
         "http://intranet/",
-        "file:///C:/Users/a.txt",
+        "file:///C:/Users/example/a.txt",
     ] {
         assert!(!allowed(&page(url)), "{url}");
     }
