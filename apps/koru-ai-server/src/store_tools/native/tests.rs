@@ -310,3 +310,490 @@ fn a_native_page_and_its_edit_are_told_to_the_open_rooms_once() {
     );
     assert!(window.told().is_empty(), "an edit is not a manifest change");
 }
+
+fn wait_for_sweep(memory: &MemoryStore, workspace: WorkspaceId) {
+    let ticket = memory
+        .request_sweep(workspace)
+        .expect("in-memory store projection is active");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !memory.swept(workspace, ticket) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "task projection sweep timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn add_task_page(
+    memory: &MemoryStore,
+    workspace: WorkspaceId,
+    title: &str,
+    task_text: &str,
+) -> DocumentId {
+    let (doc_id, _) = memory
+        .with_store(move |store| {
+            store
+                .create_document(workspace, title, "page", None, None, Timestamp::now())
+                .unwrap()
+        })
+        .unwrap();
+    let mut doc = koru_core::WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        title,
+    )
+    .unwrap();
+    let root = doc
+        .insert(
+            koru_core::Parent::Root,
+            koru_core::Node::document(title).unwrap(),
+        )
+        .unwrap();
+    let task_id = doc
+        .insert(
+            koru_core::Parent::Node(root),
+            koru_core::Node::task(task_text).unwrap(),
+        )
+        .unwrap();
+    doc.set_attr(
+        task_id,
+        &koru_core::Attr::new(
+            koru_core::attributes::KEY_TASK,
+            koru_core::AttrValue::Text("explicit".into()),
+        ),
+    )
+    .unwrap();
+    let update = doc.export_snapshot().unwrap();
+    memory
+        .client()
+        .apply_document_update(workspace, doc_id, update, Timestamp::now())
+        .unwrap()
+        .unwrap();
+    wait_for_sweep(memory, workspace);
+    doc_id
+}
+
+fn add_file_entry(
+    client: &StoreWorkerClient,
+    workspace: WorkspaceId,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> (DocumentId, BlobHash) {
+    let payload = bytes.to_vec();
+    let mime_owned = mime.to_owned();
+    let name_owned = name.to_owned();
+    let blob = client
+        .with_store(move |store| {
+            store
+                .put_blob(
+                    workspace,
+                    &payload,
+                    &mime_owned,
+                    Some(&name_owned),
+                    Timestamp::now(),
+                    None,
+                )
+                .unwrap()
+        })
+        .unwrap();
+    let hash = blob.hash;
+    let hash_str = hash.as_str().to_owned();
+    let name_for_doc = name.to_owned();
+    let mime_for_doc = mime.to_owned();
+    let (doc_id, _) = client
+        .with_store(move |store| {
+            store
+                .create_document(
+                    workspace,
+                    &name_for_doc,
+                    koru_core::explore::KIND_FILE,
+                    None,
+                    None,
+                    Timestamp::now(),
+                )
+                .unwrap()
+        })
+        .unwrap();
+    let mut doc = koru_core::WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        name,
+    )
+    .unwrap();
+    let (algo, hex) = hash_str
+        .split_once(':')
+        .expect("stored blob hash is algo:hex");
+    doc.insert(
+        koru_core::Parent::Root,
+        koru_core::Node::file(name, koru_core::BlobHash::new(algo, hex), &mime_for_doc).unwrap(),
+    )
+    .unwrap();
+    let update = doc.export_snapshot().unwrap();
+    client
+        .apply_document_update(workspace, doc_id, update, Timestamp::now())
+        .unwrap()
+        .unwrap();
+    (doc_id, hash)
+}
+
+#[test]
+fn native_task_reads_return_fixture_rows_and_enforce_workspace_and_pre_post_authority() {
+    let (memory, authority, other_profile) = setup();
+    let workspace = authority.workspace;
+    let foreign_workspace = memory
+        .with_store(move |store| {
+            store
+                .create_workspace(other_profile, "Foreign", Timestamp::now())
+                .unwrap()
+                .id
+        })
+        .unwrap();
+    let expected_profile = authority.expected_profile;
+    let sibling_workspace = memory
+        .with_store(move |store| {
+            store
+                .create_workspace(expected_profile, "Sibling", Timestamp::now())
+                .unwrap()
+                .id
+        })
+        .unwrap();
+
+    add_task_page(&memory, workspace, "Brief", "Prepare daily brief");
+    add_task_page(&memory, sibling_workspace, "Other", "Hidden sibling task");
+
+    let native = NativeStore {
+        client: memory.client(),
+        authority: authority.clone(),
+    };
+    let page = native
+        .query_tasks(TaskQuery {
+            workspaces: vec![workspace],
+            ..TaskQuery::default()
+        })
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].title, "Prepare daily brief");
+    assert_eq!(page.rows[0].workspace, workspace);
+
+    // Direct NativeStore calls refuse empty or foreign workspace selectors.
+    let empty_err = native
+        .query_tasks(TaskQuery::default())
+        .expect_err("empty workspace list must never query all workspaces");
+    assert_eq!(empty_err.code, "permission_denied");
+    let foreign_err = native
+        .query_tasks(TaskQuery {
+            workspaces: vec![foreign_workspace],
+            ..TaskQuery::default()
+        })
+        .expect_err("foreign workspace must refuse");
+    assert_eq!(foreign_err.code, "permission_denied");
+    let mixed_err = native
+        .query_tasks(TaskQuery {
+            workspaces: vec![workspace, sibling_workspace],
+            ..TaskQuery::default()
+        })
+        .expect_err("mixed workspace list including a non-home workspace must refuse");
+    assert_eq!(mixed_err.code, "permission_denied");
+
+    // Through WorkspaceToolExecutor with selected home workspace, omitted
+    // workspace_ids narrows to the home workspace rather than querying all.
+    let executor =
+        WorkspaceToolExecutor::new(native_store_backend(memory.client(), authority.clone()));
+    let request =
+        RequestContext::selected("local", "bot-test", [Scope::ReadDocuments], [workspace]);
+    let result = executor
+        .invoke(&request, "list_tasks", serde_json::json!({}))
+        .unwrap();
+    let tasks = result["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "Prepare daily brief");
+
+    // Post-check: a placement change while the projection runs discards
+    // previously gathered rows and refuses instead of returning them.
+    let client_for_query = memory.client();
+    let raced = native.query_tasks_with(
+        TaskQuery {
+            workspaces: vec![workspace],
+            ..TaskQuery::default()
+        },
+        |query| {
+            let gathered = flatten(client_for_query.query_tasks(query))?;
+            assert_eq!(gathered.rows.len(), 1);
+            memory
+                .with_store(move |store| store.move_workspace(workspace, other_profile).unwrap())
+                .unwrap();
+            Ok(gathered)
+        },
+    );
+    assert_eq!(raced.unwrap_err().code, "permission_denied");
+
+    // Pre-check: subsequent calls under changed placement also refuse.
+    let after_move = native.query_tasks(TaskQuery {
+        workspaces: vec![workspace],
+        ..TaskQuery::default()
+    });
+    assert_eq!(after_move.unwrap_err().code, "permission_denied");
+}
+
+#[test]
+fn native_file_reads_return_metadata_and_bytes_and_refuse_foreign_or_moved_access() {
+    use base64::Engine as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let worker = koru_store_server::StoreWorker::new(koru_store_server::WorkerConfig::embedded(
+        root.path().to_owned(),
+        "internal-debug",
+    ))
+    .spawn()
+    .unwrap();
+    let client = worker.client();
+    let (authority, other_profile, foreign_workspace) = client
+        .with_store(|store| {
+            let at = Timestamp::now();
+            let profile = store
+                .create_profile("First", None, None, koru_store_core::Locale::default(), at)
+                .unwrap()
+                .id;
+            let other = store
+                .create_profile("Second", None, None, koru_store_core::Locale::default(), at)
+                .unwrap()
+                .id;
+            let workspace = store.create_workspace(profile, "Work", at).unwrap().id;
+            let foreign = store.create_workspace(other, "Foreign", at).unwrap().id;
+            (
+                NativeStoreAuthority {
+                    owner_scope: store.local_user_scope().unwrap(),
+                    expected_profile: profile,
+                    workspace,
+                },
+                other,
+                foreign,
+            )
+        })
+        .unwrap();
+    let workspace = authority.workspace;
+
+    let (file_id, _home_hash) = add_file_entry(
+        &client,
+        workspace,
+        "notes.txt",
+        "text/plain",
+        b"hello native file bytes",
+    );
+    let (_foreign_file_id, foreign_hash) = add_file_entry(
+        &client,
+        foreign_workspace,
+        "secret.txt",
+        "text/plain",
+        b"foreign secret",
+    );
+
+    let executor =
+        WorkspaceToolExecutor::new(native_store_backend(client.clone(), authority.clone()));
+    let request =
+        RequestContext::selected("local", "bot-test", [Scope::ReadDocuments], [workspace]);
+
+    let listed = executor
+        .invoke(
+            &request,
+            "list_files",
+            serde_json::json!({ "workspace_id": workspace.to_storage() }),
+        )
+        .unwrap();
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["file_id"], file_id.to_storage());
+    assert_eq!(files[0]["name"], "notes.txt");
+    assert_eq!(files[0]["size"], 23);
+
+    let searched = executor
+        .invoke(
+            &request,
+            "search_files",
+            serde_json::json!({ "workspace_id": workspace.to_storage(), "query": "NOTES" }),
+        )
+        .unwrap();
+    assert_eq!(searched["files"].as_array().unwrap().len(), 1);
+
+    let meta = executor
+        .invoke(
+            &request,
+            "get_file",
+            serde_json::json!({
+                "workspace_id": workspace.to_storage(),
+                "file_id": file_id.to_storage(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(meta["name"], "notes.txt");
+
+    let chunk = executor
+        .invoke(
+            &request,
+            "read_file",
+            serde_json::json!({
+                "workspace_id": workspace.to_storage(),
+                "file_id": file_id.to_storage(),
+                "offset": 6,
+                "length": 6,
+            }),
+        )
+        .unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(chunk["base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, b"native");
+    assert_eq!(chunk["total_bytes"], 23);
+    assert_eq!(chunk["eof"], false);
+
+    // Foreign workspace and foreign content hash refuse.
+    let native = NativeStore {
+        client: client.clone(),
+        authority: authority.clone(),
+    };
+    assert_eq!(
+        native.blobs(foreign_workspace).unwrap_err().code,
+        "permission_denied"
+    );
+    assert_eq!(
+        native
+            .get_blob(foreign_workspace, foreign_hash.clone())
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert!(
+        native.get_blob(workspace, foreign_hash).is_err(),
+        "a hash belonging only to another workspace cannot be read through home workspace"
+    );
+
+    // Trashed file is excluded from live file listing and reads.
+    client
+        .with_store(move |store| {
+            store
+                .trash_document_entry(workspace, file_id, Timestamp::now(), None)
+                .unwrap()
+        })
+        .unwrap();
+    let after_trash = executor
+        .invoke(
+            &request,
+            "list_files",
+            serde_json::json!({ "workspace_id": workspace.to_storage() }),
+        )
+        .unwrap();
+    assert!(after_trash["files"].as_array().unwrap().is_empty());
+    assert!(
+        executor
+            .invoke(
+                &request,
+                "read_file",
+                serde_json::json!({
+                    "workspace_id": workspace.to_storage(),
+                    "file_id": file_id.to_storage(),
+                }),
+            )
+            .is_err()
+    );
+
+    // Placement change refuses blobs/get_blob.
+    client
+        .with_store(move |store| store.move_workspace(workspace, other_profile).unwrap())
+        .unwrap();
+    assert_eq!(
+        native.blobs(workspace).unwrap_err().code,
+        "permission_denied"
+    );
+
+    drop(native);
+    drop(executor);
+    drop(client);
+    assert_eq!(worker.join(), koru_store_server::WorkerExit::Clean);
+}
+
+#[test]
+fn native_store_keeps_ordinary_write_and_history_escape_methods_unavailable() {
+    let (memory, authority, _) = setup();
+    let workspace = authority.workspace;
+    let doc = DocumentId::new();
+    let native = NativeStore {
+        client: memory.client(),
+        authority,
+    };
+
+    assert_eq!(
+        native
+            .create_document(workspace, "Title".into(), "page".into(), None)
+            .unwrap_err()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native.manifest_id(workspace).unwrap_err().code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native.ensure_file_note(workspace, doc).unwrap_err().code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native
+            .seed_document(EmbeddedSeedDocument {
+                workspace,
+                title: "Seed".into(),
+                kind: "page".into(),
+                parent: None,
+                index: None,
+                idempotency_key: "key".into(),
+                request_hash: "hash".into(),
+                initial_update: Vec::new(),
+                attribution: None,
+            })
+            .err()
+            .unwrap()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native
+            .persist_update(workspace, doc, Vec::new())
+            .unwrap_err()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native
+            .capture_history(
+                workspace,
+                doc,
+                CaptureHistory {
+                    reason: "manual".into(),
+                    frontiers: None,
+                    label: None,
+                    message: None,
+                    boundary: None,
+                },
+            )
+            .unwrap_err()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native
+            .history(workspace, doc, HistoryQuery::default())
+            .unwrap_err()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native
+            .history_snapshot(workspace, HistoryEntryId::new())
+            .unwrap_err()
+            .code,
+        "native_operation_unsupported"
+    );
+    assert_eq!(
+        native.status().unwrap_err().code,
+        "native_operation_unsupported"
+    );
+}
