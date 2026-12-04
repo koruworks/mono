@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use koru_ai_core::{
-    AiError, AiErrorClass, AiToolCall, AiToolDefinition, AiToolExecutionContext, AiToolExecutor,
-    AiToolResult, AiToolSafety, Cancellation, ChatAccessLens, ListChatsToolRequest,
-    ReadChatToolRequest, SearchChatsToolRequest, list_chats, read_chat, search_chats,
+    AiError, AiErrorClass, AiPersistence, AiToolCall, AiToolDefinition, AiToolExecutionContext,
+    AiToolExecutor, AiToolResult, AiToolSafety, Cancellation, ChatAccessLens, ChatReadScope,
+    ListChatsToolRequest, ProfileId, ReadChatToolRequest, SearchChatsToolRequest, list_chats,
+    list_chats_scoped, read_chat, read_chat_scoped, search_chats, search_chats_scoped,
 };
 use koru_ai_sqlite::Repository;
 use koru_mcp_server::{CHAT_TOOL_NAMES, workspace_tool_catalog};
@@ -33,11 +34,18 @@ impl ChatToolAdapter {
         }
     }
 
-    fn invoke_read(
+    #[cfg(test)]
+    pub(crate) fn with_repository(repository: Repository) -> Self {
+        Self {
+            root: PathBuf::new(),
+            repository: Mutex::new(Some(repository)),
+        }
+    }
+
+    fn with_open_repository<T>(
         &self,
-        context: &AiToolExecutionContext,
-        call: &AiToolCall,
-    ) -> Result<serde_json::Value, AiError> {
+        operation: impl FnOnce(&Repository) -> Result<T, AiError>,
+    ) -> Result<T, AiError> {
         let mut repository = self.repository.lock().map_err(|_| {
             AiError::new(
                 AiErrorClass::Storage,
@@ -57,36 +65,98 @@ impl ChatToolAdapter {
             );
         }
         let repository = repository.as_ref().expect("repository opened above");
-        let lens = ChatAccessLens::ToolSurface {
-            calling_chat: Some(context.chat_id),
-        };
-        // A calling chat sees only its own profile's chats, and a chat of a
-        // removed profile sends no turn, so there is no removed profile to
-        // leave out here; the worker hides them from every other surface.
-        match call.name.as_str() {
-            "list_chats" => encode(list_chats(
-                repository,
-                lens,
-                decode::<ListChatsToolRequest>(call.arguments.clone())?,
-                &[],
-            )?),
-            "search_chats" => encode(search_chats(
-                repository,
-                lens,
-                decode::<SearchChatsToolRequest>(call.arguments.clone())?,
-                &[],
-            )?),
-            "read_chat" => encode(read_chat(
-                repository,
-                lens,
-                decode::<ReadChatToolRequest>(call.arguments.clone())?,
-            )?),
-            _ => Err(AiError::new(
-                AiErrorClass::Provider,
-                "The provider requested an unknown chat tool.",
-                false,
-            )),
-        }
+        operation(repository)
+    }
+
+    /// Execute a read-only chat tool (`list_chats`, `search_chats`, `read_chat`)
+    /// strictly scoped to a trusted Profile, with no calling chat and without
+    /// routing through `AiWorkerClient`.
+    pub fn invoke_for_profile(
+        &self,
+        profile: ProfileId,
+        removed_profiles: &[ProfileId],
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, AiError> {
+        self.with_open_repository(|repository| {
+            invoke_profile_chat_tool(repository, profile, removed_profiles, tool, arguments)
+        })
+    }
+
+    fn invoke_read(
+        &self,
+        context: &AiToolExecutionContext,
+        call: &AiToolCall,
+    ) -> Result<serde_json::Value, AiError> {
+        self.with_open_repository(|repository| {
+            let lens = ChatAccessLens::ToolSurface {
+                calling_chat: Some(context.chat_id),
+            };
+            // A calling chat sees only its own profile's chats, and a chat of a
+            // removed profile sends no turn, so there is no removed profile to
+            // leave out here; the worker hides them from every other surface.
+            match call.name.as_str() {
+                "list_chats" => encode(list_chats(
+                    repository,
+                    lens,
+                    decode::<ListChatsToolRequest>(call.arguments.clone())?,
+                    &[],
+                )?),
+                "search_chats" => encode(search_chats(
+                    repository,
+                    lens,
+                    decode::<SearchChatsToolRequest>(call.arguments.clone())?,
+                    &[],
+                )?),
+                "read_chat" => encode(read_chat(
+                    repository,
+                    lens,
+                    decode::<ReadChatToolRequest>(call.arguments.clone())?,
+                )?),
+                _ => Err(AiError::new(
+                    AiErrorClass::Provider,
+                    "The provider requested an unknown chat tool.",
+                    false,
+                )),
+            }
+        })
+    }
+}
+
+/// Dispatch one Profile-scoped read-only chat tool against any `AiPersistence`
+/// implementation (real SQLite repository or in-memory test double).
+pub fn invoke_profile_chat_tool(
+    persistence: &dyn AiPersistence,
+    profile: ProfileId,
+    removed_profiles: &[ProfileId],
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, AiError> {
+    let scope = ChatReadScope::Profile(profile);
+    match tool {
+        "list_chats" => encode(list_chats_scoped(
+            persistence,
+            scope,
+            decode::<ListChatsToolRequest>(arguments)?,
+            removed_profiles,
+        )?),
+        "search_chats" => encode(search_chats_scoped(
+            persistence,
+            scope,
+            decode::<SearchChatsToolRequest>(arguments)?,
+            removed_profiles,
+        )?),
+        "read_chat" => encode(read_chat_scoped(
+            persistence,
+            scope,
+            decode::<ReadChatToolRequest>(arguments)?,
+            removed_profiles,
+        )?),
+        _ => Err(AiError::new(
+            AiErrorClass::Provider,
+            "The caller requested an unknown chat tool.",
+            false,
+        )),
     }
 }
 
@@ -495,5 +565,202 @@ mod tests {
 
         drop(dispatcher);
         assert_eq!(worker.join(), koru_store_server::WorkerExit::Clean);
+    }
+
+    #[test]
+    fn chat_tool_adapter_profile_reads_isolate_profiles_privacy_and_removed_profiles() {
+        use koru_ai_core::{
+            AiEvent, AiIntent, AiProviderId, AiSurface, AiUsage, AttemptStatus, Chat, ChatId,
+            ChatRole, InferenceAttempt, InferenceAttemptId, Message, MessageBlock, MessageBlockId,
+            MessageBlockKind, MessageId, MessageState, ModelSelection, PendingTurn,
+            ReasoningChoice, Timestamp,
+        };
+        use uuid::Uuid;
+
+        let mut repository = Repository::in_memory().unwrap();
+        let profile_a = ProfileId::new();
+        let profile_b = ProfileId::new();
+        let a_ok = ChatId::new();
+        let a_private = ChatId::new();
+        let b_other = ChatId::new();
+
+        for (id, title, profile, private, offset) in [
+            (a_ok, "A visible", Some(profile_a), false, 10i64),
+            (a_private, "A private", Some(profile_a), true, 20),
+            (b_other, "B visible", Some(profile_b), false, 30),
+        ] {
+            let at = Timestamp::from_millis(1_000 + offset);
+            repository
+                .create_chat(&Chat {
+                    id,
+                    title: title.into(),
+                    private: false,
+                    current_model: ModelSelection {
+                        provider: AiProviderId::parse("mock").unwrap(),
+                        requested_model: "deterministic-v1".into(),
+                        default_reasoning: ReasoningChoice::Default,
+                    },
+                    branched_from: None,
+                    agent_working_folder: None,
+                    agent_mode: None,
+                    agent_fast: None,
+                    pinned_at: None,
+                    profile_id: profile,
+                    bot: None,
+                    created_at: at,
+                    updated_at: at,
+                })
+                .unwrap();
+            let user_id = MessageId::new();
+            let assistant_id = MessageId::new();
+            let attempt_id = InferenceAttemptId::new();
+            let pending = PendingTurn {
+                user_message: Message {
+                    id: user_id,
+                    chat_id: id,
+                    ordinal: 0,
+                    role: ChatRole::User,
+                    state: MessageState::Complete,
+                    markdown: format!("Question for {title}"),
+                    origin_message_id: None,
+                    provider: None,
+                    requested_model: None,
+                    resolved_model: None,
+                    error_class: None,
+                    created_at: at,
+                    completed_at: Some(at),
+                },
+                assistant_message: Message {
+                    id: assistant_id,
+                    chat_id: id,
+                    ordinal: 1,
+                    role: ChatRole::Assistant,
+                    state: MessageState::Pending,
+                    markdown: String::new(),
+                    origin_message_id: None,
+                    provider: Some(AiProviderId::parse("mock").unwrap()),
+                    requested_model: Some("deterministic-v1".into()),
+                    resolved_model: None,
+                    error_class: None,
+                    created_at: at,
+                    completed_at: None,
+                },
+                attempt: InferenceAttempt {
+                    id: attempt_id,
+                    operation_id: Uuid::new_v4(),
+                    chat_id: Some(id),
+                    assistant_message_id: Some(assistant_id),
+                    surface: AiSurface::Standalone,
+                    intent: AiIntent::Chat,
+                    provider: AiProviderId::parse("mock").unwrap(),
+                    requested_model: "deterministic-v1".into(),
+                    resolved_model: None,
+                    requested_reasoning: ReasoningChoice::Default,
+                    effective_reasoning: None,
+                    prompt_template_version: "mock-v1".into(),
+                    status: AttemptStatus::Pending,
+                    queued_at: at,
+                    context_started_at: None,
+                    context_completed_at: None,
+                    provider_started_at: None,
+                    first_token_at: None,
+                    completed_at: None,
+                    request_payload_bytes: None,
+                    web_search_requested: false,
+                    web_search_calls: 0,
+                    context_payload_bytes: 0,
+                    message_count: 1,
+                    context_document_count: 0,
+                    context_message_block_count: 0,
+                    usage: AiUsage::default(),
+                    context_used_tokens: None,
+                    context_limit_tokens: None,
+                    stop_reason: None,
+                    error_class: None,
+                    provider_response_id: None,
+                },
+                attachment_ids: Vec::new(),
+            };
+            repository.begin_turn(&pending).unwrap();
+            let reply_text = format!("dailybriefkeyword from {title}");
+            repository
+                .apply_event(
+                    &AiEvent::TextDelta {
+                        attempt_id,
+                        text: reply_text.clone(),
+                        at: Timestamp::from_millis(1_001 + offset),
+                    },
+                    &[],
+                )
+                .unwrap();
+            repository
+                .apply_event(
+                    &AiEvent::Completed {
+                        attempt_id,
+                        stop_reason: None,
+                        at: Timestamp::from_millis(1_002 + offset),
+                    },
+                    &[MessageBlock {
+                        id: MessageBlockId::new(),
+                        message_id: assistant_id,
+                        ordinal: 0,
+                        kind: MessageBlockKind::Paragraph,
+                        markdown: reply_text.clone(),
+                        plain_text: reply_text,
+                    }],
+                )
+                .unwrap();
+            if private {
+                repository.set_chat_private(id, true).unwrap();
+            }
+        }
+
+        let adapter = ChatToolAdapter::with_repository(repository);
+        let listed = adapter
+            .invoke_for_profile(profile_a, &[], "list_chats", serde_json::json!({}))
+            .unwrap();
+        let chats = listed["chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0]["chat_id"], a_ok.to_storage());
+
+        let searched = adapter
+            .invoke_for_profile(
+                profile_a,
+                &[],
+                "search_chats",
+                serde_json::json!({ "query": "dailybriefkeyword" }),
+            )
+            .unwrap();
+        let hits = searched["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["chat_id"], a_ok.to_storage());
+
+        let read_ok = adapter
+            .invoke_for_profile(
+                profile_a,
+                &[],
+                "read_chat",
+                serde_json::json!({ "chat_id": a_ok.to_storage() }),
+            )
+            .unwrap();
+        assert_eq!(read_ok["chat_id"], a_ok.to_storage());
+
+        for denied in [a_private, b_other] {
+            let err = adapter
+                .invoke_for_profile(
+                    profile_a,
+                    &[],
+                    "read_chat",
+                    serde_json::json!({ "chat_id": denied.to_storage() }),
+                )
+                .unwrap_err();
+            assert_eq!(err.public_message, "Chat not found.");
+        }
+
+        let removed = [profile_a];
+        let empty = adapter
+            .invoke_for_profile(profile_a, &removed, "list_chats", serde_json::json!({}))
+            .unwrap();
+        assert!(empty["chats"].as_array().unwrap().is_empty());
     }
 }

@@ -2458,3 +2458,193 @@ fn a_removed_profiles_chats_are_left_out_of_search_and_tool_listings() {
     assert_eq!(searched.hits.len(), 2);
     assert!(searched.hits.iter().all(|hit| hit.chat_id != gone));
 }
+
+#[test]
+fn profile_scoped_chat_reads_enforce_profile_privacy_and_removed_before_pagination() {
+    use koru_ai_core::{ChatReadScope, list_chats_scoped, read_chat_scoped, search_chats_scoped};
+
+    let mut repository = Repository::in_memory().unwrap();
+    let profile_a = ProfileId::new();
+    let profile_b = ProfileId::new();
+    let a_first = ChatId::new();
+    let a_second = ChatId::new();
+    let a_private = ChatId::new();
+    let b_public = ChatId::new();
+    let unplaced = ChatId::new();
+
+    for (id, title, profile, private, offset) in [
+        (a_first, "A first", Some(profile_a), false, 0),
+        (a_private, "A private", Some(profile_a), true, 10),
+        (b_public, "B public", Some(profile_b), false, 20),
+        (unplaced, "Unplaced", None, false, 30),
+        (a_second, "A second", Some(profile_a), false, 40),
+    ] {
+        let mut value = chat(id, offset);
+        value.title = title.into();
+        value.profile_id = profile;
+        repository.create_chat(&value).unwrap();
+        complete_turn(
+            &mut repository,
+            id,
+            0,
+            &format!("briefneedle note for {title}"),
+            offset + 1,
+        );
+        if private {
+            repository.set_chat_private(id, true).unwrap();
+        }
+    }
+
+    let scope = ChatReadScope::Profile(profile_a);
+
+    // List paginates strictly over eligible chats in profile_a.
+    let page1 = list_chats_scoped(
+        &repository,
+        scope,
+        ListChatsToolRequest {
+            cursor: None,
+            page_size: Some(1),
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(page1.chats.len(), 1);
+    assert!(page1.next_cursor.is_some());
+    let page2 = list_chats_scoped(
+        &repository,
+        scope,
+        ListChatsToolRequest {
+            cursor: page1.next_cursor,
+            page_size: Some(1),
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(page2.chats.len(), 1);
+    assert!(page2.next_cursor.is_none());
+    let listed: Vec<_> = page1
+        .chats
+        .into_iter()
+        .chain(page2.chats)
+        .map(|chat| chat.chat_id)
+        .collect();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&a_first));
+    assert!(listed.contains(&a_second));
+    assert!(!listed.contains(&a_private));
+    assert!(!listed.contains(&b_public));
+    assert!(!listed.contains(&unplaced));
+
+    // Search applies profile and privacy scope inside SQLite before LIMIT/OFFSET.
+    let search_page1 = search_chats_scoped(
+        &repository,
+        scope,
+        SearchChatsToolRequest {
+            query: "briefneedle".into(),
+            cursor: None,
+            page_size: Some(1),
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(search_page1.hits.len(), 1);
+    assert!(search_page1.next_cursor.is_some());
+    let search_page2 = search_chats_scoped(
+        &repository,
+        scope,
+        SearchChatsToolRequest {
+            query: "briefneedle".into(),
+            cursor: search_page1.next_cursor,
+            page_size: Some(1),
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(search_page2.hits.len(), 1);
+    assert!(search_page2.next_cursor.is_none());
+    let searched: Vec<_> = search_page1
+        .hits
+        .into_iter()
+        .chain(search_page2.hits)
+        .map(|hit| hit.chat_id)
+        .collect();
+    assert_eq!(searched.len(), 2);
+    assert!(searched.contains(&a_first));
+    assert!(searched.contains(&a_second));
+    assert!(!searched.contains(&a_private));
+    assert!(!searched.contains(&b_public));
+    assert!(!searched.contains(&unplaced));
+
+    // Direct read allows eligible chats in profile_a and refuses private,
+    // other-profile, unplaced, and removed-profile chats identically.
+    let read_ok = read_chat_scoped(
+        &repository,
+        scope,
+        ReadChatToolRequest {
+            chat_id: a_first,
+            cursor: None,
+            page_size: None,
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(read_ok.chat_id, a_first);
+    for forbidden in [a_private, b_public, unplaced] {
+        let error = read_chat_scoped(
+            &repository,
+            scope,
+            ReadChatToolRequest {
+                chat_id: forbidden,
+                cursor: None,
+                page_size: None,
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.public_message, "Chat not found.");
+    }
+
+    // When profile_a is in removed_profiles, all three operations exclude it.
+    let removed = [profile_a];
+    assert!(
+        list_chats_scoped(
+            &repository,
+            scope,
+            ListChatsToolRequest::default(),
+            &removed
+        )
+        .unwrap()
+        .chats
+        .is_empty()
+    );
+    assert!(
+        search_chats_scoped(
+            &repository,
+            scope,
+            SearchChatsToolRequest {
+                query: "briefneedle".into(),
+                cursor: None,
+                page_size: None,
+            },
+            &removed,
+        )
+        .unwrap()
+        .hits
+        .is_empty()
+    );
+    assert_eq!(
+        read_chat_scoped(
+            &repository,
+            scope,
+            ReadChatToolRequest {
+                chat_id: a_first,
+                cursor: None,
+                page_size: None,
+            },
+            &removed,
+        )
+        .unwrap_err()
+        .public_message,
+        "Chat not found."
+    );
+}
