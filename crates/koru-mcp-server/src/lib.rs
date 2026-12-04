@@ -53,11 +53,13 @@ use koru_workspace::store::{StoreSession, Synced};
 pub mod access;
 pub mod apps;
 mod attribution;
+pub mod bot_service_wire;
 pub mod bot_tools;
 mod capabilities;
 mod chat_tools;
 pub mod effects;
 pub mod hosted;
+pub mod relay_wire;
 pub use access::{
     AccessResolution, AccessResolver, AccessResolverSeam, AccessRevision, PendingWorkspace,
     ResolvedAccess,

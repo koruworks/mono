@@ -150,6 +150,31 @@ pub fn gateway_endpoint_at(
         .map_err(|error| DiscoveryError::Ipc(error.to_string()))
 }
 
+/// Default channel endpoint for the supervised local MCP worker relay.
+pub fn mcp_endpoint(segment: &str) -> Result<Endpoint, DiscoveryError> {
+    Endpoint::for_service(koru_ipc::MCP, segment)
+        .map_err(|error| DiscoveryError::Ipc(error.to_string()))
+}
+
+/// Root-isolated endpoint for the supervised local MCP worker relay.
+/// Used when `--root` is explicit so a rooted stack never falls back to another
+/// installation.
+pub fn mcp_endpoint_at(segment: &str, root: &std::path::Path) -> Result<Endpoint, DiscoveryError> {
+    Endpoint::for_service_channel_root(koru_ipc::MCP, segment, root)
+        .map_err(|error| DiscoveryError::Ipc(error.to_string()))
+}
+
+/// Root-qualified endpoint for the gateway's restricted private Person-Bot
+/// service, dialed only by the sibling supervised `mcp_worker` with its Agent
+/// bootstrap authority.
+pub fn mcp_bots_endpoint_at(
+    segment: &str,
+    root: &std::path::Path,
+) -> Result<Endpoint, DiscoveryError> {
+    Endpoint::for_service_channel_root(koru_ipc::MCP_BOTS, segment, root)
+        .map_err(|error| DiscoveryError::Ipc(error.to_string()))
+}
+
 pub fn connect(segment: &str, hello: &ClientHello) -> Result<GatewayHello, DiscoveryError> {
     connect_to(&gateway_endpoint(segment)?, hello)
 }

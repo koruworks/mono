@@ -265,6 +265,7 @@ fn supervised_refusal(directory: &str, mangle: impl FnOnce(&mut LaunchBootstrap)
         device_id: None,
         run_authority: None,
         bots_engine: None,
+        mcp_bots_service: None,
         launch_id: uuid::Uuid::new_v4().to_string(),
         bridge_version: BRIDGE_VERSION,
         channel: segment().into(),
