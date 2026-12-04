@@ -8025,10 +8025,12 @@ mod tests {
             }
         }
 
-        // The whole list in one reply: the budget is on the list, whether or
-        // not it is then served in pages.
-        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local()).with_paged_tools(false);
+        // The whole list in one reply: the budget is on the complete supervised
+        // M3 list (every toolset on), whether or not it is then served in pages.
+        let (server_transport, client_transport) = tokio::io::duplex(128 * 1024);
+        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local())
+            .with_families(HandlerFamilies::local_mcp_with_bots())
+            .with_paged_tools(false);
         let server_task = tokio::spawn(async move { server.serve(server_transport).await });
         let client = ().serve(client_transport).await.expect("MCP initialize handshake");
         let listed = client
@@ -8038,8 +8040,9 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 25, three view tools and three live mini-app tools.
-        assert_eq!(listed.tools.len(), 31);
+        // The router's 25, three view tools, three live mini-app tools, and
+        // eight Person Bot-domain tools (routines: 1, memory: 2, bots: 5).
+        assert_eq!(listed.tools.len(), 39);
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");

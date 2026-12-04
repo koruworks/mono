@@ -3,12 +3,14 @@
 use super::*;
 use crate::{KoruMcp, published_schema};
 
-/// Every tool as the bridge publishes it, compacted, by name.
+/// Every tool as the supervised M3 bridge publishes it (router + mini-apps +
+/// Person Bot-domain tools), compacted, by name.
 fn published() -> Vec<rmcp::model::Tool> {
     let mut router = KoruMcp::tool_router();
     published_schema::compact_router(&mut router);
     let mut tools = router.list_all();
     tools.extend(crate::mini_apps::tools());
+    tools.extend(crate::bot_tools::rmcp_tools(crate::CallerKind::Person));
     tools
 }
 
@@ -21,7 +23,7 @@ fn measured() -> Vec<(Toolset, usize, usize)> {
         .map(|set| {
             let in_set: Vec<_> = tools
                 .iter()
-                .filter(|tool| set.tools().contains(&tool.name.as_ref()))
+                .filter(|tool| Toolset::of(&tool.name) == Some(set))
                 .collect();
             let bytes = in_set
                 .iter()
@@ -39,11 +41,8 @@ fn every_published_tool_is_in_exactly_one_toolset() {
         .map(|tool| tool.name.to_string())
         .collect();
     for name in &routed {
-        let sets: Vec<Toolset> = Toolset::ALL
-            .into_iter()
-            .filter(|set| set.tools().contains(&name.as_str()))
-            .collect();
-        assert_eq!(sets.len(), 1, "{name} is in {sets:?}");
+        let group = Toolset::of(name);
+        assert!(group.is_some(), "{name} is not registered in any toolset");
     }
     for set in Toolset::ALL {
         for tool in set.tools() {
@@ -52,6 +51,12 @@ fn every_published_tool_is_in_exactly_one_toolset() {
                 "the {set} toolset names {tool}, which is no published tool"
             );
         }
+    }
+    for tool in crate::bot_tools::PERSON_BOT_TOOLS {
+        assert!(
+            routed.iter().any(|name| name == tool),
+            "Person Bot tool {tool} is missing from published tools"
+        );
     }
 }
 
@@ -150,17 +155,11 @@ fn each_toolset_is_within_its_budget() {
         .collect();
     println!("{}", table.join("\n"));
     for (set, _, bytes) in &sizes {
-        let Some(budget) = BUDGETS
+        let budget = BUDGETS
             .iter()
             .find(|(budgeted, _)| budgeted == set)
             .map(|(_, budget)| *budget)
-        else {
-            assert_eq!(
-                *bytes, 0,
-                "{set} is not enabled for external MCP at M2 and must carry 0 bytes"
-            );
-            continue;
-        };
+            .unwrap_or_else(|| panic!("missing budget entry for {set}"));
         assert!(
             *bytes < budget,
             "the {set} toolset is {bytes} bytes, over its {budget}-byte budget\n{}",
@@ -169,13 +168,13 @@ fn each_toolset_is_within_its_budget() {
     }
 }
 
-/// Complete M2 Bot-default catalog (32 tools: 15 native workspace/chat + 17
-/// engine tools, including `operation_id` on narrowed native writes), measured
-/// per group and held under `BOT_DEFAULT_BUDGET`.
+/// Complete M3 Bot-default catalog (33 tools: 15 native workspace/chat + 17
+/// engine tools + `read_bot_memory`, including `operation_id` on narrowed
+/// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
     let mut tools = crate::native::native_tool_catalog();
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 33);
     let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
         std::collections::BTreeMap::new();
     let mut total_bytes = 0usize;

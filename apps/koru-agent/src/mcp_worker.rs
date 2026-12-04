@@ -13,7 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use koru_mcp_server::{
-    Backend, HandlerFamilies, LocalBackend, PAGED_TOOLS_BY_DEFAULT, Toolset,
+    Backend, HandlerFamilies, LocalBackend, PAGED_TOOLS_BY_DEFAULT, ToolError, Toolset,
+    bot_service_wire::{
+        self, BotServiceOperation, FRAME_VERSION as BOTS_FRAME_VERSION,
+        PROTOCOL_VERSION as BOTS_PROTOCOL_VERSION, REQUEST_TIMEOUT as BOTS_REQUEST_TIMEOUT,
+        ServiceReply, ServiceRequest,
+    },
+    bot_tools::BotTools,
     relay_session::SessionServer,
     relay_wire::{
         ClientHello, FRAME_VERSION, HANDSHAKE_TIMEOUT, MAX_SESSIONS, PROTOCOL_VERSION, RelayFrame,
@@ -22,6 +28,7 @@ use koru_mcp_server::{
     },
     verify_model_documentation,
 };
+use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{Mutex, watch},
@@ -30,6 +37,81 @@ use tokio::{
 use uuid::Uuid;
 
 const LOG_FILTER: &str = "warn,koru_agent=info,koru_mcp_server=info,koru_workspace::sync=info";
+const BOTS_HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Private `MCP_BOTS` IPC client owned by the supervised MCP worker.
+///
+/// Only sends operations from the closed [`BotServiceOperation`] contract,
+/// authenticated with the Agent's private `McpBotsServiceAuthority`. Never
+/// carries owner/sender fields or calls back into `mcp_worker`.
+struct IpcBotTools {
+    endpoint: koru_ipc::Endpoint,
+    authority: String,
+}
+
+impl IpcBotTools {
+    fn request(
+        &self,
+        operation: BotServiceOperation,
+        timeout: Duration,
+    ) -> Result<ServiceReply, String> {
+        let mut stream = koru_ipc::connect_timed(&self.endpoint, timeout)
+            .map_err(|e| format!("could not reach MCP Bots service: {e}"))?;
+        koru_ipc::set_timeouts(&stream, Some(timeout));
+        let request = ServiceRequest {
+            protocol_version: BOTS_PROTOCOL_VERSION,
+            authority: self.authority.clone(),
+            operation,
+        };
+        koru_ipc::frame::write_frame(&mut stream, BOTS_FRAME_VERSION, &request)
+            .map_err(|e| format!("failed to write MCP Bots request: {e}"))?;
+        let (version, reply): (u8, ServiceReply) = koru_ipc::frame::read_frame(&mut stream)
+            .map_err(|e| format!("failed to read MCP Bots reply: {e}"))?;
+        if version != BOTS_FRAME_VERSION {
+            return Err(format!("unsupported MCP Bots frame version {version}"));
+        }
+        Ok(reply)
+    }
+
+    fn probe_health(&self) -> (bool, String) {
+        match self.request(BotServiceOperation::Health, BOTS_HEALTH_TIMEOUT) {
+            Ok(ServiceReply::Health {
+                bots_available: true,
+                ..
+            }) => (true, "available".to_owned()),
+            Ok(ServiceReply::Health {
+                bots_available: false,
+                detail,
+                ..
+            }) => (
+                false,
+                detail.unwrap_or_else(|| "bots_unavailable".to_owned()),
+            ),
+            Ok(ServiceReply::Err { code, .. }) => (false, code),
+            Ok(ServiceReply::Ok { .. }) => (false, "unexpected_health_reply".to_owned()),
+            Err(_) => (false, "unreachable".to_owned()),
+        }
+    }
+}
+
+impl BotTools for IpcBotTools {
+    fn invoke(
+        &self,
+        _context: &koru_mcp_server::RequestContext,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, ToolError> {
+        let operation = bot_service_wire::parse_person_tool_call(tool, arguments)?;
+        let reply = self
+            .request(operation, BOTS_REQUEST_TIMEOUT)
+            .map_err(|message| ToolError {
+                code: "bots_unavailable".to_owned(),
+                message,
+                details: None,
+            })?;
+        reply.into_tool_result()
+    }
+}
 
 /// The role `koru-agent`'s `dispatch` registers.
 pub fn role() -> koru_agent_worker::Role {
@@ -162,15 +244,42 @@ fn run(args: Vec<String>) -> ! {
         let listener = koru_ipc::AsyncListener::bind(endpoint)
             .map_err(|error| format!("could not bind MCP worker endpoint: {error}"))?;
 
-        // At Plan 3.2, keep Bot tools unavailable until Plan 3.5 wires and
-        // qualifies the closed Person-Bot service adapters.
-        let families = HandlerFamilies::local_mcp_m2();
-        let session_server = SessionServer::new(serve_backend.clone(), families);
+        let bot_tools = bootstrap
+            .bots_service_authority
+            .as_ref()
+            .and_then(|authority| {
+                match koru_api_discovery::mcp_bots_endpoint_at(&bootstrap.segment, &root) {
+                    Ok(bots_endpoint) => Some(Arc::new(IpcBotTools {
+                        endpoint: bots_endpoint,
+                        authority: authority.clone(),
+                    })),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not derive MCP Bots endpoint; Bot tools disabled");
+                        None
+                    }
+                }
+            });
+        let (families, session_server) = match &bot_tools {
+            Some(tools) => {
+                let families = HandlerFamilies::local_mcp_with_bots();
+                let tools_port: Arc<dyn BotTools> = tools.clone();
+                (
+                    families,
+                    SessionServer::new(serve_backend.clone(), families).with_bot_tools(tools_port),
+                )
+            }
+            None => {
+                let families = HandlerFamilies::local_mcp_m2();
+                (families, SessionServer::new(serve_backend.clone(), families))
+            }
+        };
+        let _ = families;
 
         serve_listener(
             listener,
             bootstrap,
             serve_backend,
+            bot_tools,
             session_server,
             stop_tx,
             stop_rx,
@@ -193,6 +302,7 @@ async fn serve_listener(
     listener: koru_ipc::AsyncListener,
     bootstrap: WorkerBootstrap,
     backend: Arc<LocalBackend>,
+    bot_tools: Option<Arc<IpcBotTools>>,
     session_server: SessionServer,
     stop_tx: watch::Sender<bool>,
     mut stop_rx: watch::Receiver<bool>,
@@ -226,10 +336,19 @@ async fn serve_listener(
                 }
                 let bootstrap = bootstrap.clone();
                 let backend = backend.clone();
+                let bot_tools = bot_tools.clone();
                 let session_server = session_server.clone();
                 let stop_tx = stop_tx.clone();
                 tasks.spawn(async move {
-                    handle_connection(stream, bootstrap, backend, session_server, stop_tx).await;
+                    handle_connection(
+                        stream,
+                        bootstrap,
+                        backend,
+                        bot_tools,
+                        session_server,
+                        stop_tx,
+                    )
+                    .await;
                 });
             }
         }
@@ -251,6 +370,7 @@ async fn handle_connection(
     mut stream: koru_ipc::AsyncStream,
     bootstrap: Arc<WorkerBootstrap>,
     backend: Arc<LocalBackend>,
+    bot_tools: Option<Arc<IpcBotTools>>,
     session_server: SessionServer,
     stop_tx: watch::Sender<bool>,
 ) {
@@ -350,6 +470,12 @@ async fn handle_connection(
                 let bots_enabled = session_server
                     .families()
                     .contains(koru_mcp_server::HandlerFamily::BotDomain);
+                let (bots_service_available, bots_service_status) = match bot_tools.clone() {
+                    Some(tools) => tokio::task::spawn_blocking(move || tools.probe_health())
+                        .await
+                        .unwrap_or((false, "probe_failed".to_owned())),
+                    None => (false, "not_configured".to_owned()),
+                };
                 let enabled_groups = Toolset::ALL
                     .into_iter()
                     .filter(|group| match group {
@@ -366,12 +492,8 @@ async fn handle_connection(
                     enabled_groups,
                     gateway_reachable,
                     gateway_status,
-                    bots_service_available: bots_enabled,
-                    bots_service_status: if bots_enabled {
-                        "enabled".into()
-                    } else {
-                        "disabled_pending_m3".into()
-                    },
+                    bots_service_available,
+                    bots_service_status,
                     auth_error,
                 })
             };

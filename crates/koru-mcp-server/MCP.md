@@ -431,31 +431,37 @@ group (maintainers, 2026-11-02).
 | `tasks` | `list_tasks`, `update_task` | 3,373 | 844 | 3,410 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
-| `routines` | `list_routines` (external Person — not enabled at M2) | — | — | — |
-| `memory` | `read_bot_memory`, `list_seen` (external Person — not enabled at M2) | — | — | — |
-| `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` (external Person — not enabled at M2) | — | — | — |
+| `routines` | `list_routines` (external Person — read-only) | 512 | 128 | 560 |
+| `memory` | `read_bot_memory`, `list_seen` (external Person — read-only) | 999 | 250 | 1,095 |
+| `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
-| every M2-active external toolset on | the whole `tools/list` reply, envelope included | 37,689 | 9,423 | 40,390 |
-| native Bot default catalog (M2: 32 tools; `read_bot_memory` not enabled at M2) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,562), `bots` (3,364) | 22,490 | 5,623 | 24,740 |
+| every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
+| native Bot default catalog (33 tools, including `read_bot_memory`) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,860), `bots` (3,364) | 22,788 | 5,697 | 25,060 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-12-03 after trimming `edit_document` and compacting Bot-domain
-descriptions into the shared registry; existing external group budgets are
-retained (held by `each_toolset_is_within_its_budget` and
+2026-12-03 after enabling the supervised M3 external Person Bot surface
+(`routines`, `memory`, `bots`) and Bot self `read_bot_memory` in the shared
+registry; existing external group budgets are retained, new group ceilings are
+set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
 default total is held by `bot_default_catalog_is_within_its_budget`. Raising
 one is a decision recorded here.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
-now defines the `routines`, `memory` and `bots` toolsets across native Bots and
-external MCP: native Bots receive their 32 M2-active tools (`core`, `docs`,
-`files`, `tasks`, `chat`, `routines`, `memory`, `bots`, excluding `versions`,
-`mini-apps`, and `read_bot_memory`) through `bots_workspace.rs`, while external
-MCP `routines`, `memory`, and `bots` (and Bot `read_bot_memory`) stay disabled
-at M2 until the supervised M3 MCP worker and restricted private service
-adapters land (without re-exposing `bots.manage` to ordinary bearer tokens).
+serves both surfaces from one specification:
+- **Native Bots** receive their 33 active tools (`core`, `docs`, `files`,
+  `tasks`, `chat`, `routines`, `memory`, `bots`, excluding `versions` and
+  `mini-apps`) over the private `bots_workspace` IPC boundary.
+- **External MCP** runs inside the supervised `koru-agent --worker mcp` process
+  (with `koru-mcp` acting as a thin stdio relay) and routes the 8 external
+  Person Bot tools (`list_bots`, `create_bot`, `read_bot_memory`,
+  `list_routines`, `list_seen`, `message_bot`, `list_conversations`,
+  `read_conversation`) over the private `MCP_BOTS` IPC service authenticated by
+  the Agent's `McpBotsServiceAuthority` — never widening `bots.manage` to
+  ordinary bearer tokens. Routine mutations, seen writes, and destructive Bot
+  lifecycle controls remain outside the external MCP surface.
 
 **The `core` and `chat` budgets were raised on 2026-12-03**, from 770 to
 860 and from 1,510 to 1,710 bytes, and the total with them from 40,100 to

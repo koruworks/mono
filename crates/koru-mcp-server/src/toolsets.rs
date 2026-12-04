@@ -299,7 +299,7 @@ impl fmt::Display for Toolsets {
 /// 2026-12-03 when every read-only tool began publishing `destructiveHint:
 /// false` for OpenAI's app directory (783 and 1,555 bytes measured).
 #[cfg(test)]
-pub(crate) const BUDGETS: [(Toolset, usize); 7] = [
+pub(crate) const BUDGETS: [(Toolset, usize); 10] = [
     (Toolset::Core, 860),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
@@ -309,6 +309,11 @@ pub(crate) const BUDGETS: [(Toolset, usize); 7] = [
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
+    // Measured 2026-12-03 for the supervised M3 external Person Bot surface
+    // (`routines`: 512, `memory`: 999, `bots`: 3,201; +<=10% headroom each).
+    (Toolset::Routines, 560),
+    (Toolset::Memory, 1_095),
+    (Toolset::Bots, 3_520),
 ];
 
 /// What a `tools/list` reply line spends outside its tools: the JSON-RPC
@@ -325,12 +330,12 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
-/// The complete M2 Bot-default catalog (32 tools: 15 native workspace/chat +
-/// 17 engine tools, including `operation_id` on narrowed native writes).
-/// Measured at 22,490 bytes (2026-12-03), budgeted at +10% (24,740 bytes).
-/// Updated in Plan 3.5 when `read_bot_memory` joins.
+/// The complete M3 Bot-default catalog (33 tools: 15 native workspace/chat +
+/// 17 engine tools + `read_bot_memory`, including `operation_id` on narrowed
+/// native writes). Measured at 22,788 bytes (2026-12-03), budgeted at +10%
+/// (25,060 bytes).
 #[cfg(test)]
-pub(crate) const BOT_DEFAULT_BUDGET: usize = 24_740;
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 25_060;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

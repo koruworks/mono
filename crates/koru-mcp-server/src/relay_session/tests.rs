@@ -331,3 +331,143 @@ async fn two_sessions_keep_independent_toolsets_paging_resources_views_and_uploa
     sess_b.close().await;
     sess_c.close().await;
 }
+
+struct RecordingBotTools {
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl crate::bot_tools::BotTools for RecordingBotTools {
+    fn invoke(
+        &self,
+        _context: &crate::RequestContext,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, crate::ToolError> {
+        // Validate through the exact closed Person wire parser that `mcp_worker` uses.
+        let op = crate::bot_service_wire::parse_person_tool_call(tool, arguments.clone())?;
+        self.calls
+            .lock()
+            .unwrap()
+            .push((tool.to_owned(), arguments));
+        Ok(json!({
+            "handled": tool,
+            "op": serde_json::to_value(op).unwrap()["op"],
+        }))
+    }
+}
+
+#[tokio::test]
+async fn supervised_m3_session_routes_all_person_bot_tools_and_enforces_toolset_gating() {
+    let store = MemoryStore::new();
+    let backend = Arc::new(store.backend());
+    let bot_tools = Arc::new(RecordingBotTools {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let server = SessionServer::new(backend.clone(), HandlerFamilies::local_mcp_with_bots())
+        .with_bot_tools(bot_tools.clone());
+
+    let mut full = ClientHandle::open(&server, Toolsets::all(), false);
+    full.initialize().await;
+
+    full.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+        .await;
+    let listed = full.recv_response().await;
+    let names: Vec<String> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names.len(), 39);
+    for expected in crate::bot_tools::PERSON_BOT_TOOLS {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "missing M3 external Bot tool {expected}"
+        );
+    }
+    // Bot-only mutation tools must never appear on the external Person surface.
+    for bot_only in [
+        "create_routine",
+        "edit_routine",
+        "delete_routine",
+        "run_routine",
+        "mark_seen",
+        "send_message",
+        "start_terminal",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == bot_only),
+            "Bot-only tool {bot_only} leaked to external Person surface"
+        );
+    }
+
+    let ws = uuid::Uuid::new_v4().to_string();
+    let bot = uuid::Uuid::new_v4().to_string();
+    let conv = uuid::Uuid::new_v4().to_string();
+    let key = uuid::Uuid::new_v4().to_string();
+    let msg_id = uuid::Uuid::new_v4().to_string();
+
+    let calls = [
+        ("list_bots", json!({"workspace_id": ws})),
+        (
+            "create_bot",
+            json!({"workspace_id": ws, "name": "Scout", "role": "Watch status", "idempotency_key": key}),
+        ),
+        ("read_bot_memory", json!({"bot_id": bot})),
+        ("list_routines", json!({"bot_id": bot})),
+        ("list_seen", json!({"bot_id": bot})),
+        (
+            "message_bot",
+            json!({"id": msg_id, "to": bot, "body": "Hello Scout"}),
+        ),
+        ("list_conversations", json!({"bot_id": bot})),
+        (
+            "read_conversation",
+            json!({"bot_id": bot, "conversation": conv}),
+        ),
+    ];
+
+    for (idx, (name, args)) in calls.iter().enumerate() {
+        full.send(json!({
+            "jsonrpc": "2.0",
+            "id": 100 + idx,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args}
+        }))
+        .await;
+        let reply = full.recv_response().await;
+        assert_eq!(
+            reply["result"]["isError"], false,
+            "Person tool {name} failed: {reply}"
+        );
+        assert_eq!(reply["result"]["structuredContent"]["handled"], *name);
+    }
+    assert_eq!(bot_tools.calls.lock().unwrap().len(), 8);
+
+    // A narrowed `--toolsets docs` session on the same worker hides Bot groups
+    // and refuses `list_bots` / `list_routines` / `read_bot_memory` with `toolset_disabled`.
+    let mut docs_only = ClientHandle::open(&server, Toolsets::parse("docs").unwrap(), false);
+    docs_only.initialize().await;
+    for (idx, name) in ["list_bots", "list_routines", "read_bot_memory"]
+        .iter()
+        .enumerate()
+    {
+        docs_only
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 200 + idx,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": {}}
+            }))
+            .await;
+        let reply = docs_only.recv_response().await;
+        assert_eq!(reply["result"]["isError"], true, "{name} should be refused");
+        assert_eq!(
+            reply["result"]["structuredContent"]["code"],
+            "toolset_disabled"
+        );
+    }
+
+    full.close().await;
+    docs_only.close().await;
+}

@@ -681,9 +681,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         family: HandlerFamily::BotDomain,
         policy: None,
         safety: READ_SAFETY,
-        // Registered in M2; enabled for Bots in Plan 3.5 once its composite
-        // gateway handler lands in Plan 3.3.
-        bot_supported: false,
+        // Enabled for Bots in Plan 3.5 via the composite `bots_workspace`
+        // engine + live Store read handler landed in Plan 3.3.
+        bot_supported: true,
     },
     ToolSpec {
         name: "list_seen",

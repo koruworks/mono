@@ -447,7 +447,10 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
     let catalog = native_tool_catalog();
     assert_eq!(
         catalog.len(),
-        NATIVE_READ_TOOLS.len() + NATIVE_WRITE_TOOLS.len() + crate::bot_tools::ENGINE_TOOLS.len()
+        NATIVE_READ_TOOLS.len()
+            + NATIVE_WRITE_TOOLS.len()
+            + crate::bot_tools::ENGINE_TOOLS.len()
+            + 1 // read_bot_memory (composite bots_workspace handler)
     );
     let names: std::collections::BTreeSet<_> =
         catalog.iter().map(|tool| tool.name.as_str()).collect();
@@ -456,12 +459,12 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
         .iter()
         .chain(NATIVE_WRITE_TOOLS.iter())
         .chain(crate::bot_tools::ENGINE_TOOLS.iter())
+        .chain(std::iter::once(&"read_bot_memory"))
     {
         assert!(names.contains(expected), "missing Bot tool {expected}");
     }
     for excluded in [
         "create_bot",
-        "read_bot_memory",
         "update_task",
         "ensure_file_note",
         "save_document_version",

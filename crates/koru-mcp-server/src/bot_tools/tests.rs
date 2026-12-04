@@ -51,9 +51,9 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
     assert_eq!(person_from_registry, person_const);
     assert_eq!(PERSON_BOT_TOOLS.len(), 8);
 
-    // At M2, read_bot_memory is registered but not enabled for Bots until Plan 3.5.
+    // Enabled for Bots in Plan 3.5 via the composite `bots_workspace` handler.
     let memory = registry::spec("read_bot_memory").expect("read_bot_memory registered");
-    assert!(!memory.bot_supported);
+    assert!(memory.bot_supported);
 }
 
 #[test]
@@ -430,12 +430,15 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
         }
     }
 
-    // Every Bot-only tool in bot_names vs external_names is a BotDomain engine tool.
+    // Every Bot-only tool in bot_names vs M2 external_names is a BotDomain tool
+    // (17 engine tools + composite self `read_bot_memory` enabled at M3).
     let bot_only_vs_ext: BTreeSet<&str> = bot_names.difference(&external_names).copied().collect();
-    assert_eq!(
-        bot_only_vs_ext,
-        ENGINE_TOOLS.iter().copied().collect::<BTreeSet<_>>()
-    );
+    let expected_bot_only: BTreeSet<&str> = ENGINE_TOOLS
+        .iter()
+        .copied()
+        .chain(std::iter::once("read_bot_memory"))
+        .collect();
+    assert_eq!(bot_only_vs_ext, expected_bot_only);
 
     // Every external-only tool vs Bot is explicitly accounted for:
     // Rung-4 writes (6) + Versions (4) + MiniApps (3) + Views (3) = 16 tools.

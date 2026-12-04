@@ -5409,6 +5409,7 @@ dependencies = [
  "koru-keys",
  "koru-link",
  "koru-log",
+ "koru-mcp-server",
  "koru-native-notifications",
  "koru-network-bridge",
  "koru-network-edge",
@@ -5819,6 +5820,7 @@ dependencies = [
  "koru-env",
  "koru-events-server",
  "koru-ipc",
+ "koru-mcp-server",
  "koru-network-bridge",
  "koru-session-protocol",
  "koru-settings",
@@ -5857,6 +5859,7 @@ dependencies = [
  "koru-env",
  "koru-events",
  "koru-events-server",
+ "koru-i18n",
  "koru-import-markdown",
  "koru-ipc",
  "koru-mcp-server",
@@ -6840,15 +6843,19 @@ dependencies = [
 name = "koru-mcp"
 version = "0.0.3"
 dependencies = [
+ "koru-api-client",
+ "koru-api-discovery",
  "koru-channel",
+ "koru-ipc",
  "koru-log",
  "koru-mcp-server",
  "koru-winres",
- "rmcp",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -41,6 +41,7 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         koru_mcp_server::native::NATIVE_READ_TOOLS.len()
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
             + koru_mcp_server::bot_tools::ENGINE_TOOLS.len()
+            + 1 // read_bot_memory (composite bots_workspace handler)
     );
     for tool in tools.as_array().unwrap() {
         let write = matches!(
@@ -232,7 +233,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(combined.len(), 32);
+    assert_eq!(combined.len(), 33);
 
     struct StaticDoorPort(Vec<Value>);
     impl Port for StaticDoorPort {
@@ -254,13 +255,12 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         secret.clone(),
         std::sync::Arc::new(StaticDoorPort(combined)),
     )
-    .expect("door accepts the complete 32-tool Bot catalog");
+    .expect("door accepts the complete 33-tool Bot catalog");
     let listed = door.catalog().unwrap();
-    assert_eq!(listed.len(), 32);
+    assert_eq!(listed.len(), 33);
 
     for disallowed in [
         "create_bot",
-        "read_bot_memory",
         "update_task",
         "save_document_version",
         "claim_document",
@@ -284,8 +284,8 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
                 .expect("valid MCP tool name")
         })
         .collect();
-    let allowlist = McpToolAllowlist::new(names).expect("32 tools pass MAX_MCP_TOOLS");
-    assert_eq!(allowlist.len(), 32);
+    let allowlist = McpToolAllowlist::new(names).expect("33 tools pass MAX_MCP_TOOLS");
+    assert_eq!(allowlist.len(), 33);
 
     let launch = DelegationLaunch {
         model: None,
