@@ -120,7 +120,9 @@ fn migration_ai24_avatar_is_null_or_a_whole_number_inside_the_face_table() {
         .map(Result::unwrap)
         .collect();
     assert!(!stored.is_empty() && stored.iter().all(Option::is_none));
-    assert_eq!(koru_ai_core::bots::BOT_AVATAR_COUNT, 24);
+    // Legacy ai.db migration 024 checked the original 24 faces; `BOT_AVATAR_COUNT`
+    // has since grown to include additional DiceBear styles stored by the engine.
+    assert!(koru_ai_core::bots::BOT_AVATAR_COUNT >= 24);
 }
 
 #[test]

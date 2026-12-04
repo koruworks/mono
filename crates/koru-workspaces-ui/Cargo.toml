@@ -19,7 +19,7 @@ description = "The workspace-management controller: rows, lifecycle states, and 
 koru-api-client = { path = "../koru-api-client", default-features = false }
 # The lifecycle vocabulary the gateway and this surface share: which action,
 # what it would close, what it did.
-koru-api-wire = { path = "../koru-api-wire" }
+koru-api-wire = { path = "../koru-api-wire", default-features = false }
 # What a workspace *is*, as the catalog answers it: the row, its ids, its
 # appearance tokens and its two lifecycle flags. Model types only — this crate
 # opens no store and runs no query.
