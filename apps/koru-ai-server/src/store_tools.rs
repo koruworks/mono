@@ -13,7 +13,7 @@ use koru_ai_core::{
 };
 use koru_mcp_server::{
     EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend, RequestContext,
-    ToolError, WorkspaceToolExecutor, workspace_tool_catalog,
+    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog,
 };
 use koru_store_core::ids::{DocumentId, HistoryEntryId, WorkspaceId};
 use koru_store_core::model::{Blob, BlobHash, DocumentEntry, Scope, Workspace};
@@ -43,7 +43,7 @@ impl StoreToolAdapter {
         Self {
             store,
             executor: WorkspaceToolExecutor::new(backend),
-            definitions: workspace_tool_catalog()
+            definitions: koru_ai_store_catalog()
                 .into_iter()
                 .map(|tool| AiToolDefinition {
                     name: tool.name,

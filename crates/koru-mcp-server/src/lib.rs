@@ -72,6 +72,7 @@ mod image_upload;
 mod local_ids;
 mod peers;
 mod published_schema;
+pub mod registry;
 mod revision;
 mod shared_surface;
 pub use shared_surface::{
@@ -89,6 +90,9 @@ mod toolsets;
 pub use image_upload::{
     DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
     bind_loopback, spawn_upload_server,
+};
+pub use registry::{
+    CallerKind, Callers, CatalogSelection, HandlerFamilies, HandlerFamily, ToolSpec,
 };
 pub use toolsets::{Toolset, Toolsets};
 
@@ -916,7 +920,7 @@ pub struct EmbeddedSeededDocument {
 }
 
 /// Provider-neutral safety metadata published by the shared workspace catalog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSafety {
     pub read_only: bool,
     pub destructive: bool,
@@ -939,116 +943,7 @@ pub struct WorkspaceTool {
     pub safety: ToolSafety,
 }
 
-#[derive(Copy, Clone)]
-enum WorkspaceTarget {
-    None,
-    List,
-    One,
-    /// The tool names `workspace_ids` and the executor intersects that list with
-    /// what this principal may reach.
-    ///
-    /// **The empty answer travels with the target**, as the function that builds
-    /// one. When the intersection is empty the executor answers without calling
-    /// the backend at all, and that answer has to be *this tool's* shape — an
-    /// empty search page is not an empty task page, and a client handed the
-    /// wrong envelope reads a missing field rather than an empty list. Carrying
-    /// the builder here makes adding a third scoped tool a compile error until
-    /// somebody says what its empty page looks like.
-    Scoped(fn() -> Value),
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum ToolDomain {
-    Workspace,
-    Chat,
-}
-
-#[derive(Copy, Clone)]
-struct ToolPolicy {
-    scope: Option<Scope>,
-    workspace: WorkspaceTarget,
-    domain: ToolDomain,
-}
-
-fn tool_policy(name: &str) -> Option<ToolPolicy> {
-    let read = Some(Scope::ReadDocuments);
-    let edit = Some(Scope::EditDocuments);
-    Some(match name {
-        "get_documentation" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        "mini_app_tool" | "list_chats" | "search_chats" | "read_chat" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Chat,
-        },
-        "list_workspaces" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::List,
-            domain: ToolDomain::Workspace,
-        },
-        "search_documents" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_search_result),
-            domain: ToolDomain::Workspace,
-        },
-        // **`list_tasks` reads under the ordinary document-read boundary.**
-        // `Scope::ReadTasks` exists and is deliberately not required here: this
-        // release has one trusted user with peered devices, so a second scope
-        // in front of a list of that user's own tasks would gate nothing and
-        // would have to be granted by every host that already grants reads
-        // (roadmap rev6 §1, SPEC §10).
-        "list_tasks" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_task_page),
-            domain: ToolDomain::Workspace,
-        },
-        "list_documents"
-        | "list_files"
-        | "search_files"
-        | "get_file"
-        | "read_file"
-        | "read_document"
-        | apps::READ_IMAGE
-        | apps::WATCH_DOCUMENT
-        | "list_document_versions"
-        | "compare_document_versions" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        "create_document"
-        | "edit_document"
-        | "update_task"
-        | "create_image_upload"
-        | "add_image"
-        | "replace_image"
-        | "ensure_file_note"
-        | "extract_to_document"
-        | "save_document_version"
-        | "restore_document_version" => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        // Hosted only (`hosted`): a claim changes what other agents may do,
-        // so it needs Read & edit. Taking one names its Workspace; releasing
-        // one names only its handle, which names its document server-side.
-        hosted::CLAIM_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        hosted::RELEASE_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        _ => return None,
-    })
-}
+use registry::{ToolDomain, WorkspaceTarget, filter_workspaces, tool_policy};
 
 /// The shared authorization and execution boundary used by MCP and Koru AI.
 #[derive(Clone)]
@@ -1218,38 +1113,6 @@ impl WorkspaceToolExecutor {
     }
 }
 
-fn filter_workspaces(mut result: Value, access: &WorkspaceAccess) -> Result<Value, ToolError> {
-    let Some(selected) = access.selected_ids() else {
-        return Ok(result);
-    };
-    let workspaces = result
-        .get_mut("workspaces")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| ToolError::invalid("list_workspaces returned an invalid result"))?;
-    workspaces.retain(|entry| {
-        entry
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(StoreWorkspaceId::parse)
-            .is_some_and(|workspace| selected.contains(&workspace))
-    });
-    Ok(result)
-}
-
-fn empty_search_result() -> Value {
-    json!({
-        "hits": [],
-        "next_offset": null,
-        "updating_workspaces": [],
-        "corrected_query": null,
-    })
-}
-
-/// What `list_tasks` answers when this principal may reach no workspace at all.
-///
-/// **`restarted` is `false` and not absent.** A caller paging with a cursor
-/// branches on it, and a missing boolean is a third state nobody wrote a branch
-/// for.
 fn claim_id_list(arguments: &Value) -> Vec<String> {
     arguments
         .get("claim_ids")
@@ -1261,15 +1124,6 @@ fn claim_id_list(arguments: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn empty_task_page() -> Value {
-    json!({
-        "tasks": [],
-        "updating_workspaces": [],
-        "next_after": null,
-        "restarted": false,
-    })
 }
 
 #[derive(Debug)]
@@ -6865,6 +6719,8 @@ pub struct KoruMcp {
     // The toolsets this bridge serves; the router has every other tool
     // disabled, so it is neither listed nor called.
     toolsets: Toolsets,
+    // Handler families implemented by this MCP server instance.
+    families: HandlerFamilies,
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
@@ -6893,6 +6749,7 @@ impl KoruMcp {
             tool_router,
             paged_tools: PAGED_TOOLS_BY_DEFAULT,
             toolsets: Toolsets::all(),
+            families: HandlerFamilies::local_mcp_m2(),
         }
     }
 
@@ -7367,6 +7224,26 @@ impl ServerHandler for KoruMcp {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if let Some(refusal) = self.context.capabilities.refusal(&request.name) {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": refusal.code,
+                    "message": refusal.message,
+                    "details": refusal.details,
+                })),
+            ));
+        }
+        if let Some(spec) = registry::spec(&request.name)
+            && !self.families.contains(spec.family)
+        {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": "tool_not_available",
+                    "message": format!("{} is not available on this Koru host", request.name),
+                    "details": { "tool": request.name },
+                })),
+            ));
+        }
         if let Some(refusal) = self.toolsets.refusal(&request.name) {
             tracing::warn!(
                 tool = %request.name,
@@ -7375,7 +7252,7 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(refusal));
         }
-        if mini_apps::NAMES.contains(&request.name.as_ref()) {
+        if registry::is_mini_app(&request.name) {
             let result = self.mini_app_call(
                 &request.name,
                 Value::Object(request.arguments.unwrap_or_default()),
@@ -7578,6 +7455,7 @@ impl ServerHandler for KoruMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::{empty_search_result, empty_task_page};
     use rmcp::model::JsonObject;
 
     struct Fake;

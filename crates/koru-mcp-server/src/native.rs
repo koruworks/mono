@@ -614,16 +614,18 @@ pub const NATIVE_CHAT_READ_TOOLS: &[&str] = &["list_chats", "search_chats", "rea
 /// Write tools executable through the Bot native effect lease/fence path.
 pub const NATIVE_WRITE_TOOLS: &[&str] = &["create_document", "edit_document"];
 
-/// The shared native Bot workspace/chat catalog, with write schemas narrowed
-/// before compaction so discovery never advertises fields or operations this
-/// native semantic owner refuses. Transport owners may add their operation
-/// correlation field; they do not own this list.
+/// The shared native Bot workspace/chat catalog, derived from the shared
+/// registry under [`crate::registry::CatalogSelection::bot_native`] with write
+/// schemas narrowed before compaction so discovery never advertises fields or
+/// operations this native semantic owner refuses. Transport owners may add
+/// their operation correlation field; they do not own this list.
 pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
+    let selection = crate::registry::CatalogSelection::bot_native();
     let mut tools = workspace_tool_catalog()
         .into_iter()
         .filter(|tool| {
-            NATIVE_READ_TOOLS.contains(&tool.name.as_str())
-                || NATIVE_WRITE_TOOLS.contains(&tool.name.as_str())
+            crate::registry::spec(&tool.name)
+                .is_some_and(|entry| crate::registry::is_eligible(entry, &selection))
         })
         .collect::<Vec<_>>();
     for tool in &mut tools {

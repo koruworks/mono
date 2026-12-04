@@ -75,12 +75,12 @@ fn toolsets_parse_strictly_and_always_include_core() {
         1
     );
     assert!(
-        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps")
+        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps,routines,memory,bots")
             .expect("every name")
             .is_all()
     );
     assert!(Toolsets::default().is_all());
-    for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "bots"] {
+    for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "conversation"] {
         assert!(Toolsets::parse(bad).is_err(), "{bad:?} was accepted");
     }
     let unknown = Toolsets::parse("docs,taks").unwrap_err();
@@ -128,7 +128,7 @@ fn the_note_says_which_toolsets_are_on_only_when_some_are_off() {
         .expect("narrowed");
     assert!(note.contains("core, docs, tasks"), "{note}");
     assert!(
-        note.contains("files, versions, chat, mini-apps are off"),
+        note.contains("files, versions, chat, mini-apps, routines, memory, bots are off"),
         "{note}"
     );
 }
@@ -150,11 +150,17 @@ fn each_toolset_is_within_its_budget() {
         .collect();
     println!("{}", table.join("\n"));
     for (set, _, bytes) in &sizes {
-        let budget = BUDGETS
+        let Some(budget) = BUDGETS
             .iter()
             .find(|(budgeted, _)| budgeted == set)
             .map(|(_, budget)| *budget)
-            .unwrap_or_else(|| panic!("{set} has no budget"));
+        else {
+            assert_eq!(
+                *bytes, 0,
+                "{set} is not enabled for external MCP at M2 and must carry 0 bytes"
+            );
+            continue;
+        };
         assert!(
             *bytes < budget,
             "the {set} toolset is {bytes} bytes, over its {budget}-byte budget\n{}",

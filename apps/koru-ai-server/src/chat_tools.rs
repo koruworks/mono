@@ -12,7 +12,7 @@ use koru_ai_core::{
     list_chats_scoped, read_chat, read_chat_scoped, search_chats, search_chats_scoped,
 };
 use koru_ai_sqlite::Repository;
-use koru_mcp_server::{CHAT_TOOL_NAMES, workspace_tool_catalog};
+use koru_mcp_server::{CHAT_TOOL_NAMES, registry::koru_ai_tool_catalog};
 
 use crate::StoreToolAdapter;
 
@@ -490,7 +490,7 @@ impl AiToolExecutor for AiToolDispatcher {
 }
 
 fn catalog_definitions() -> Vec<AiToolDefinition> {
-    workspace_tool_catalog()
+    koru_ai_tool_catalog()
         .into_iter()
         .map(|tool| AiToolDefinition {
             name: tool.name,
@@ -505,7 +505,6 @@ fn catalog_definitions() -> Vec<AiToolDefinition> {
                 open_world: tool.safety.open_world,
             },
         })
-        .chain(koru_ai_core::mini_apps::definitions())
         .collect()
 }
 
@@ -550,6 +549,48 @@ mod tests {
         );
 
         assert_eq!(dispatcher.definitions(), catalog_definitions());
+        let store_names: std::collections::BTreeSet<String> = dispatcher
+            .store
+            .definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        let chat_names: std::collections::BTreeSet<String> = dispatcher
+            .chat
+            .definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        let mini_app_names: std::collections::BTreeSet<&str> = [
+            koru_ai_core::mini_apps::CREATE_TOOL,
+            koru_ai_core::mini_apps::LIST_TOOL,
+            koru_ai_core::mini_apps::UPDATE_TOOL,
+        ]
+        .into_iter()
+        .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in dispatcher.definitions() {
+            assert!(
+                seen.insert(tool.name.clone()),
+                "duplicate tool definition in AiToolDispatcher: {}",
+                tool.name
+            );
+            let routed = mini_app_names.contains(tool.name.as_str())
+                || chat_names.contains(&tool.name)
+                || store_names.contains(&tool.name);
+            assert!(routed, "Koru AI advertised unroutable tool: {}", tool.name);
+        }
+        for name in mini_app_names {
+            assert_eq!(
+                dispatcher
+                    .definitions()
+                    .iter()
+                    .filter(|tool| tool.name == name)
+                    .count(),
+                1,
+                "mini-app {name} must appear once in AiToolDispatcher"
+            );
+        }
         let chat_definitions = dispatcher
             .definitions()
             .into_iter()
