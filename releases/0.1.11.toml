@@ -1,0 +1,79 @@
+title = "Bots, multi-account agents, document URLs, and sharper text"
+
+summary = [
+  "Koru introduces Bots: persistent local agents with their own working folders, Role pages, scheduled Routines, handoffs, and run review pages.",
+  "You can now add multiple Claude and Codex accounts in Settings, see each account's tightest usage limit in the model picker, and keep each chat or Bot on its own account.",
+  "Copy canonical koru:// document links from the sidebar, tabs, and Tasks pages and paste them straight into MCP tools, while light-theme text switches to pure black with a 0 coverage gamma option and whole-pixel app text sizes.",
+  "Fixes a Windows tab-detach crash, terminal Ctrl+C and mixed-theme text rendering, auto-fading scrollbars with smooth scrolling, and Cloud sync header growth in heavily edited or deleted workspaces.",
+]
+
+body = """
+## Bots
+
+- Create local **Bots** with their own working folder, Role page, and face, and
+  open or chat with them directly or from search.
+- Schedule recurring **Routines** on a Bot, choose the model and effort each
+  Routine runs with, right-click to run a Routine right away, and review
+  waiting results on a dedicated review page showing run details, duration, and
+  cost.
+- Hand a Bot conversation off to another agent with a handoff note and
+  transcript card, reply to or forward chat messages between Bots, move or
+  switch a Bot's folder (including into a parent or subfolder), and let a Bot
+  open a shell or agent CLI in its folder.
+- Documents created by a Bot appear in chat as preview tiles, and sub-agent
+  work is grouped under the step that started it.
+
+## Agent accounts and chat
+
+- Add multiple **Claude** and **Codex** accounts via browser sign-in in
+  **Settings** or from the model picker, name and switch accounts per chat or
+  Bot, and see each account's tightest usage limit and reset time at the top of
+  the model picker.
+- Agents without a signed-in account now offer sign-in directly in the model
+  picker (including running `kimi login` in a terminal tab for Kimi).
+- Chat messages now use the document body font at the app's text size, with web
+  link preview cards, selectable text in reply tables, copy on your own
+  messages, **Ctrl+F** find in chat, and a context row in the model picker that
+  opens the chat's context page.
+
+## Copy document URLs and MCP
+
+- **Copy URL** is now available in the Documents sidebar context menu (for one
+  or multiple selected documents), the document tab menu, and linked documents
+  on Tasks pages, copying canonical `koru://doc/...` links with a confirmation
+  toast.
+- Koru's MCP server now accepts `koru://doc/...` links directly in document and
+  parent-document ID fields, publishes `readOnlyHint`, `destructiveHint`, and
+  `openWorldHint` on every tool, and lets MCP App views declare explicit domain
+  and CSP metadata when requested by the server.
+
+## Typography, scrolling, and appearance
+
+- Light-theme primary text, carets, and terminal foregrounds now use pure black
+  (`#000000`) for stronger contrast, and **Settings → Text Rendering** adds a
+  `0` coverage gamma option (`0` through `3`) for crisp, unsoftened edges.
+- **Settings → App fonts** adds whole-pixel app text sizes (`14` to `18 px`) so
+  larger UI text stays sharp without fractional zoom, and picking a different
+  graphics renderer now asks whether you want to restart Koru right away.
+- Scrollbars in documents, Settings, search results, and panels now fade in
+  while the pointer moves over the pane and fade out when idle, and mouse-wheel
+  scrolling in documents and chats glides smoothly instead of jumping.
+
+## Cloud sync and fixes
+
+- Desktop windows, permanent deletions, and MCP edits now reuse saved sync
+  writer identities instead of minting a new one per edit or open, keeping sync
+  headers small so heavily edited or heavily deleted workspaces are not held
+  from syncing to Koru Cloud.
+- A file or image that Koru Cloud has never held now keeps its retry backoff
+  across document sync passes instead of retrying every minute.
+- On Windows, fixed a stack overflow when detaching a tab into its own window.
+- Single-clicking inside a terminal to focus it no longer creates a 1-cell
+  selection that hijacks **Ctrl+C**; pressing **Ctrl+C** with a selection copies
+  and clears it so a second **Ctrl+C** interrupts immediately, and dark
+  terminals inside light windows (or vice versa) now use matching light/dark
+  text rendering.
+- Where dictation is supported (Windows and macOS), stopping dictation before
+  the microphone opens now ends immediately instead of waiting for the voice
+  model to finish loading.
+"""
