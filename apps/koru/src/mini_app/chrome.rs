@@ -1015,7 +1015,8 @@ impl MiniApp {
                     "Pin mini app" => Some("pin"),
                     _ => None,
                 };
-                if focused.is_some() && focused == chrome.header_focus {
+                if focused.is_some() && focused == chrome.header_focus && koru_draw::focus::shown()
+                {
                     scene::stroke(
                         scene,
                         root,

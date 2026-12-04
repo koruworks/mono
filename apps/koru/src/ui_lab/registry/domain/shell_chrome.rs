@@ -131,6 +131,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         labelled("Glyph", Key::UiLabOptionGlyph),
                         labelled("Swatch", Key::UiLabOptionSwatch),
                         labelled("Brand", Key::UiLabOptionProductMark),
+                        labelled("Face", Key::BotsNewBotAvatar),
                     ],
                 )],
             ),

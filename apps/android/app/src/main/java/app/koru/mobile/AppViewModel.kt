@@ -178,6 +178,48 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private val mutableHome = MutableStateFlow(container.homePlace.load())
+    /**
+     * **The profile and workspace the tabs show.** Kept apart from the active
+     * ones on purpose: following a link can land in another workspace
+     * ([landIn]), and Back has to return to where the person was, not to
+     * where the link went. The tabs re-apply this on entry ([showHome]), the
+     * way the old workspace route re-selected its own id.
+     */
+    val home = mutableHome.asStateFlow()
+
+    /** Whether the first-launch choice has been made on this device. */
+    val onboarded: Boolean get() = container.homePlace.onboarded
+    fun finishOnboarding() = container.homePlace.markOnboarded()
+
+    /** The workspace a profile was last left on, for switching back to it. */
+    fun lastWorkspace(profile: ProfileId): WorkspaceId? = container.homePlace.workspaceFor(profile)
+
+    /** Choose what the tabs show, and remember it for the next launch. */
+    fun openHome(profile: ProfileId, workspace: WorkspaceId?) {
+        val place = app.koru.mobile.services.HomePlace(profile, workspace)
+        if (mutableHome.value != place) {
+            mutableHome.value = place
+            container.homePlace.save(place)
+            container.logger.event("navigate_home", mapOf(
+                "profile_id" to profile.value,
+                "workspace_id" to (workspace?.value ?: "-"),
+            ))
+        }
+        showHome()
+    }
+
+    /** Point the active profile and workspace back at [home]. Changes only
+     *  what differs, so returning to the tabs does not restart a list that is
+     *  already the right one. */
+    fun showHome() {
+        val place = mutableHome.value ?: return
+        if (activeProfile.value != place.profileId) activeProfile.value = place.profileId
+        if (activeWorkspace.value != place.workspaceId) activeWorkspace.value = place.workspaceId
+        activeDocument.value = null
+        updateActive()
+    }
+
     fun selectProfile(id: ProfileId) {
         activeProfile.value = id
         activeWorkspace.value = null
@@ -277,6 +319,44 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         runJob?.cancel()
         runJob = null
         mutableRun.value = null
+    }
+
+    /**
+     * A workspace's tasks as of now, in this phone's zone: the counts, and
+     * the rows of [page] when one is named. Null when the read failed, which
+     * is logged with its code and never with a task's text.
+     */
+    suspend fun taskBoard(
+        workspace: WorkspaceId,
+        page: TaskPage?,
+        after: String? = null,
+        view: TaskViewOptions = TaskViewOptions(),
+    ): TaskBoard? = try {
+        container.tasks.board(workspace, TaskDays.at(java.time.Instant.now(), java.time.ZoneId.systemDefault()), page, after, view)
+    } catch (failure: AppFailure) {
+        container.logger.event("tasks_read_failed", mapOf(
+            "workspace_id" to workspace.value,
+            "page" to (page?.saved ?: "counts"),
+            "code" to failure.code.name,
+        ))
+        null
+    }
+
+    /**
+     * Tick or untick a task. False when the Store refused, which is logged
+     * with its code and shown as nothing: the list re-reads and draws what is
+     * true, and a dialog about a row that moved under a thumb helps nobody.
+     */
+    suspend fun setTaskCompleted(row: TaskRow, completed: Boolean): Boolean = try {
+        container.tasks.setCompleted(row.documentId, row.nodeId, completed, java.time.LocalDate.now())
+        true
+    } catch (failure: AppFailure) {
+        container.logger.event("task_write_failed", mapOf(
+            "document_id" to row.documentId.value,
+            "completed" to completed.toString(),
+            "code" to failure.code.name,
+        ))
+        false
     }
 
     /** One window of a run's activity, newest first from `newestFirstFrom`. */
@@ -513,7 +593,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      *
      * **Asked for rather than carried on every row.** `DocumentSummary` is
      * what a list draws, and widening it with a size and a blob id would make
-     * every Documents screen pay for a detail only one sheet ever shows.
+     * every list of documents pay for a detail only one sheet ever shows.
      *
      * It cannot be read by opening the document: a file is not a node tree, so
      * the host refuses that with `document_is_file`. `store.file_blob` reads

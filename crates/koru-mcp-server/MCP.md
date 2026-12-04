@@ -307,7 +307,8 @@ explicitly, refuses to package without it, and copies it only after building
 `koru-mcp`, so every release serves the latest checked-out contract rather than
 a string embedded in the executable.
 
-The current tool surface is:
+The current full catalog contains 28 tools: 25 ordinary tools and three view tools for MCP Apps hosts.
+The tool surface is:
 
 - `get_documentation`, `list_workspaces`, `list_documents`, `search_documents`,
   `list_tasks`, `read_document`, `list_files`, `search_files`, `get_file`, and
@@ -343,9 +344,19 @@ nothing else ([ADR-433-compacttools](../../docs/decisions/ADR-433-compacttools.m
 This file is the long form; the reply points here.
 
 - **Each tool:** its name, a title, one description, an input schema and
-  safety hints. A read-only tool publishes `readOnlyHint: true` and
-  `openWorldHint: false` only — MCP defines `destructiveHint` and
-  `idempotentHint` as meaningful only when `readOnlyHint` is false.
+  safety hints. **Every tool publishes `readOnlyHint`, `destructiveHint` and
+  `openWorldHint` as booleans**, the view and mini-app tools included,
+  because OpenAI's app directory refuses a submission in which any tool
+  lacks one (`annotations_required`). A read-only tool's `destructiveHint` is
+  `false`, and it publishes no `idempotentHint`, which MCP defines as
+  meaningful only when `readOnlyHint` is false. `openWorldHint` is `false`
+  everywhere: every tool reaches only the person's own Koru data.
+- **Destructive means it can overwrite, remove or restore over content**,
+  even though the document's history keeps what was replaced:
+  `edit_document`, `extract_to_document`, `replace_image`,
+  `restore_document_version` and `update_task`. Creating a document, an
+  image, a file's note, an upload or a saved version only adds, and a hosted
+  claim changes no content, so those are `destructiveHint: false`.
 - **No `outputSchema`.** Every result is still a JSON object in
   `structuredContent` beside a text copy; its shape is the table under
   [Results](#results) below. A field marked `?` may be `null` or absent.
@@ -404,7 +415,7 @@ line it reads from a stdio server — see the ADR for what was measured.
 ### Toolsets
 
 Every agent reads the whole reply into its context when a session starts,
-about 5,400 tokens, whether it then touches one document or none. So the
+whether it then touches one document or none. So the
 tools are grouped into **toolsets**, and a bridge started with
 `--toolsets docs,tasks` lists only those and `core`
 (`crates/koru-mcp-server/src/toolsets.rs`). **Without the flag every toolset
@@ -413,22 +424,37 @@ group (maintainers, 2026-11-02).
 
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
-| `core` — always on | `get_documentation`, `list_workspaces` | 735 | 184 | 770 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,440 | 3,610 | 15,010 |
-| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,323 | 581 | 2,500 |
-| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,074 | 519 | 2,250 |
-| `tasks` | `list_tasks`, `update_task` | 3,350 | 838 | 3,410 |
-| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,483 | 371 | 1,510 |
-| `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,738 | 2,935 | 12,900 |
-| the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,511 | 378 | 1,650 |
-| every toolset on | the whole reply, envelope included | 37,699 | 9,425 | 40,100 |
+| `core` — always on | `get_documentation`, `list_workspaces` | 783 | 196 | 860 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 14,511 | 3,628 | 15,010 |
+| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,419 | 605 | 2,500 |
+| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,122 | 531 | 2,250 |
+| `tasks` | `list_tasks`, `update_task` | 3,373 | 844 | 3,410 |
+| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
+| `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
+| the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
+| every toolset on | the whole reply, envelope included | 38,201 | 9,550 | 40,390 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-11-13; the new mini-apps budget is its measured size plus about 10%; existing group budgets are retained, held by
+2026-12-03; the mini-apps budget is its 2026-11-20 size plus about 10%; existing group budgets are retained, held by
 `each_toolset_is_within_its_budget`, and the total by
 `the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
 decision recorded here.
+
+The external Bot task tools and `bots` toolset were retired on 2026-11-20.
+Their `bots.read`, `bots.run` and `bots.configure` scopes are no longer part of
+the public capability surface. Native first-party Bot conversations and
+Routines remain separate APIs. The complete 28-tool reply measured 25,961 bytes
+on 2026-11-20 and passed the compactness budget test. The older per-toolset
+measurements above remain historical values, not a new measurement of each group.
+
+**The `core` and `chat` budgets were raised on 2026-12-03**, from 770 to
+860 and from 1,510 to 1,710 bytes, and the total with them from 40,100 to
+40,390. Every read-only tool began publishing `destructiveHint: false`, 24
+bytes a tool, because OpenAI's app directory refuses a tool without it
+(above); both toolsets are all reads and had less headroom than that. Each
+is its measured size plus about 10%. The other toolsets absorbed the same
+bytes within their budgets, and the view tools within theirs.
 
 **The mini-apps budget was raised on 2026-11-20**, from 5,550 to 12,900
 bytes, and the total with it from 32,750 to 40,100. The toolset had grown to
@@ -446,8 +472,7 @@ toolset's budget; the first two were paid for out of the toolsets' headroom
 and had used all but 42 bytes of it, which made the next tool in *any*
 toolset a refusal about tools it did not add. The line is measured the way
 a toolset's is, and held by `the_view_tool_names_its_view_and_the_tool_it_runs_as`.
-The whole reply and the view tools' row were measured on that day; the six
-toolset rows are 2026-11-02's.
+Every row of the table was measured again on 2026-12-03.
 
 - **Every tool is in exactly one toolset**, and `core` is in every bridge:
   nothing else can be called without the documentation and a workspace id.
@@ -508,6 +533,12 @@ When on (`crates/koru-mcp-server/src/tool_pages.rs`):
   how an agent's paging was verified.
 
 ### Results
+
+Internal bounded consumers reuse `project_node_content` for the same typed
+text/attribute/run, blob-metadata and embed-target JSON that ordinary node reads
+emit. This helper performs no target fetch and changes no tool or result shape.
+An internal strict reader may refuse unsupported detail; ordinary MCP readers
+retain their existing compatibility behavior.
 
 What each tool answers, as the output schemas published until ADR-433 said
 and as a test held them against real values. A failure is
@@ -1942,6 +1973,22 @@ an empty one with Backspace. A block that holds a link or a reference to
 another document is read-only, because its text carries the link's anchor; a
 document reference opens that document in the view.
 
+**What its resource declares depends on who reads it**
+(`apps::ViewDeclaration`). Every host is sent `_meta.ui: { prefersBorder:
+true }` and nothing more: no `domain`, no `csp`, no `permissions`, so the
+host's default policy, no network at all, is the one the view runs under.
+Claude reads `_meta.ui.domain` only for a view that runs its own OAuth flow,
+and then as a hash of the connector's URL, so a domain it did not compute is
+not one to send it. **ChatGPT is the exception**: its app directory requires
+an app with a view to declare `domain`, as the app's own origin, and a `csp`
+listing exactly what the view loads. So the hosted server, when the
+connection's OAuth client is ChatGPT's (`https://chatgpt.com/oauth/client.json`),
+sends `domain: "https://www.koru.do"` and a `csp` whose `connectDomains`,
+`resourceDomains` and `frameDomains` are all empty: the same no-network
+policy, written out. The view opens no koru.do page of its own; a link in a
+document is opened through the host's `ui/open-link`. The local bridge
+always sends the first form. The HTML is the same either way.
+
 **Formatting.** The view draws the marks a read reports in `runs` and a
 block's `metadata.align` (`center` and `end`; `start` is the default). A
 person puts bold, italic, underline or strikethrough on a selection in one
@@ -2030,8 +2077,8 @@ is in no router and no catalog either; a host serves it wherever it serves
 `read_document`, and both are listed with the `docs` toolset. A host without the extension ignores `_meta.ui` and can still call
 `show_document`; the text says to use `read_document`.
 
-The three add 1,511 bytes to `tools/list` (`show_document` 621,
-`read_image` 435, `watch_document` 452, a separator each), under a budget
+The three add 1,583 bytes to `tools/list` (`show_document` 645,
+`read_image` 459, `watch_document` 476, a separator each), under a budget
 line of their own ([Toolsets](#toolsets)). Every agent reads them, including
 one that renders no view.
 
@@ -2059,3 +2106,121 @@ A hosted call through an app connection differs in three places
 message naming the connection
 ([connector-attribution-v1](../../contracts/connector-attribution-v1.md)). Local
 changes carry no message.
+
+## Trusted native page operations
+
+The embedded native owner prepares shared Create/Edit requests through
+`LocalBackend::prepare_native_write` before acquiring its effect lease. The
+opaque prepared request exposes only a normalized description/fingerprint and
+cannot be replaced at execution. Native creation is a root page; the owner,
+never provider arguments, supplies its persisted candidate and scoped Store key.
+Page-body text, structure and formatting use the same semantic operation engine.
+Inline references, attributes/tags, task completion/task insertion, images and
+other secondary effects refuse explicitly before writes. Ordinary MCP vocabulary
+and behavior remain unchanged.
+
+Exact local edits compare decoded VV both at semantic preparation and under the
+sole Store owner. Complete-causality preview rejects Loro successful-but-pending
+imports before live mutation. A successful Store flush plus pinned exact version
+returns evidence to the delegate; this module never announces Run Saved itself.
+Uncertain edit outcomes stay Unconfirmed, with no content-based inference or
+blind replay. Creation reconciliation uses immutable Store origin and a current
+published page, then idempotently pins only its original state; it never repairs
+page bytes or missing placement. Current authorization and effect/drain ordering
+remain the caller's responsibility. These embedded methods do not fall back to
+ordinary Store HTTP or a broad Chat tool bridge when unavailable.
+
+The native catalog derives these four shared definitions and advertises only
+supported fields and operations. Its operation identity is added by the trusted
+transport, while candidate and Store key never come from provider arguments.
+Requests are counted through a bounded serializer before fingerprint allocation.
+A semantic no-change is a refusal, not Saved.
+
+Effect calls return typed Refused or Unconfirmed outcomes: current-authority,
+visibility and exact-revision refusal proven before mutation does not hold an
+unknown effect. Once a seed or edit may have started, lost replies and later
+evidence failures stay Unconfirmed. Callers must not infer phase from error
+strings. An edit with unknown outcome is not automatically replayable or drainable.
+The current implementation retains its effect until independent proof exists.
+
+Target metadata comes from the current live Manifest, including a bounded
+ancestor Trash check. A stale SQLite listing projection is never visibility
+authority; missing projection data refuses availability. Current authorization
+must be checked again under the same Store lock as the effect. No workspace-wide
+listing is needed for this targeted validation.
+
+## Native Bot tools
+
+Bot conversations run in the native engine. Their provider tools are bound to
+an authenticated worker, turn generation, Bot and conversation at arrival;
+provider arguments cannot substitute another caller. These tools are separate
+from the public bridge catalog and from the ordinary Run artifact endpoint.
+There is no legacy Bot runtime selector or per-Run Bot tool server.
+
+### Memory and workspace pages
+
+Role, Knowledge and Memory are ordinary workspace pages in the Bot's Library.
+Memory is selected or cleared in the Bot's Library using the existing page
+picker; its page opens in the ordinary editor. Binding or clearing Memory is an
+exact-revision, idempotent native change that preserves the current Role and
+Knowledge, including retries. There is no fact browser, lazy Memory-page
+creation protocol or special fact-operation tool family. Reading and editing
+pages uses the shared native workspace operations and their current authority.
+
+### Conversation history and collaboration
+
+The engine's own tool schemas live in
+[`own_tools.rs`](../koru-bots-engine/src/own_tools.rs). Arguments are closed;
+unknown fields are refused.
+
+| Tool | Arguments | Result and behavior |
+| --- | --- | --- |
+| `read_older_messages` | `{ after? }`, a nonnegative sequence, default `0` | `{ messages }`, an ordered page from the bound conversation. Use the last sequence as `after` to continue. |
+| `list_bots` | `{ after? }`, a Bot UUID cursor or `null` | `{ items: [{ id, name }], next }`, at most 64 active Bots with the same owner and workspace, excluding the caller. Listing is discovery, not permission to send. |
+| `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation; if supplied it must be the caller's own conversation. |
+
+`source_message` must identify work offered to the current turn. Current
+collaboration access, the caller's *May ask other bots* setting, and bounded
+conversation accounting are checked by the engine. Reuse `id` and identical
+arguments after an uncertain reply. Acceptance does not mean the recipient has
+answered.
+
+`message_bot` returns without waiting. A side conversation's answer continues
+the originating conversation; the UI groups actual delivery and reply receipts
+under the originating turn and can show the exact returned message. Tell the
+person briefly whom you are asking and why, then acknowledge acceptance once.
+When replies arrive, use their contents and identify any outstanding replies.
+Do not claim completion from a tool's acceptance receipt or repeat the UI's
+progress lines.
+
+A person's `@Bot` mention carries a structured Bot identity. The engine checks
+collaboration access and routes that message to the named participants; it does
+not append an instruction to invoke a retired ask tool. Opening a side
+conversation is observation and does not itself join it or start work.
+
+### Routines
+
+The native Routine schemas live in
+[`routines/tools.rs`](../koru-bots-engine/src/routines/tools.rs). A recurrence is
+`{ type: "floating", cron }` or `{ type: "zoned", cron, zone }`, using a
+five-field cron and, for a zoned rule, an IANA time zone.
+
+| Tool | Arguments | Result and behavior |
+| --- | --- | --- |
+| `list_routines` | `{ after? }`, a Routine UUID cursor or `null` | `{ bot_revision, items, next }`, with exact definition revisions, timing and on/off state. |
+| `create_routine` | `{ id, expected_bot_revision, name, objective, recurrence }` | `{ routine }`. Creates an enabled Routine for the bound Bot with default narrow access. Read `expected_bot_revision` from `list_routines`. |
+| `edit_routine` | `{ id, routine, revision, name, objective, recurrence }` | `{ routine }`. Changes the definition under its exact revision, preserving on/off state and the separate access grant. |
+| `run_routine` | `{ id, routine, revision }` | The durable queued or skipped occurrence receipt, not a completed result. Keeps the existing on/off setting and access. |
+
+Mutation identities are UUIDs and revisions are positive integers. Reuse the
+same `id` and exact arguments after uncertainty. Providers cannot choose another
+Bot, owner, model, working folder or access grant. New Routines start on; later
+pause/enable and access changes are the person's controls. Explain the task and
+timing so the person can review them. Do not broaden access or restart an
+existing paused Routine through another tool.
+
+Queued Routine work waits for capacity. Acknowledge its actual receipt and
+finish the main turn; do not perform the Routine objective there or poll while
+holding capacity. Results appear in the Routine's existing conversation and
+occurrence cards. Ordinary delegated Runs retain their separate artifact tools
+and result semantics described above.

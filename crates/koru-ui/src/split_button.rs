@@ -135,7 +135,8 @@ impl SplitButton {
                 &scene::rect(action.x, action.y, action.w, action.h),
             );
         }
-        if self.action_focused {
+        let ring = koru_draw::focus::shown();
+        if self.action_focused && ring {
             scene::stroke(
                 canvas,
                 root,
@@ -144,7 +145,7 @@ impl SplitButton {
                 &scene::rrect(action.x, action.y, action.w, action.h, action.h * 0.5),
             );
         }
-        if self.menu_focused {
+        if self.menu_focused && ring {
             scene::stroke(
                 canvas,
                 root,

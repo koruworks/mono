@@ -171,7 +171,7 @@ fn ocr_text_host_routes_export_and_does_not_reopen_a_closed_tab() {
         View::take_pane_request(&mut view),
         Some(PaneRequest::InspectFileReading(file))
     );
-    let mut hosted = crate::manager_view::ManagerView::Container(view);
+    let mut hosted = crate::manager_view::ManagerView::Container(Box::new(view));
     assert!(View::show_file_reading(
         &mut hosted,
         file,
@@ -181,9 +181,10 @@ fn ocr_text_host_routes_export_and_does_not_reopen_a_closed_tab() {
             koru_i18n::Lang::En
         ))
     ));
-    let crate::manager_view::ManagerView::Container(mut view) = hosted else {
+    let crate::manager_view::ManagerView::Container(view) = hosted else {
         panic!("container")
     };
+    let mut view = *view;
     assert!(view.file_preview.is_none());
     let TabView::Ocr(ocr) = &mut view.tabs_mut().active_mut().view else {
         panic!("OCR tab");
@@ -311,7 +312,7 @@ fn manager_wrapper_focus_refreshes_only_the_visible_cloud_card() {
             });
         }
     }
-    let mut wrapper = crate::manager_view::ManagerView::Container(main);
+    let mut wrapper = crate::manager_view::ManagerView::Container(Box::new(main));
     View::set_window_focused(&mut wrapper, false);
     assert!(View::take_pane_request(&mut wrapper).is_none());
     View::set_window_focused(&mut wrapper, true);
@@ -2794,11 +2795,13 @@ fn the_wheel_only_reaches_the_view_it_is_over() {
     let down = MouseScrollDelta::LineDelta(0.0, -5.0);
     v.mouse_move(v.regions.caption.centre().0, v.regions.caption.centre().1);
     v.scroll_by(down);
+    v.settle_scroll();
     assert_eq!(scroll(&v), 0.0, "the wheel over the caption did nothing");
 
     let c = v.content();
     v.mouse_move(c.centre().0, c.centre().1);
     v.scroll_by(down);
+    v.settle_scroll();
     assert!(scroll(&v) > 0.0, "over the content it scrolled");
 }
 
@@ -11107,7 +11110,7 @@ fn a_checkbox_completion_reaches_the_task_wrapper_through_the_container() {
     assert!(v.take_task_activity().is_empty());
     let before = koru_workspace_host::tasks::counters();
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed"
@@ -11244,7 +11247,7 @@ fn a_task_changed_in_a_document_refreshes_the_tasks_page_at_once() {
     let x = view.x + geometry::checkbox_x(row.depth) + theme::CHECKBOX_SIZE / 2.0;
     let y = view.y + row.y + theme::ROW_H / 2.0;
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         koru_workspace_host::View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed on the checkbox"
@@ -11625,7 +11628,7 @@ fn every_task_command_leaves_through_the_pane_the_shell_holds() {
     ]);
 
     // And the whole question: does the view the shell holds hand them over?
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let queued = View::take_wants_task_commands(&mut pane);
     assert_eq!(
         queued.len(),
@@ -12801,7 +12804,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
             if message == "Added to Upcoming" && *target == RailTarget::Bucket(Bucket::Upcoming)
     ));
     let (document, node) = (koru_core::DocumentId::new(), NodeId::new());
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let _ = View::take_wants_task_commands(&mut pane);
     View::task_command_landed(&mut pane, &a_receipt(&w, document, true));
     {
@@ -12904,7 +12907,7 @@ fn create_document_on_a_page_made_task_opens_the_home_when_it_lands() {
         "the page is the task"
     );
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let commands = View::take_wants_task_commands(&mut pane);
     assert_eq!(commands, vec![TaskCommand::CreateHome { document, node }]);
 
@@ -13053,6 +13056,9 @@ fn due_on(ws: &mut WorkspaceDoc, node: NodeId, day: &str) {
 /// the context column open on **Tasks**.
 fn on_a_context_column() -> (MainView, Workspace, NodeId) {
     let (mut v, mut w) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     let doc = fill(&v, &mut w.ws, 2);
     // **By its line, not by its index.** A document opens holding an empty row
     // of its own, so position 0 is not the first paragraph a test wrote — and a
@@ -13130,6 +13136,9 @@ fn a_shut_column_costs_nothing_and_keeps_its_flag() {
 fn the_context_column_opens_on_history_while_tasks_is_hidden() {
     use crate::panes::context::Section;
     let (mut v, mut w) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     assert!(v.next_context_section(), "the keyboard opens the column");
     assert!(v.context.is_open());
     assert_eq!(v.context_view.section(), Section::History);
@@ -14095,6 +14104,38 @@ fn pinned_title_choice_reaches_new_pins_without_welcome_or_settings_open() {
     assert!(saved.pinned_show_title);
 }
 
+/// **Link previews** are the window's: the switch's press reaches the
+/// window's preferences, which `capture` hands on, and another window's
+/// choice arriving through the authority moves every Settings tab's switch.
+#[test]
+fn link_previews_reach_the_window_and_every_settings_tab() {
+    let (mut view, _) = on_document();
+    assert!(view.preferences.link_previews, "on by default");
+    assert!(view.open_settings_tab());
+    view.perform_settings_request(koru_settings_ui::Request::SetLinkPreviews(false));
+    assert!(!view.preferences.link_previews);
+    let mut saved = Settings::default();
+    View::capture(&view, &mut saved);
+    assert!(!saved.link_previews, "capture carries the window's value");
+    let TabView::Settings(settings) = &view.tabs().active_tab().view else {
+        panic!("Settings is active");
+    };
+    assert!(!settings.link_previews());
+
+    View::adopt_preferences(
+        &mut view,
+        &Settings {
+            link_previews: true,
+            ..Settings::default()
+        },
+    );
+    assert!(view.preferences.link_previews);
+    let TabView::Settings(settings) = &view.tabs().active_tab().view else {
+        panic!("Settings is active");
+    };
+    assert!(settings.link_previews(), "another window's choice arrived");
+}
+
 #[test]
 fn an_external_pinned_title_preference_reaches_new_pins_without_welcome() {
     let (mut view, mut workspace) = on_document();
@@ -14307,7 +14348,7 @@ fn a_landed_command_is_what_the_surfaces_wait_for() {
         completed: true,
     }]);
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert_eq!(View::take_wants_task_commands(&mut pane).len(), 1);
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
         panic!("container")
@@ -14349,7 +14390,7 @@ fn a_landed_command_is_what_the_surfaces_wait_for() {
 fn an_unpublished_receipt_invalidates_without_a_requirement() {
     let (mut v, w, document, _) = on_a_task_row(Vec::new());
     v.context_tasks_stale = false;
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     View::task_command_landed(&mut pane, &a_receipt(&w, document, false));
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
         panic!("container")
@@ -14421,7 +14462,7 @@ fn a_checkbox_in_a_document_becomes_a_requirement_at_least_the_write() {
     let x = view.x + geometry::checkbox_x(row.depth) + theme::CHECKBOX_SIZE / 2.0;
     let y = view.y + row.y + theme::ROW_H / 2.0;
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         koru_workspace_host::View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed on the checkbox"
@@ -14646,7 +14687,7 @@ fn view_in_tasks_from_an_open_document_lands_on_its_own_dispatch() {
     if let TabView::Leaf(leaf) = &mut v.tabs_mut().active_mut().view {
         Editing::parts(leaf).1.wants_task_view = Some(task);
     }
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     koru_workspace_host::View::key(
         &mut pane,
         &mut w.ws,
@@ -14728,7 +14769,7 @@ fn a_tick_moves_the_rails_number_when_its_receipt_lands() {
         MenuSubject::Task { document, node },
         MenuAction::TaskComplete
     ));
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert_eq!(View::take_wants_task_commands(&mut pane).len(), 1);
     View::task_command_landed(&mut pane, &a_receipt(&w, document, true));
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
@@ -17000,4 +17041,116 @@ fn purge_quiescence_closes_pinned_and_unfocused_split_editors_in_every_window() 
         assert!(!view.quiesce_purged_document(document, None));
     }
     assert!(second.shown_documents().contains(&other));
+}
+
+#[test]
+fn copy_url_copies_canonical_koru_doc_links_from_sidebar_tabs_and_page_links() {
+    let (mut v, _w) = on_document();
+    let doc_a = koru_core::DocumentId::new();
+    let doc_b = koru_core::DocumentId::new();
+    let node_a = NodeId::from_uuid(doc_a.as_uuid());
+    let node_b = NodeId::from_uuid(doc_b.as_uuid());
+
+    // Single sidebar document -> canonical koru://doc/<uuid> + toast.
+    assert!(v.run_menu_action(MenuSubject::Nodes(vec![node_a]), MenuAction::CopyUrl));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_a.as_uuid(), None).as_str())
+    );
+    assert_eq!(
+        v.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some("URL copied")
+    );
+
+    // Multi-select sidebar documents -> one koru://doc/<uuid> per line.
+    assert!(v.run_menu_action(
+        MenuSubject::Nodes(vec![node_a, node_b]),
+        MenuAction::CopyUrl
+    ));
+    let expected_multi = format!(
+        "{}\n{}",
+        koru_link::document_link(doc_a.as_uuid(), None),
+        koru_link::document_link(doc_b.as_uuid(), None),
+    );
+    assert_eq!(v.last_copied_url.as_deref(), Some(expected_multi.as_str()));
+    assert_eq!(
+        v.toast.as_ref().map(|(toast, _)| toast.message()),
+        Some("2 URLs copied")
+    );
+
+    // Document tab -> copies the tab's document URL; non-document tab refuses.
+    let active = v.tabs().active();
+    v.tabs_mut().active_mut().document = Some(doc_b);
+    let doc_menu = ContextMenu::at_width(
+        MenuSubject::Tab(active),
+        (0.0, 0.0),
+        context_menu::tab_items(true, true, false, false),
+        context_menu::Anchor::Cursor,
+        240.0,
+    );
+    assert!(v.item_is_enabled(&doc_menu, MenuAction::CopyUrl));
+    assert!(v.run_menu_action(MenuSubject::Tab(active), MenuAction::CopyUrl));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_b.as_uuid(), None).as_str())
+    );
+
+    v.tabs_mut().active_mut().document = None;
+    assert!(!v.item_is_enabled(&doc_menu, MenuAction::CopyUrl));
+    assert!(!v.run_menu_action(MenuSubject::Tab(active), MenuAction::CopyUrl));
+
+    // Tasks page linked document delegates through PageAttachment to Nodes.
+    v.entity_file_kinds.insert(doc_a, false);
+    let page = koru_core::ids::PageKey::List(koru_core::ids::ListId::new());
+    let page_menu = ContextMenu::at_width(
+        MenuSubject::PageAttachment { page, file: doc_a },
+        (0.0, 0.0),
+        context_menu::page_link_items(),
+        context_menu::Anchor::Cursor,
+        240.0,
+    );
+    assert!(context_menu::page_link_items().contains(&MenuAction::CopyUrl));
+    assert!(v.item_is_enabled(&page_menu, MenuAction::CopyUrl));
+    assert!(v.run_menu_action(
+        MenuSubject::PageAttachment { page, file: doc_a },
+        MenuAction::CopyUrl,
+    ));
+    assert_eq!(
+        v.last_copied_url.as_deref(),
+        Some(koru_link::document_link(doc_a.as_uuid(), None).as_str())
+    );
+}
+
+/// **After a new graphics renderer, Koru asks to restart** (Steven,
+/// 2026-12-03: "Ask me if I want to restart"): *Restart now* asks the shell
+/// for a fresh Koru; *Later* asks for nothing and the pick waits for the
+/// next start.
+#[test]
+fn restart_now_relaunches_and_later_leaves_it_for_the_next_start() {
+    let mut v = MainView::new();
+    let ask = || {
+        koru_ui::Confirm::asking(
+            "Restart Koru now?",
+            "The new graphics renderer is used once Koru starts again.",
+            "Restart now",
+            "Later",
+        )
+    };
+    let _ = drain_pane_requests(&mut v);
+    v.confirm = Some((ask(), trash::ConfirmSubject::RestartForRenderer));
+    assert!(v.settle_confirm(false));
+    assert!(
+        drain_pane_requests(&mut v).is_empty(),
+        "Later asks for nothing"
+    );
+
+    v.confirm = Some((ask(), trash::ConfirmSubject::RestartForRenderer));
+    assert!(v.settle_confirm(true));
+    assert!(
+        matches!(
+            drain_pane_requests(&mut v).as_slice(),
+            [koru_workspace_host::PaneRequest::Relaunch]
+        ),
+        "Restart now relaunches"
+    );
 }

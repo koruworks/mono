@@ -37,6 +37,7 @@ pub mod store;
 pub mod syncstats;
 pub mod system;
 pub mod tasks;
+mod window_peer;
 
 #[cfg(test)]
 mod tests;
@@ -255,6 +256,17 @@ pub struct Workspace {
     /// installing a session past it.
     #[cfg(test)]
     pub(crate) system_store_for_tests: Option<std::sync::Arc<dyn system::SystemStore>>,
+    /// The install's saved Loro peer this window writes on. See `window_peer`.
+    peer: window_peer::WindowPeer,
+}
+
+impl Drop for Workspace {
+    /// The window's saved peer goes back clean only when the Store holds
+    /// everything written on it; otherwise the next holder mints a new one.
+    fn drop(&mut self) {
+        let confirmed = self.unconfirmed().is_empty();
+        self.peer.settle(confirmed);
+    }
 }
 
 /// The start of the message a failed open answers once the store has
@@ -378,6 +390,7 @@ impl Workspace {
             lists_changed: false,
             #[cfg(test)]
             system_store_for_tests: None,
+            peer: window_peer::WindowPeer::default(),
         }
     }
 
@@ -427,6 +440,7 @@ impl Workspace {
             lists_changed: false,
             #[cfg(test)]
             system_store_for_tests: None,
+            peer: window_peer::WindowPeer::default(),
         }
     }
 
@@ -456,6 +470,12 @@ impl Workspace {
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        if let Some(peer) = self
+            .peer
+            .first_open(root, format!("manifest:{workspace:?}"))
+        {
+            manifest.set_peer_id(peer)?;
+        }
         require_live_manifest(&manifest, workspace)?;
         // Discover and authenticate the ordinary HTTP side too before touching
         // the outgoing workspace. A failed incoming open must leave all of its
@@ -517,6 +537,12 @@ impl Workspace {
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        if let Some(peer) = self
+            .peer
+            .first_open(root, format!("manifest:{workspace:?}"))
+        {
+            manifest.set_peer_id(peer)?;
+        }
         require_live_manifest(&manifest, workspace)?;
         let client = match root {
             Some(root) => koru_api_client::Client::open_at(segment, root),
@@ -1530,6 +1556,12 @@ impl Workspace {
                 format!("document {id:?}: {e}"),
             )
         })?;
+        let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+        window_peer::pin(
+            doc.doc(),
+            self.peer
+                .first_open(store_root.as_deref(), format!("document:{id:?}")),
+        );
         // **Before anything is published, and before the tab is swapped in.**
         // The snapshot is what the store has; whatever this machine buffered
         // while the store was away is not in it, and this is the one moment the
@@ -1684,6 +1716,12 @@ impl Workspace {
                         format!("document {id:?}: {e}"),
                     )
                 })?;
+                let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+                window_peer::pin(
+                    doc.doc(),
+                    self.peer
+                        .first_open(store_root.as_deref(), format!("document:{id:?}")),
+                );
                 self.replay_trouble
                     .extend(session.replay_buffered(&mut doc));
                 // The parked half of the same guarantee, in the same order and

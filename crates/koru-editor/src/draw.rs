@@ -1850,9 +1850,16 @@ pub fn draw_scrollbar(scene: &mut Scene, root: Affine, body: &Body, view: &ViewS
     };
     let (px, py) = view.pointer;
     let active = view.scroll_drag.is_some() || g.in_gutter(px, py);
-    koru_ui::scrollbar::draw_thumb(
+    // Shown while the pointer moves over the page.
+    koru_ui::scrollbar::draw_thumb_over(
         scene,
         root,
+        koru_draw::geometry::Rect::new(
+            0.0,
+            g.track_top,
+            view.viewport.0,
+            g.track_bottom - g.track_top,
+        ),
         koru_draw::geometry::Rect::new(g.thumb_x, g.thumb_top, g.thumb_w, g.thumb_h),
         active,
     );

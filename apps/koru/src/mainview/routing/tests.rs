@@ -469,10 +469,12 @@ fn tab_kind(v: &MainView) -> &'static str {
         TabView::CodeFile(_) => "code-file",
         TabView::Diff(_) => "diff",
         TabView::AiChat(_) => "ai_chat",
+        TabView::Bot(_) => "bot",
         TabView::Socials(_) => "socials",
         TabView::Session(_) => "session",
         TabView::Run(_) => "run",
         TabView::Result(_) => "result",
+        TabView::RoutineNote(_) => "routine_note",
         TabView::Ocr(_) => "ocr",
         TabView::Canvas(_) => "canvas",
         TabView::Leaf(_) => "leaf",
@@ -1036,6 +1038,13 @@ fn an_event_in_the_finalising_window_discards_and_lands_immediately() {
             session: controller.session().expect("a session"),
             generation: controller.generation().expect("a generation"),
         };
+        // The microphone is open: a release before that ends the session
+        // at once, with no finalising window to interrupt.
+        controller.observe(koru_dictation::Event::State {
+            session: live.session,
+            generation: live.generation,
+            state: koru_dictation::State::Listening,
+        });
         controller.observe(koru_dictation::Event::Partial {
             session: live.session,
             generation: live.generation,

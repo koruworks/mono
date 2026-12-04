@@ -116,6 +116,36 @@ pub enum MenuSubject {
         /// The picked chats, in list order.
         chats: Vec<koru_ai_ui::ChatId>,
     },
+    /// **A Bot tab header's ⋯** (Bots P1.8 S14): the Bot's lifecycle rows.
+    /// By the Bot's id and the asking tab's own identity (`Tab::id`), never
+    /// a tab index: a row chosen is answered to the tab that asked, while it
+    /// is still that Bot's, not to whichever of its tabs is in front.
+    Bot {
+        bot: koru_ai_core::bots::BotId,
+        tab: u64,
+    },
+    BotRoster {
+        bot: Option<koru_ai_core::bots::BotId>,
+    },
+    /// **A Routine row's menu** in a Bot's Routines panel (Steven,
+    /// 2026-11-26: "Allow me to right click and run"): Run now, its
+    /// Instructions, Delete. By id: the list is a cache of the owner's.
+    Routine {
+        schedule: koru_delegate_core::ScheduleId,
+    },
+    /// **A conversation row's menu in a Bot's tab** (S14): one
+    /// conversation's Trash. The Bot and the conversation by id, the tab
+    /// that asked by its identity.
+    BotConversation {
+        bot: koru_ai_core::bots::BotId,
+        chat: koru_ai_ui::ChatId,
+        tab: u64,
+    },
+    /// **A message to forward** (2026-11-30): where to — a Bot or a chat.
+    /// The message is carried whole, fixed when the menu opens.
+    Forward {
+        markdown: String,
+    },
     /// A schedule row or one of its metadata rows, captured by stable id.
     AgentSchedules {
         schedules: Vec<koru_delegate_core::ScheduleId>,
@@ -223,6 +253,7 @@ pub enum MenuAction {
     /// Parent of the Documents flyout on the `+` menu.
     Documents,
     NewDocument,
+    NewBot,
     MiniApp,
     /// A recent document under Documents. Title comes from the snapshot
     /// [`set_plus_snapshots`] captures when the menu opens.
@@ -339,6 +370,10 @@ pub enum MenuAction {
     OpenRecentChat(koru_ai_ui::ChatId),
     /// Set or change a project's directory on disk (`SetProjectRoot`).
     SetProjectFolder,
+    /// Forward the message to a Bot's main conversation, by the Bot.
+    ForwardToBot(koru_ai_core::bots::BotId),
+    /// Forward the message to a chat.
+    ForwardToChat(koru_ai_ui::ChatId),
     /// Delete a project from the Agents tree — bookkeeping, never a process
     /// operation in disguise (ADR-264): the record and its folder setting go,
     /// nothing on disk does. Refused while the project has running sessions,
@@ -374,6 +409,38 @@ pub enum MenuAction {
     /// stays with a sentence under it when its agent could not be stopped
     /// (UC13).
     DeleteAiChat,
+    /// **Archive a Bot** (S14): asks first, then the owner stops its work
+    /// as the person's Stop and archives it.
+    ArchiveBot,
+    EditBotIdentity,
+    /// **Edit a Bot's role** (2026-12-01): its Role page opens as a page
+    /// tab; the Bot reads it again at its next turn.
+    EditBotRole,
+    /// **Move a Bot to another folder** (2026-12-01): the folder dialog,
+    /// then its files move and its conversations continue there.
+    MoveBotFolder,
+    /// **Switch a Bot's model** (2026-12-01): its conversation's model
+    /// picker opens; another agent's model hands the conversation over.
+    SwitchBotModel,
+    BotSettings,
+    BotNewConversation,
+    BotTeamPause(koru_i18n::Key),
+    BotArchived(bool),
+    /// **Move a Bot to Trash** (S14): asks first; its conversations go with
+    /// it and nothing else moves.
+    TrashBot,
+    /// A Routine row's *Run now* (2026-11-26).
+    RoutineRunNow,
+    /// A Routine row's *Instructions*: they open as a note.
+    RoutineInstructions,
+    /// A Routine row's *Delete*: asks first, as its page's does.
+    RoutineDelete,
+    /// **Unarchive a Bot** (S14): the Restore naming the Archive that holds
+    /// it. Offered only when the window knows that operation.
+    UnarchiveBot,
+    /// **Move one Bot conversation to Trash** (S14): asks first; only its
+    /// work is stopped.
+    TrashBotConversation,
     /// *Rename…* on a chat row's menu (koru-ai D86): the field `F2` opens,
     /// over the row. Its own row rather than [`Rename`](Self::Rename)
     /// because this menu shows no chords for now.
@@ -455,6 +522,8 @@ pub enum MenuAction {
     MoveWorkspaceTo(koru_core::ProfileId),
     /// Put the workspace's id on the clipboard.
     CopyWorkspaceId,
+    /// Copy the document's canonical `koru://doc/<id>` URL to the clipboard.
+    CopyUrl,
 
     // ------------------------------------------------------------ attributes
     /// Parent of the attributes submenu on a library document (roadmap A2).
@@ -792,6 +861,33 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The names a *Forward to* menu's rows read, by the Bot's or the
+    /// chat's id: snapshotted as the menu opens, as the `+` menu's are.
+    static FORWARD_NAMES: RefCell<Vec<(uuid::Uuid, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The side of the face a *Forward to* menu's Bot row leads with: its
+/// row's text height, so the row keeps the menu's own height.
+pub(crate) fn forward_face_side() -> f32 {
+    theme::text_metrics::SM.line_height
+}
+
+/// Snapshot the *Forward to* menu's names.
+pub fn set_forward_names(names: Vec<(uuid::Uuid, String)>) {
+    FORWARD_NAMES.with(|cell| *cell.borrow_mut() = names);
+}
+
+fn forward_name(id: uuid::Uuid) -> String {
+    FORWARD_NAMES.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default()
+    })
+}
+
 /// How many recents the Documents and Chats flyouts offer. Matches the
 /// taskbar Jump List, so the same ten documents show in both places.
 pub const PLUS_RECENT_MAX: usize = crate::taskbar::RECENT_MAX;
@@ -1088,6 +1184,7 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
+            Self::NewBot => f::bots(),
             // A project is a row of the Code view's tree.
             Self::SetProjectFolder | Self::DeleteProject => f::agents(),
             Self::TerminalProfile(index) => {
@@ -1105,6 +1202,8 @@ impl MenuAction {
             | Self::OpenInChat
             | Self::Chats
             | Self::OpenRecentChat(_)
+            | Self::ForwardToBot(_)
+            | Self::ForwardToChat(_)
             | Self::DeleteAiChat
             | Self::RenameAiChat
             | Self::PinAiChat
@@ -1239,6 +1338,7 @@ impl MenuAction {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::Title)
             }
             MenuAction::NewDocument => "New",
+            MenuAction::NewBot => koru_i18n::t(crate::format::lang(), koru_i18n::Key::BotsNewBot),
             MenuAction::MiniApp => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::MiniAppTitle)
             }
@@ -1279,6 +1379,12 @@ impl MenuAction {
             }
             MenuAction::OpenRecentChat(id) => {
                 return Cow::Owned(plus_chat_title(id));
+            }
+            MenuAction::ForwardToBot(bot) => {
+                return Cow::Owned(forward_name(bot.as_uuid()));
+            }
+            MenuAction::ForwardToChat(chat) => {
+                return Cow::Owned(forward_name(chat.as_uuid()));
             }
             // The i18n rows Koru Terminal's tree menu already owns; nothing
             // new lands in i18n.
@@ -1339,6 +1445,97 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::ChatsUnpin,
+                ));
+            }
+            MenuAction::EditBotIdentity => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsEditIdentity,
+                ));
+            }
+            MenuAction::EditBotRole => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsEditRole,
+                ));
+            }
+            MenuAction::MoveBotFolder => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsMoveFolder,
+                ));
+            }
+            MenuAction::SwitchBotModel => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsSwitchModel,
+                ));
+            }
+            MenuAction::BotSettings => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsSettings,
+                ));
+            }
+            MenuAction::BotNewConversation => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsNewConversation,
+                ));
+            }
+            MenuAction::BotTeamPause(words) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
+            }
+            MenuAction::BotArchived(on) => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    if on {
+                        koru_i18n::Key::BotsArchivedOn
+                    } else {
+                        koru_i18n::Key::BotsArchivedOff
+                    },
+                ));
+            }
+            MenuAction::ArchiveBot => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsArchive,
+                ));
+            }
+            MenuAction::RoutineRunNow => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineRunNow,
+                ));
+            }
+            MenuAction::RoutineInstructions => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineInstructions,
+                ));
+            }
+            MenuAction::RoutineDelete => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsRoutineDelete,
+                ));
+            }
+            MenuAction::TrashBot => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsTrash,
+                ));
+            }
+            MenuAction::UnarchiveBot => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsUnarchive,
+                ));
+            }
+            MenuAction::TrashBotConversation => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsTrashConversation,
                 ));
             }
             MenuAction::DeleteAiChat => {
@@ -1499,6 +1696,7 @@ impl MenuAction {
             MenuAction::MoveWorkspaceDown => "Move Down",
             MenuAction::MoveToProfile => "Move to Profile",
             MenuAction::CopyWorkspaceId => "Copy ID",
+            MenuAction::CopyUrl => "Copy URL",
             MenuAction::Attributes => "Attributes",
             MenuAction::AttributeTags => "Tags\u{2026}",
             MenuAction::AttributeColor => "Color\u{2026}",
@@ -1734,6 +1932,7 @@ impl MenuAction {
             MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
+            MenuAction::NewBot => Some(koru_draw::icons::ROBOT),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
             // A profile row wears the launched product's mark (Q-E6 P3/P4).
             // A glyph mark — the *System* row's OS logo — answers here; a
@@ -1810,8 +2009,14 @@ impl MenuAction {
             MenuAction::ListMoveToTop => Some(koru_draw::icons::ARROW_UP),
             MenuAction::PageDescription { .. } => Some(koru_draw::icons::NOTE),
             MenuAction::PageAttach => Some(koru_draw::icons::PAPERCLIP),
-            MenuAction::PageAddExisting => Some(koru_draw::icons::LINK),
-            MenuAction::ListDelete | MenuAction::DeleteAiChat => Some(koru_draw::icons::TRASH),
+            MenuAction::PageAddExisting | MenuAction::CopyUrl => Some(koru_draw::icons::LINK),
+            MenuAction::ListDelete
+            | MenuAction::DeleteAiChat
+            | MenuAction::TrashBot
+            | MenuAction::TrashBotConversation
+            | MenuAction::RoutineDelete => Some(koru_draw::icons::TRASH),
+            MenuAction::RoutineRunNow => Some(koru_draw::icons::PLAY),
+            MenuAction::RoutineInstructions => Some(koru_draw::icons::NOTE),
             MenuAction::Attributes => Some(koru_draw::icons::FADERS),
             MenuAction::AttributeTags => Some(koru_draw::icons::TAG),
             MenuAction::AttributeColor => Some(koru_draw::icons::PALETTE),
@@ -1896,6 +2101,9 @@ impl MenuAction {
                 | MenuAction::CodeRemoveWorktree
                 | MenuAction::DeleteRun
                 | MenuAction::DeleteAiChat
+                | MenuAction::TrashBot
+                | MenuAction::TrashBotConversation
+                | MenuAction::RoutineDelete
                 | MenuAction::DeletePermanently
                 | MenuAction::EmptyTrash
                 | MenuAction::SessionTerminate
@@ -1938,6 +2146,17 @@ impl koru_ui::MenuItem for MenuAction {
 
     fn icon(&self) -> Option<char> {
         (*self).icon()
+    }
+
+    /// **A Bot to forward to wears its face** (2026-12-01: "Show the
+    /// avatars for the bots when forwarding the message"): the menu keeps
+    /// the room and the window paints the face there
+    /// ([`forward_face_side`]).
+    fn reserved_lead(&self) -> f32 {
+        match self {
+            MenuAction::ForwardToBot(_) => forward_face_side(),
+            _ => 0.0,
+        }
     }
 
     fn filled_icon(&self) -> bool {
@@ -2080,6 +2299,12 @@ impl koru_ui::MenuItem for MenuAction {
             MenuAction::DeleteRun => {
                 RUN_DELETE_REFUSAL.with(|cell| cell.borrow().map(Cow::Borrowed))
             }
+            // Dimmed only while another lifecycle operation of the Bot is
+            // moving or parked: the owner holds one at a time.
+            MenuAction::TrashBotConversation => Some(Cow::Borrowed(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::BotsErrPending,
+            ))),
             MenuAction::ScheduleRename
             | MenuAction::ScheduleEdit
             | MenuAction::SchedulePause
@@ -2185,6 +2410,7 @@ pub fn tab_items_for(
     if document {
         let pop = items.pop();
         items.push(MenuAction::RevealInExplore);
+        items.push(MenuAction::CopyUrl);
         items.push(MenuAction::Rename);
         items.push(MenuAction::MoveToTrash);
         items.push(MenuAction::NewSocialPost);
@@ -2200,8 +2426,8 @@ pub fn tab_items_for(
 ///
 /// **Multi-select** leads with a non-selectable count header so every row can
 /// stay short ("Move to…", not "Move 4 nodes to…"), then: move, open tabs,
-/// open window, export, trash. Rename is single-only — one prompt cannot name
-/// several documents.
+/// open window, copy URL, export, trash. Rename is single-only — one prompt
+/// cannot name several documents.
 pub fn node_items(count: usize) -> Vec<MenuAction> {
     if count > 1 {
         vec![
@@ -2210,6 +2436,7 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
             MenuAction::MoveNodesTo(count),
             MenuAction::OpenInNewTab,
             MenuAction::OpenDocumentInNewWindow,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveNodesToTrash(count),
@@ -2221,6 +2448,7 @@ pub fn node_items(count: usize) -> Vec<MenuAction> {
             MenuAction::Rename,
             MenuAction::Attributes,
             MenuAction::MoveTo,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveToTrash,
@@ -2345,6 +2573,7 @@ pub fn new_tab_items() -> Vec<MenuAction> {
         MenuAction::NewAgent,
         MenuAction::Delegate,
         MenuAction::Chats,
+        MenuAction::NewBot,
         MenuAction::Socials,
         MenuAction::Divider,
         MenuAction::Move,
@@ -2837,6 +3066,7 @@ pub fn page_link_items() -> Vec<MenuAction> {
     vec![
         MenuAction::OpenInNewTab,
         MenuAction::OpenDocumentInNewWindow,
+        MenuAction::CopyUrl,
         MenuAction::Rename,
         MenuAction::Divider,
         MenuAction::DetachFromPage,

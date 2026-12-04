@@ -236,7 +236,6 @@ impl MobileHost {
         }
         let receipt = koru_store_core::checksum(&edit.encode_to_vec());
         let root = self.root.clone();
-        let peer = self.document_edit_peer;
         self.with_store(move |store| {
             let workspace = db(store.locate(document))?.ok_or_else(invalid)?;
             let Some(mut retained) = journal::load(
@@ -256,7 +255,13 @@ impl MobileHost {
                 return Err(invalid());
             }
             let mut source = model(&retained.snapshot)?;
-            source.doc().set_peer_id(peer).map_err(|_| invalid())?;
+            // The Store's peer: the retained snapshot is the frozen Store
+            // document, which takes no further local writes, so it holds every
+            // op that peer made and continues its counter without a collision.
+            source
+                .doc()
+                .set_peer_id(store.peer_id())
+                .map_err(|_| invalid())?;
             super::document_edit::apply_text_edit(&mut source, block, &edit)?;
             retained.snapshot = source.export_snapshot().map_err(|_| invalid())?;
             retained.applied.push(receipt);

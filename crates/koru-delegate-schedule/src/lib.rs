@@ -12,7 +12,7 @@ use std::{
     fmt,
 };
 
-pub use koru_recurrence::RecurrenceRule;
+pub use koru_recurrence::{CanonicalZone, RecurrenceRule, next_zoned_after_at_least};
 use serde::{Deserialize, Serialize};
 
 use koru_delegate_core::{
@@ -20,6 +20,8 @@ use koru_delegate_core::{
     RunContextItem, RunId, ScheduleId, SessionProfileKey, TextError, WorkspaceId, WorkspaceScope,
 };
 
+mod routine;
+pub use routine::RoutineAssociation;
 /// The longest authored schedule name, in Unicode scalar values.
 pub const MAX_SCHEDULE_NAME_CHARS: usize = 128;
 
@@ -190,6 +192,10 @@ pub struct ScheduleDefinition {
     pub template: DelegationTemplate,
     pub recurrence: RecurrenceRule,
     pub lifecycle: ScheduleLifecycle,
+    /// Retained Bot Schedule2 marker. Ordinary scheduling excludes these
+    /// definitions; their bytes remain decodable and untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<RoutineAssociation>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

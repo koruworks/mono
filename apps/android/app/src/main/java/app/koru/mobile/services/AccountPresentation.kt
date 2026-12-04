@@ -379,10 +379,7 @@ internal class AccountPresentation(
         if (snapshot.switchPending) return@withLock
         val allowed = when (intent) {
             AccountIntent.AddAccount, AccountIntent.SwitchAccount -> false
-            // Email has no Android journey yet: the host refuses START_EMAIL,
-            // so the screen does not offer it and a stray intent is not sent.
-            AccountIntent.SignIn, AccountIntent.SignInWithApple -> snapshot.canSignIn
-            AccountIntent.SignInWithEmail -> false
+            AccountIntent.SignIn, AccountIntent.SignInWithApple, AccountIntent.SignInWithEmail -> snapshot.canSignIn
             AccountIntent.ConfirmCreation, AccountIntent.CancelCreation -> snapshot.canDecideCreation
             AccountIntent.Cancel -> snapshot.canCancel
             AccountIntent.SelectProfiles -> snapshot.canChoose && profileId == null &&
@@ -485,8 +482,8 @@ internal fun AccountIntent.wire(): AccountAction = when (this) {
     // Apple has no Android sheet: the host asks for a browser page and takes
     // back the verified App Link (BrowserSignInPrompt / BrowserSignInReply).
     AccountIntent.SignInWithApple -> AccountAction.ACCOUNT_ACTION_START_APPLE
-    // Retained for the wire mapping. The screen does not offer it, and the
-    // mobile host refuses the action until the email journey has its fields.
+    // Koru's login page in the browser, returning by the same App Link as
+    // Apple. The in-app address/code/password journey is not built here.
     AccountIntent.SignInWithEmail -> AccountAction.ACCOUNT_ACTION_START_EMAIL
     AccountIntent.Cancel -> AccountAction.ACCOUNT_ACTION_CANCEL
     AccountIntent.Retry -> AccountAction.ACCOUNT_ACTION_RETRY

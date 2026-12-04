@@ -250,6 +250,14 @@ impl Workspace {
             replay_trouble,
             seeded,
         } = load.take()?;
+        // On the window's saved peer from here; the load ran on a fresh one,
+        // and whatever it repaired on opening is already committed there.
+        let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+        super::window_peer::pin(
+            doc.doc(),
+            self.peer
+                .first_open(store_root.as_deref(), format!("document:{document:?}")),
+        );
         self.replay_trouble.extend(replay_trouble);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());

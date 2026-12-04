@@ -517,6 +517,81 @@ fn run_value(value: RunView) -> wire::RunView {
     }
 }
 
+pub fn tasks(request: wire::TasksRequest) -> wire::TasksView {
+    let windows = request.windows.unwrap_or_default();
+    let ask = crate::tasks::TasksAsk {
+        workspace_id: request.workspace_id,
+        windows: crate::tasks::TaskWindows {
+            today: windows.today,
+            horizon: windows.horizon,
+            upcoming_horizon: windows.upcoming_horizon,
+            today_ends_millis: windows.today_ends_millis,
+            horizon_ends_millis: windows.horizon_ends_millis,
+            upcoming_ends_millis: windows.upcoming_ends_millis,
+            now_millis: windows.now_millis,
+            completed_on_or_after: windows.completed_on_or_after,
+        },
+        bucket: request.bucket,
+        list_id: request.list_id,
+        after: request.after,
+        sort: request.sort,
+        recently_completed_since: request.recently_completed_since,
+    };
+    match host(request.host, "store.tasks").and_then(|host| host.view_tasks(ask)) {
+        Ok(view) => wire::TasksView {
+            workspace_id: view.workspace_id,
+            buckets: view
+                .buckets
+                .into_iter()
+                .map(|b| wire::TaskBucketCount {
+                    bucket: b.bucket,
+                    count: b.count,
+                    overdue: b.overdue,
+                })
+                .collect(),
+            lists: view
+                .lists
+                .into_iter()
+                .map(|l| wire::TaskListSummary {
+                    id: l.id,
+                    name: l.name,
+                    parent_id: l.parent_id,
+                    depth: l.depth,
+                    count: l.count,
+                    overdue: l.overdue,
+                    color: l.color,
+                })
+                .collect(),
+            rows: view
+                .rows
+                .into_iter()
+                .map(|r| wire::TaskItem {
+                    task: r.task,
+                    document_id: r.document_id,
+                    node_id: r.node_id,
+                    title: r.title,
+                    breadcrumb: r.breadcrumb,
+                    completed: r.completed,
+                    document_trashed: r.document_trashed,
+                    due_kind: r.due_kind,
+                    due_value: r.due_value,
+                    due_zone: r.due_zone,
+                    priority: r.priority,
+                    list_id: r.list_id,
+                    overdue: r.overdue,
+                })
+                .collect(),
+            projected: view.projected,
+            next_after: view.next_after,
+            error_code: None,
+        },
+        Err(code) => wire::TasksView {
+            error_code: Some(code),
+            ..Default::default()
+        },
+    }
+}
+
 pub fn run_timeline(request: wire::RunTimelineRequest) -> wire::RunTimelineWindow {
     match host(request.host, "store.run_timeline").and_then(|host| {
         host.run_timeline_window(
@@ -812,6 +887,13 @@ pub fn mutate_document(r: wire::DocumentMutation) -> wire::MutationResult {
                 (_, None) => h.mutate_document(&r.document_id, &r.action, &r.title),
             }
         }),
+        "ok",
+    )
+}
+pub fn mutate_task(r: wire::TaskMutation) -> wire::MutationResult {
+    mutation(
+        host(r.host, "store.mutate_task")
+            .and_then(|h| h.set_task_completed(&r.document_id, &r.node_id, r.completed, &r.on)),
         "ok",
     )
 }

@@ -42,14 +42,36 @@ impl ChatSurface {
         (self.footer_dismissible() && self.footer_line() == Some(line.as_str())).then_some(*rect)
     }
 
+    /// **What a closed notice is remembered by**: its words, and for a
+    /// turn that could not start, that turn too — so the next turn that
+    /// fails says so again though its words are the same.
+    fn footer_notice_key(&self, line: &str) -> String {
+        let failed = self
+            .failed_start()
+            .or_else(|| self.unsupported_start())
+            .filter(|_| self.managed_line() == Some(line));
+        match failed {
+            Some(turn) => format!("{line}\u{0}{}", turn.id),
+            None => line.to_owned(),
+        }
+    }
+
+    /// Whether the person closed `line` in this chat.
+    pub(super) fn footer_notice_dismissed(&self, line: &str) -> bool {
+        self.footer
+            .dismissed
+            .as_ref()
+            .is_some_and(|(chat, dismissed)| {
+                *chat == self.current_chat_id() && *dismissed == self.footer_notice_key(line)
+            })
+    }
+
     pub(super) fn dismiss_footer(&mut self) -> bool {
         if !self.footer_dismissible() {
             return false;
         }
-        self.footer.dismissed = Some((
-            self.current_chat_id(),
-            self.footer_line().unwrap().to_owned(),
-        ));
+        let line = self.footer_line().unwrap().to_owned();
+        self.footer.dismissed = Some((self.current_chat_id(), self.footer_notice_key(&line)));
         self.footer.close = None;
         self.stored_open_link = None;
         self.focus = Focus::Composer;
@@ -83,9 +105,10 @@ impl ChatSurface {
 
     pub(super) fn draw_footer(&mut self, canvas: &mut Scene, root: Affine, composer: Rect) {
         self.stored_open_link = None;
+        self.failure_links.clear();
         self.footer.close = None;
         let content = self.content_rect();
-        let Some((words, open)) = self.footer_layouts(content.w) else {
+        let Some((words, links)) = self.footer_layouts(content.w) else {
             return;
         };
         let height = self.footer_height(words.height());
@@ -134,9 +157,9 @@ impl ChatSurface {
                     node.rect.y,
                     Some(palette.text_dim),
                 );
-                if let Some((open, dx, dy)) = &open {
+                for (kind, link, dx, dy) in &links {
                     let (x, y) = (node.rect.x + dx, node.rect.y + dy);
-                    let hit = Rect::new(x - 3.0, y - 2.0, open.width() + 6.0, open.height() + 4.0);
+                    let hit = Rect::new(x - 3.0, y - 2.0, link.width() + 6.0, link.height() + 4.0);
                     if hit.contains(self.pointer.0, self.pointer.1) {
                         scene::fill(
                             canvas,
@@ -145,8 +168,11 @@ impl ChatSurface {
                             &scene::rrect(hit.x, hit.y, hit.w, hit.h, 4.0),
                         );
                     }
-                    scene::draw_layout_first_line(canvas, root, open, x, y, Some(palette.accent));
-                    self.stored_open_link = Some(hit);
+                    scene::draw_layout_first_line(canvas, root, link, x, y, Some(palette.accent));
+                    match kind {
+                        FooterLink::Open => self.stored_open_link = Some(hit),
+                        FooterLink::Failure(action) => self.failure_links.push((*action, hit)),
+                    }
                 }
             }
             "DismissNotice" => {
@@ -162,7 +188,7 @@ impl ChatSurface {
                     },
                     METRICS,
                 );
-                if self.focus == Focus::DismissNotice {
+                if self.focus == Focus::DismissNotice && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,

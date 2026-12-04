@@ -78,6 +78,7 @@ pub struct TerminalView<I: SessionSurfaceInteraction> {
     pub(crate) visible_rows: Option<RowRange>,
     pub(crate) tail_rows: Option<RowRange>,
     pub(crate) selection: Option<CellSelection>,
+    pub(crate) selection_anchor: Option<crate::CellPoint>,
     pub(crate) history: crate::history::PageCache,
     pub(crate) follow_tail: bool,
     pub(crate) overscan_rows: u16,
@@ -106,6 +107,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
             visible_rows: None,
             tail_rows: None,
             selection: None,
+            selection_anchor: None,
             history: crate::history::PageCache::default(),
             follow_tail: true,
             overscan_rows: 2,
@@ -217,6 +219,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
     }
     pub fn set_selection(&mut self, selection: Option<CellSelection>) {
         self.selection = selection;
+        self.selection_anchor = None;
     }
 
     /// Forget the active surface while a host switches identity or detaches.
@@ -229,6 +232,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         self.visible_rows = None;
         self.tail_rows = None;
         self.selection = None;
+        self.selection_anchor = None;
         self.history.clear();
         self.follow_tail = true;
         self.preedit = None;
@@ -574,6 +578,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                 style,
             );
         }
+        let runs_start = scene.encoding().resources.glyph_runs.len();
         for offset in 0..rows.count {
             let index = RowIndex(rows.first.0 + u64::from(offset));
             let cached = &self.renderer.rows[&index];
@@ -594,6 +599,12 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
             );
             work.rows_appended_to_scene += 1;
         }
+        let runs_end = scene.encoding().resources.glyph_runs.len();
+        koru_draw::text_rendering::record_surface_theme(
+            scene,
+            runs_start..runs_end,
+            style.epoch.dark,
+        );
         // Beam and underline sit beside the glyphs, so they go on top; a block
         // went under them above, so the letter it covers is still drawn.
         if !block_under_text {

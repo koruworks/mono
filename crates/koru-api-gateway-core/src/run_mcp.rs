@@ -4,15 +4,16 @@
 //! provider is handed (ROADMAP §7.3, D6, D28).
 //!
 //! **Not the desktop bridge.** `koru-mcp` carries every local workspace and
-//! twenty-odd document tools; this endpoint carries six artifact tools and
-//! nothing that edits a document, and the only thing it knows about its
+//! twenty-odd document tools; this endpoint carries six artifact tools for
+//! positively classified ordinary Runs. Bots use the engine's tool door.
+//! Its authority comes from the bearer and private execution owner, never
+//! provider-supplied identity. The only thing it knows about its
 //! caller is the run authority record the bearer resolves to — never a run
 //! id, an actor or a workspace the call names. Provenance derives from
 //! that record; the grant set is read from it and frozen for the attempt;
 //! a revocation or a fresh attempt is a row in `artifacts.db` that the
-//! next call reads, so a delegate worker that crashed leaves a surviving
-//! provider still publishing, and a restarted gateway answers the same
-//! token.
+//! next call reads. The delegate owner must also confirm the current
+//! generation on every request; an unavailable owner refuses tool access.
 //!
 //! **The transport is Streamable HTTP, stateless, JSON responses.** The
 //! shape Codex's `mcp_servers.<name>.url` expects (`docs/features/terminal/providers/codex.md`),
@@ -29,7 +30,7 @@
 //! (the protocol test here uses one) sees exactly what it expects.
 //!
 //! The pieces: [`transport`] parses and answers JSON-RPC; [`tools`] is the
-//! six definitions and their dispatch; [`staging`] is the register path
+//! six ordinary definitions and their dispatch; [`staging`] is the register path
 //! rule over `<run-workspace>/.artifacts/<RunId>/`; [`blobs`] is the bytes'
 //! round trip through the Store.
 
@@ -56,7 +57,10 @@ mod transport;
 pub const ENDPOINT_PATH: &str = "/v1/runs/{run}/mcp";
 
 pub fn router() -> Router<Arc<GatewayState>> {
-    Router::new().route(ENDPOINT_PATH, any(transport::handle))
+    Router::new().route(
+        ENDPOINT_PATH,
+        any(transport::handle).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+    )
 }
 
 /// Whether a request path is a run endpoint — the one place the gateway's
@@ -110,7 +114,7 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
     let operation = json!({
         "operationId": "runs_mcp",
         "summary": "A delegated run's MCP endpoint (Streamable HTTP, stateless)",
-        "description": "The endpoint a delegated provider is handed. Authenticated by the run's own bearer (issued through POST /v1/artifacts/authorities), resolved against the durable authority record on every call — never by a gateway session bearer. One JSON-RPC message per POST, answered as application/json; a notification is 202; GET and DELETE are 405. Exactly six tools: create, create_version, get, read, search, attach_to_run. Their definitions, as tools/list returns them, are in x-mcp-tools.",
+        "description": "The endpoint a delegated provider is handed. Authenticated by the Run bearer and positively classified by the private execution owner; unknown authority never falls back to ordinary tools. One JSON-RPC message per POST, answered as application/json; a notification is 202; GET and DELETE are 405. Ordinary Runs expose create, create_version, get, read, search, attach_to_run, with definitions in x-mcp-tools. Bots use their engine-owned tool endpoint. The request limit is 64 KiB.",
         "security": [{"runBearer": []}],
         "x-mcp-tools": tools,
         "requestBody": {
@@ -123,7 +127,7 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
             "400": {"description": "The body was not one JSON-RPC message", "content": {"application/json": {"schema": {"type": "object"}}}},
             "401": {"description": "The bearer is absent, unknown (authority_unknown), belongs to an earlier attempt (stale_generation), or the run's authority was revoked (authority_revoked)", "content": {"application/json": {"schema": {"type": "object"}}}},
             "405": {"description": "GET and DELETE: the endpoint is stateless and never speaks first"},
-            "503": {"description": "artifacts.db did not open"}
+            "503": {"description": "The bearer authority or private Run classification is unavailable"}
         }
     });
     let paths = document["paths"]

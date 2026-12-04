@@ -555,7 +555,7 @@ impl Dictation {
             // A toggle press while a dictation is running ends it, the same
             // way releasing the key would in the other mode.
             Stage::Live if self.mode == Mode::Toggle => {
-                self.finish(now);
+                self.finish_or_end(now);
                 return None;
             }
             // A key repeat, or a press arriving while the last utterance is
@@ -647,7 +647,7 @@ impl Dictation {
         if self.stage != Stage::Live {
             return false;
         }
-        self.finish(now);
+        self.finish_or_end(now);
         true
     }
 
@@ -668,7 +668,7 @@ impl Dictation {
         if self.stage != Stage::Live {
             return false;
         }
-        self.finish(now);
+        self.finish_or_end(now);
         true
     }
 
@@ -845,6 +845,34 @@ impl Dictation {
     }
 
     // -------------------------------------------------------------- internals
+
+    /// **Finish — unless the microphone never opened** (2026-11-27: "esc
+    /// and pressing the x is not stopping dictation right away").
+    ///
+    /// A stop while the worker is still loading its model has no words to
+    /// keep: the microphone was never open. Asking it to finish would leave
+    /// the surface showing a recording until the model had loaded and said
+    /// nothing, or until [`FINALISE_TIMEOUT`]. So it ends at once, as a
+    /// discard. What the worker has said is read first, so a microphone that
+    /// opened a moment ago still counts as open and its words are kept.
+    fn finish_or_end(&mut self, now: Instant) {
+        for event in self.drain_client() {
+            self.apply(event);
+        }
+        match self.stage {
+            Stage::Live if matches!(self.heard, State::Idle | State::Loading) => {
+                tracing::debug!(
+                    target: "koru::voice",
+                    "dictation stopped before the microphone opened; ending"
+                );
+                self.dial_cancel();
+                self.discard();
+            }
+            Stage::Live => self.finish(now),
+            // What was just read ended it: a refusal, or the worker's end.
+            Stage::Idle | Stage::Finalising => {}
+        }
+    }
 
     /// Stop capturing and wait for the matching `Final`.
     fn finish(&mut self, now: Instant) {

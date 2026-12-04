@@ -197,6 +197,120 @@ fn chip(composer: &mut ChatComposer, title: &str) -> DocumentId {
 }
 
 #[test]
+fn single_line_ink_is_centered_for_empty_and_typed_drafts() {
+    let mut composer = ChatComposer::new(None);
+    for draft in ["", "Hello", ""] {
+        composer.set_text(draft);
+        let h = PAD_TOP + line_height() + PAD_BOTTOM;
+        let text = Rect::new(20.0, 30.0, 500.0, h);
+        composer.place(text, Rect::new(0.0, 0.0, 600.0, 500.0));
+        let row = &composer.editor.body.rows[0];
+        let ink_center = composer.origin.1 + koru_editor::rowlayout::first_line_mid_y(row, row.y);
+        assert!((ink_center - (text.y + text.h * 0.5)).abs() < 0.5);
+    }
+}
+
+#[test]
+fn bot_mentions_keep_the_plain_composer_height_and_baseline() {
+    let mut composer = ChatComposer::new(None);
+    for width in [360.0, 720.0] {
+        composer.set_text("Ask CFO what is your role?");
+        let plain_height = composer.text_height(width - PAD_X * 2.0, 1, 8);
+        let plain_baseline = composer.editor.body.rows[0]
+            .layout
+            .get(0)
+            .unwrap()
+            .metrics()
+            .baseline;
+        composer.set_message(
+            &format!("Ask [[koru://bot/{CFO}#CFO]] what is your role?"),
+            |_| String::new(),
+        );
+        let height = composer.text_height(width - PAD_X * 2.0, 1, 8);
+        assert!(
+            (height - plain_height).abs() < 0.01,
+            "mentions must not enlarge a single line: {height} vs {plain_height}"
+        );
+        let text = Rect::new(20.0, 30.0, width, PAD_TOP + height + PAD_BOTTOM);
+        composer.place(text, Rect::new(0.0, 0.0, 800.0, 500.0));
+        let row = &composer.editor.body.rows[0];
+        assert!(!row.pills.is_empty());
+        assert_eq!(row.layout.len(), 1);
+        let baseline = row.layout.get(0).unwrap().metrics().baseline;
+        assert!((baseline - plain_baseline).abs() < 0.01);
+        let center = composer.origin.1 + koru_editor::rowlayout::first_line_mid_y(row, row.y);
+        assert!((center - (text.y + text.h * 0.5)).abs() < 0.5);
+        koru_editor::rowlayout::visit_pills(
+            row,
+            &composer.editor.view.engine.pills,
+            |_, _, visual, _, y, _, h| {
+                assert!(
+                    (composer.origin.1 + row.y + y + h * 0.5 - center).abs() < 0.5,
+                    "avatar and mention bounds share the surrounding text's center"
+                );
+                assert!(visual.icon_slot <= h);
+                assert!((h - plain_height).abs() < 0.01);
+            },
+        );
+    }
+}
+
+#[test]
+fn context_pages_share_the_plain_line_height_and_wrap_normally() {
+    let mut composer = ChatComposer::new(None);
+    for width in [360.0, 720.0] {
+        composer.set_text("Top News Today please read this");
+        let plain = composer.text_height(width - PAD_X * 2.0, 1, 8);
+        let baseline = composer.editor.body.rows[0]
+            .layout
+            .get(0)
+            .unwrap()
+            .metrics()
+            .baseline;
+        composer.set_text("");
+        chip(&mut composer, "Top News Today");
+        typed(&mut composer, "please read this");
+        let height = composer.text_height(width - PAD_X * 2.0, 1, 8);
+        assert!(
+            (height - plain).abs() < 0.01,
+            "a context page must not grow the line"
+        );
+        assert!(
+            (composer.editor.body.rows[0]
+                .layout
+                .get(0)
+                .unwrap()
+                .metrics()
+                .baseline
+                - baseline)
+                .abs()
+                < 0.01
+        );
+        composer.place(
+            Rect::new(20.0, 30.0, width, PAD_TOP + height + PAD_BOTTOM),
+            Rect::new(0.0, 0.0, 800.0, 500.0),
+        );
+        let row = &composer.editor.body.rows[0];
+        let center = composer.origin.1 + koru_editor::rowlayout::first_line_mid_y(row, row.y);
+        koru_editor::rowlayout::visit_pills(
+            row,
+            &composer.editor.view.engine.pills,
+            |_, _, _, _, y, _, h| {
+                assert!((composer.origin.1 + row.y + y + h * 0.5 - center).abs() < 0.5);
+            },
+        );
+        typed(
+            &mut composer,
+            " and explain the details of this page in a few paragraphs with the important facts included",
+        );
+        assert!(
+            composer.text_height(width - PAD_X * 2.0, 1, 8) > plain,
+            "long input still grows when it wraps"
+        );
+    }
+}
+
+#[test]
 fn a_chosen_document_sits_in_the_text_as_a_chip_and_leaves_as_its_link() {
     let mut composer = ChatComposer::new(None);
     typed(&mut composer, "Summarise ");
@@ -562,9 +676,9 @@ fn the_composer_grows_line_by_line_and_stops_at_the_cap() {
     assert!((capped - eight).abs() < 0.5, "{capped} vs {eight}");
 }
 
-/// **The chat is not a document.** Its editor is set in the chat font — the
-/// app font until chosen — at the app's size, like the messages above it, so
-/// no document font, size or preview of one reaches it.
+/// **The composer reads like the chat above it** — the chat font (the
+/// documents' body font until chosen) at the app's text size, as the
+/// messages are (2026-12-01: "14px like the app does").
 #[test]
 fn the_composer_is_set_in_the_chats_face() {
     use koru_draw::theme;
@@ -585,7 +699,7 @@ fn the_composer_is_set_in_the_chats_face() {
     assert_eq!(
         composer.editor.body.rows[row].font_choice(),
         theme::chat_font(),
-        "the chat font, not the document body font"
+        "the chat font"
     );
     assert_eq!(line_height(), crate::chat_line_height());
 }
@@ -782,4 +896,260 @@ fn a_recalled_message_brings_its_quotes_back() {
     composer.set_message("> only a quote", |_| String::new());
     typed(&mut composer, "and a comment");
     assert_eq!(composer.text(), "> only a quote\n\nand a comment");
+}
+
+// ----------------------------------------------- the host's `@` choices
+
+use koru_editor::components::entity_picker::ExtraChoice;
+
+const CFO: &str = "0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11";
+const LEGAL: &str = "7c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e";
+
+/// What a Bot's tab feeds: two Bots, the second paused.
+fn bots() -> ExtraSection {
+    ExtraSection {
+        label: "Bot".into(),
+        role: koru_core::attributes::ROLE_BOT.into(),
+        icon: Some(koru_draw::icons::ROBOT),
+        choices: vec![
+            ExtraChoice {
+                id: CFO.into(),
+                title: "CFO".into(),
+                note: None,
+            },
+            ExtraChoice {
+                id: LEGAL.into(),
+                title: "Legal".into(),
+                note: Some("Paused".into()),
+            },
+        ],
+    }
+}
+
+fn picker(composer: &ChatComposer) -> &koru_editor::components::entity_picker::EntityPicker {
+    let Overlay::Entity(picker) = &composer.editor.view.overlay else {
+        panic!("the @ picker is open");
+    };
+    picker
+}
+
+/// **`@` in a fed composer lists the host's choices above the pages**, and
+/// picking one puts its chip where the `@` was: `@CFO` on screen, a link
+/// carrying the id and the name in the message, and nothing else — no
+/// document, no skill.
+#[test]
+fn bot_mention_picked_from_the_picker_is_a_chip_stored_as_its_link() {
+    let mut composer = ChatComposer::new(None);
+    composer.set_bot_faces(&std::collections::HashMap::from([(
+        uuid::Uuid::parse_str(CFO).unwrap(),
+        4,
+    )]));
+    assert!(
+        !composer.set_extras(&bots()),
+        "nothing is drawn differently yet"
+    );
+    let page = DocumentId::new();
+    typed(&mut composer, "Ask @");
+    assert!(composer.picker_open());
+    assert!(composer.offer(&[(page, "Budget 2026")]));
+    {
+        let picker = picker(&composer);
+        assert_eq!(picker.lead(), 2, "the two Bots");
+        assert_eq!(picker.extra_shown[0].title, "CFO");
+        assert_eq!(picker.extra_shown[1].note.as_deref(), Some("Paused"));
+        assert_eq!(picker.hits.len(), 1, "then the page");
+        assert_eq!(picker.sel, 0, "the first Bot is highlighted");
+    }
+    assert!(press(&mut composer, NamedKey::Enter));
+    assert!(!composer.picker_open(), "choosing closes the picker");
+    typed(&mut composer, "about Q3");
+
+    let message = composer.message();
+    assert_eq!(
+        message.markdown,
+        format!("Ask [[koru://bot/{CFO}#CFO]] about Q3")
+    );
+    assert!(message.documents.is_empty(), "a Bot is not a page");
+    assert!(message.skills.is_empty());
+
+    // The chip reads `@CFO`, and never shows the id.
+    let row = &composer.editor.body.rows[0];
+    let info = row.pills.values().next().expect("the mention chip");
+    assert_eq!(info.kind, koru_draw::pill::PillKind::Bot(4));
+    assert_eq!(info.label, "@CFO");
+    assert!(!row.text.contains(CFO));
+
+    // Backspace takes the chip back whole.
+    for _ in 0.."about Q3".len() + 1 {
+        press(&mut composer, NamedKey::Backspace);
+    }
+    assert!(press(&mut composer, NamedKey::Backspace));
+    assert_eq!(composer.message().markdown, "Ask ");
+}
+
+/// What is typed after `@` filters the Bots; the arrows walk Bots then
+/// pages; a page picked under them is still a document chip.
+#[test]
+fn bot_mention_picker_filters_and_walks_bots_then_pages() {
+    let mut composer = ChatComposer::new(None);
+    composer.set_extras(&bots());
+    let page = DocumentId::new();
+    typed(&mut composer, "@le");
+    assert!(composer.offer(&[(page, "Ledger")]));
+    {
+        let picker = picker(&composer);
+        assert_eq!(picker.lead(), 1);
+        assert_eq!(picker.extra_shown[0].title, "Legal");
+    }
+    // Down: off the Bot, onto the page.
+    assert!(press(&mut composer, NamedKey::ArrowDown));
+    assert_eq!(picker(&composer).sel, 1);
+    assert!(press(&mut composer, NamedKey::Enter));
+    let message = composer.message();
+    assert_eq!(message.markdown, format!("[[koru://doc/{page}]] "));
+    assert_eq!(message.documents, vec![(page, "Ledger".to_owned())]);
+
+    // Up from the page is the Bot again; Enter picks it.
+    typed(&mut composer, "@le");
+    assert!(composer.offer(&[(page, "Ledger")]));
+    press(&mut composer, NamedKey::ArrowDown);
+    press(&mut composer, NamedKey::ArrowUp);
+    assert_eq!(picker(&composer).sel, 0);
+    assert!(press(&mut composer, NamedKey::Enter));
+    assert_eq!(
+        composer.message().markdown,
+        format!("[[koru://doc/{page}]] [[koru://bot/{LEGAL}#Legal]] ")
+    );
+}
+
+/// **Escape closes the picker and the keyboard is the composer's again**:
+/// what was typed stays, nothing was picked, and the next keys type.
+#[test]
+fn bot_mention_escape_closes_the_picker_and_returns_to_the_composer() {
+    let mut composer = ChatComposer::new(None);
+    composer.set_extras(&bots());
+    typed(&mut composer, "ask @c");
+    assert!(composer.picker_open());
+    assert_eq!(picker(&composer).lead(), 1);
+    assert!(press(&mut composer, NamedKey::Escape));
+    assert!(!composer.picker_open());
+    assert_eq!(composer.text(), "ask @c", "nothing was picked");
+    typed(&mut composer, "fo");
+    assert_eq!(composer.text(), "ask @cfo", "the composer has the keyboard");
+    assert!(composer.editor.view.active);
+}
+
+/// A section that arrives while the picker is open shows in it at once; a
+/// section taken away leaves the pages.
+#[test]
+fn bot_mention_section_fed_to_an_open_picker_shows_at_once() {
+    let mut composer = ChatComposer::new(None);
+    typed(&mut composer, "@");
+    assert_eq!(picker(&composer).lead(), 0);
+    assert!(composer.set_extras(&bots()), "the open picker changed");
+    assert_eq!(picker(&composer).lead(), 2);
+    assert!(!composer.set_extras(&bots()), "the same section again");
+    assert!(composer.set_extras(&ExtraSection::default()));
+    assert_eq!(picker(&composer).lead(), 0);
+}
+
+/// **A composer nobody feeds is the composer there was**: its picker has
+/// no row of the host's, and choosing gives what it always gave.
+#[test]
+fn bot_mention_unfed_composer_lists_pages_only() {
+    let mut composer = ChatComposer::new(None);
+    assert!(composer.extras().choices.is_empty());
+    let page = DocumentId::new();
+    typed(&mut composer, "@");
+    assert!(composer.offer(&[(page, "Plan")]));
+    {
+        let picker = picker(&composer);
+        assert_eq!(picker.lead(), 0);
+        assert!(picker.extra_shown.is_empty());
+        assert_eq!(picker.row_count(), 2, "the page and the add row");
+    }
+    assert!(press(&mut composer, NamedKey::Enter));
+    assert_eq!(
+        composer.message().markdown,
+        format!("[[koru://doc/{page}]] ")
+    );
+}
+
+/// **A recalled message brings its mention back as the chip it was**, and
+/// leaves again spelled exactly as it was sent; words that only look like
+/// a mention stay words.
+#[test]
+fn bot_mention_recalled_message_brings_the_chip_back() {
+    let sent = format!(
+        r"Ask [[koru://bot/{CFO}#Head%20of%20Finance]] and \[[koru://bot/{LEGAL}#Legal]] by hand"
+    );
+    let mut composer = ChatComposer::new(None);
+    composer.set_message(&sent, |_| String::new());
+    assert_eq!(composer.message().markdown, sent);
+    let row = &composer.editor.body.rows[0];
+    let labels: Vec<&str> = row.pills.values().map(|info| info.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["@Head of Finance"],
+        "one chip; the typed one is text"
+    );
+    let attrs = composer.ws.read(row.id).unwrap().content.attrs().to_vec();
+    let chip = attrs
+        .iter()
+        .find(|attr| attr.role == koru_core::attributes::ROLE_BOT)
+        .expect("the mention's record");
+    assert_eq!(chip.value, AttrValue::Text(CFO.to_owned()), "by id");
+}
+
+/// **The line being typed stays whole once the box scrolls** (Steven,
+/// 2026-11-29: "fix that multiline clipping when typing"). The box grows to
+/// eight lines and then scrolls; the editor's viewport is the box plus its
+/// own margins, which lie outside the box, and the caret was kept only
+/// inside the viewport, so the line under it hung below the box's lower
+/// edge. It rests where the last line of a box that does not scroll rests.
+#[test]
+fn the_line_being_typed_stays_inside_a_scrolling_composer() {
+    let mut surface = crate::ChatSurface::new();
+    let (reader, _commands, _updates) = crate::reader::Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.setup_open = false;
+    surface.validated_ready = true;
+    surface.focus = crate::Focus::Composer;
+    surface.set_viewport(Rect::new(0.0, 0.0, 520.0, 600.0));
+    surface.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, true);
+
+    // How far the last line's bottom is from the box's lower edge, after a
+    // frame: negative inside the box.
+    let below_the_box = |surface: &mut crate::ChatSurface| {
+        surface.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, true);
+        let composer = &surface.composer;
+        let row = composer.editor.body.rows.last().expect("a row");
+        let bottom = composer.origin.1 + row.y + row.height - composer.editor.view.scroll;
+        bottom - (composer.text.y + composer.text.h)
+    };
+    typed(&mut surface.composer, "one line");
+    let resting = below_the_box(&mut surface);
+    assert!(resting < 0.0, "a short message sits inside its box");
+
+    let sentence = "Throughout my career the one thing that made a difference was care. ";
+    let mut scrolled = false;
+    for _ in 0..12 {
+        for ch in sentence.chars() {
+            let s = ch.to_string();
+            surface.key(
+                &Key::Character(s.as_str().into()),
+                Some(&s),
+                ModifiersState::empty(),
+            );
+            let below = below_the_box(&mut surface);
+            assert!(
+                (below - resting).abs() < 0.5,
+                "the typed line is {below} from the lower edge, {resting} at rest, \
+                 scrolled {}",
+                surface.composer.editor.view.scroll
+            );
+            scrolled |= surface.composer.editor.view.scroll > 0.0;
+        }
+    }
+    assert!(scrolled, "the message outgrew the box and scrolled");
 }

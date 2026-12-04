@@ -64,7 +64,7 @@ impl RunsDb {
         self.write(WriteOp::OpenAttempt, |tx, now| {
             let state: Option<String> = tx
                 .query_row(
-                    "SELECT state FROM run_intents WHERE run_id = ?1",
+                    "SELECT state FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.scope.kind') IN ('none','temporary','project_root','project_folder') ELSE 0 END",
                     params![run.to_storage()],
                     |row| row.get(0),
                 )
@@ -250,7 +250,7 @@ impl RunsDb {
             self.conn(),
             &format!(
                 "SELECT {COLUMNS} FROM run_attempts
-                  WHERE retired = 0 AND state IN ('created', 'starting', 'running')
+                  WHERE EXISTS(SELECT 1 FROM run_intents i WHERE i.run_id=run_attempts.run_id AND CASE WHEN json_valid(i.payload_json) THEN coalesce(json_extract(i.payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END) AND retired = 0 AND state IN ('created', 'starting', 'running')
                   ORDER BY updated_at_ms, run_id, generation"
             ),
             [],
@@ -302,7 +302,10 @@ fn current(tx: &rusqlite::Connection, run: RunId) -> Result<AttemptRow, LedgerEr
     latest(tx, run)?.ok_or(LedgerError::NoAttempt)
 }
 
-fn latest(conn: &rusqlite::Connection, run: RunId) -> Result<Option<AttemptRow>, LedgerError> {
+pub(crate) fn latest(
+    conn: &rusqlite::Connection,
+    run: RunId,
+) -> Result<Option<AttemptRow>, LedgerError> {
     conn.query_row(
         &format!(
             "SELECT {COLUMNS} FROM run_attempts WHERE run_id = ?1

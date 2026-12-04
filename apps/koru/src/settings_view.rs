@@ -319,6 +319,26 @@ impl SettingsView {
         self.surface.set_agent_providers(rows)
     }
 
+    /// Each agent's accounts. Answers whether they moved.
+    pub fn set_agent_accounts(&mut self, accounts: Vec<koru_settings_ui::AgentAccounts>) -> bool {
+        self.surface.set_agent_accounts(accounts)
+    }
+
+    pub fn set_bots_capacity(&mut self, value: Option<u32>) -> bool {
+        self.surface.set_bots_capacity(value)
+    }
+
+    /// *Link previews* as the window holds it. Answers whether the switch
+    /// moved.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        self.surface.set_link_previews(on)
+    }
+
+    #[cfg(test)]
+    pub fn link_previews(&self) -> bool {
+        self.surface.link_previews()
+    }
+
     /// Where a new chat starts, as *Agent providers* shows it. Answers
     /// whether it moved.
     pub fn set_agent_defaults(&mut self, defaults: koru_settings_ui::AgentDefaults) -> bool {
@@ -813,6 +833,9 @@ impl View for SettingsView {
             settings.pinned_show_title,
             close_behavior_to(settings.close_behavior),
         );
+        // Not captured back: the window holds it, and its press reaches the
+        // window as a request.
+        self.surface.set_link_previews(settings.link_previews);
         self.push_voice_preferences();
     }
 
@@ -933,32 +956,39 @@ fn backend_label(backend: koru_window::RendererBackend) -> &'static str {
 /// arrives a whole launch later: when the next start draws on a different
 /// backend — or crashes on one — the log has to say that somebody asked for it,
 /// and a write that failed has to be distinguishable from a choice that never
-/// took.
-pub(crate) fn set_renderer_backend(token: &str) {
+/// took. Whether a different backend was recorded: what makes a restart worth
+/// offering.
+pub(crate) fn set_renderer_backend(token: &str) -> bool {
     let wanted = koru_window::RendererBackend::ALL
         .iter()
         .copied()
         .find(|backend| backend.key() == token);
     let Some(backend) = wanted else {
-        return;
+        return false;
     };
     let previous = koru_window::RendererBackend::load();
     if backend == previous {
-        return;
+        return false;
     }
     match backend.store() {
-        Ok(()) => tracing::info!(
-            target: "koru::settings",
-            from = previous.key(),
-            to = backend.key(),
-            "renderer backend changed; it applies on the next launch"
-        ),
-        Err(error) => tracing::error!(
-            target: "koru::settings",
-            to = backend.key(),
-            %error,
-            "the renderer backend could not be recorded; the next launch keeps the old one"
-        ),
+        Ok(()) => {
+            tracing::info!(
+                target: "koru::settings",
+                from = previous.key(),
+                to = backend.key(),
+                "renderer backend changed; it applies on the next launch"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::error!(
+                target: "koru::settings",
+                to = backend.key(),
+                %error,
+                "the renderer backend could not be recorded; the next launch keeps the old one"
+            );
+            false
+        }
     }
 }
 

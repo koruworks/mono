@@ -408,6 +408,7 @@ fn the_wheel_scrolls_the_hovered_pane_without_focusing_it() {
         "hovering must not move focus — typing goes where you clicked"
     );
     v.scroll_by(MouseScrollDelta::LineDelta(0.0, -5.0));
+    v.settle_scroll();
     assert!(
         scroll(&v, &right) > 0.0,
         "the wheel scrolled the pane under the pointer"
@@ -858,7 +859,10 @@ fn the_wheel_over_the_column_scrolls_the_tree() {
 
 #[test]
 fn the_context_column_starts_shut_and_ctrl_j_opens_it() {
-    let (mut v, mut workspace) = container();
+    let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     assert_eq!(v.regions.context.w, 0.0);
     let full = v.content().w;
 
@@ -897,9 +901,57 @@ fn the_ai_pane_uses_the_right_slot_and_clamps_its_drag_width() {
     assert!(v.commit_ai_width());
 }
 
+/// **The context column widens by its left edge, to 450** (2026-11-24:
+/// "Allow the user to expand the context pane up to 450px"), never below
+/// where it starts; the view gives the room, and the width is remembered.
+#[test]
+fn the_context_column_widens_by_its_grip_and_is_remembered() {
+    let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
+    let full = v.content().w;
+    assert_eq!(v.context_grip().w, 0.0, "no grip while it is shut");
+    v.toggle_context();
+    v.context
+        .advance(Instant::now() + std::time::Duration::from_secs(1));
+    let grip = v.context_grip();
+    let edge = v.context_rect().x;
+    assert!(grip.w > 0.0 && grip.x < edge && grip.x + grip.w > edge);
+
+    // Pressed on its edge and pulled left, past the most it takes.
+    let y = grip.y + grip.h * 0.5;
+    assert!(v.mouse_down(&mut workspace.ws, edge, y, false));
+    assert!(v.mouse_move(edge - 1_000.0, y));
+    assert_eq!(v.context.full(), theme::CONTEXT_MAX_W);
+    v.mouse_up(&mut workspace.ws);
+    assert_eq!(v.regions.context.w, theme::CONTEXT_MAX_W);
+    assert_eq!(
+        v.content().w,
+        full - theme::CONTEXT_MAX_W,
+        "the view made room"
+    );
+
+    assert!(v.set_context_width(20.0));
+    assert_eq!(
+        v.context.full(),
+        theme::CONTEXT_W,
+        "never narrower than it starts"
+    );
+
+    v.set_context_width(400.0);
+    v.commit_context_width();
+    let mut settings = koru_workspace_host::Settings::default();
+    v.capture_session(&mut settings);
+    assert_eq!(settings.context_w, 400.0);
+}
+
 #[test]
 fn ai_and_context_replace_each_other_in_the_right_slot() {
-    let (mut v, _) = container();
+    let (mut v, _) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     v.toggle_context();
     assert!(v.context.is_open());
 
@@ -932,6 +984,9 @@ fn visible_ai_pane_claims_alt_question_navigation_without_focus() {
 #[test]
 fn both_columns_open_together_and_the_offset_still_holds() {
     let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     let ws = &mut workspace.ws;
     let doc = fill(&v, ws, 6);
     v.toggle_sidebar();
@@ -971,6 +1026,9 @@ fn both_columns_open_together_and_the_offset_still_holds() {
 fn clicking_a_section_switches_it_without_reaching_the_document() {
     use crate::panes::context::{ContextView as CV, Section};
     let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     v.toggle_context();
     let area = v.regions.context;
     let sections = CV::section_rects(area);
@@ -1013,6 +1071,9 @@ fn clicking_a_section_switches_it_without_reaching_the_document() {
 fn the_context_sections_and_the_cloud_action_are_reachable_from_the_keyboard() {
     use crate::panes::context::{CloudLine, Section};
     let (mut v, _workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
 
     // The first press opens the column rather than skipping past a section
     // nobody has seen yet.
@@ -1060,10 +1121,17 @@ fn the_context_sections_and_the_cloud_action_are_reachable_from_the_keyboard() {
 fn the_context_column_follows_the_active_tab() {
     let (mut v, mut workspace) = container();
     let doc = a_document(&mut workspace.ws, "Brief");
-    v.toggle_context();
+    assert!(
+        !v.toggle_context(),
+        "the Welcome tab has no context sections"
+    );
     assert_eq!(v.document_root(), None, "a welcome tab is not a node");
 
     v.open_node(&workspace.ws, doc);
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
+    assert!(v.toggle_context());
     assert_eq!(v.document_root(), Some(doc), "now it has a subject");
 }
 
@@ -1359,6 +1427,9 @@ fn move_nodes_can_promote_a_nested_selection_to_the_library_root() {
 #[test]
 fn the_window_content_is_flush_with_its_edges() {
     let (mut v, mut workspace) = on_document();
+    let document = koru_core::DocumentId::new();
+    v.tabs_mut().active_mut().document = Some(document);
+    v.active_document = Some(document);
     let edge = v.regions.edge;
     assert_eq!(edge.w, theme::EDGE_LANE_W);
     assert_eq!(edge.x + edge.w, v.viewport.0);

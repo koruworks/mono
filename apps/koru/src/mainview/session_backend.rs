@@ -259,7 +259,7 @@ impl MainView {
         if let Some(key) = profile.label.agent_key() {
             self.offer_agent_cli_update(key);
         }
-        self.open_launch_tab_in(profile, project, working_directory, None);
+        self.open_launch_tab_in(profile, project, None, working_directory);
         self.sync_code_surfaces();
         true
     }
@@ -319,15 +319,16 @@ impl MainView {
         project: Option<ProjectId>,
         split: Option<koru_editor::SplitSide>,
     ) -> u64 {
-        self.open_launch_tab_in(profile, project, None, split)
+        self.open_launch_tab_in(profile, project, split, None)
     }
 
+    /// [`Self::open_launch_tab`], started in `working_directory`.
     pub(super) fn open_launch_tab_in(
         &mut self,
         profile: koru_session_profiles::LaunchProfile,
         project: Option<ProjectId>,
-        working_directory: Option<std::path::PathBuf>,
         split: Option<koru_editor::SplitSide>,
+        working_directory: Option<std::path::PathBuf>,
     ) -> u64 {
         self.open_session_launch_tab(
             profile,
@@ -1471,10 +1472,22 @@ impl MainView {
                     }
                 }
                 if !events.is_empty() {
+                    let notice = events.iter().rev().find_map(|event| match &event.event {
+                        koru_session_protocol::AgentEvent::Notice { text, .. }
+                            if !text.is_empty() =>
+                        {
+                            // Provider notices are bounded UI diagnostics, never
+                            // an unbounded transcript or a new assistant reply.
+                            Some(text.chars().take(2048).collect::<String>())
+                        }
+                        _ => None,
+                    });
                     if view.surface.managed.apply_batch(events).is_err() {
                         view.surface.notice =
                             Some(t(lang, I18nKey::TerminalManagedTranscriptGap).into());
                         view.surface.record_stream_gap();
+                    } else if let Some(notice) = notice {
+                        view.surface.notice = Some(notice);
                     }
                     view.surface.delta_received = Some(std::time::Instant::now());
                 }

@@ -605,6 +605,16 @@ pub fn build(semantics: &WindowSemantics, known: &HashMap<NodeId, Occurrence>) -
     projection
 }
 
+/// Publish `node` and everything under it; its id, for its parent to list,
+/// or `None` when it was left out.
+///
+/// **A node already in this update is left out, with everything under it**,
+/// and counted. `accesskit_consumer` panics on an update that names one
+/// child twice — under two parents or twice under one — and that panic is
+/// the whole process: a Bot tab that drew two header lines under one id
+/// took the window down (Bots' first window run). A second occurrence is
+/// always a caller's bug and [`Projection::duplicate_ids`] still says so;
+/// what a client is handed must never be able to crash the app.
 fn append(
     node: &SemanticNode,
     nodes: &mut Vec<(NodeId, Node)>,

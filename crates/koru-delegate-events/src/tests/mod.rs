@@ -6,7 +6,7 @@
 //! tree` and nothing else.
 //!
 //! `every_row` is the fixture the crate's promises are checked against: one
-//! envelope per registry row, built through the builders with deterministic
+//! envelope per current registry row, built through the builders with deterministic
 //! ids and clocks, so the validity, privacy and vector tests all speak about
 //! the same 32 envelopes and a row added to the registry without a builder —
 //! or a builder without a row — fails `rows::every_delegate_row_has_exactly_one_builder`.

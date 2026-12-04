@@ -69,6 +69,7 @@ use super::MainView;
 use super::tab::TabView;
 use crate::panes::explore::accessibility::Context as ExploreContext;
 
+mod bot_work;
 mod chrome;
 mod commands;
 pub(crate) mod document;
@@ -254,7 +255,14 @@ impl MainView {
     }
 
     fn ordinary_semantics(&self, cx: &Shell, scope: Scope) -> Vec<SemanticNode> {
+        if self.bot_context_current()
+            && self.bot_context.floating
+            && self.bot_context_unobstructed()
+        {
+            return self.bot_context_semantics(cx).into_iter().collect();
+        }
         let mut out = Vec::new();
+        out.extend(self.bot_context_semantics(cx));
         out.push(self.explore.semantics(&self.explore_context(cx)));
         out.push(self.tabs_semantics(cx));
         out.extend(self.caption_semantics(cx));
@@ -270,6 +278,7 @@ impl MainView {
         // document passes both before they arrive. See `reminders.rs`.
         out.extend(self.reminder_semantics(cx));
         out.push(self.content_semantics(cx, scope));
+        out.extend(self.bot_work_anchor_semantics(cx));
         out.extend(commands::semantics(self, cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
@@ -368,11 +377,34 @@ impl MainView {
         {
             return Some(occurrence);
         }
+        // A Bot tab's own control — its header's *Settings* (`F6`'s tab
+        // stop) or one of its settings' — read from the focus its ring is
+        // drawn from.
+        if let Some(focus) = self.bot_context_accessible_focus(&cx) {
+            return Some(focus);
+        }
+        if let Some(focus) = self.bot_work_focus(&cx) {
+            return Some(focus);
+        }
+        if let TabView::Bot(view) = &self.tabs().active_tab().view
+            && let Some(key) = view.focus()
+        {
+            return Some(bot_occurrence(&cx, key));
+        }
         if let Some(query) = commands::focus(self, &cx) {
             return Some(query);
         }
         if let Some(focus) = self.profile_wait_focus(&cx) {
             return Some(focus);
+        }
+        // The empty Bots view covers the tab in front (O155): its button
+        // while the keyboard is on it, else the content region. Never a
+        // control of the covered tab, which is not published.
+        if self.bots_empty_visible() {
+            return Some(
+                self.bots_empty_focus(&cx)
+                    .unwrap_or_else(|| cx.surface(SHELL, parts::CONTENT)),
+            );
         }
         // The document itself, when the active tab is one and its editor is
         // what has the keyboard. Read from `ViewState::active` and
@@ -447,6 +479,10 @@ impl MainView {
 
     /// Everything the window publishes **except** the document body.
     fn revise_chrome(&self, rev: &mut Revision) {
+        if let Some(surface) = self.bot_work_surface() {
+            rev.u64(surface.bot_work_revision());
+        }
+        self.revise_bot_context(rev);
         self.revise_pin_menu(rev);
         // A focus-only F6/arrow move still needs a native focus update. The
         // host publishes only after this fingerprint changes.
@@ -473,6 +509,8 @@ impl MainView {
             }
         }
         rev.u64(self.profile_wait.revision);
+        self.revise_first_bot(rev);
+        self.revise_routine_creation(rev);
         rev.bool(self.sidebar.is_open());
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
@@ -491,6 +529,19 @@ impl MainView {
         if let Some(dialog) = self.workspace_controller.borrow().dialog() {
             rev.str(dialog.title());
             rev.str(dialog.body());
+        }
+        // The window's own confirmation: its words, and which answer Enter
+        // presses (it moves with the keyboard's Tab).
+        if let Some((dialog, _)) = &self.confirm {
+            rev.str(dialog.title());
+            rev.str(dialog.body());
+            rev.byte(match dialog.default_action() {
+                None => 0,
+                Some(koru_ui::confirm::Outcome::Cancel) => 1,
+                Some(koru_ui::confirm::Outcome::Confirm) => 2,
+                Some(koru_ui::confirm::Outcome::Alternative) => 3,
+                Some(koru_ui::confirm::Outcome::Keep) => 4,
+            });
         }
         // The media viewer's zoom is spoken, so a zoom is news; its toolbar
         // moves with the window, which is folded in below.
@@ -543,6 +594,7 @@ impl MainView {
         // with the chrome.
         self.revise_canvas(rev);
         self.revise_manage(rev);
+        self.revise_bot(rev);
         if let TabView::Ocr(page) = &self.tabs().active_tab().view {
             page.revise(rev);
         }
@@ -572,10 +624,37 @@ impl MainView {
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
         }
+        if self.routine_creation_action(target, action, data) {
+            return true;
+        }
+        if !blocking && self.bot_context_accessible_action(target, action) {
+            return true;
+        }
+        if !blocking
+            && self.bot_context_current()
+            && self.bot_context.floating
+            && self.bot_context_unobstructed()
+        {
+            return false;
+        }
         if self.profile_wait_action(target, action) {
             return true;
         }
-        if self.media_viewer_action(target, action) {
+        // The New bot dialog's controls, and the empty Bots view's button
+        // (O155).
+        if self.new_bot_action(target, action, data) || self.bots_empty_action(target, action) {
+            return true;
+        }
+        // **An answer of the window's confirmation**, clicked: answered as a
+        // press on it is, and the drain that follows a press runs too.
+        if action == Action::Click
+            && let Some(outcome) = menus::confirm_answer_of(self, target)
+        {
+            self.settle_confirm_outcome(outcome);
+            self.drain_trash_all(ws);
+            return true;
+        }
+        if self.bot_work_action(target, action) || self.media_viewer_action(target, action) {
             return true;
         }
         if menus::action(self, target, action) {
@@ -628,6 +707,11 @@ impl MainView {
         }
         // A canvas's objects answer `Model` targets too, for the same reason.
         if self.canvas_action(target, action) {
+            return true;
+        }
+        // A Bot tab's controls (Bots P1.8 S5): its *Settings* and the
+        // region's, scoped by the tab's surface and by selected pages' ids.
+        if self.bot_action(target, action, data) {
             return true;
         }
         // The Manage tab's nav, which answers `Model` targets for its Profile
@@ -846,6 +930,64 @@ impl MainView {
         }
     }
 
+    // ------------------------------------------------------- a Bot's tab
+    //
+    // Bots P1.8 S4. The header is read straight from the tab's own element
+    // frame — the one its paint and its pointer read — and moved into the
+    // window's coordinates. It is words, not controls: a group named by the
+    // Bot, its lines as labels. The conversation under it publishes what the
+    // shared chat publishes, which today is nothing of its own.
+
+    /// The Bot's header under the content region, when a Bot tab is in front.
+    fn bot_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
+        let TabView::Bot(view) = &self.tabs().active_tab().view else {
+            return None;
+        };
+        let area = self
+            .panes
+            .view_rect_for(self.content(), self.panes.focused_path())
+            .unwrap_or_else(|| self.content());
+        Some(bot_tab_semantics(cx, view, area))
+    }
+
+    /// Do what a client asked of a Bot tab's control.
+    fn bot_action(
+        &mut self,
+        target: Occurrence,
+        action: Action,
+        data: Option<&ActionData>,
+    ) -> bool {
+        let Some(key) = bot_key(target) else {
+            return false;
+        };
+        let TabView::Bot(view) = self.active_view() else {
+            return false;
+        };
+        match (action, data) {
+            (Action::Click, _) => view.accessibility_action(key, true),
+            (Action::Focus, _) => view.accessibility_action(key, false),
+            // A field's text, set by a client as typing it would.
+            (Action::SetValue, Some(ActionData::Value(text))) => {
+                view.accessibility_set_value(key, text)
+            }
+            _ => false,
+        }
+    }
+
+    /// Fold the Bot tab into the chrome's fingerprint, only while it is in
+    /// front.
+    fn revise_bot(&self, rev: &mut Revision) {
+        match &self.tabs().active_tab().view {
+            TabView::Bot(view) => {
+                rev.byte(1);
+                view.revise(rev);
+            }
+            _ => {
+                rev.byte(0);
+            }
+        }
+    }
+
     /// Do what a client asked of the canvas in front.
     fn canvas_action(&mut self, target: Occurrence, action: Action) -> bool {
         let TabView::Canvas(canvas) = self.active_view() else {
@@ -922,6 +1064,15 @@ impl MainView {
             self.bodies.borrow_mut().body_withheld(cx);
             return waiting;
         }
+        // No Bot yet (O155): the content region holds the empty Bots view,
+        // and nothing of the tab it covers.
+        if let Some(empty) = self.bots_empty_semantics(cx) {
+            self.bodies.borrow_mut().body_withheld(cx);
+            return SemanticNode::new(cx.surface(SHELL, parts::CONTENT), Role::TabPanel)
+                .with_label(t(cx.lang, Key::BotsTitle))
+                .with_bounds(self.content())
+                .with_children(vec![empty]);
+        }
         let tab = self.tabs().active_tab();
         let label = if tab.label.is_empty() {
             t(cx.lang, Key::A11yContent).to_string()
@@ -960,6 +1111,8 @@ impl MainView {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {
                     node = node.with_children(vec![canvas]);
+                } else if let Some(bot) = self.bot_semantics(cx) {
+                    node = node.with_children(vec![bot]);
                 }
             }
         }
@@ -991,6 +1144,151 @@ impl MainView {
                 .with_bounds(area)
                 .with_children(children),
         )
+    }
+}
+
+/// **A Bot tab as its node**: a group named by the Bot, its header lines as
+/// labels, then *Settings* and, while it is open, the region — its cards,
+/// their lines and controls — in the keyboard's order (S5). `area` is where
+/// the tab draws, in the window's coordinates.
+///
+/// Every line and control is published by its element's own part, the one
+/// name it has in the frame, so two of them can never share a node id.
+/// Header lines once fell back to one shared `#line` part for any key the
+/// publisher did not list, and an Unarchive from the header — *Archived*
+/// still read while the lifecycle line said *Unarchived* — published two
+/// `#line` nodes under the group, which `accesskit_consumer` answers with a
+/// panic that took the window down (the first window run, finding 1).
+pub(crate) fn bot_tab_semantics(
+    cx: &Shell,
+    view: &crate::bots::BotView,
+    area: Rect,
+) -> SemanticNode {
+    let moved = |rect: Rect| Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h);
+    let mut children: Vec<SemanticNode> = view
+        .header_lines()
+        .into_iter()
+        .map(|(key, rect, words)| {
+            SemanticNode::new(bot_occurrence(cx, key), Role::Label)
+                .with_label(words)
+                .with_bounds(moved(rect))
+        })
+        .collect();
+    children.extend(
+        view.controls()
+            .iter()
+            .map(|control| bot_control_node(cx, control, &moved)),
+    );
+    SemanticNode::new(
+        Occurrence::surface(
+            cx.window,
+            cx.view,
+            crate::bots::view::SURFACE,
+            koru_workspace_host::accessibility::ControlPart::ROOT,
+        ),
+        Role::Group,
+    )
+    .with_label(view.label())
+    .with_bounds(moved(view.header_rect()))
+    .with_children(children)
+}
+
+/// A Bot tab's control as a node, its children under it. A selected
+/// page's *Remove* is the page's own model object; every other control is
+/// the tab's surface, by its element's part.
+fn bot_control_node(
+    cx: &Shell,
+    control: &crate::bots::view::Control,
+    moved: &dyn Fn(Rect) -> Rect,
+) -> SemanticNode {
+    use crate::bots::view::ControlRole;
+    let occurrence = bot_occurrence(cx, control.key);
+    let role = match control.role {
+        ControlRole::Group => Role::Group,
+        ControlRole::Button => Role::Button,
+        ControlRole::TextInput => Role::TextInput,
+        ControlRole::Radio => Role::RadioButton,
+        ControlRole::Toggle => Role::Button,
+        ControlRole::Label => Role::Label,
+        ControlRole::List => Role::List,
+        ControlRole::ListItem => Role::ListItem,
+    };
+    let mut node = SemanticNode::new(occurrence, role)
+        .with_label(control.label.clone())
+        .with_bounds(moved(control.rect));
+    if let Some(value) = &control.value {
+        node = node.with_value(value.clone());
+    }
+    // **A state as the platform reads it for the role** (the first window
+    // run's finding 8): `accesskit_windows` gives a radio button its
+    // SelectionItem — the chosen one *selected* — from its checked state,
+    // never from `selected`, which left the role and access choices with no
+    // pattern and no state; and a button carrying `selected` is not
+    // invocable (`accesskit_consumer::Node::is_invocable`), which took
+    // Invoke from *Settings*. So a radio says checked, a list item says
+    // selected, and a button says nothing of a state and stays pressable.
+    match (control.role, control.selected) {
+        (ControlRole::Radio | ControlRole::Toggle, Some(on)) => node = node.with_toggled(on),
+        (ControlRole::Button, _) | (_, None) => {}
+        (_, Some(selected)) => node = node.with_selected(selected),
+    }
+    if matches!(
+        control.role,
+        ControlRole::Button
+            | ControlRole::Toggle
+            | ControlRole::TextInput
+            | ControlRole::Radio
+            | ControlRole::ListItem
+    ) && !control.disabled
+    {
+        node = node.with_actions([Action::Click, Action::Focus]);
+    }
+    // A field takes a client's text as typing would.
+    if control.role == ControlRole::TextInput && !control.disabled {
+        node = node.with_action(Action::SetValue);
+    }
+    if control.role == ControlRole::List {
+        node = node.with_size_of_set(control.children.len());
+    }
+    node.with_children(
+        control
+            .children
+            .iter()
+            .map(|child| bot_control_node(cx, child, moved))
+            .collect(),
+    )
+}
+
+/// The element a client's target names on a Bot tab: the inverse of
+/// [`bot_control_node`]'s occurrence.
+/// The occurrence a Bot tab's control is published under: a selected
+/// page's by its document, everything else by the tab's surface.
+fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
+    use koru_draw::el::Object;
+    use koru_workspace_host::accessibility::ControlPart;
+    let part = ControlPart::new(key.part);
+    match key.object {
+        Object::Model(id) => Occurrence::model(cx.window, cx.view, uuid::Uuid::from_u128(id), part),
+        _ => Occurrence::surface(cx.window, cx.view, crate::bots::view::SURFACE, part),
+    }
+}
+
+fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
+    use koru_workspace_host::accessibility::ObjectKey;
+    let part = target.part.name();
+    match target.object {
+        ObjectKey::Surface(name) if name == crate::bots::view::SURFACE => Some(
+            koru_draw::el::Key::surface(crate::bots::view::SURFACE, part),
+        ),
+        ObjectKey::Model(id)
+            if part == crate::bots::view::region::REMOVE_PART
+                || part == crate::bots::view::region::PAGE_PART
+                || part == crate::bots::view::list::CONVERSATION_PART
+                || crate::bots::view::agent::MODEL_PARTS.contains(&part) =>
+        {
+            Some(koru_draw::el::Key::model(id.as_u128(), part))
+        }
+        _ => None,
     }
 }
 

@@ -284,6 +284,15 @@ pub struct DelegationLaunch {
     pub tools: McpToolAllowlist,
     #[serde(default)]
     pub resume: Option<ProviderResumeToken>,
+    /// **The agent may start sub-agents Koru cannot switch off** (Steven,
+    /// 2026-12-01: "Support running bots even if we can't stop sub
+    /// agents"). Set only for a Bot's own sessions: the Bot's tools are
+    /// still answered only through its credential, and its session process,
+    /// with whatever it started, ends with the turn. A delegated run keeps
+    /// the rule that its children must be stoppable. Defaulted, so a peer
+    /// that predates it reads `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub children_allowed: bool,
 }
 
 impl fmt::Debug for DelegationLaunch {
@@ -293,6 +302,7 @@ impl fmt::Debug for DelegationLaunch {
             .field("tool_count", &self.tools.len())
             .field("authenticated", &self.credential.is_some())
             .field("resumes", &self.resume.is_some())
+            .field("children_allowed", &self.children_allowed)
             .finish_non_exhaustive()
     }
 }

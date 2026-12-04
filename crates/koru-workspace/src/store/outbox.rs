@@ -148,6 +148,44 @@ pub fn dir(
     )
 }
 
+/// Whether any document's outbox under this root still holds work buffered by
+/// `replica` — which means that peer's operations may not all be in the Store,
+/// so it must not be handed to another writer
+/// ([`koru_store_core::peer_lease`]). An outbox that cannot be read counts as
+/// holding it.
+pub fn holds_replica(store_root: Option<&Path>, replica: u64) -> bool {
+    let Some(root) = store_root
+        .map(Path::to_path_buf)
+        .or_else(koru_channel::store_root)
+    else {
+        return false;
+    };
+    let names = [
+        format!("{replica:016x}.loro"),
+        format!("{replica:016x}.part"),
+    ];
+    let workspaces = match std::fs::read_dir(root.join(DIR)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for workspace in workspaces {
+        let Ok(workspace) = workspace else {
+            return true;
+        };
+        let Ok(documents) = std::fs::read_dir(workspace.path()) else {
+            continue;
+        };
+        for document in documents {
+            let Ok(document) = document else { return true };
+            if names.iter().any(|name| document.path().join(name).exists()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Write one replica's owed work, replacing whatever it wrote before.
 ///
 /// **Through a `.part` and a rename**, because a half-written buffer is worse

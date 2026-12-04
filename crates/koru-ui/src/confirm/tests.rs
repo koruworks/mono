@@ -118,10 +118,8 @@ fn a_modal_declaring_none_leaves_enter_inert_until_something_is_focused() {
 /// making the visible focus ring lie.
 #[test]
 fn a_focused_button_wins_over_whatever_was_declared() {
-    // Declared Confirm, focus moved to Confirm and back to Cancel.
+    // Declared Confirm, so the ring starts there; Tab moves it to Cancel.
     let mut c = confirm().defaulting_to_confirm();
-    c.key(&key(NamedKey::Tab));
-    assert_eq!(c.default_action(), Some(Outcome::Confirm));
     c.key(&key(NamedKey::Tab));
     assert_eq!(
         c.default_action(),
@@ -129,6 +127,39 @@ fn a_focused_button_wins_over_whatever_was_declared() {
         "the focus ring is on Cancel, so Enter cancels"
     );
     assert_eq!(c.key(&key(NamedKey::Enter)), Outcome::Cancel);
+    c.key(&key(NamedKey::Tab));
+    assert_eq!(c.default_action(), Some(Outcome::Confirm), "and back");
+}
+
+/// **The ring is drawn on what Enter presses**, for every declaration and
+/// after every move: Cancel by default; the answer for a dialog declaring
+/// it; nothing for one declaring none, until a button is chosen. The first
+/// window run of Bots found a dialog Enter confirmed drawn with Cancel
+/// ringed, and a person archived a Bot pressing Enter on what they saw.
+#[test]
+fn the_ring_is_drawn_on_what_enter_presses() {
+    for (case, mut c) in [
+        ("default", confirm()),
+        ("declared", confirm().defaulting_to_confirm()),
+        ("none", confirm().declaring_no_default()),
+        ("three", three_answers()),
+        ("three declared", three_answers().defaulting_to_confirm()),
+    ] {
+        for step in 0..4 {
+            assert_eq!(
+                c.focused(),
+                c.default_action(),
+                "{case}, after {step} Tab: the ring and Enter disagree"
+            );
+            c.key(&key(NamedKey::Tab));
+        }
+    }
+    assert_eq!(confirm().focused(), Some(Outcome::Cancel));
+    assert_eq!(
+        confirm().defaulting_to_confirm().focused(),
+        Some(Outcome::Confirm)
+    );
+    assert_eq!(confirm().declaring_no_default().focused(), None);
 }
 
 /// Everything else is swallowed, for `ErrorDialog`'s reason: a modal that let
@@ -212,7 +243,7 @@ fn a_line_break_in_the_body_starts_a_new_line() {
     let mut e = engine();
     let one = Confirm::new("Set up?", "one two three", "Download");
     let three = Confirm::new("Set up?", "one\ntwo\nthree", "Download");
-    let line = BODY.metrics.line_height;
+    let line = body_style().metrics.line_height;
     let grew = three.panel(&mut e, VIEWPORT).h - one.panel(&mut e, VIEWPORT).h;
     assert!(
         (grew - 2.0 * line).abs() < 1.0,
@@ -365,4 +396,30 @@ fn text_without_a_badge_uses_the_full_width() {
         .unwrap()
         .rect();
     assert_eq!(title.x0 as f32, panel.x + PAD + BADGE + 14.0);
+}
+
+/// **The answers a host publishes are the ones drawn**, left to right, each
+/// with its label and the rectangle a press lands on — so a host can mark
+/// [`Confirm::default_action`]'s answer as the default and an assistive
+/// technology hears what Enter will do.
+#[test]
+fn the_answers_are_published_as_drawn() {
+    let mut engine = engine();
+    let c = confirm();
+    let answers = c.answers(&mut engine, VIEWPORT);
+    assert_eq!(
+        answers
+            .iter()
+            .map(|(outcome, label, _)| (*outcome, label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Outcome::Cancel, "Cancel"),
+            (Outcome::Confirm, "Move to Trash")
+        ]
+    );
+    let mut c = c;
+    for (outcome, _, rect) in answers {
+        let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        assert_eq!(c.mouse_down(&mut engine, VIEWPORT, x, y), outcome);
+    }
 }

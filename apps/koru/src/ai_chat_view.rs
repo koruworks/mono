@@ -72,6 +72,8 @@ impl AiChatView {
         surface.set_agent_defaults(agent_defaults());
         surface.set_agent_order(agent_order());
         surface.set_favorite_models(favorite_models());
+        surface.set_agent_accounts(agent_accounts());
+        surface.set_link_previews(link_previews());
         // Koru has a Settings tab: the picker's + opens *Agent providers*.
         surface.offer_agent_settings(true);
         // A changed file's path shows the file in Explorer or Finder (D62).
@@ -257,6 +259,18 @@ impl AiChatView {
         self.surface.needs_you()
     }
 
+    /// The surface has read its chat and nothing in it runs or waits
+    /// ([`ChatSurface::knows_nothing_runs`]).
+    pub fn knows_nothing_runs(&self) -> bool {
+        self.surface.knows_nothing_runs()
+    }
+
+    /// The chat `chat` read, empty, as the service answers it. Test only.
+    #[cfg(test)]
+    pub fn pretend_read(&mut self, chat: ChatId) {
+        self.surface.pretend_read(chat);
+    }
+
     /// Take the status the window's pass decided; `true` when the mark
     /// changed and the strip owes a repaint.
     pub fn set_status(&mut self, status: koru_chats_ui::ChatStatus, reduced_motion: bool) -> bool {
@@ -419,6 +433,12 @@ impl AiChatView {
         &mut self.surface
     }
 
+    /// Send `text` to this tab's Bot as the person's message
+    /// ([`ChatSurface::send_to_bot`]).
+    pub fn send_to_bot(&mut self, text: &str) -> bool {
+        self.surface.send_to_bot(text)
+    }
+
     /// The message in the composer, chips in their `[[koru://doc/…]]`
     /// spelling.
     #[cfg(test)]
@@ -429,6 +449,12 @@ impl AiChatView {
     #[cfg(test)]
     pub fn setup_open(&self) -> bool {
         self.surface.setup_open()
+    }
+
+    /// **Open the model picker for the chat shown** (a Bot's *Switch
+    /// model…*, 2026-12-01). `false` until the chat is read.
+    pub fn open_model_choice(&mut self) -> bool {
+        self.surface.open_model_choice()
     }
 
     /// Move this tab's chat to `block` — a chat link or a search hit naming a
@@ -447,6 +473,105 @@ impl AiChatView {
         surface.activate();
         surface.open_link(id, block);
         Self::over(surface)
+    }
+
+    /// **The chat a Bot tab embeds** (Bots P1.8 S4): an owned surface
+    /// (`ChatSurface::new_owned_at`) bound to the Bot's conversation, so its
+    /// turns carry the Bot's destination and a conversation that cannot be
+    /// read never becomes an ordinary chat. **Not activated**: the Bot tab
+    /// starts it the first time it is shown, so a Bot tab restored behind
+    /// another dials nothing.
+    pub fn owned(conversation: koru_ai_ui::OwnedConversation) -> Self {
+        let mut surface = Box::new(ChatSurface::new_owned_at(
+            koru_workspace_host::cli::root_from_args(),
+        ));
+        surface.set_profile(window_profile());
+        surface.bind_owned(conversation);
+        Self::over(surface)
+    }
+
+    /// Start the surface's reader, once. `true` the first time.
+    pub fn activate(&mut self) -> bool {
+        self.surface.activate()
+    }
+
+    /// Stop the surface's client while keeping its draft and staged
+    /// attachments ([`ChatSurface::deactivate`]): a Bot in Trash reads
+    /// nothing, and its unsent words are there again on Restore.
+    pub fn deactivate(&mut self) -> bool {
+        self.surface.close_bot_work();
+        self.surface.deactivate()
+    }
+
+    /// Bind the owned surface to `conversation` again — the Bot's newer
+    /// answer, or a retry after it was unavailable.
+    pub fn bind_owned(&mut self, conversation: koru_ai_ui::OwnedConversation) -> bool {
+        self.surface.bind_owned(conversation)
+    }
+
+    /// The conversation the owned surface is bound to.
+    pub fn owned_conversation(&self) -> Option<&koru_ai_ui::OwnedConversation> {
+        self.surface.owned()
+    }
+
+    // ---- A host-drawn empty transcript (`koru_ai_ui::owned`): a Bot tab
+    // draws its Bot's quick setup where an empty chat's greeting would be.
+
+    /// The host draws the empty transcript, or no longer does.
+    pub fn host_empty_transcript(&mut self, hosted: bool) -> bool {
+        self.surface.host_empty_transcript(hosted)
+    }
+
+    /// Whether the conversation shown is read and empty; `None` until read.
+    pub fn transcript_is_empty(&self) -> Option<bool> {
+        self.surface.transcript_is_empty()
+    }
+
+    /// The room the host draws in, while its content is what shows.
+    pub fn hosted_empty_area(&mut self) -> Option<Rect> {
+        self.surface.hosted_empty_area()
+    }
+
+    /// A press in the host's room that nothing of the chat's claimed.
+    pub fn take_hosted_press(&mut self) -> Option<(f32, f32)> {
+        self.surface.take_hosted_press()
+    }
+
+    /// The host's own content holds the keyboard, or gave it back.
+    pub fn set_host_keyboard(&mut self, held: bool) -> bool {
+        self.surface.set_host_keyboard(held)
+    }
+
+    /// [`View::draw`], with the host's painter for the empty transcript.
+    pub fn draw_hosting(
+        &mut self,
+        scene: &mut Scene,
+        workspace: &Workspace,
+        root: Affine,
+        paint: koru_ai_ui::EmptyTranscriptPaint<'_>,
+        caret_on: bool,
+    ) {
+        self.before_draw(workspace);
+        self.surface.draw_hosting(scene, root, paint, caret_on);
+    }
+
+    /// What every draw tells the surface first: the window's workspace, no
+    /// document of its own, and whether the Store holds what it owes.
+    fn before_draw(&mut self, workspace: &Workspace) {
+        let workspace_id = workspace
+            .current()
+            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
+        self.surface.set_context_workspace(workspace_id);
+        self.surface.set_context_document(None);
+        self.surface
+            .submit_embedded_when_durable(workspace.owed() == 0);
+    }
+
+    /// Lay the chat out in `area` of its host's view — a Bot tab puts it
+    /// below its header. Input and drawing keep the host's coordinates: the
+    /// surface hit-tests and paints inside its viewport wherever it sits.
+    pub fn set_area(&mut self, area: Rect) -> bool {
+        self.surface.set_viewport(area)
     }
 
     /// **The window's profile** (AI schema 13): the chats this tab lists, the
@@ -473,6 +598,20 @@ impl AiChatView {
     /// sent here when this tab shows the chat so its label follows.
     pub fn rename_chat(&mut self, chat: ChatId, title: &str) -> bool {
         self.surface.rename_chat(chat, title)
+    }
+
+    /// The last rename the service refused, and its code, taken once
+    /// ([`ChatSurface::take_rename_refused`]).
+    pub fn take_rename_refused(&mut self) -> Option<(ChatId, String)> {
+        self.surface.take_rename_refused()
+    }
+
+    /// The service refused a rename with `code`, as the surface's reader
+    /// hands it on.
+    #[cfg(test)]
+    pub fn pretend_rename_refused(&mut self, chat: ChatId, code: &str) {
+        self.surface
+            .pretend_rename_refused(chat, code, "developer text, never shown");
     }
 
     /// Pin or unpin a chat through this tab's surface — the Chats view's
@@ -506,6 +645,33 @@ impl AiChatView {
 
     pub fn set_recent_documents(&mut self, documents: Vec<(DocumentId, String)>) -> bool {
         self.surface.set_recent_documents(documents)
+    }
+
+    /// **The choices a host adds to the composer's `@` picker**, above the
+    /// pages (`ChatSurface::set_mention_choices`). Only a Bot's tab feeds
+    /// one, with the Bots its Bot may ask (`bots::mentions`); an ordinary
+    /// chat tab is never fed and lists pages only.
+    pub fn set_mention_choices(&mut self, section: &koru_ai_ui::ExtraSection) -> bool {
+        self.surface.set_mention_choices(section)
+    }
+
+    /// The choices last fed: empty for a chat nobody feeds. Test only.
+    #[cfg(test)]
+    pub fn mention_choices(&self) -> &koru_ai_ui::ExtraSection {
+        self.surface.mention_choices()
+    }
+
+    /// Whether the composer's `@` picker is open.
+    pub fn mention_picker_open(&self) -> bool {
+        self.surface.mention_picker_open()
+    }
+
+    /// The names mentioned Bots are known by now, for the sent messages.
+    pub fn set_mention_names(
+        &mut self,
+        names: &std::collections::HashMap<uuid::Uuid, String>,
+    ) -> bool {
+        self.surface.set_mention_names(names)
     }
 
     pub fn take_openai_credential_request(&mut self) -> Option<OpenAiCredentialRequest> {
@@ -549,8 +715,75 @@ impl AiChatView {
     }
 
     /// A document chip in this chat was clicked; the container opens it.
+    /// Whether the Bot changed its Routines in this conversation, taken once.
+    pub fn take_routines_changed(&mut self) -> bool {
+        self.surface.take_routines_changed()
+    }
+
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.surface.take_open_document_request()
+    }
+
+    /// The documents whose previews this chat wants, taken once.
+    pub fn take_document_preview_requests(&mut self) -> Vec<koru_ai_ui::DocumentPreviewRequest> {
+        self.surface.take_document_preview_requests()
+    }
+
+    /// A document's preview, drawn by the window.
+    pub fn set_document_preview(
+        &mut self,
+        document: koru_ai_core::DocumentId,
+        revision: u64,
+        preview: Option<koru_ai_ui::DocumentPreview>,
+    ) -> bool {
+        self.surface
+            .set_document_preview(document, revision, preview)
+    }
+
+    /// A message the person asked to forward, taken once.
+    pub fn take_forward_request(&mut self) -> Option<String> {
+        self.surface.take_forward_request()
+    }
+
+    /// Hand a forwarded message to this chat's bar.
+    pub fn forward_here(&mut self, chat: Option<koru_ai_ui::ChatId>, markdown: String) {
+        self.surface.forward_here(chat, markdown);
+    }
+
+    /// A terminal the Bot opened, or a terminal link clicked, taken once.
+    pub fn take_open_terminal_request(&mut self) -> Option<koru_ai_ui::OpenTerminal> {
+        self.surface.take_open_terminal_request()
+    }
+    /// The Routine whose *Edit* was pressed on a result card: its Bot, its
+    /// id and its name.
+    pub fn take_routine_edit_request(&mut self) -> Option<(uuid::Uuid, uuid::Uuid, String)> {
+        self.surface.take_routine_edit_request()
+    }
+    /// The Bot a row of this conversation asked to open as itself.
+    pub(crate) fn take_open_bot(&mut self) -> Option<(koru_ai_core::bots::BotId, String)> {
+        self.surface.take_open_bot()
+    }
+
+    pub(crate) fn take_open_bot_conversation(
+        &mut self,
+    ) -> Option<(koru_ai_core::bots::BotId, String, koru_ai_core::ChatId)> {
+        self.surface.take_open_bot_conversation()
+    }
+
+    pub(crate) fn set_bot_faces(
+        &mut self,
+        faces: std::collections::HashMap<uuid::Uuid, u8>,
+    ) -> bool {
+        self.surface.set_bot_faces(faces)
+    }
+
+    pub(crate) fn set_working_bot(
+        &mut self,
+        face: u8,
+        name: &str,
+        pose: koru_draw::face::FacePose,
+    ) -> bool {
+        self.surface.set_working_bot(face, name, pose)
     }
 
     pub fn take_place_document_request(&mut self) -> Option<koru_link::KoruLink> {
@@ -578,6 +811,21 @@ impl AiChatView {
 
     /// The picker's **+** was pressed: the container opens Settings on
     /// Agent providers.
+    /// Each agent's accounts, for the picker (agent-accounts).
+    pub fn set_agent_accounts(&mut self, accounts: Vec<koru_ai_ui::AgentAccountsView>) -> bool {
+        self.surface.set_agent_accounts(accounts)
+    }
+
+    /// An account chosen or *Add account…* pressed in the picker.
+    pub fn take_account_request(&mut self) -> Option<koru_ai_ui::AccountRequest> {
+        self.surface.take_account_request()
+    }
+
+    /// Whether the model picker is open.
+    pub fn model_picker_open(&self) -> bool {
+        self.surface.model_picker_open()
+    }
+
     pub fn take_agent_settings_request(&mut self) -> bool {
         self.surface.take_agent_settings_request()
     }
@@ -588,10 +836,29 @@ impl AiChatView {
         self.surface.take_reveal_path_request()
     }
 
+    /// The viewer's picture the person asked to save: its name and bytes.
+    pub fn take_picture_save(&mut self) -> Option<(String, std::sync::Arc<[u8]>)> {
+        self.surface
+            .take_picture_save()
+            .map(|(name, bytes)| (name, std::sync::Arc::from(&bytes[..])))
+    }
+
+    /// A right-click while this chat's picture viewer is up. `false` when
+    /// it is not.
+    pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        self.surface.viewer_context_menu(x, y)
+    }
+
     /// The models starred in the picker (D46), as the roaming setting holds
     /// them.
     pub fn set_favorite_models(&mut self, favorites: Vec<koru_ai_ui::FavoriteModel>) -> bool {
         self.surface.set_favorite_models(favorites)
+    }
+
+    /// *Link previews* in this chat's replies (Settings, Editor). `true`
+    /// when it moved, and the chat is owed a redraw.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        self.surface.set_link_previews(on)
     }
 
     /// A star was pressed in this chat's picker: the whole list to store.
@@ -691,6 +958,36 @@ fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
+}
+
+/// **Each agent's accounts, for chat tabs opened later** (agent-accounts).
+static AGENT_ACCOUNTS: std::sync::Mutex<Vec<koru_ai_ui::AgentAccountsView>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn set_agent_accounts(accounts: Vec<koru_ai_ui::AgentAccountsView>) {
+    *AGENT_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = accounts;
+}
+
+fn agent_accounts() -> Vec<koru_ai_ui::AgentAccountsView> {
+    AGENT_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// **Link previews, for chat tabs opened later** — the same arrangement
+/// again; one value per process, because the setting is one per person. On
+/// until the window's preferences say otherwise, as the setting's default is.
+static LINK_PREVIEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_link_previews(on: bool) {
+    LINK_PREVIEWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn link_previews() -> bool {
+    LINK_PREVIEWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl AiChatView {
@@ -902,13 +1199,7 @@ impl View for AiChatView {
         caret_on: bool,
         _pointer: (f32, f32),
     ) {
-        let workspace_id = workspace
-            .current()
-            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
-        self.surface.set_context_workspace(workspace_id);
-        self.surface.set_context_document(None);
-        self.surface
-            .submit_embedded_when_durable(workspace.owed() == 0);
+        self.before_draw(workspace);
         let files_w = self.files_pane_width(self.viewport.0);
         let main_w = (self.viewport.0 - files_w).max(0.0);
         if let Some(data) = self.worktree_header_data.clone() {

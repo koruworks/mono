@@ -134,31 +134,40 @@ fn a_font_role_keeps_its_setting_apart_from_its_face() {
     set_font_setting(FontSlot::Headings, was);
 }
 
-/// **The chat font follows the app font until chosen** (koru-ai D79) — live,
-/// not as a copy taken when it was set: an App font change, and a preview of
-/// one, carry an unchosen chat with them; a chosen one stays put; and a
-/// chosen family missing here draws the app font, keeping its name.
+/// **The chat font follows the documents' body font until chosen** (koru-ai
+/// D79; the body rather than the app font since 2026-12-01: "consistent
+/// across chats and documents") — live, not as a copy taken when it was
+/// set: a Body font change, and a preview of one, carry an unchosen chat
+/// with them; a chosen one stays put; and a chosen family missing here
+/// draws the body font, keeping its name.
 #[test]
-fn the_chat_font_follows_the_app_font_until_chosen() {
+fn the_chat_font_follows_the_body_font_until_chosen() {
     use koru_settings::{FamilyName, FontFamily, FontSetting};
     let _serial = super::preview::SERIAL
         .lock()
         .unwrap_or_else(|held| held.into_inner());
     let (was_ui, was_chat) = (font_setting(FontSlot::Ui), font_setting(FontSlot::Chat));
+    let was_body = font_setting(FontSlot::Body);
 
     set_font_setting(FontSlot::Chat, FontSetting::FollowDefault);
-    set_ui_font(FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Poppins));
     assert_eq!(chat_font(), FontChoice::Poppins);
-    set_ui_font(FontChoice::Nunito);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Nunito));
     assert_eq!(chat_font(), FontChoice::Nunito, "followed, not copied");
     assert_eq!(chosen_font(FontSlot::Chat), FontChoice::Nunito);
     assert_eq!(chat_stack(), FontChoice::Nunito.stack());
+    set_ui_font(FontChoice::Inter);
+    assert_eq!(
+        chat_font(),
+        FontChoice::Nunito,
+        "the app font is not the chat's"
+    );
     {
         let _preview = Preview::new(
-            PreviewSlot::Font(FontSlot::Ui),
+            PreviewSlot::Font(FontSlot::Body),
             u32::from(font_preview_value(FontChoice::Lora)),
         );
-        assert_eq!(chat_font(), FontChoice::Lora, "an App font preview too");
+        assert_eq!(chat_font(), FontChoice::Lora, "a Body font preview too");
     }
 
     set_chat_font(FontChoice::SourceSerif4);
@@ -182,15 +191,73 @@ fn the_chat_font_follows_the_app_font_until_chosen() {
     let missing = FontSetting::Installed(FamilyName::new("No Such Face 9000").unwrap());
     set_font_setting(FontSlot::Chat, missing.clone());
     assert_eq!(font_setting(FontSlot::Chat), missing, "the name is kept");
-    set_ui_font(FontChoice::Poppins);
-    assert_eq!(chat_font(), FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Poppins));
+    assert_eq!(chat_font(), FontChoice::Poppins, "drawn in the body font");
     assert_eq!(
         missing_font(FontSlot::Chat).as_deref(),
         Some("No Such Face 9000")
     );
 
     set_font_setting(FontSlot::Ui, was_ui);
+    set_font_setting(FontSlot::Body, was_body);
     set_font_setting(FontSlot::Chat, was_chat);
+}
+
+/// **A document font set to *Same as app* follows the app font** (Steven,
+/// 2026-12-02) — live, preview included, and the chat that follows the body
+/// font goes along; choosing a family stops following. It is saved as the
+/// state, `app`, never as the face it draws.
+#[test]
+fn a_document_font_same_as_app_follows_the_app_font() {
+    use koru_settings::{FontFamily, FontSetting};
+    let _serial = super::preview::SERIAL
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
+    let was = [
+        FontSlot::Ui,
+        FontSlot::Body,
+        FontSlot::Headings,
+        FontSlot::Chat,
+    ]
+    .map(|slot| (slot, font_setting(slot)));
+
+    set_ui_font(FontChoice::Poppins);
+    set_font_setting(FontSlot::Body, FontSetting::FollowApp);
+    set_font_setting(FontSlot::Headings, FontSetting::FollowApp);
+    set_font_setting(FontSlot::Chat, FontSetting::FollowDefault);
+    assert_eq!(body_font(), FontChoice::Poppins);
+    assert_eq!(headings_font(), FontChoice::Poppins);
+    set_ui_font(FontChoice::Nunito);
+    assert_eq!(body_font(), FontChoice::Nunito, "followed, not copied");
+    assert_eq!(headings_font(), FontChoice::Nunito);
+    assert_eq!(chat_font(), FontChoice::Nunito, "the chat follows the body");
+    assert_eq!(font_setting(FontSlot::Body), FontSetting::FollowApp);
+    assert_eq!(
+        FontSetting::FollowApp.file_value().as_deref(),
+        Some("app"),
+        "saved as the state"
+    );
+    assert_eq!(FontSetting::parse_file_value("app"), FontSetting::FollowApp);
+    {
+        let _preview = Preview::new(
+            PreviewSlot::Font(FontSlot::Ui),
+            u32::from(font_preview_value(FontChoice::Lora)),
+        );
+        assert_eq!(body_font(), FontChoice::Lora, "an App font preview too");
+    }
+
+    set_font_setting(FontSlot::Body, FontSetting::Chosen(FontFamily::Manrope));
+    set_ui_font(FontChoice::Inter);
+    assert_eq!(body_font(), FontChoice::Manrope, "a choice stays put");
+    assert_eq!(headings_font(), FontChoice::Inter);
+
+    // The app font cannot follow itself: it draws its default.
+    set_font_setting(FontSlot::Ui, FontSetting::FollowApp);
+    assert_eq!(chosen_font(FontSlot::Ui), default_ui_font());
+
+    for (slot, setting) in was {
+        set_font_setting(slot, setting);
+    }
 }
 
 /// Each theme keeps its own base colour; neither is derived from the other,
@@ -222,6 +289,46 @@ fn each_theme_keeps_its_own_base_colour() {
             theme.standard.ground,
             "{}: no choice is the theme's own ground",
             theme.key
+        );
+    }
+}
+
+/// **The app's text steps stay on whole pixels** (Steven, 2026-12-01: "so
+/// 110% doesn't get fractionalized"): at the default every chrome step is
+/// what it was; at 16 each grows by 16/14 and lands on a whole size, its
+/// leading too, and the order of the steps holds.
+#[test]
+fn app_text_steps_grow_to_whole_pixels_from_the_chosen_size() {
+    let steps = [
+        text_metrics::MICRO,
+        text_metrics::XS,
+        text_metrics::SM,
+        text_metrics::UI_BODY,
+        text_metrics::UI_HEADING,
+        text_metrics::UI_TITLE,
+        text_metrics::_2XL,
+    ];
+    for step in steps {
+        assert_eq!(app_metrics_at(step, 14.0), step);
+    }
+    assert_eq!(
+        app_metrics_at(text_metrics::UI_BODY, 16.0),
+        TextMetrics::new(16.0, 23.0)
+    );
+    assert_eq!(app_metrics_at(text_metrics::SM, 16.0).size, 15.0);
+    for px in koru_settings::AppTextSize::ALL {
+        let sized: Vec<TextMetrics> = steps
+            .iter()
+            .map(|&step| app_metrics_at(step, f32::from(px)))
+            .collect();
+        for m in &sized {
+            assert_eq!(m.size, m.size.round(), "{px}: {m:?}");
+            assert_eq!(m.line_height, m.line_height.round(), "{px}: {m:?}");
+            assert!(m.line_height > m.size, "{px}: {m:?}");
+        }
+        assert!(
+            sized.windows(2).all(|pair| pair[0].size < pair[1].size),
+            "{px}: {sized:?}"
         );
     }
 }

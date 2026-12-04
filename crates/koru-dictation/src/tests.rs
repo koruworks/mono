@@ -31,8 +31,17 @@ fn consenting() -> Dictation {
     d
 }
 
-/// A controller with a session open and a surface that accepted it.
+/// A controller with a session open, a surface that accepted it, and a
+/// worker whose microphone is open.
 fn listening() -> (Dictation, Instant, Live) {
+    let (mut d, now, live) = loading();
+    d.observe(heard(live, State::Listening));
+    (d, now, live)
+}
+
+/// A controller with a session open and a surface that accepted it, while
+/// the worker still loads its model: the microphone is not open yet.
+fn loading() -> (Dictation, Instant, Live) {
     let mut d = consenting();
     let now = Instant::now();
     let action = d.press(now).expect("a press opens a session");
@@ -43,6 +52,23 @@ fn listening() -> (Dictation, Instant, Live) {
         generation: d.generation().expect("a generation"),
     };
     (d, now, live)
+}
+
+/// The worker says its microphone is open, for the session running now.
+fn open_microphone(d: &mut Dictation) {
+    let live = Live {
+        session: d.session().expect("a session id"),
+        generation: d.generation().expect("a generation"),
+    };
+    d.observe(heard(live, State::Listening));
+}
+
+fn heard(live: Live, state: State) -> Event {
+    Event::State {
+        session: live.session,
+        generation: live.generation,
+        state,
+    }
 }
 
 fn partial(live: Live, text: &str) -> Event {
@@ -409,6 +435,7 @@ fn a_toggle_ends_on_the_next_press_and_ignores_the_release() {
     let now = Instant::now();
     let begin = d.press(now).expect("a press opens a session");
     d.began(true);
+    open_microphone(&mut d);
     let live = Live {
         session: d.session().unwrap(),
         generation: begin.generation(),
@@ -457,6 +484,7 @@ fn an_idle_controller_asks_for_no_wake() {
     let now = Instant::now();
     let _ = d.press(now);
     d.began(true);
+    open_microphone(&mut d);
     assert_eq!(d.deadline(), Some(now + HOLD_CAP));
     d.release(now);
     assert_eq!(d.deadline(), Some(now + FINALISE_TIMEOUT));
@@ -469,7 +497,7 @@ fn an_idle_controller_asks_for_no_wake() {
 
 #[test]
 fn the_worker_state_is_reported_without_touching_the_composition() {
-    let (mut d, now, live) = listening();
+    let (mut d, now, live) = loading();
     assert_eq!(d.worker_state(), State::Loading);
     d.observe(Event::State {
         session: live.session,
@@ -510,7 +538,7 @@ fn a_listening_surface_is_alive_exactly_as_long_as_the_session() {
         d.status().is_none(),
         "nothing to draw before anything is running"
     );
-    let (mut d2, now, live) = listening();
+    let (mut d2, now, live) = loading();
     let open = d2.status().expect("a session is running");
     assert_eq!(open.generation, live.generation);
     assert_eq!(open.stage, Stage::Live);
@@ -574,12 +602,49 @@ fn the_microphone_button_stops_a_toggled_dictation_too() {
     let now = Instant::now();
     let _ = d.press(now).expect("a toggle press opens a session");
     d.began(true);
+    open_microphone(&mut d);
     assert!(d.stop(now), "the pointer has no key to let go of");
     assert_eq!(d.stage(), Stage::Finalising);
     assert!(
         !d.stop(now),
         "a second press while finalising asks for nothing new"
     );
+}
+
+/// **A stop before the microphone opened ends at once** (2026-11-27: "esc
+/// and pressing the x is not stopping dictation right away"): there are no
+/// words to wait for, so the surface is told to let the recording go in the
+/// same pass, by a stop, a release and a toggle's second press alike.
+#[test]
+fn a_stop_before_the_microphone_opens_ends_at_once() {
+    let (mut d, now, _) = loading();
+    assert!(d.stop(now), "something was running");
+    assert_eq!(d.stage(), Stage::Idle, "not finalising");
+    assert!(d.status().is_none(), "the surface lets it go");
+    assert!(
+        matches!(d.pump(now).as_slice(), [DictationAction::Cancel { .. }]),
+        "the composition is closed"
+    );
+
+    let (mut d, now, _) = loading();
+    assert!(d.release(now));
+    assert_eq!(d.stage(), Stage::Idle, "a hold let go before it heard");
+
+    let mut d = consenting();
+    d.set_mode(Mode::Toggle);
+    let _ = d.press(now).expect("a toggle press opens a session");
+    d.began(true);
+    assert!(d.press(now).is_none());
+    assert_eq!(
+        d.stage(),
+        Stage::Idle,
+        "a toggle pressed again before it heard"
+    );
+
+    // Once it listens, a stop finishes and keeps the words.
+    let (mut d, now, _) = listening();
+    assert!(d.stop(now));
+    assert_eq!(d.stage(), Stage::Finalising);
 }
 
 #[test]
@@ -645,6 +710,7 @@ fn revoking_consent_mid_toggle_still_lets_the_chord_stop_it() {
     let now = Instant::now();
     d.press(now).expect("a press opens a session");
     d.began(true);
+    open_microphone(&mut d);
 
     d.set_consent(None);
 

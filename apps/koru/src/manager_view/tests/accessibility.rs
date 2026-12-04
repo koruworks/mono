@@ -23,7 +23,7 @@ fn container() -> (ManagerView, WorkspaceDoc, NodeId, DocumentId) {
         )
         .unwrap();
     let document = DocumentId::new();
-    let mut view = ManagerView::Container(MainView::new());
+    let mut view = ManagerView::Container(Box::new(MainView::new()));
     View::set_viewport(&mut view, 1200.0, 700.0);
     assert!(View::show_active_document(&mut view, &ws, Some(document)));
     View::seat_accessibility(&mut view, WINDOW, VIEW);
@@ -161,7 +161,11 @@ fn shipping_manager_durability_reaches_the_published_save_status() {
 fn document_popout_keeps_its_explicitly_unsupported_accessibility_behavior() {
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "test").unwrap();
     let root = koru_workspace::document(&mut ws, "Popout").unwrap();
-    let mut view = ManagerView::Document(DocumentPane::open(&ws, root, PopoutClose::default()));
+    let mut view = ManagerView::Document(Box::new(DocumentPane::open(
+        &ws,
+        root,
+        PopoutClose::default(),
+    )));
     View::seat_accessibility(&mut view, WINDOW, VIEW);
     View::set_durability(&mut view, &durability(DocumentId::new(), true));
     assert!(View::semantics(&view, VIEW, Scope::Whole).is_empty());

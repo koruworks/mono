@@ -25,6 +25,8 @@ pub struct LaunchBootstrap {
     /// it.
     pub device_id: String,
     authority: String,
+    #[serde(default)]
+    run_authority: Option<koru_delegate_api::authority::RunAuthorityCredential>,
 }
 
 impl LaunchBootstrap {
@@ -45,12 +47,25 @@ impl LaunchBootstrap {
             explicit_root,
             device_id,
             authority,
+            run_authority: None,
         }
     }
 
     /// The per-child stop authority: a stop carrying it ends this worker.
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    pub fn with_run_authority(
+        mut self,
+        authority: koru_delegate_api::authority::RunAuthorityCredential,
+    ) -> Self {
+        self.run_authority = Some(authority);
+        self
+    }
+
+    pub fn run_authority(&self) -> Option<&koru_delegate_api::authority::RunAuthorityCredential> {
+        self.run_authority.as_ref()
     }
 }
 

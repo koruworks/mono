@@ -639,7 +639,7 @@ impl OnboardingView {
                     &scene::rect(row.rect.x, row.rect.y, row.rect.w, row.rect.h),
                 );
             }
-            if is_focused {
+            if is_focused && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     root,

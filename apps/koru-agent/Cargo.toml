@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 description = "The Koru Agent: owns device integration, supervises the gateway, holds the hotkey, and routes search results."
 
+[features]
+default = []
+
 # A library with a thin binary: the lifecycle gate needs
 # `CARGO_BIN_EXE_koru-agent`, which
 # exists only inside this package's own tests, and those tests drive the
@@ -20,6 +23,7 @@ name = "koru-agent"
 path = "src/main.rs"
 
 [dependencies]
+koru-bots-engine = { path = "../../crates/koru-bots-engine", features = ["provider-runtime"] }
 koru-store-wire = { path = "../../crates/koru-store-wire" }
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher" }
 koru-features = { path = "../../crates/koru-features" }
@@ -254,6 +258,11 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# Layered native Bot acceptance composes the existing owners in-process.
+koru-ai-server = { path = "../koru-ai-server" }
+koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite" }
+koru-artifact-api = { path = "../../crates/koru-artifact-api" }
+loro.workspace = true
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher", features = ["no-network"] }
 # Every surface on by default in tests; `koru_features::testing::with` opts
 # one test into the simplified product.
@@ -344,3 +353,7 @@ tower = { version = "0.5", features = ["util"] }
 [build-dependencies]
 koru-channel = { path = "../../crates/koru-channel" }
 koru-winres = { path = "../../crates/koru-winres" }
+
+[[test]]
+name = "bots_engine_process"
+harness = false

@@ -144,6 +144,15 @@ impl RunDocuments for StoreDocuments {
             .snapshot(workspace, document)
             .map_err(|error| store_error("snapshot", error))?;
         let doc = RunDocument::from_snapshot(&snapshot)?;
+        let header = doc.header()?;
+        if header.bot.is_some()
+            || matches!(
+                header.scope,
+                koru_delegate_core::WorkspaceScope::BotFolder { .. }
+            )
+        {
+            return Err(store_error("unknown_run", "the Run is unavailable"));
+        }
         // The snapshot is the Store's own: everything in it is acknowledged.
         let acked = doc.version();
         let link = Link::join(&self.client, document, &doc, acked)?;
@@ -179,6 +188,14 @@ impl RunDocuments for StoreDocuments {
                 continue;
             };
             if let Ok(header) = document.header() {
+                if header.bot.is_some()
+                    || matches!(
+                        header.scope,
+                        koru_delegate_core::WorkspaceScope::BotFolder { .. }
+                    )
+                {
+                    continue;
+                }
                 runs.push(ListedRun {
                     document: entry.id,
                     header,

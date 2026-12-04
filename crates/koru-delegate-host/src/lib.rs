@@ -176,6 +176,7 @@ fn serve(
         roots::HostRoots::new(session_endpoint.clone(), settings()),
         context::ScheduleCapture::new(gateway.client.clone()),
     );
+    let run_authorities = authority::AuthorityProjection::default();
     let ports = Ports {
         store: Box::new(ledger.clone()),
         documents: Box::new(documents::StoreDocuments::new(gateway.client.clone())),
@@ -190,7 +191,11 @@ fn serve(
             gateway.client.clone(),
             ledger.clone(),
         )),
-        preamble: Box::new(stubs::InstalledPreamble::new(installation_dir())),
+        preamble: Box::new(
+            stubs::InstalledPreamble::new(installation_dir()).with_orientation_override(
+                settings().map(|paths| paths.session_instructions_file()),
+            ),
+        ),
         // **Not `<delegate-root>/runs/` any more** (ADR-365). Where a run
         // that belongs to no project does its work is a person's choice, held
         // as a device-local setting and defaulting to this machine's
@@ -198,9 +203,10 @@ fn serve(
         // reads is `koru-settings`', so a rehearsal cannot read an
         // installation's.
         roots: Box::new(roots::HostRoots::new(session_endpoint, settings())),
-        mcp: Box::new(authority::GatewayAuthority::new(
+        mcp: Box::new(authority::GatewayAuthority::with_projection(
             gateway.client.clone(),
             mcp_base,
+            run_authorities.clone(),
         )),
         registrations: Box::new(authority::GatewayRegistrations::new(
             gateway.client.clone(),
@@ -255,6 +261,8 @@ fn serve(
             launch_id: bootstrap.launch_id.clone(),
             authority: bootstrap.authority().to_owned(),
             device_id: device.clone(),
+            run_authority: bootstrap.run_authority().cloned(),
+            run_authorities,
         },
         commands,
         stop_tx,

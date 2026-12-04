@@ -86,6 +86,15 @@ fn area() -> Rect {
     Rect::new(0.0, theme::CAPTION_H, theme::SIDEBAR_W, 600.0)
 }
 
+/// [`area`] tall enough for every app square at once. Main's rail gained the
+/// workspace `…` and App settings and the Bots branch the Bots app, so a
+/// 600-high pane folds two apps into the overflow (`rail_overflow`'s case).
+const TALL_H: f32 = 720.0;
+
+fn tall_area() -> Rect {
+    Rect::new(0.0, theme::CAPTION_H, theme::SIDEBAR_W, TALL_H)
+}
+
 /// The app under a point in the rail beside `a`, through the same hit test a
 /// press uses; `None` for the gaps and for the foot's controls.
 fn mode_at(v: &ExploreView, a: Rect, x: f32, y: f32) -> Option<NavigatorMode> {
@@ -3668,7 +3677,10 @@ fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
     let a = area();
     let floor = v.rows_bottom(a);
     let (_, trash) = v.footer_rects(a)[0];
-    assert_eq!(floor, trash.y, "the band ends where the Trash row begins");
+    assert_eq!(
+        floor, trash.y,
+        "the band ends where the pinned Trash begins"
+    );
 
     v.scroll_by(a, -100_000.0);
     assert_eq!(
@@ -3684,23 +3696,40 @@ fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
 
 /// **A list, not a special case.** The footer is whatever `footer_rows` says,
 /// bottom-anchored, so adding one grows the stack upward and the library's band
-/// shrinks by exactly that much. The Trash is the one pinned row, and the
-/// library's band stops above it.
+/// shrinks by exactly that much. The Trash is pinned there again — the only
+/// door to the bin once the workspace menu dropped its row (the first window
+/// run of Bots, finding 5) — and it opens the Trash, in the person's language.
 #[test]
 fn the_footer_is_a_bottom_anchored_stack() {
-    let mut v = with_rows(3);
+    let v = with_rows(3);
     let a = area();
     let rows = v.footer_rects(a);
-    assert_eq!(rows.len(), 1, "the Trash is pinned at the foot");
-    let (row, r) = rows[0];
+    assert_eq!(rows.len(), 1, "the Trash is pinned at the column's foot");
+    let (row, rect) = rows[0];
     assert_eq!(row, FooterRow::Trash);
-    assert_eq!(v.rows_bottom(a), r.y, "the band stops above the Trash");
-    let (x, y) = r.centre();
-    assert_eq!(v.footer_at(a, x, y), Some(FooterRow::Trash));
     assert_eq!(
-        v.mouse_down(a, VIEW, x, y, false),
-        Outcome::OpenTrash,
-        "the row opens the Trash"
+        v.rows_bottom(a),
+        rect.y,
+        "the band stops above the pinned row"
+    );
+    assert!(rect.y + rect.h <= a.y + a.h, "inside the column");
+    assert_eq!(
+        v.footer_parts(FooterRow::Trash).1,
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::WorkspacesTrash)
+    );
+}
+
+/// **The pinned Trash row opens the Trash**, empty or not — whatever is in
+/// it, documents, runs or Bot rows, which the column cannot count — and it
+/// is published as a button a client can press.
+#[test]
+fn the_pinned_trash_row_opens_the_trash() {
+    let mut v = with_rows(3);
+    let a = area();
+    let (_, rect) = v.footer_rects(a)[0];
+    assert_eq!(
+        v.mouse_down(a, VIEW, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, false),
+        Outcome::OpenTrash
     );
 }
 
@@ -3927,9 +3956,10 @@ fn files_ocr_heading_and_background_use_the_same_menu_route() {
         }
     );
     assert!(view.popover.is_none());
-    let above_trash = view.rows_bottom(a) - 2.0;
+    // Empty library space ends above the pinned Trash row.
+    let (_, trash) = view.footer_rects(a)[0];
     assert!(matches!(
-        view.context_menu(a, a.x + a.w * 0.5, above_trash),
+        view.context_menu(a, a.x + a.w * 0.5, trash.y - 2.0),
         Outcome::LibraryMenu { .. }
     ));
     let (_, trash) = view.footer_rects(a)[0];
@@ -3970,13 +4000,14 @@ fn right_clicking_a_row_reports_its_menu_at_the_cursor() {
         },
         "empty space below the rows offers import"
     );
-    let above_trash = v.rows_bottom(a) - 2.0;
+    // Just above the pinned Trash row is still the library's.
+    let (_, trash) = v.footer_rects(a)[0];
     assert_eq!(
-        v.context_menu(a, a.x + 4.0, above_trash),
+        v.context_menu(a, a.x + 4.0, trash.y - 2.0),
         Outcome::LibraryMenu {
-            at: (a.x + 4.0, above_trash)
+            at: (a.x + 4.0, trash.y - 2.0)
         },
-        "library space runs down to the Trash row"
+        "the space above the Trash row is library space"
     );
 }
 
@@ -4217,7 +4248,7 @@ fn every_navigator_mode_button_hit_tests_back_to_its_own_mode() {
         theme::SIDEBAR_W,
         400.0,
     ] {
-        let a = Rect::new(theme::RAIL_W, theme::CAPTION_H, width, 600.0);
+        let a = Rect::new(theme::RAIL_W, theme::CAPTION_H, width, TALL_H);
         let rail = view.rail_of(a);
         assert_eq!(rail.x, 0.0, "the rail is before the pane");
         assert_eq!(rail.w, theme::RAIL_W);
@@ -6290,12 +6321,12 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
             }
             false
         };
+        // **The pinned Trash row in every one of these modes**, as it is
+        // published and hit: the rail, the artifacts column and the Chats
+        // list are drawn above it (the third window run of Bots found it
+        // drawn only in Documents).
         let footer = records.iter().position(|r| r.name == "ExploreFooter");
-        if mode == NavigatorMode::Documents {
-            assert!(footer.is_some(), "the pinned footer shows in {mode:?}");
-        } else {
-            assert!(footer.is_none(), "the rail has no footer rows in {mode:?}");
-        }
+        assert!(footer.is_some(), "the pinned footer shows in {mode:?}");
         let row_indices: Vec<usize> = records
             .iter()
             .enumerate()
@@ -6304,7 +6335,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
         let min_rows = match mode {
             // The library's rows and the Trash row.
             NavigatorMode::Documents => 2,
-            // The rail's and the artifacts column's own rows, no Trash.
+            // The Trash row, and whatever rows the mode's own surface draws.
             _ => 1,
         };
         assert!(
@@ -6410,6 +6441,7 @@ fn a_chat(n: u128, title: &str, updated_ms: i64) -> koru_ai_core::Chat {
         agent_fast: None,
         pinned_at: None,
         profile_id: None,
+        bot: None,
         created_at: koru_ai_core::Timestamp::from_millis(updated_ms),
         updated_at: koru_ai_core::Timestamp::from_millis(updated_ms),
     }
@@ -6443,6 +6475,7 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
             NavigatorMode::Artifacts,
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
+            NavigatorMode::Bots,
         ]
     );
     let mut view = ExploreView::new();
@@ -6475,7 +6508,7 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
 #[test]
 fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
     let mut view = ExploreView::new();
-    let a = area();
+    let a = tall_area();
     let (_, socials) = view
         .navigator_mode_rects(view.rail_of(a))
         .into_iter()
@@ -6564,7 +6597,7 @@ fn mode_icons_are_sized_from_the_modes_the_build_shows() {
         });
     }
     let view = ExploreView::new();
-    let rects = view.navigator_mode_rects(view.rail_of(a));
+    let rects = view.navigator_mode_rects(view.rail_of(tall_area()));
     assert_eq!(rects.len(), NavigatorMode::ALL.len() - 1, "all but Home");
     assert!(rects.iter().all(|(_, r)| r.w == apps_rail::SQUARE));
 }
@@ -6877,6 +6910,41 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
             assert_eq!(view.mode, NavigatorMode::Documents, "{hidden:?}");
         }
     });
+}
+
+/// **The Bots roster works only while its view is showing**: switching to
+/// Bots is what lets it ask the Bot service, once; switching away stops it,
+/// and coming back asks once more. The heading offers it no menu.
+#[test]
+fn the_bots_roster_asks_only_while_its_view_is_showing() {
+    use crate::bots::link::{BotsLink, Command};
+    let (link, commands, _answers) = BotsLink::test_pair();
+    let mut v = ExploreView::new();
+    v.bots = crate::bots::BotsRoster::with_link(link);
+    v.bots
+        .set_workspace(Some(koru_store_core::ids::WorkspaceId::new()));
+    assert!(!v.bots.maintain());
+    assert!(commands.try_recv().is_err(), "not shown: nothing asked");
+
+    v.show_bots();
+    assert!(v.showing_bots());
+    assert!(v.bots.maintain());
+    assert!(matches!(commands.try_recv(), Ok(Command::List { .. })));
+    // Its read of the team pause (M8) rides beside the listing, once.
+    assert!(matches!(commands.try_recv(), Ok(Command::TeamPause { .. })));
+    assert!(!v.bots.maintain(), "once");
+    assert!(commands.try_recv().is_err(), "and nothing more");
+
+    v.show_documents();
+    assert!(!v.bots.maintain());
+    assert!(commands.try_recv().is_err(), "hidden again: nothing asked");
+    v.show_bots();
+    assert!(v.bots.maintain());
+    assert!(commands.try_recv().is_ok(), "shown again: asked once more");
+    assert!(
+        actions::available(NavigatorMode::Bots).is_empty(),
+        "no heading menu"
+    );
 }
 
 // ------------------------------------------------------------ quick filter

@@ -148,7 +148,7 @@ fun DocumentViewer(
             TopAppBar(
                 title = { Text(document.title, maxLines = 1) },
                 navigationIcon = {
-                    TextButton(onClick = { if (editing) finish() else onBack() }) { Text(stringResource(R.string.back)) }
+                    app.koru.mobile.ui.BackButton(onClick = { if (editing) finish() else onBack() })
                 },
                 actions = {
                     if (saving) Text(stringResource(R.string.document_saving), style = MaterialTheme.typography.labelSmall)

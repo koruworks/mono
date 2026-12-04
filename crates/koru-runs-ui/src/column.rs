@@ -579,7 +579,7 @@ pub(crate) fn draw_control(
             );
         }
     }
-    if focused {
+    if focused && koru_draw::focus::shown() {
         koru_draw::scene::stroke(
             scene_out,
             root,

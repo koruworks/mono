@@ -76,6 +76,63 @@ impl Segmented {
         }
     }
 
+    /// Lay the control out across `at`, as wide as it is when that is wider
+    /// than the words need: the segments share the track equally, each word
+    /// centred in its own (2026-11-24: "Make sure the segmented buttons use
+    /// full width and text is centered"). A segment whose word needs more
+    /// than an equal share keeps its natural width and the others share
+    /// what is left; narrower than the words, it is [`Self::layout`].
+    pub fn layout_in(engine: &mut TextEngine, labels: &[&str], at: Rect) -> Self {
+        let natural = Self::layout(engine, labels, at.x, at.y);
+        let inner = at.w - Self::INSET * 2.0;
+        if labels.is_empty() || at.w <= natural.bounds.w {
+            return natural;
+        }
+        let mut widths: Vec<f32> = natural.segments.iter().map(|r| r.w).collect();
+        // The words that need more than an equal share keep their width;
+        // the rest share the remainder, until no share is too small.
+        let mut fixed = vec![false; widths.len()];
+        loop {
+            let open = fixed.iter().filter(|f| !**f).count();
+            let taken: f32 = widths
+                .iter()
+                .zip(&fixed)
+                .filter(|(_, f)| **f)
+                .map(|(w, _)| *w)
+                .sum();
+            let share = (inner - taken) / open.max(1) as f32;
+            let mut changed = false;
+            for (index, done) in fixed.iter_mut().enumerate() {
+                if !*done && natural.segments[index].w > share {
+                    *done = true;
+                    widths[index] = natural.segments[index].w;
+                    changed = true;
+                }
+            }
+            if !changed {
+                for (width, done) in widths.iter_mut().zip(&fixed) {
+                    if !*done {
+                        *width = share;
+                    }
+                }
+                break;
+            }
+        }
+        let mut cursor = at.x + Self::INSET;
+        let segments = widths
+            .into_iter()
+            .map(|w| {
+                let rect = Rect::new(cursor, at.y + Self::INSET, w, Self::H - Self::INSET * 2.0);
+                cursor += w;
+                rect
+            })
+            .collect();
+        Self {
+            bounds: Rect::new(at.x, at.y, at.w, Self::H),
+            segments,
+        }
+    }
+
     /// The segment under (`x`, `y`).
     pub fn segment_at(&self, x: f32, y: f32) -> Option<usize> {
         self.segments.iter().position(|r| r.contains(x, y))
@@ -314,6 +371,34 @@ mod tests {
         assert_eq!(a.styles, b.styles);
         assert_eq!(c.draw_tags.len(), a.draw_tags.len() + 1);
         assert!(c.path_data.len() > a.path_data.len());
+    }
+
+    /// Wider than its words, the track is as wide as it is given and its
+    /// segments share it equally, each word centred; narrower, it is the
+    /// natural layout.
+    #[test]
+    fn a_track_given_room_spans_it_in_equal_segments() {
+        let mut engine = TextEngine::new();
+        let labels = ["Routines", "Artifacts"];
+        let at = Rect::new(10.0, 20.0, 260.0, Segmented::H);
+        let control = Segmented::layout_in(&mut engine, &labels, at);
+        assert_eq!(control.bounds, at);
+        assert_eq!(control.segments[0].w, control.segments[1].w);
+        let last = control.segments[1];
+        assert!((last.x + last.w + Segmented::INSET - (at.x + at.w)).abs() < 0.01);
+        let narrow = Rect::new(10.0, 20.0, 20.0, Segmented::H);
+        assert_eq!(
+            Segmented::layout_in(&mut engine, &labels, narrow),
+            Segmented::layout(&mut engine, &labels, 10.0, 20.0)
+        );
+        // A long word keeps its width; the short ones share the rest.
+        let labels = ["Keep in background for now", "Ask", "Quit"];
+        let natural = Segmented::width(&mut engine, &labels);
+        let at = Rect::new(0.0, 0.0, natural + 30.0, Segmented::H);
+        let control = Segmented::layout_in(&mut engine, &labels, at);
+        assert_eq!(control.segments[1].w, control.segments[2].w);
+        let spanned: f32 = control.segments.iter().map(|r| r.w).sum();
+        assert!((spanned + Segmented::INSET * 2.0 - at.w).abs() < 0.01);
     }
 
     #[test]

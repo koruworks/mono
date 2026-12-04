@@ -14,7 +14,8 @@ use koru_core::time::ZoneRules;
 use koru_i18n::time::{DateTimeParts, LocaleFormat};
 use koru_i18n::{Key, Lang, fill, number, t};
 use koru_recurrence::{
-    CronParts, MinutePattern, Occurrence, RecurrenceRule, RuleShape, Weekday, WeekdaySet,
+    CronParts, HourPattern, MinutePattern, Occurrence, RecurrenceRule, RuleShape, Weekday,
+    WeekdaySet,
 };
 use koru_time_zone::{IanaZoneRules, SystemZone, ZoneError};
 
@@ -174,10 +175,31 @@ pub(crate) fn format_parts(parts: CronParts, locale: &LocaleFormat) -> String {
                 )
             }
         },
-        RuleShape::Daily => fill(
-            t(lang, Key::ScheduleRuleDaily),
-            &[&format_time(locale, parts)],
-        ),
+        // Several hours a day (2026-11-24): every N hours from the first,
+        // or each named time.
+        RuleShape::Daily => match parts.hour_pattern() {
+            Some(HourPattern::Every(step)) => fill(
+                t(lang, Key::ScheduleRuleEveryHours),
+                &[
+                    &number::decimal(lang, u64::from(step)),
+                    &format_time(locale, parts),
+                ],
+            ),
+            Some(HourPattern::List(hours)) => {
+                let times = hours
+                    .iter()
+                    .map(|hour| format_time_at(locale, hour, parts.minute()))
+                    .collect();
+                fill(
+                    t(lang, Key::ScheduleRuleDaily),
+                    &[&format_list(lang, times)],
+                )
+            }
+            _ => fill(
+                t(lang, Key::ScheduleRuleDaily),
+                &[&format_time(locale, parts)],
+            ),
+        },
         RuleShape::Weekly => format_weekly(parts, locale),
         RuleShape::Monthly => fill(
             t(lang, Key::ScheduleRuleMonthly),
@@ -215,14 +237,22 @@ fn format_weekly(parts: CronParts, locale: &LocaleFormat) -> String {
 }
 
 fn format_time(locale: &LocaleFormat, parts: CronParts) -> String {
+    format_time_at(
+        locale,
+        parts.hour().expect("non-hourly parts always carry an hour"),
+        parts.minute(),
+    )
+}
+
+fn format_time_at(locale: &LocaleFormat, hour: u8, minute: u8) -> String {
     locale.time_input(DateTimeParts {
         // Only hour and minute participate in `time_input`; real calendar
         // values keep this helper honest if that implementation is tightened.
         year: 2000,
         month: 1,
         day: 1,
-        hour: parts.hour().expect("non-hourly parts always carry an hour"),
-        minute: parts.minute(),
+        hour,
+        minute,
         second: 0,
     })
 }
@@ -353,6 +383,8 @@ mod tests {
                 ("*/1 * * * *", "Every minute"),
                 ("*/5 * * * *", "Every 5 minutes"),
                 ("5,30,45 * * * *", "Every hour at minutes 5, 30, and 45"),
+                ("0 */3 * * *", "Every 3 hours from 00:00"),
+                ("30 9,13,17 * * *", "Every day at 09:30, 13:30, and 17:30"),
             ] {
                 let rule = RecurrenceRule::floating(CronExpression::parse(cron).unwrap());
                 let projection =
@@ -595,6 +627,7 @@ mod tests {
             Key::ScheduleRuleEveryMinutes,
             Key::ScheduleRuleHourlyMinutes,
             Key::ScheduleRuleDaily,
+            Key::ScheduleRuleEveryHours,
             Key::ScheduleRuleWeekdays,
             Key::ScheduleRuleWeekend,
             Key::ScheduleRuleWeekly,

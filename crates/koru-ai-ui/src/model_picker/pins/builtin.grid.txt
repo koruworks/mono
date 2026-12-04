@@ -1,0 +1,74 @@
+grid over [480.00 8.00 360.00 356.00] margin 12.00 step 6.00
+0: outside | hit None | cursor None | tooltip None
+1: panel | hit None | cursor Some(Default) | tooltip None
+2: search | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Text) | tooltip None
+3: refresh | hit Some(Key { object: Surface("model-picker"), part: "search" }) | cursor Some(Default) | tooltip None
+4: list | hit Some(Key { object: Model(1271542186074627869), part: "row" }) | cursor Some(Default) | tooltip None
+5: list | hit Some(Key { object: Model(12502645077002192241), part: "row" }) | cursor Some(Default) | tooltip None
+6: list | hit None | cursor Some(Default) | tooltip None
+7: panel | hit Some(Key { object: Surface("model-picker"), part: "context-row" }) | cursor Some(Default) | tooltip None
+8: chip | hit None | cursor None | tooltip None
+y-4.00 0x65
+y2.00 0x65
+y8.00 0x2 1x61 0x2
+y14.00 0x2 1x61 0x2
+y20.00 0x2 1x1 2x54 3x5 1x1 0x2
+y26.00 0x2 1x1 2x54 3x5 1x1 0x2
+y32.00 0x2 1x1 2x54 3x5 1x1 0x2
+y38.00 0x2 1x1 2x54 3x5 1x1 0x2
+y44.00 0x2 1x1 2x54 3x5 1x1 0x2
+y50.00 0x2 1x61 0x2
+y56.00 0x2 1x1 4x59 1x1 0x2
+y62.00 0x2 1x1 4x59 1x1 0x2
+y68.00 0x2 1x1 4x59 1x1 0x2
+y74.00 0x2 1x1 4x59 1x1 0x2
+y80.00 0x2 1x1 4x59 1x1 0x2
+y86.00 0x2 1x1 5x59 1x1 0x2
+y92.00 0x2 1x1 5x59 1x1 0x2
+y98.00 0x2 1x1 5x59 1x1 0x2
+y104.00 0x2 1x1 5x59 1x1 0x2
+y110.00 0x2 1x1 5x59 1x1 0x2
+y116.00 0x2 1x1 6x59 1x1 0x2
+y122.00 0x2 1x1 6x59 1x1 0x2
+y128.00 0x2 1x1 6x59 1x1 0x2
+y134.00 0x2 1x1 6x59 1x1 0x2
+y140.00 0x2 1x1 6x59 1x1 0x2
+y146.00 0x2 1x1 6x59 1x1 0x2
+y152.00 0x2 1x1 6x59 1x1 0x2
+y158.00 0x2 1x1 6x59 1x1 0x2
+y164.00 0x2 1x1 6x59 1x1 0x2
+y170.00 0x2 1x1 6x59 1x1 0x2
+y176.00 0x2 1x1 6x59 1x1 0x2
+y182.00 0x2 1x1 6x59 1x1 0x2
+y188.00 0x2 1x1 6x59 1x1 0x2
+y194.00 0x2 1x1 6x59 1x1 0x2
+y200.00 0x2 1x1 6x59 1x1 0x2
+y206.00 0x2 1x1 6x59 1x1 0x2
+y212.00 0x2 1x1 6x59 1x1 0x2
+y218.00 0x2 1x1 6x59 1x1 0x2
+y224.00 0x2 1x1 6x59 1x1 0x2
+y230.00 0x2 1x1 6x59 1x1 0x2
+y236.00 0x2 1x1 6x59 1x1 0x2
+y242.00 0x2 1x1 6x59 1x1 0x2
+y248.00 0x2 1x1 6x59 1x1 0x2
+y254.00 0x2 1x1 6x59 1x1 0x2
+y260.00 0x2 1x1 6x59 1x1 0x2
+y266.00 0x2 1x1 6x59 1x1 0x2
+y272.00 0x2 1x1 6x59 1x1 0x2
+y278.00 0x2 1x1 6x59 1x1 0x2
+y284.00 0x2 1x1 6x59 1x1 0x2
+y290.00 0x2 1x1 6x59 1x1 0x2
+y296.00 0x2 1x61 0x2
+y302.00 0x2 1x61 0x2
+y308.00 0x2 1x61 0x2
+y314.00 0x2 1x61 0x2
+y320.00 0x2 1x61 0x2
+y326.00 0x2 1x2 7x56 1x3 0x2
+y332.00 0x2 1x2 7x56 1x3 0x2
+y338.00 0x2 1x2 7x56 1x3 0x2
+y344.00 0x2 1x2 7x56 1x3 0x2
+y350.00 0x2 1x2 7x56 1x3 0x2
+y356.00 0x2 1x61 0x2
+y362.00 0x2 1x61 0x2
+y368.00 0x58 8x5 0x2
+y374.00 0x58 8x5 0x2

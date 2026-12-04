@@ -2020,9 +2020,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2606,7 +2606,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "serde",
@@ -4737,7 +4737,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ccf4cde68a02ef03c0095ab2c031c6adfe508f3bc8e7c258558a027ebe64a8e"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "data-encoding",
  "data-encoding-macro",
  "derive_more",
@@ -5165,6 +5165,7 @@ dependencies = [
  "emojis",
  "image",
  "koru-account-wire",
+ "koru-agent-accounts",
  "koru-agent-wire",
  "koru-agents-ui",
  "koru-ai-core",
@@ -5376,15 +5377,19 @@ dependencies = [
  "koru-agent-wire",
  "koru-agent-worker",
  "koru-ai-core",
+ "koru-ai-server",
+ "koru-ai-sqlite",
  "koru-ai-wire",
  "koru-api-client",
  "koru-api-discovery",
  "koru-api-gateway",
  "koru-api-gateway-core",
  "koru-api-wire",
+ "koru-artifact-api",
  "koru-artifact-core",
  "koru-artifact-sqlite",
  "koru-artifact-wire",
+ "koru-bots-engine",
  "koru-channel",
  "koru-cli-updates",
  "koru-core",
@@ -5445,6 +5450,7 @@ dependencies = [
  "koru-winres",
  "ksni",
  "libc",
+ "loro",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "qrcode",
@@ -5471,6 +5477,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-agent-accounts"
+version = "0.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "fs2",
+ "koru-session-profiles",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "koru-agent-config-ui"
+version = "0.0.3"
+dependencies = [
+ "koru-draw",
+ "koru-i18n",
+ "koru-ui",
+ "vello",
+ "winit",
+]
+
+[[package]]
 name = "koru-agent-wire"
 version = "0.0.3"
 dependencies = [
@@ -5482,7 +5514,9 @@ dependencies = [
 name = "koru-agent-worker"
 version = "0.0.3"
 dependencies = [
+ "koru-session-runtime",
  "libc",
+ "serde_json",
  "tracing",
  "windows-sys 0.59.0",
 ]
@@ -5522,6 +5556,8 @@ dependencies = [
 name = "koru-ai-core"
 version = "0.0.3"
 dependencies = [
+ "koru-delegate-core",
+ "koru-delegate-schedule",
  "koru-link",
  "koru-store-core",
  "pulldown-cmark",
@@ -5551,7 +5587,10 @@ dependencies = [
 name = "koru-ai-provider-agent"
 version = "0.0.3"
 dependencies = [
+ "koru-agent-accounts",
  "koru-ai-core",
+ "koru-delegate-preamble",
+ "koru-i18n",
  "koru-ipc",
  "koru-session-client",
  "koru-session-profiles",
@@ -5613,20 +5652,23 @@ dependencies = [
 name = "koru-ai-server"
 version = "0.0.3"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "bytes",
  "image",
+ "koru-agent-accounts",
  "koru-ai-api",
- "koru-ai-client",
  "koru-ai-core",
  "koru-ai-provider",
  "koru-ai-provider-agent",
  "koru-ai-sqlite",
  "koru-ai-wire",
  "koru-core",
+ "koru-delegate-preamble",
  "koru-env",
  "koru-export",
  "koru-export-markdown",
+ "koru-i18n",
  "koru-import-markdown",
  "koru-ipc",
  "koru-link",
@@ -5653,6 +5695,7 @@ dependencies = [
  "koru-ai-core",
  "koru-sqlite",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "tracing",
  "url",
@@ -5675,6 +5718,7 @@ version = "0.0.3"
 dependencies = [
  "bytes",
  "image",
+ "koru-agent-config-ui",
  "koru-ai-core",
  "koru-ai-wire",
  "koru-api-client",
@@ -5710,6 +5754,7 @@ name = "koru-ai-wire"
 version = "0.0.3"
 dependencies = [
  "koru-ai-core",
+ "koru-session-protocol",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -5771,6 +5816,7 @@ dependencies = [
  "koru-artifact-api",
  "koru-artifact-sqlite",
  "koru-autostart",
+ "koru-bots-engine",
  "koru-channel",
  "koru-delegate-api",
  "koru-env",
@@ -5798,6 +5844,7 @@ dependencies = [
  "koru-ai-api",
  "koru-ai-client",
  "koru-ai-core",
+ "koru-ai-provider-agent",
  "koru-ai-server",
  "koru-ai-wire",
  "koru-api-wire",
@@ -5805,13 +5852,17 @@ dependencies = [
  "koru-artifact-core",
  "koru-artifact-sqlite",
  "koru-artifact-wire",
+ "koru-bots-engine",
  "koru-channel",
+ "koru-core",
  "koru-delegate-api",
  "koru-delegate-core",
  "koru-env",
  "koru-events",
  "koru-events-server",
+ "koru-import-markdown",
  "koru-ipc",
+ "koru-mcp-server",
  "koru-session-api",
  "koru-session-client",
  "koru-session-protocol",
@@ -5986,6 +6037,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-bots-engine"
+version = "0.0.3"
+dependencies = [
+ "axum",
+ "blake3",
+ "chrono",
+ "koru-agent-accounts",
+ "koru-agent-worker",
+ "koru-ai-core",
+ "koru-channel",
+ "koru-delegate-core",
+ "koru-delegate-preamble",
+ "koru-i18n",
+ "koru-ipc",
+ "koru-recurrence",
+ "koru-session-profiles",
+ "koru-session-protocol",
+ "koru-session-runtime",
+ "koru-settings",
+ "koru-sqlite",
+ "koru-store-core",
+ "koru-time-zone",
+ "rmcp",
+ "rusqlite",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "koru-browser-control"
+version = "0.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tungstenite 0.30.0",
+ "url",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "koru-canvas-flow"
 version = "0.0.3"
 dependencies = [
@@ -6078,6 +6176,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-connections"
+version = "0.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "koru-ai-core",
+ "koru-delegate-core",
+ "koru-oauth-credentials",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
 name = "koru-contract"
 version = "0.0.3"
 dependencies = [
@@ -6135,6 +6246,7 @@ dependencies = [
 name = "koru-delegate-core"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "koru-device",
  "koru-events",
  "koru-session-protocol",
@@ -6268,7 +6380,6 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
- "tracing",
  "uuid",
 ]
 
@@ -6748,6 +6859,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-mcp-client"
+version = "0.0.3"
+dependencies = [
+ "koru-mcp-server",
+ "koru-store-core",
+ "koru-store-wire",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "koru-mcp-server"
 version = "0.0.3"
 dependencies = [
@@ -6762,7 +6886,9 @@ dependencies = [
  "koru-core",
  "koru-diagram",
  "koru-history",
+ "koru-link",
  "koru-store-core",
+ "koru-store-sqlite",
  "koru-store-wire",
  "koru-title",
  "koru-workspace",
@@ -7304,9 +7430,11 @@ name = "koru-session-host"
 version = "0.0.3"
 dependencies = [
  "base64 0.22.1",
+ "koru-agent-accounts",
  "koru-agent-worker",
  "koru-api-client",
  "koru-channel",
+ "koru-delegate-preamble",
  "koru-env",
  "koru-events",
  "koru-git",
@@ -7319,6 +7447,7 @@ dependencies = [
  "koru-session-protocol",
  "koru-session-runtime",
  "koru-session-wire",
+ "koru-settings",
  "libc",
  "serde",
  "serde_json",
@@ -7374,8 +7503,11 @@ dependencies = [
  "agent-client-protocol-schema",
  "base64 0.22.1",
  "blake3",
+ "koru-agent-accounts",
+ "koru-delegate-preamble",
  "koru-env",
  "koru-events",
+ "koru-i18n",
  "koru-session-observability",
  "koru-session-profiles",
  "koru-session-protocol",
@@ -10857,9 +10989,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -15799,7 +15931,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "rand_core 0.10.1",
  "zeroize",
 ]

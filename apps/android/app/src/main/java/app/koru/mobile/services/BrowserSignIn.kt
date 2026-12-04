@@ -11,7 +11,8 @@ import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.URISyntaxException
 
-/** Sign in with Apple has no Android sheet: the host asks for a provider page
+/** Sign in with Apple has no Android sheet, and email sign-in is Koru's own
+ * web page: for both the host asks for a page
  * in the browser, and the result comes back as the verified App Link
  * `https://www.koru.do/v1/oauth/app/callback`. Rust validates both ends; these
  * checks are defence in depth, so a page the phone would not recognise is never
@@ -23,8 +24,16 @@ internal object BrowserSignIn {
     const val CALLBACK_HOST = "www.koru.do"
     const val CALLBACK_PATH = "/v1/oauth/app/callback"
     private val PROVIDER_HOSTS = setOf("appleid.apple.com", "accounts.google.com")
+    private val KORU_HOSTS = setOf("www.koru.do", "koru.do")
+    private const val KORU_LOGIN_SUFFIX = "/login"
 
-    fun isProviderPage(url: String): Boolean = https(url)?.host in PROVIDER_HOSTS
+    /** A page a sign-in may open: Apple's or Google's, or Koru's own email
+     *  login (`koru.do/<locale>/login`), which is the only Koru page admitted. */
+    fun isProviderPage(url: String): Boolean {
+        val uri = https(url) ?: return false
+        return uri.host in PROVIDER_HOSTS ||
+            (uri.host in KORU_HOSTS && uri.port == -1 && uri.rawPath?.endsWith(KORU_LOGIN_SUFFIX) == true)
+    }
 
     fun isCallback(url: String): Boolean =
         https(url)?.let { it.host == CALLBACK_HOST && it.rawPath == CALLBACK_PATH } == true

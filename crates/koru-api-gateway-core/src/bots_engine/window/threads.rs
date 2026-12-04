@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Typed shared-chat projection over the same person commands and receipts.
+use super::*;
+use koru_ai_wire::bot_threads as wire;
+use koru_bots_engine::messages::{self, Receipt};
+use readiness::Refusal;
+
+fn convert<T: serde::de::DeserializeOwned>(value: impl serde::Serialize) -> Result<T, Error> {
+    serde_json::from_value(serde_json::to_value(value).map_err(|_| Error::EngineUnavailable)?)
+        .map_err(|_| Error::EngineUnavailable)
+}
+
+impl Gateway {
+    pub(in crate::bots_engine) fn thread_command(
+        &self,
+        principal: &GatewayPrincipal,
+        command: wire::Command,
+        validate: impl Fn(&Configuration) -> Result<(), koru_ai_wire::Failure>,
+    ) -> Result<wire::Response, Refusal> {
+        if !permitted(principal) {
+            return Err(Error::NotAllowed.into());
+        }
+        let owner = self.authority.owner().map_err(authority_error)?;
+        let read = |query| self.execute_owner(owner, Command::Read { query });
+        let execute = |command| self.validated_execute(principal, command, &validate);
+        Ok(match command {
+            wire::Command::Cards { thread, after } => {
+                let page = read(Query::Cards {
+                    thread: thread.as_uuid(),
+                    after,
+                })?;
+                wire::Response::Cards {
+                    items: convert(page["items"].clone())?,
+                    next: convert(page["next"].clone())?,
+                }
+            }
+            wire::Command::Join { id, thread } => {
+                let result: Receipt<Value> = convert(execute(Command::Change {
+                    id,
+                    action: Change::Join {
+                        thread: thread.as_uuid(),
+                    },
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Rename {
+                id,
+                thread,
+                revision,
+                title,
+            } => {
+                let result: Receipt<Value> = convert(execute(Command::Change {
+                    id,
+                    action: Change::RenameThread {
+                        thread: thread.as_uuid(),
+                        revision,
+                        title,
+                    },
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Branch {
+                id,
+                thread,
+                branch,
+                through,
+                title,
+            } => {
+                let result: Receipt<Value> = convert(execute(Command::Change {
+                    id,
+                    action: Change::Branch {
+                        thread: thread.as_uuid(),
+                        branch: branch.as_uuid(),
+                        through,
+                        title,
+                    },
+                })?)?;
+                wire::Response::Branched {
+                    request: id,
+                    thread: branch,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Attention { thread, after } => {
+                let page: koru_bots_engine::operations::AttentionPage =
+                    convert(read(Query::OperationAttention {
+                        thread: thread.as_uuid(),
+                        after: convert(after)?,
+                    })?)?;
+                wire::Response::Attention {
+                    items: convert(page.items)?,
+                    next: convert(page.next)?,
+                }
+            }
+            wire::Command::Continue {
+                id,
+                thread,
+                operations,
+            } => {
+                let result: Receipt<koru_bots_engine::operations::Continued> =
+                    convert(execute(Command::Continue {
+                        id,
+                        thread: thread.as_uuid(),
+                        operations: operations
+                            .into_iter()
+                            .map(|key| koru_bots_engine::operations::Key {
+                                scope: owner.user_scope.to_storage(),
+                                bot: key.bot,
+                                thread: thread.as_uuid(),
+                                operation: key.operation,
+                            })
+                            .collect(),
+                    })?)?;
+                wire::Response::Continued {
+                    request: id,
+                    messages: result.answer.messages,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Read { thread } => {
+                let view: person::ThreadView = convert(read(Query::Thread {
+                    thread: thread.as_uuid(),
+                })?)?;
+                let bot = self.bot_view(
+                    owner,
+                    convert(read(Query::Bot {
+                        bot: view.thread.bot,
+                    })?)?,
+                )?;
+                let profile = self.window_profile(owner, bot.home_workspace)?;
+                let team: person::Team = convert(read(Query::Team)?)?;
+                wire::Response::Read {
+                    snapshot: wire::Snapshot {
+                        conversation: Self::conversation_view(&bot, &view.thread, profile)?,
+                        revision: view.thread.revision,
+                        settings_revision: view.thread.settings.revision,
+                        paused: bot.paused,
+                        team_paused: team.paused,
+                        waiting_messages: view.waiting_messages,
+                        head_sequence: view.head_sequence,
+                        turns: convert(view.turns)?,
+                        joined: view.joined,
+                        participants: convert(view.participants)?,
+                        origin: convert(view.origin)?,
+                    },
+                }
+            }
+            wire::Command::History { thread, before } => {
+                let messages: Vec<wire::Message> = convert(read(Query::RecentHistory {
+                    thread: thread.as_uuid(),
+                    before,
+                })?)?;
+                let before = messages.first().map(|m| m.sequence).filter(|s| *s > 1);
+                let after = messages.last().map_or(0, |m| m.sequence);
+                wire::Response::History {
+                    messages,
+                    before,
+                    after,
+                }
+            }
+            wire::Command::Since { thread, after } => {
+                let messages: Vec<wire::Message> = convert(read(Query::History {
+                    thread: thread.as_uuid(),
+                    after,
+                })?)?;
+                let after = messages.last().map_or(after, |m| m.sequence);
+                wire::Response::History {
+                    messages,
+                    before: None,
+                    after,
+                }
+            }
+            wire::Command::Send {
+                id,
+                bot,
+                thread,
+                body,
+                in_reply_to,
+                attachments,
+                references,
+            } => {
+                let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
+                    envelope: messages::Envelope {
+                        id,
+                        to: bot.as_uuid(),
+                        thread: Some(thread.as_uuid()),
+                        body,
+                        in_reply_to,
+                        attachments,
+                        references,
+                        deadline_ms: None,
+                        reply_to: messages::ReplyTo::Thread,
+                    },
+                })?)?;
+                wire::Response::Accepted {
+                    request: id,
+                    message: result.answer.message,
+                    thread: result.answer.thread,
+                    sequence: result.answer.sequence,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Stop { id, turn } => {
+                let result: Receipt<messages::Stopped> = convert(execute(Command::Stop {
+                    id,
+                    turn: convert(turn)?,
+                })?)?;
+                wire::Response::Stopped {
+                    request: id,
+                    cancelled: result.answer.cancelled,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Observe {
+                thread,
+                boot,
+                after,
+            } => {
+                let page: koru_bots_engine::observations::Page =
+                    convert(execute(Command::Observe {
+                        thread: thread.as_uuid(),
+                        boot,
+                        after,
+                    })?)?;
+                wire::Response::Observed {
+                    boot: page.boot,
+                    cursor: page.cursor,
+                    gap: page.gap,
+                    entries: convert(page.entries)?,
+                }
+            }
+            wire::Command::Settings {
+                id,
+                bot,
+                thread,
+                revision,
+                model,
+                mode,
+                fast,
+                handoff,
+            } => {
+                let current: person::Bot = convert(read(Query::Bot { bot: bot.as_uuid() })?)?;
+                // **Another agent's model: a handoff** (2026-12-01).
+                let held: koru_bots_engine::configuration::ConversationSettings =
+                    convert(read(Query::ConversationSettings {
+                        bot: bot.as_uuid(),
+                        thread: thread.as_uuid(),
+                    })?)?;
+                let target = koru_ai_provider_agent::agent_kind_of(&model.provider)
+                    .ok_or(Error::InvalidRequest)?
+                    .kind;
+                if target != held.configuration.provider {
+                    let handoff = handoff.ok_or(Error::InvalidRequest)?;
+                    return self.hand_off(
+                        owner,
+                        &execute,
+                        HandoffAsk {
+                            id,
+                            current: &current,
+                            thread: thread.as_uuid(),
+                            revision,
+                            model,
+                            handoff,
+                        },
+                    );
+                }
+                let configuration = configured(
+                    &BotCreationConfig {
+                        name: current.definition.name,
+                        avatar: current.definition.avatar,
+                        model,
+                        mode,
+                        fast,
+                    },
+                    None,
+                )?;
+                let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
+                    convert(execute(Command::Change {
+                        id,
+                        action: Change::ConversationSettings {
+                            bot: bot.as_uuid(),
+                            thread: thread.as_uuid(),
+                            revision,
+                            provider: configuration.provider,
+                            selection: configuration.selection,
+                        },
+                    })?)?;
+                wire::Response::Settings {
+                    request: id,
+                    revision: result.answer.revision,
+                    model: model_view(&result.answer.configuration)?,
+                    mode: result
+                        .answer
+                        .configuration
+                        .selection
+                        .mode
+                        .map(|m| m.as_str().to_owned()),
+                    fast: result.answer.configuration.selection.fast,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Questions { thread } => wire::Response::Questions {
+                questions: convert(read(Query::Questions {
+                    thread: thread.as_uuid(),
+                })?)?,
+            },
+            wire::Command::Answer {
+                id,
+                question,
+                answer,
+            } => {
+                let result: Receipt<koru_bots_engine::questions::Accepted> =
+                    convert(execute(Command::Answer {
+                        id,
+                        question,
+                        answer: convert(answer)?,
+                    })?)?;
+                wire::Response::Answered {
+                    request: id,
+                    question: result.answer.question,
+                    continued: result.answer.continued,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Reask {
+                id,
+                thread,
+                question,
+            } => {
+                let result: Receipt<Value> = convert(execute(Command::Change {
+                    id,
+                    action: Change::Reask {
+                        thread: thread.as_uuid(),
+                        question,
+                    },
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::Retry {
+                id,
+                thread,
+                turn,
+                fresh,
+            } => {
+                let result: Receipt<Value> = convert(execute(Command::Change {
+                    id,
+                    action: Change::RetrySetup {
+                        thread: thread.as_uuid(),
+                        turn,
+                        fresh,
+                    },
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::SaveReply {
+                id,
+                thread,
+                message,
+                sequence,
+                title,
+                document,
+            } => {
+                let view: person::ThreadView = convert(read(Query::Thread {
+                    thread: thread.as_uuid(),
+                })?)?;
+                let bot = self.bot_view(
+                    owner,
+                    convert(read(Query::Bot {
+                        bot: view.thread.bot,
+                    })?)?,
+                )?;
+                // The Bot's own workspace, where its Role and Memory live.
+                let workspace = bot.home_workspace;
+                let profile = self.window_profile(owner, workspace)?;
+                // The engine's copy of one published Bot reply, read under
+                // the owner's authority: never words the window supplies.
+                let page: Vec<wire::Message> = convert(read(Query::History {
+                    thread: thread.as_uuid(),
+                    after: sequence.saturating_sub(1),
+                })?)?;
+                let reply = page
+                    .into_iter()
+                    .find(|m| {
+                        m.id == message
+                            && m.sequence == sequence
+                            && m.kind == "words"
+                            && !m.sender.starts_with("person:")
+                    })
+                    .ok_or(Error::InvalidRequest)?;
+                let (workspace, title) = self.save_words(
+                    owner,
+                    workspace,
+                    profile,
+                    id,
+                    document,
+                    &title,
+                    &format!("{}\n{message}", thread.as_uuid()),
+                    &reply.content.body,
+                )?;
+                wire::Response::Saved {
+                    request: id,
+                    document,
+                    workspace: workspace.as_uuid(),
+                    title,
+                }
+            }
+        })
+    }
+}
+
+impl Gateway {
+    /// One Bot's published words saved as a document in `workspace`, under
+    /// the strict reply creation: `request` and `document` are the person's
+    /// save, `source` names what was saved for the request's hash. A retry
+    /// finds the page it made; another request cannot claim it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::bots_engine) fn save_words(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+        profile: koru_ai_core::ProfileId,
+        request: Uuid,
+        document: Uuid,
+        title: &str,
+        source: &str,
+        words: &str,
+    ) -> Result<(WorkspaceId, String), Error> {
+        use koru_ai_core::bots::{BotRolePlacement, BotRoleSeed, validate_role_text};
+        let title = title.trim().to_owned();
+        validate_role_text(&title, words).map_err(authority_error)?;
+        let seed = BotRoleSeed {
+            owner,
+            workspace,
+            profile,
+            title: title.clone(),
+            candidate: DocumentId::from_uuid(document),
+            request_key: request.to_string(),
+            request_hash: blake3::hash(format!("{source}\n{title}").as_bytes())
+                .to_hex()
+                .to_string(),
+            seed: koru_import_markdown::document_snapshot(
+                koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+                &title,
+                words,
+            )
+            .map_err(|_| Error::InvalidRequest)?,
+        };
+        let proof = self
+            .authority
+            .create_reply_page(&seed)
+            .map_err(|error| match error {
+                BotError::Conflict => Error::Conflict,
+                other => authority_error(other),
+            })?;
+        // Another request's page under this candidate, or this request's
+        // page since removed, is not a saved reply.
+        if !proof.saved_reply(&seed) {
+            return Err(Error::Conflict);
+        }
+        if proof.placement != BotRolePlacement::Live {
+            return Err(Error::NotAllowed);
+        }
+        Ok((workspace, title))
+    }
+}
+
+/// One handoff request, as [`Gateway::hand_off`] takes it.
+struct HandoffAsk<'a> {
+    id: Uuid,
+    current: &'a person::Bot,
+    thread: Uuid,
+    revision: u64,
+    model: koru_ai_core::ModelSelection,
+    handoff: wire::Handoff,
+}
+
+impl Gateway {
+    /// **Move a conversation to another agent** (2026-12-01): while it
+    /// works, refuse with `turn_running`; first ask its agent for a note,
+    /// unless skipped or it cannot run; then write the handoff file in the
+    /// Bot's folder and switch. The same request, sent again, carries on
+    /// from where it stands.
+    fn hand_off(
+        &self,
+        owner: BotOwner,
+        execute: &impl Fn(Command) -> Result<Value, Refusal>,
+        ask: HandoffAsk<'_>,
+    ) -> Result<wire::Response, Refusal> {
+        use koru_bots_engine::handoff;
+        let HandoffAsk {
+            id,
+            current,
+            thread,
+            revision,
+            model,
+            handoff: choice,
+        } = ask;
+        let bot = current.id;
+        // Mode and Fast belong to an agent: the new one starts on the
+        // Bot's own when the Bot is on it, else on its defaults.
+        let on_bots_agent = koru_ai_provider_agent::agent_kind_of(&model.provider)
+            .is_some_and(|kind| kind.kind == current.definition.configuration.provider);
+        let own = &current.definition.configuration.selection;
+        let configuration = configured(
+            &BotCreationConfig {
+                name: current.definition.name.clone(),
+                avatar: current.definition.avatar,
+                model,
+                mode: on_bots_agent
+                    .then(|| own.mode.as_ref().map(|mode| mode.as_str().to_owned()))
+                    .flatten(),
+                fast: on_bots_agent.then_some(own.fast).flatten(),
+            },
+            None,
+        )?;
+        let state: handoff::State = self.person_read(owner, Query::Handoff { bot, thread })?;
+        if state.working {
+            return Err(Error::TurnRunning.into());
+        }
+        let lines: Vec<handoff::Line> =
+            self.person_read(owner, Query::HandoffTranscript { bot, thread })?;
+        // A conversation its agent never answered has nothing to hand over.
+        let answered = lines
+            .iter()
+            .any(|line| matches!(line.sender, handoff::Sender::Bot { .. }));
+        // A paused Bot runs no turn: no note can be written.
+        if answered && !choice.skip_note && !state.stuck && !state.paused && state.note.is_none() {
+            execute(Command::Change {
+                id: Uuid::new_v5(&id, b"handoff-note"),
+                action: Change::HandoffNote {
+                    bot,
+                    thread,
+                    revision,
+                    from: choice.from,
+                    to: choice.to,
+                },
+            })?;
+            return Ok(wire::Response::HandoffWriting { request: id });
+        }
+        let note = state.note.and_then(|note| note.reply);
+        // The file: the note and the conversation so far, with each
+        // reply's tools. A switch never waits on it: without it, the new
+        // agent still reads the conversation itself.
+        let turns: Vec<Uuid> = lines.iter().filter_map(|line| line.turn).collect();
+        let tools = koru_bots_engine::bot_database::tool_calls(&self.root, bot, &turns)
+            .unwrap_or_else(|error| {
+                tracing::warn!(target: "koru::bots", event = "handoff.tools_unread", %error);
+                Default::default()
+            });
+        let folder = current
+            .definition
+            .configuration
+            .working_folder
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| koru_bots_engine::folders::managed_path(&self.root, bot));
+        let file = handoff::File {
+            from: &choice.from,
+            to: &choice.to,
+            note: note.as_deref(),
+            lines: &lines,
+            tools: &tools,
+            now_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as i64),
+        };
+        // By its full path: the chat opens it, and the agent reads it, from
+        // wherever they are.
+        let path = handoff::write(&folder, &file)
+            .inspect_err(|error| {
+                tracing::warn!(target: "koru::bots", event = "handoff.file_unwritten", %error);
+            })
+            .ok()
+            .map(|relative| {
+                relative
+                    .split('/')
+                    .fold(folder.clone(), |path, part| path.join(part))
+                    .display()
+                    .to_string()
+            });
+        let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
+            convert(execute(Command::Change {
+                id: Uuid::new_v5(&id, b"handoff-switch"),
+                action: Change::SwitchAgent {
+                    bot,
+                    thread,
+                    revision,
+                    provider: configuration.provider,
+                    selection: configuration.selection,
+                    from: choice.from,
+                    to: choice.to,
+                    handoff: path,
+                    note: note.is_some(),
+                },
+            })?)?;
+        Ok(wire::Response::Settings {
+            request: id,
+            revision: result.answer.revision,
+            model: model_view(&result.answer.configuration)?,
+            mode: result
+                .answer
+                .configuration
+                .selection
+                .mode
+                .map(|m| m.as_str().to_owned()),
+            fast: result.answer.configuration.selection.fast,
+            replayed: result.replayed,
+        })
+    }
+}

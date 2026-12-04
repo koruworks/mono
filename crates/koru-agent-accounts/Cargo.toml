@@ -1,0 +1,28 @@
+[package]
+rust-version.workspace = true
+name = "koru-agent-accounts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Several logins for one coding agent: the device's account registry, each account's private home folder, the environment a launch on it gets, its sign-in command, who it is signed in as, and (behind `usage`) how much of its plan is left."
+
+# **Every launcher reads this crate; only the usage reading speaks HTTP.** The
+# session runtime and the Bots engine link it to start an agent on an account
+# and must not acquire an HTTP stack for that, so `reqwest` is behind the
+# `usage` feature, which only the window enables (docs/features/agent-accounts).
+[features]
+usage = ["dep:reqwest"]
+
+[dependencies]
+base64.workspace = true
+fs2.workspace = true
+koru-session-profiles = { path = "../koru-session-profiles" }
+reqwest = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

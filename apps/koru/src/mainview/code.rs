@@ -2082,8 +2082,8 @@ impl MainView {
         self.open_launch_tab_in(
             profile,
             Some(project_id),
-            Some(PathBuf::from(worktree_path)),
             None,
+            Some(PathBuf::from(worktree_path)),
         );
         self.sync_code_surfaces();
         true

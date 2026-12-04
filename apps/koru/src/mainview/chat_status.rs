@@ -33,7 +33,8 @@ use std::time::Instant;
 use koru_ai_ui::{ChatId, MessageId};
 use koru_chats_ui::{ChatStatus, SeenBook};
 
-use super::{MainView, TabView, epoch_millis};
+use super::TabView;
+use super::{MainView, epoch_millis};
 
 /// **The process's book**, and its session line as last rendered. One book,
 /// because every window of the process shows the same chats to the same
@@ -127,7 +128,9 @@ impl MainView {
         for (path, group) in self.panes.iter_groups_mut() {
             let active = group.active();
             for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
-                let TabView::AiChat(view) = &mut tab.view else {
+                let conversation_visible =
+                    !matches!(&tab.view, TabView::Bot(view) if !view.conversation_visible());
+                let Some(view) = tab.view.chat_view_mut() else {
                     continue;
                 };
                 if !(path == focused && index == active) {
@@ -136,7 +139,7 @@ impl MainView {
                 let Some(chat) = view.chat_id() else {
                     continue;
                 };
-                if index == active {
+                if index == active && conversation_visible {
                     looking.insert(chat);
                 }
                 let facts = open.entry(chat).or_default();
@@ -162,7 +165,7 @@ impl MainView {
         self.ai_chat.set_reduced_motion(reduced);
 
         // 2. Looks begun, continued and ended; news nobody was looking at.
-        let listed: HashMap<ChatId, i64> = self
+        let mut listed: HashMap<ChatId, i64> = self
             .explore
             .chats_mut()
             .chats()
@@ -170,12 +173,24 @@ impl MainView {
             .map(|chat| (chat.id, chat.updated_at.millis()))
             .collect();
         let was_looking = std::mem::take(&mut self.chats_looking);
+        let bot_chats: Vec<_> = self.explore.bots().main_message_metadata().collect();
+        listed.extend(bot_chats.iter().map(|(_, chat, at)| (*chat, *at)));
+        if open.values().any(|facts| facts.moved) {
+            self.explore.bots_mut().owe_activity();
+        }
         // A chat that came into view, and where its NEW divider goes: after
         // the message seen last, when something arrived since (D84). Read
         // before the look marks it seen.
         let mut came_into_view: Vec<(ChatId, Option<MessageId>)> = Vec::new();
-        let statuses = change_book(|book| {
+        let (statuses, unread_bots) = change_book(|book| {
             let mut moved = false;
+            // Match Chats' initial baseline: old unmarked history is seen,
+            // but subsequent activity in a closed conversation is unread.
+            for (_, chat, at) in &bot_chats {
+                if book.mark(*chat).is_none() {
+                    moved |= book.seen(*chat, *at, None);
+                }
+            }
             for (chat, facts) in &open {
                 if looking.contains(chat) {
                     if !was_looking.contains(chat) {
@@ -211,8 +226,19 @@ impl MainView {
                     ChatStatus::of(facts.working, facts.needs_you, unread(*chat)),
                 );
             }
-            (statuses, moved)
+            let unread_bots = bot_chats
+                .iter()
+                // A Bot row uses only its eligible published-main timestamp.
+                // Generic chat arrival flags also include requests and cards.
+                .filter_map(|(bot, chat, at)| {
+                    (!looking.contains(chat)
+                        && book.mark(*chat).is_some_and(|mark| *at > mark.at_ms))
+                    .then_some(*bot)
+                })
+                .collect();
+            ((statuses, unread_bots), moved)
         });
+        changed |= self.explore.bots_mut().set_unread(unread_bots);
         self.chats_looking = looking;
         let divider_for = |chat: Option<ChatId>| {
             chat.and_then(|chat| {
@@ -226,7 +252,7 @@ impl MainView {
         let mut turning = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
-                if let TabView::AiChat(view) = &mut tab.view {
+                if let Some(view) = tab.view.chat_view_mut() {
                     // Opened on what is new, or the divider of a look
                     // before put away.
                     if let Some((chat, from)) = divider_for(view.chat_id()) {
@@ -257,6 +283,10 @@ impl MainView {
         if self.explore.showing_chats() {
             turning |= self.explore.chats_mut().animating();
         }
+        changed |= self.explore.bots_mut().set_reduced_motion(reduced);
+        turning |= self.sidebar.is_open()
+            && self.explore.showing_bots()
+            && self.explore.bots().animating();
         changed || turning
     }
 
@@ -270,7 +300,7 @@ impl MainView {
         for (path, group) in self.panes.iter_groups() {
             let active = group.active();
             for (index, tab) in group.tabs().iter().enumerate() {
-                let TabView::AiChat(view) = &tab.view else {
+                let Some(view) = tab.view.chat_view() else {
                     continue;
                 };
                 turning |= view.status().animating(self.reduced_motion);
@@ -282,6 +312,9 @@ impl MainView {
             }
         }
         turning |= self.explore.showing_chats() && self.explore.chats_turning();
+        turning |= self.sidebar.is_open()
+            && self.explore.showing_bots()
+            && self.explore.bots().animating();
         if turning {
             let at = Instant::now() + koru_chats_ui::status::FRAME;
             deadline = Some(deadline.map_or(at, |was| was.min(at)));

@@ -227,7 +227,7 @@ fn orchestrator_turn_end_rows(cleared: &[Attention], control: ControlState) -> V
         HandoverPending { .. } => running(cleared, hp(true)),
         Human { .. } => running(cleared, human(true)),
     };
-    vec![
+    let rows = vec![
         (
             E::TurnCompleted {
                 originator: ByOrchestrator,
@@ -256,7 +256,8 @@ fn orchestrator_turn_end_rows(cleared: &[Attention], control: ControlState) -> V
             },
             S::Cancelled,
         ),
-    ]
+    ];
+    rows
 }
 
 /// The rows for a `Running` state under human control with no approval

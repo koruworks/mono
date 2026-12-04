@@ -7,6 +7,9 @@
 
 use std::collections::BTreeMap;
 
+pub use koru_ai_core::bots::{BotCommand, BotResponse};
+pub mod bot_routines;
+pub mod bot_threads;
 use koru_ai_core::{
     AiError, AiEvent, AiProviderId, AiSearchPage, AiSurface, AiUsage, AttemptStatus, Chat, ChatId,
     ChatToolPolicy, ContextRef, DocumentDestination, DocumentExport, DocumentExportId,
@@ -19,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use koru_ai_core::NeededYouReason;
 pub use koru_ai_core::{
     AttachmentKind, AttachmentSource, ChatAttachment, ChatAttachmentId, ListChatsToolRequest,
     ListChatsToolResponse, ReadChatToolRequest, ReadChatToolResponse, SearchChatsToolRequest,
@@ -67,6 +71,169 @@ pub mod attachment_codes {
     pub const WORKSPACE_NOT_GRANTED: &str = "workspace_not_granted";
     /// An `@` file is trashed, not a file, or its blob is offline.
     pub const WORKSPACE_FILE_UNAVAILABLE: &str = "workspace_file_unavailable";
+}
+
+/// Refusals of a Bot or a Bot conversation that lifecycle holds still
+/// (P1.7). Each is returned before any mutation; none is an ordinary-chat
+/// fallback.
+pub mod bot_lifecycle_codes {
+    /// The conversation is in Trash on its own (its Bot is not): restore the
+    /// conversation first.
+    pub const TRASHED: &str = "bot_conversation_trashed";
+    /// The Bot is in Trash, and with it every conversation of it: restore the
+    /// Bot first (additive).
+    pub const BOT_TRASHED: &str = "bot_trashed";
+    /// An Archive, Trash, Restore or Purge of this conversation or its Bot is
+    /// still in progress or parked incomplete.
+    pub const PENDING: &str = "bot_lifecycle_pending";
+    /// The Bot is archived: its history reads, nothing changes it until it
+    /// is unarchived.
+    pub const ARCHIVED: &str = "bot_archived";
+}
+
+/// Refusals of an owner control of one Bot Routine (P4.3): enable, pause,
+/// edit, Test and the access edit. Each is answered before anything is
+/// written on the AI side. A client shows its own localized sentence for a
+/// code and never the message. The existing Bot codes (`not_found`,
+/// `wrong_owner`, `workspace_unavailable`, `revision_conflict`,
+/// `request_conflict`, `bot_operation_pending`) and the lifecycle codes
+/// (`bot_trashed`, `bot_archived`, `bot_lifecycle_pending`) are answered for
+/// these commands too.
+pub mod bot_routine_codes {
+    /// The Routine's creation is not finished (`bound`).
+    pub const NOT_BOUND: &str = "routine_not_bound";
+    /// The Routine's Schedule was deleted or is in Trash.
+    pub const NOT_LIVE: &str = "routine_not_live";
+    /// Another computer owns the Routine, or a handoff is pending: change
+    /// it there.
+    pub const OWNER_ELSEWHERE: &str = "routine_owner_elsewhere";
+    /// Another control of this Routine is not resolved yet. Retryable.
+    pub const CONTROL_PENDING: &str = "routine_control_pending";
+    /// The Schedule's owner did not answer in time: the control may or may
+    /// not have been applied. Read the Routine again. Retryable; a retry
+    /// with the same revision is safe.
+    pub const CONTROL_UNKNOWN: &str = "routine_control_unknown";
+    /// The Routine is already in the requested state.
+    pub const STATE_CONFLICT: &str = "routine_state_conflict";
+    /// The Schedule's owner is unreachable or cannot serve Routines now.
+    /// Retryable.
+    pub const UNAVAILABLE: &str = "routine_unavailable";
+    /// Enable or Test: the Routine cannot run now. `details.reasons` lists
+    /// why, in order, from [`super::bot_routine_not_ready_reasons`].
+    pub const NOT_READY: &str = "routine_not_ready";
+    /// Test and the access edit need the Routine paused; it is on.
+    pub const MUST_BE_PAUSED: &str = "routine_must_be_paused";
+    /// Test: under ten seconds are left of the current minute. Retryable at
+    /// the start of the next minute.
+    pub const TEST_MINUTE_ENDING: &str = "routine_test_minute_ending";
+    /// Test: the Routine changed within this minute. Retryable at the start
+    /// of the next minute.
+    pub const TEST_TOO_SOON: &str = "routine_test_too_soon";
+    /// Test: this minute already ran or was skipped.
+    pub const TEST_MINUTE_TAKEN: &str = "routine_test_minute_taken";
+    /// Test: another Test is starting on this computer. Retryable.
+    pub const TEST_BUSY: &str = "routine_test_busy";
+    /// Access edit: a Run of this Routine has not finished. Retryable.
+    pub const RUN_IN_PROGRESS: &str = "routine_run_in_progress";
+    /// Access edit: an earlier edit of this Routine is still being applied.
+    /// Retryable.
+    pub const ACCESS_PENDING: &str = "routine_access_pending";
+}
+
+/// The reasons `routine_not_ready` lists in `details.reasons`, in this order.
+pub mod bot_routine_not_ready_reasons {
+    /// The Bot is paused: resume the Bot first.
+    pub const BOT_PAUSED: &str = "bot_paused";
+    pub const BOT_ARCHIVED: &str = "bot_archived";
+    pub const CREATION_NOT_BOUND: &str = "creation_not_bound";
+    /// The Routine's access cannot be read: choose its access again.
+    pub const ACCESS_UNAVAILABLE: &str = "access_unavailable";
+    /// An access change is still being applied.
+    pub const ACCESS_PENDING: &str = "access_pending";
+}
+
+/// Refusals of a Bot creation's request with a stable code of their own,
+/// beside the reasons a recorded creation carries (P1.8). Each is answered
+/// before anything is recorded, never retryable.
+pub mod bot_creation_codes {
+    /// The selected folder is Koru's own data: the AI data root or the
+    /// Store's data root, or any folder inside either (every managed Bot
+    /// folder is inside the AI root), compared by their canonical paths. A
+    /// folder that merely contains one of them, such as the person's home
+    /// folder, is not refused. A folder that does not exist or is not a
+    /// folder stays `invalid_request`.
+    pub const FOLDER_RESERVED: &str = "folder_reserved";
+}
+
+/// Refusals of the team pause (M8, P8.1). A client shows its own localized
+/// sentence for a code and never the message. Additive: the codes of every
+/// other Bot command are unchanged, and the AI wire version is not moved by
+/// them.
+pub mod bot_team_codes {
+    /// The team is paused. New work is refused: a message to an idle Bot, a
+    /// retry, a start or continue, turning a Routine on, a Routine test, and
+    /// one Bot's ask to another. Reading, Stop, a message to a Bot that is
+    /// working, answering a question, and every edit are not refused.
+    pub const TEAM_PAUSED: &str = "team_paused";
+    /// `expected_team_revision` is not the team's current revision. Read
+    /// the team pause again.
+    pub const TEAM_REVISION_CONFLICT: &str = "team_revision_conflict";
+    /// Every code of this module.
+    pub const ALL: [&str; 2] = [TEAM_PAUSED, TEAM_REVISION_CONFLICT];
+}
+
+/// **Why a local agent cannot run, as far as its readiness check knows**
+/// (Bots P1.8), carried as `details.reason` beside a failure's own code. It
+/// is additive: the code stays the contract, a reader that does not know the
+/// field or a value reads the code alone, and a failure's `retryable` is
+/// unchanged by it.
+///
+/// It appears on an agent's readiness (`ProviderValidationResponse.failure`,
+/// beside its `agent_*` code, where a reason can be finer than the code: an
+/// `agent_check_failed` that timed out, an `agent_unsupported_version` that
+/// is simply too old) and on a Bot `create`, `update` or
+/// `create_bot_with_role` refused because its agent cannot run (beside
+/// `agent_models_failed` or `runtime_unavailable`). It is absent when
+/// nothing more is known than the code says (an unanswered readiness
+/// question, `agent_models_listing`).
+pub mod agent_readiness_reasons {
+    /// No session host answers in this AI service.
+    pub const SERVICE_UNAVAILABLE: &str = "agent_service_unavailable";
+    /// The session host is still checking the agent.
+    pub const CHECKING: &str = "agent_checking";
+    /// The agent's program is not on this computer, or the session host knows
+    /// no such agent; the two are not told apart.
+    pub const NOT_INSTALLED: &str = "agent_not_installed";
+    /// The agent's own program is here but the program its chats run (an
+    /// adapter such as `claude-agent-acp`) is not.
+    pub const ADAPTER_MISSING: &str = "agent_adapter_missing";
+    /// A part the agent's adapter needs to run is missing (Claude's native
+    /// binary for its SDK wrapper).
+    pub const RUNTIME_MISSING: &str = "agent_runtime_missing";
+    /// The agent needs signing in.
+    pub const SIGNED_OUT: &str = "agent_signed_out";
+    /// The agent printed a version older than the release Koru accepts;
+    /// updating fixes it.
+    pub const VERSION_TOO_OLD: &str = "agent_version_too_old";
+    /// The agent printed a version that is not on the reviewed list Koru
+    /// accepts (usually newer than the newest reviewed release).
+    pub const VERSION_NOT_REVIEWED: &str = "agent_version_not_reviewed";
+    /// Refused for its version or its handshake with no version to compare
+    /// (none could be read, or the refusal was the protocol).
+    pub const UNSUPPORTED_VERSION: &str = "agent_unsupported_version";
+    /// The agent's program did not start on this computer: it could not be
+    /// spawned, or it exited before printing its version.
+    pub const FAILED_TO_START: &str = "agent_failed_to_start";
+    /// The check ran out of time.
+    pub const CHECK_TIMED_OUT: &str = "agent_check_timed_out";
+    /// The check failed in another way (the handshake was refused, the
+    /// program exited mid-handshake, an I/O or framing failure).
+    pub const CHECK_FAILED: &str = "agent_check_failed";
+    /// The agent is ready, but listing its models failed.
+    pub const LISTING_FAILED: &str = "agent_listing_failed";
+    /// The agent is ready and listed its models; the chosen one is not
+    /// among them.
+    pub const MODEL_NOT_OFFERED: &str = "agent_model_not_offered";
 }
 
 pub const AI_WIRE_VERSION: u32 = 1;
@@ -197,6 +364,22 @@ pub struct MessageUsage {
     /// The latest active-context report from the attempt for this reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ReportedContextUsage>,
+    /// Why the engine ended this reply, as a closed stable code, never
+    /// provider text: one of the `bot_input_*` codes the live `failed` event
+    /// carried (O36), or `bot_decision_declined` / `bot_decision_needed_you`
+    /// for a Bot turn that ended as "Needed you" (O128, the live `needed_you`
+    /// event). Absent on every other reply. Such a reply may report no usage,
+    /// so an entry may carry only this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_code: Option<String>,
+    /// For a Bot conversation's owner, the Run that wrote this reply, as
+    /// `read_run` accepts it with this `message_id` and the conversation's
+    /// `chat_id` (a copied reply in a branch names the Run it was copied
+    /// from). Absent on every reply no Run the execution owner holds wrote,
+    /// and in every ordinary chat. A reply that reports no usage may carry
+    /// only this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<koru_ai_core::bots::RunId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -208,6 +391,12 @@ pub struct MessageSources {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatTranscript {
     pub chat: Chat,
+    /// The retained pending or streaming attempt for this chat's pending
+    /// assistant message, including before any text or tool activity exists.
+    /// Its model is the accepted turn's; `chat.current_model` is the next
+    /// turn's choice. Absent on terminal history and older server responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_attempt: Option<InferenceAttempt>,
     pub tool_policy: ChatToolPolicy,
     #[serde(default)]
     pub tool_activities: Vec<ToolActivity>,
@@ -370,6 +559,10 @@ pub struct BranchChatResponse {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetryTurnRequest {
+    /// Explicit submission destination for a Bot conversation. Ordinary chats
+    /// omit it; a Bot never infers this grant from its home workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_workspace: Option<WorkspaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini_app_host: Option<koru_ai_core::mini_apps::HostContext>,
     /// Exact captured declaration paired with the live target; never persisted.
@@ -442,6 +635,10 @@ pub const MAX_CONTEXT_REFS: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendTurnRequest {
+    /// Explicit submission destination for a Bot conversation. Ordinary chats
+    /// omit it; a Bot never infers this grant from its home workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_workspace: Option<WorkspaceId>,
     /// Native host provenance for this live request only. Never persisted or
     /// accepted from a model tool argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -651,6 +848,31 @@ pub enum PublicAiEvent {
         attempt_id: InferenceAttemptId,
         at: Timestamp,
     },
+    /// A Bot turn ended because its decision wait closed without the work
+    /// continuing ("Needed you", O128). Terminal and **not a failure**.
+    /// `reason` is only what the closure positively knows: absent when it
+    /// could not tell the reasons apart, and read as absent when a newer
+    /// server sends a reason this client does not know.
+    NeededYou {
+        attempt_id: InferenceAttemptId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_needed_you_reason"
+        )]
+        #[schemars(with = "Option<NeededYouReason>")]
+        reason: Option<NeededYouReason>,
+        at: Timestamp,
+    },
+}
+
+/// A reason this client does not know reads as absent, never as an error:
+/// the event stays the closing event it is.
+fn known_needed_you_reason<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NeededYouReason>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 impl PublicAiEvent {
@@ -672,14 +894,18 @@ impl PublicAiEvent {
             | Self::Citation { attempt_id, .. }
             | Self::Completed { attempt_id, .. }
             | Self::Failed { attempt_id, .. }
-            | Self::Cancelled { attempt_id, .. } => *attempt_id,
+            | Self::Cancelled { attempt_id, .. }
+            | Self::NeededYou { attempt_id, .. } => *attempt_id,
         }
     }
 
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Completed { .. } | Self::Failed { .. } | Self::Cancelled { .. }
+            Self::Completed { .. }
+                | Self::Failed { .. }
+                | Self::Cancelled { .. }
+                | Self::NeededYou { .. }
         )
     }
 }
@@ -771,13 +997,19 @@ impl TryFrom<AiEvent> for PublicAiEvent {
             },
             AiEvent::Failed {
                 attempt_id,
-                error,
+                mut error,
                 at,
-            } => Self::Failed {
-                attempt_id,
-                error,
-                at,
-            },
+            } => {
+                // Only the engine's own stable codes reach a client (O36).
+                error.stop_code = error
+                    .stop_code
+                    .filter(|code| koru_ai_core::is_engine_stop_code(code));
+                Self::Failed {
+                    attempt_id,
+                    error,
+                    at,
+                }
+            }
             AiEvent::Cancelled { attempt_id, at } => Self::Cancelled { attempt_id, at },
             AiEvent::Notice {
                 attempt_id,
@@ -1088,11 +1320,40 @@ pub struct CancelModelPullResponse {
 
 #[cfg(test)]
 mod tests {
+    mod active_attempt;
+
+    #[test]
+    fn m8_team_codes_are_distinct_stable_and_match_the_owners_refusals() {
+        use koru_ai_core::bots::BotError;
+        assert_eq!(crate::AI_WIRE_VERSION, 1);
+        assert_eq!(
+            crate::bot_team_codes::ALL,
+            ["team_paused", "team_revision_conflict"]
+        );
+        assert_eq!(
+            BotError::TeamPaused.code(),
+            crate::bot_team_codes::TEAM_PAUSED
+        );
+        assert_eq!(
+            BotError::TeamRevisionConflict.code(),
+            crate::bot_team_codes::TEAM_REVISION_CONFLICT
+        );
+        // Not the code a paused Bot's own refusal carries today.
+        assert_ne!(BotError::TeamPaused.code(), BotError::Forbidden.code());
+        for code in crate::bot_team_codes::ALL {
+            assert!(
+                code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{code}"
+            );
+        }
+    }
+
     use super::*;
 
     fn transcript() -> ChatTranscript {
         let chat_id = ChatId::new();
         ChatTranscript {
+            active_attempt: None,
             chat: Chat {
                 id: chat_id,
                 title: "Compatibility fixture".into(),
@@ -1108,6 +1369,7 @@ mod tests {
                 agent_fast: None,
                 pinned_at: None,
                 profile_id: None,
+                bot: None,
                 created_at: Timestamp::from_millis(1),
                 updated_at: Timestamp::from_millis(1),
             },
@@ -1215,6 +1477,68 @@ mod tests {
         assert!(serde_json::from_value::<CancelAttemptResponse>(response).is_ok());
     }
 
+    /// An ordinary chat's transcript, pinned byte for byte: what the Bots
+    /// API adds for a Bot conversation's replies must leave these bytes
+    /// exactly as they were.
+    #[test]
+    fn an_ordinary_transcript_keeps_its_golden_bytes() {
+        let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02x}");
+        let chat_id = ChatId::parse(&id(1)).unwrap();
+        let mut transcript = transcript();
+        transcript.chat.id = chat_id;
+        transcript.tool_policy.chat_id = chat_id;
+        let message = |n: u8, ordinal, role, markdown: &str| Message {
+            id: MessageId::parse(&id(n)).unwrap(),
+            chat_id,
+            ordinal,
+            role,
+            state: koru_ai_core::MessageState::Complete,
+            markdown: markdown.into(),
+            origin_message_id: None,
+            provider: None,
+            requested_model: None,
+            resolved_model: None,
+            error_class: None,
+            created_at: Timestamp::from_millis(2),
+            completed_at: Some(Timestamp::from_millis(3)),
+        };
+        transcript.messages = vec![
+            message(2, 0, koru_ai_core::ChatRole::User, "Question"),
+            message(3, 1, koru_ai_core::ChatRole::Assistant, "Answer"),
+        ];
+        transcript.usage = vec![MessageUsage {
+            message_id: MessageId::parse(&id(3)).unwrap(),
+            usage: AiUsage {
+                prompt_tokens: Some(12),
+                completion_tokens: Some(34),
+                ..AiUsage::default()
+            },
+            context: Some(ReportedContextUsage { used: 5, size: 10 }),
+            stop_code: None,
+            run_id: None,
+        }];
+        let bytes = serde_json::to_string(&transcript).unwrap();
+        assert_eq!(bytes, ORDINARY_TRANSCRIPT);
+        assert_eq!(
+            serde_json::from_str::<ChatTranscript>(ORDINARY_TRANSCRIPT).unwrap(),
+            transcript
+        );
+        // An entry written without the optional fields still reads: losing
+        // a `#[serde(default)]` would fail here, where the bytes above
+        // cannot tell.
+        let mut sparse: serde_json::Value = serde_json::from_str(ORDINARY_TRANSCRIPT).unwrap();
+        sparse["usage"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("context");
+        let read = serde_json::from_value::<ChatTranscript>(sparse).unwrap();
+        assert_eq!(read.usage[0].context, None);
+        assert_eq!(read.usage[0].stop_code, None);
+        assert_eq!(read.usage[0].run_id, None);
+    }
+
+    const ORDINARY_TRANSCRIPT: &str = r#"{"chat":{"id":"00000000-0000-4000-8000-000000000001","title":"Compatibility fixture","private":false,"current_model":{"provider":"mock","requested_model":"mock-v1","default_reasoning":"default"},"branched_from":null,"created_at":1,"updated_at":1},"tool_policy":{"chat_id":"00000000-0000-4000-8000-000000000001","mode":"manual","workspace_ids":[]},"tool_activities":[],"messages":[{"id":"00000000-0000-4000-8000-000000000002","chat_id":"00000000-0000-4000-8000-000000000001","ordinal":0,"role":"user","state":"complete","markdown":"Question","origin_message_id":null,"provider":null,"requested_model":null,"resolved_model":null,"error_class":null,"created_at":2,"completed_at":3},{"id":"00000000-0000-4000-8000-000000000003","chat_id":"00000000-0000-4000-8000-000000000001","ordinal":1,"role":"assistant","state":"complete","markdown":"Answer","origin_message_id":null,"provider":null,"requested_model":null,"resolved_model":null,"error_class":null,"created_at":2,"completed_at":3}],"blocks":[],"pinned_documents":[],"feedback":[],"usage":[{"message_id":"00000000-0000-4000-8000-000000000003","usage":{"prompt_tokens":12,"cached_prompt_tokens":null,"completion_tokens":34,"reasoning_tokens":null,"total_tokens":null,"source":"unavailable"},"context":{"used":5,"size":10}}],"sources":[],"attachments":[]}"#;
+
     #[test]
     fn transcripts_without_usage_remain_compatible() {
         let mut response = serde_json::to_value(transcript()).unwrap();
@@ -1230,14 +1554,17 @@ mod tests {
             message_id: MessageId::new(),
             usage: AiUsage::default(),
             context: None,
+            stop_code: None,
+            run_id: None,
         };
         let mut value = serde_json::to_value(&entry).unwrap();
         assert!(value.get("context").is_none());
+        assert!(value.get("stop_code").is_none());
         let decoded = serde_json::from_value::<MessageUsage>(value.clone()).unwrap();
         assert_eq!(decoded, entry);
 
         value["context"] = serde_json::json!({"used": 48_000, "size": 258_400});
-        let decoded = serde_json::from_value::<MessageUsage>(value).unwrap();
+        let decoded = serde_json::from_value::<MessageUsage>(value.clone()).unwrap();
         assert_eq!(
             decoded.context,
             Some(ReportedContextUsage {
@@ -1245,6 +1572,27 @@ mod tests {
                 size: 258_400,
             })
         );
+        // A refused reply's stable code reads back; an older reader ignores it.
+        value["stop_code"] = serde_json::json!("bot_input_pictures_refused");
+        let decoded = serde_json::from_value::<MessageUsage>(value.clone()).unwrap();
+        assert_eq!(
+            decoded.stop_code.as_deref(),
+            Some("bot_input_pictures_refused")
+        );
+        // A Bot reply's Run reads back, and a reader that predates it, which
+        // rejects no unknown field, ignores it.
+        let run = koru_ai_core::bots::RunId::mint();
+        value["run_id"] = serde_json::json!(run);
+        let decoded = serde_json::from_value::<MessageUsage>(value.clone()).unwrap();
+        assert_eq!(decoded.run_id, Some(run));
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Older {
+            message_id: MessageId,
+            usage: AiUsage,
+            stop_code: Option<String>,
+        }
+        assert!(serde_json::from_value::<Older>(value).is_ok());
     }
 
     #[test]
@@ -1515,5 +1863,78 @@ mod tests {
         let back: PublicAiEvent = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(back, event);
         assert_eq!(value["text"], "plan");
+    }
+
+    /// O128: the "Needed you" closing event is terminal, is not a failure,
+    /// and round-trips with its positively known reason.
+    #[test]
+    fn needed_you_is_a_terminal_closing_event_not_a_failure() {
+        let attempt_id = InferenceAttemptId::new();
+        let event = PublicAiEvent::NeededYou {
+            attempt_id,
+            reason: Some(NeededYouReason::Declined),
+            at: Timestamp::from_millis(7),
+        };
+        assert!(event.is_terminal());
+        assert_eq!(event.attempt_id(), attempt_id);
+        assert!(!matches!(event, PublicAiEvent::Failed { .. }));
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["type"], "needed_you");
+        assert_eq!(value["reason"], "declined");
+        assert_eq!(
+            serde_json::from_value::<PublicAiEvent>(value).unwrap(),
+            event
+        );
+        let unknown = PublicAiEvent::NeededYou {
+            attempt_id,
+            reason: None,
+            at: Timestamp::from_millis(7),
+        };
+        assert!(
+            serde_json::to_value(&unknown)
+                .unwrap()
+                .get("reason")
+                .is_none()
+        );
+    }
+
+    /// A reason this client does not know, or none at all, still decodes as
+    /// the closing event, with no reason: never an invalid stream event.
+    #[test]
+    fn needed_you_with_an_unknown_or_absent_reason_still_decodes() {
+        let attempt_id = InferenceAttemptId::new();
+        for reason in [
+            Some(serde_json::json!("a_reason_from_a_newer_server")),
+            Some(serde_json::json!(null)),
+            None,
+        ] {
+            let mut value = serde_json::json!({
+                "type": "needed_you",
+                "attempt_id": attempt_id,
+                "at": 7,
+            });
+            if let Some(reason) = reason {
+                value["reason"] = reason;
+            }
+            assert_eq!(
+                serde_json::from_value::<PublicAiEvent>(value).unwrap(),
+                PublicAiEvent::NeededYou {
+                    attempt_id,
+                    reason: None,
+                    at: Timestamp::from_millis(7),
+                }
+            );
+        }
+        let value = serde_json::json!({
+            "type": "needed_you", "attempt_id": attempt_id, "reason": "not_answered", "at": 7,
+        });
+        assert_eq!(
+            serde_json::from_value::<PublicAiEvent>(value).unwrap(),
+            PublicAiEvent::NeededYou {
+                attempt_id,
+                reason: Some(NeededYouReason::NotAnswered),
+                at: Timestamp::from_millis(7),
+            }
+        );
     }
 }

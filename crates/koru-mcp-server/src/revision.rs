@@ -50,11 +50,11 @@ pub(crate) fn validate_base(doc: &WorkspaceDoc, encoded: &str) -> Result<(), Too
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Result<Vec<u8>, ToolError> {
+pub(crate) fn unhex(s: &str) -> Result<Vec<u8>, ToolError> {
     if !s.len().is_multiple_of(2) {
         return Err(ToolError::invalid("revision is not hexadecimal"));
     }

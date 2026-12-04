@@ -92,6 +92,7 @@ impl CodexControl {
             approval_id,
             summary: approval_summary(method).to_owned(),
             choices,
+            detail: approval_detail(params),
         })?;
         self.queue(AgentEvent::ProviderState {
             provider: provider_kind(),
@@ -152,10 +153,7 @@ impl CodexControl {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 self.streamed_messages.insert((turn_id, item_id.to_owned()));
-                self.queue(AgentEvent::MessageDelta {
-                    turn_id,
-                    text: text.to_owned(),
-                })
+                self.say(turn_id, item_id, text)
             }
             "item/started" => self.handle_item(params, false),
             "item/completed" => self.handle_item(params, true),
@@ -239,6 +237,7 @@ impl CodexControl {
                 tool_call_id,
                 label: label.to_owned(),
                 input: normalize::item_input(item),
+                parent: None,
             })
         }
     }
@@ -264,12 +263,40 @@ impl CodexControl {
             return Ok(());
         }
         match item.get("text").and_then(Value::as_str) {
-            Some(text) if !text.is_empty() => self.queue(AgentEvent::MessageDelta {
-                turn_id,
-                text: text.to_owned(),
-            }),
+            Some(text) if !text.is_empty() => self.say(turn_id, item_id, text),
             _ => Ok(()),
         }
+    }
+
+    /// **Words of message `item_id`**, as the reply's. Codex says a turn in
+    /// separate messages — *"I'll link the footer and check the page."*,
+    /// then, after work it may report as no tool at all, *"The footer now
+    /// links …"* — and the reply's stream has nothing between them, so the
+    /// second ran on from the first's full stop (Steven, 2026-12-01: "No
+    /// space after dot?"). A message that follows another starts a new
+    /// paragraph; the worker's reply seam then adds no second one.
+    fn say(
+        &mut self,
+        turn_id: AgentTurnId,
+        item_id: &str,
+        text: &str,
+    ) -> Result<(), ProviderFailure> {
+        if text.is_empty() {
+            return self.queue(AgentEvent::MessageDelta {
+                turn_id,
+                text: String::new(),
+            });
+        }
+        let follows = self
+            .speaking
+            .insert(turn_id, item_id.to_owned())
+            .is_some_and(|last| last != item_id);
+        let text = if follows && !text.starts_with('\n') {
+            format!("\n\n{text}")
+        } else {
+            text.to_owned()
+        };
+        self.queue(AgentEvent::MessageDelta { turn_id, text })
     }
 
     /// **A picture the agent chose to look at** (koru-ai D38): a step,
@@ -305,6 +332,7 @@ impl CodexControl {
                     tool_call_id,
                     label: LABEL.to_owned(),
                     input: normalize::item_input(item),
+                    parent: None,
                 })?;
                 if !completed {
                     self.tools.insert(key, tool_call_id);
@@ -469,6 +497,7 @@ impl CodexControl {
             .retain(|(attachment_turn_id, _), _| *attachment_turn_id != turn_id);
         self.streamed_messages
             .retain(|(message_turn_id, _)| *message_turn_id != turn_id);
+        self.speaking.remove(&turn_id);
         let status = turn
             .get("status")
             .and_then(Value::as_str)
@@ -510,5 +539,51 @@ impl CodexControl {
             .and_then(Value::as_str)
             .and_then(|value| self.native_turns.get(value))
             .copied()
+    }
+}
+
+/// **What an approval asks for exactly** (2026-12-01: "Is not clear what
+/// command the bot wants to run"): the command line a command asks to run
+/// — a string, or its arguments — else the reason Codex gives.
+fn approval_detail(params: &Value) -> Option<String> {
+    let command = match &params["command"] {
+        Value::String(line) => Some(line.clone()),
+        Value::Array(parts) => Some(
+            parts
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        _ => None,
+    };
+    command
+        .and_then(|line| koru_session_protocol::bound_tool_content(&line))
+        .or_else(|| {
+            params["reason"]
+                .as_str()
+                .and_then(koru_session_protocol::bound_tool_content)
+        })
+}
+
+#[cfg(test)]
+mod approval_detail_tests {
+    use serde_json::json;
+
+    #[test]
+    fn an_approval_names_its_command_or_its_reason() {
+        assert_eq!(
+            super::approval_detail(&json!({"command": "npm test", "reason": "network"})).as_deref(),
+            Some("npm test")
+        );
+        assert_eq!(
+            super::approval_detail(&json!({"command": ["git", "push"]})).as_deref(),
+            Some("git push")
+        );
+        assert_eq!(
+            super::approval_detail(&json!({"reason": "Write outside the folder"})).as_deref(),
+            Some("Write outside the folder")
+        );
+        assert_eq!(super::approval_detail(&json!({})), None);
     }
 }

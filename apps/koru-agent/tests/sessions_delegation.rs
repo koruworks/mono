@@ -225,6 +225,7 @@ fn a_delegated_create_is_refused_without_the_capability_on_either_side() {
         credential: None,
         tools: McpToolAllowlist::default(),
         resume: None,
+        children_allowed: false,
     };
     let provider = ProviderKind::from_str("codex").unwrap();
     let codex = SessionProfileKey::BuiltIn(BuiltInProfileKey::from_str("codex").unwrap());
@@ -334,6 +335,7 @@ fn a_delegated_codex_launch_carries_its_mcp_rendering_to_the_process() {
                 )
                 .unwrap(),
                 resume: None,
+                children_allowed: false,
             },
             root.path().to_path_buf(),
             size(),
@@ -435,6 +437,7 @@ fn a_delegated_codex_launch_carries_its_mcp_rendering_to_the_process() {
             credential: None,
             tools: McpToolAllowlist::default(),
             resume: None,
+            children_allowed: false,
         },
         root.path().to_path_buf(),
         size(),
@@ -834,6 +837,7 @@ fn a_delegated_session_ends_with_its_run_even_while_a_person_holds_control() {
                 credential: None,
                 tools: McpToolAllowlist::default(),
                 resume: None,
+                children_allowed: false,
             },
             root.path().to_path_buf(),
             size(),

@@ -85,8 +85,9 @@ impl Orchestrator {
     /// nothing to put back: the decision about the results is forgotten and
     /// the document is the caller's to move out of the bin.
     pub fn restore(&mut self, run: RunId) -> Result<RunPlace, RunError> {
+        let place = self.place(run)?;
         self.ports.store.clear_deletion(run)?;
-        self.place(run)
+        Ok(place)
     }
 
     /// **The empty.** Everything this device holds about the run, in the

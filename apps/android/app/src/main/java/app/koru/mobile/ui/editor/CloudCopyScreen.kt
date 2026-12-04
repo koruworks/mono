@@ -73,7 +73,7 @@ internal fun CloudCopyScreen(
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(stringResource(R.string.cloud_copy_title)) },
-            navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+            navigationIcon = { app.koru.mobile.ui.BackButton(onBack) },
         )
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {

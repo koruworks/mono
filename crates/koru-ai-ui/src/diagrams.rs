@@ -104,6 +104,7 @@ impl ChatSurface {
         };
         let title = prepared.scene().acc_title.clone().unwrap_or_default();
         self.viewer_opening = None;
+        self.viewer_gallery = (Vec::new(), 0);
         self.response_selection = None;
         self.viewer = Some(crate::attachments::ChatViewer {
             viewer: koru_ui::media_viewer::MediaViewer::open(

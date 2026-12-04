@@ -34,6 +34,7 @@ pub struct AiPrincipal {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AiScope {
+    ManageBots,
     Chat,
     ManageProviders,
     ReadUsage,
@@ -42,6 +43,7 @@ pub enum AiScope {
 impl AiScope {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::ManageBots => "bots.manage",
             Self::Chat => "ai.chat",
             Self::ManageProviders => "ai.manage_providers",
             Self::ReadUsage => "ai.read_usage",
@@ -50,6 +52,7 @@ impl AiScope {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "bots.manage" => Some(Self::ManageBots),
             "ai.chat" => Some(Self::Chat),
             "ai.manage_providers" => Some(Self::ManageProviders),
             "ai.read_usage" => Some(Self::ReadUsage),
@@ -258,6 +261,10 @@ pub trait AiServerPort: Send + Sync {
     /// Send text into a running local agent reply (a steer). Answered once
     /// the agent took it, with the person's message as recorded after the
     /// reply; `steer_unavailable` when the reply cannot take text now.
+    /// A nonretryable `steer_failed` means delivery is uncertain: preserve
+    /// the input for deliberate review, never automatically send it anew.
+    /// Bot retries require the original live operation/fence binding; a
+    /// restart does not reconstruct that binding from a saved message alone.
     fn steer_attempt(
         &self,
         context: RequestContext,

@@ -2,6 +2,18 @@
 
 use super::*;
 
+#[test]
+fn routine_retry_notice_keeps_manual_access_and_next_occurrence_guidance() {
+    let key = Key::BotsErrRoutineRetryUnsupported;
+    assert_eq!(
+        t(Lang::En, key),
+        "Routine retries aren’t available. Send a new manual message or wait for the next occurrence. New messages use Bot access."
+    );
+    for lang in Lang::ALL {
+        assert!(!t(lang, key).trim().is_empty());
+    }
+}
+
 // ------------------------------------------------------- the table is honest
 
 /// The lookup is `ROWS[key as usize]`, so the table has to *be* in key order.
@@ -444,5 +456,31 @@ fn ending_a_step_and_ending_a_run_are_different_sentences_in_every_language() {
             "{}",
             lang.tag()
         );
+    }
+}
+
+/// O128: a Bot turn's "Needed you" closing line has both sentences in every
+/// language, in sentence case, and neither reads as an error.
+#[test]
+fn needed_you_closing_lines_exist_in_every_language() {
+    assert_eq!(
+        t(Lang::En, Key::BotsNeededYouDeclined),
+        "You declined this, so the Bot stopped."
+    );
+    assert_eq!(
+        t(Lang::En, Key::BotsNeededYouUnanswered),
+        "The Bot stopped because it needed your decision."
+    );
+    for key in [Key::BotsNeededYouDeclined, Key::BotsNeededYouUnanswered] {
+        for lang in Lang::ALL {
+            let value = t(lang, key);
+            assert!(!value.trim().is_empty(), "{key:?} in {}", lang.tag());
+            assert_ne!(
+                value,
+                t(lang, Key::AiFailureGeneric),
+                "{key:?} in {}",
+                lang.tag()
+            );
+        }
     }
 }

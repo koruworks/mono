@@ -8,6 +8,12 @@
 use std::path::PathBuf;
 
 mod attachments;
+pub use attachments::{CheckedAttachment, check_attachment};
+mod bots;
+#[cfg(any(test, feature = "fixtures"))]
+#[doc(hidden)]
+pub mod fixtures;
+pub use bots::BotAuthorityAdapter;
 mod chat_tools;
 mod mini_apps;
 mod store_context;
@@ -22,7 +28,11 @@ mod worker;
 
 pub use chat_tools::{AiToolDispatcher, ChatToolAdapter};
 pub use store_context::StoreContextAdapter;
-pub use store_tools::StoreToolAdapter;
+pub use store_tools::pinned::{PinnedPage, PinnedReadError, PinnedUnavailable, read_pinned_page};
+pub use store_tools::{
+    NativeStoreAuthority, StoreToolAdapter, native_document_title, native_store_backend,
+};
+pub use worker::catalog::validate_agent_model_catalog;
 pub use worker::{
     AiWorker, AiWorkerClient, AiWorkerInfo, WORKER_COMMAND_CAPACITY, WorkerConfig, WorkerError,
     WorkerExit, WorkerHandle, WorkerStatus,

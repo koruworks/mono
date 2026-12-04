@@ -28,7 +28,7 @@ fn model() -> ModelSelection {
     }
 }
 
-fn chat(id: ChatId, offset: i64) -> Chat {
+pub(super) fn chat(id: ChatId, offset: i64) -> Chat {
     Chat {
         id,
         title: "Test chat".into(),
@@ -40,9 +40,57 @@ fn chat(id: ChatId, offset: i64) -> Chat {
         agent_fast: None,
         pinned_at: None,
         profile_id: None,
+        bot: None,
         created_at: at(offset),
         updated_at: at(offset),
     }
+}
+
+#[test]
+fn shared_agent_settings_patch_is_atomic_on_late_failure_and_keeps_omitted_fields() {
+    let mut repository = Repository::in_memory().unwrap();
+
+    let id = ChatId::new();
+    let original = chat(id, 0);
+    repository.create_chat(&original).unwrap();
+    repository.connection.execute_batch(
+        "CREATE TEMP TRIGGER reject_settings AFTER UPDATE OF agent_mode, agent_fast ON chats BEGIN SELECT RAISE(ABORT, 'fixture after settings write'); END;",
+    ).unwrap();
+    assert!(
+        repository
+            .patch_chat_agent_settings(id, Some("safe"), Some(true))
+            .is_err()
+    );
+    assert_eq!(repository.chat(id).unwrap(), Some(original.clone()));
+    repository
+        .connection
+        .execute_batch("DROP TRIGGER reject_settings")
+        .unwrap();
+    let changed = repository
+        .patch_chat_agent_settings(id, Some("safe"), Some(true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.agent_mode.as_deref(), Some("safe"));
+    assert_eq!(changed.agent_fast, Some(true));
+    assert_eq!(changed.updated_at, original.updated_at);
+    let partial = repository
+        .patch_chat_agent_settings(id, None, Some(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(partial.agent_mode.as_deref(), Some("safe"));
+    assert_eq!(partial.agent_fast, Some(false));
+    assert_eq!(
+        repository
+            .patch_chat_agent_settings(id, None, None)
+            .unwrap(),
+        Some(partial)
+    );
+    assert!(
+        repository
+            .patch_chat_agent_settings(ChatId::new(), Some("safe"), Some(true))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -247,6 +295,7 @@ fn tool_audit_keeps_only_stable_targets_and_public_failure_context() {
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     };
     repository.create_tool_activity(&activity).unwrap();
     activity.status = ToolActivityStatus::Denied;
@@ -315,6 +364,7 @@ fn an_agent_row_records_where_the_reply_stood_when_it_began() {
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     };
     let agent = row(AgentToolKind::Tool.as_token());
     repository.create_tool_activity(&agent).unwrap();
@@ -414,7 +464,7 @@ fn a_chats_pin_is_durable_listed_and_leaves_its_place() {
     );
 }
 
-fn turn(chat_id: ChatId, operation_id: Uuid, offset: i64) -> PendingTurn {
+pub(super) fn turn(chat_id: ChatId, operation_id: Uuid, offset: i64) -> PendingTurn {
     let user_id = MessageId::new();
     let assistant_id = MessageId::new();
     PendingTurn {
@@ -535,7 +585,7 @@ fn reported_context_is_durable_and_separate_from_response_usage() {
     assert_eq!(saved.usage.prompt_tokens, Some(56_000));
 }
 
-fn complete_turn(
+pub(super) fn complete_turn(
     repository: &mut Repository,
     chat_id: ChatId,
     ordinal: u32,
@@ -949,6 +999,7 @@ fn branch_retry_and_export_preserve_history_and_retry_identity() {
         agent_fast: None,
         pinned_at: None,
         profile_id: None,
+        bot: None,
         created_at: at(4),
         updated_at: at(4),
     };
@@ -1926,7 +1977,7 @@ fn usage_reports_nullable_provider_fields_and_survives_history_until_cleared() {
     assert!(repository.usage(None).unwrap().groups.is_empty());
 }
 
-fn staged(chat_id: ChatId, name: &str, offset: i64) -> koru_ai_core::AttachmentRecord {
+pub(super) fn staged(chat_id: ChatId, name: &str, offset: i64) -> koru_ai_core::AttachmentRecord {
     koru_ai_core::AttachmentRecord {
         chat_id,
         attachment: koru_ai_core::ChatAttachment {

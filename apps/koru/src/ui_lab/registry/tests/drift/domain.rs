@@ -25,8 +25,12 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/approval_modes/elements.rs"),
     ),
     (
-        "crates/koru-ai-ui/src/approval_modes/tokens.rs",
-        include_str!("../../../../../../../crates/koru-ai-ui/src/approval_modes/tokens.rs"),
+        "crates/koru-agent-config-ui/src/modes/tokens.rs",
+        include_str!("../../../../../../../crates/koru-agent-config-ui/src/modes/tokens.rs"),
+    ),
+    (
+        "crates/koru-agent-config-ui/src/modes.rs",
+        include_str!("../../../../../../../crates/koru-agent-config-ui/src/modes.rs"),
     ),
     (
         "crates/koru-ai-ui/src/attachments.rs",
@@ -133,12 +137,12 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/model_picker/fast.rs"),
     ),
     (
-        "crates/koru-ai-ui/src/model_picker/paint.rs",
-        include_str!("../../../../../../../crates/koru-ai-ui/src/model_picker/paint.rs"),
+        "crates/koru-agent-config-ui/src/picker/paint.rs",
+        include_str!("../../../../../../../crates/koru-agent-config-ui/src/picker/paint.rs"),
     ),
     (
-        "crates/koru-ai-ui/src/model_picker/tokens.rs",
-        include_str!("../../../../../../../crates/koru-ai-ui/src/model_picker/tokens.rs"),
+        "crates/koru-agent-config-ui/src/picker/tokens.rs",
+        include_str!("../../../../../../../crates/koru-agent-config-ui/src/picker/tokens.rs"),
     ),
     (
         "crates/koru-ai-ui/src/new_divider.rs",
@@ -1545,6 +1549,12 @@ pub(super) const CRATES: &[Crate] = &[
         ],
         modules: &[
             (
+                "agent_catalog",
+                Module::Excluded(
+                    "data: the coding-agent catalogue the chat and Bots choose runtimes from; draws nothing",
+                ),
+            ),
+            (
                 "agents",
                 Module::Records(&[
                     "H-AI-AGENT-PROVIDERS",
@@ -1559,6 +1569,30 @@ pub(super) const CRATES: &[Crate] = &[
             (
                 "attachments",
                 Module::Records(&["C-AI-ATTACHMENT-STRIP", "H-AI-VIEWER-LIFT"]),
+            ),
+            (
+                "bot_presentation",
+                Module::Excluded(
+                    "Bots branch: how a Bot conversation presents its turns, activity and faces; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_work",
+                Module::Excluded(
+                    "Bots branch: a Bot reply's retained work in its modal reader; UI Lab record pending",
+                ),
+            ),
+            (
+                "chat_find",
+                Module::Excluded(
+                    "Bots branch: find in the chat (Ctrl+F), its bar and its marks on the transcript; UI Lab record pending",
+                ),
+            ),
+            (
+                "reply_actions",
+                Module::Excluded(
+                    "Bots branch: the reply action row's availability, glyphs and tooltips; UI Lab record pending",
+                ),
             ),
             (
                 "chat_status",
@@ -1592,18 +1626,97 @@ pub(super) const CRATES: &[Crate] = &[
             ("footer", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("layout_cache", Module::Records(&["C-AI-CONVERSATION"])),
             ("link_card", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            (
+                "link_preview",
+                Module::Excluded(
+                    "Bots branch: a web link's page title, site icon and card preview, read from the page; UI Lab record pending",
+                ),
+            ),
             ("live_markdown", Module::Records(&["C-AI-CONVERSATION"])),
+            (
+                "managed",
+                Module::Excluded(
+                    "orchestration: the engine-owned conversation's state, read and refreshed for the shared surface; draws nothing",
+                ),
+            ),
+            (
+                "managed_attention",
+                Module::Excluded(
+                    "Bots branch: uncertain writes awaiting a person's decision in a Bot conversation; UI Lab record pending",
+                ),
+            ),
+            (
+                "managed_failure",
+                Module::Excluded(
+                    "orchestration: a Bot turn that could not start and its Retry, Start new and Stop commands; the footer draws them",
+                ),
+            ),
+            (
+                "managed_navigation",
+                Module::Excluded(
+                    "Bots branch: side-thread receipts, previews and reply context in a Bot conversation; UI Lab record pending",
+                ),
+            ),
+            (
+                "managed_questions",
+                Module::Excluded(
+                    "Bots branch: a Bot turn's questions and approvals in the shared form; UI Lab record pending",
+                ),
+            ),
+            (
+                "managed_review",
+                Module::Excluded(
+                    "Bots branch: the Routine result review card over the composer; UI Lab record pending",
+                ),
+            ),
+            (
+                "managed_save",
+                Module::Excluded(
+                    "orchestration: saving a Bot reply as a document through the engine; draws nothing",
+                ),
+            ),
+            (
+                "managed_surface",
+                Module::Excluded(
+                    "orchestration: the shared surface's engine commands, replies and failures for a Bot conversation; draws nothing",
+                ),
+            ),
+            (
+                "managed_tools",
+                Module::Excluded(
+                    "orchestration: live tool observations adapted for the work view; draws nothing",
+                ),
+            ),
             ("microphone", Module::Records(&["C-AI-MICROPHONE-PANEL"])),
             ("model_picker", Module::Records(&["C-AI-MODEL-PICKER"])),
             ("new_divider", Module::Records(&["C-AI-NEW-DIVIDER"])),
+            (
+                "owned",
+                Module::Excluded(
+                    "orchestration: a host-owned chat surface (destination, refusals, absent controls); draws nothing of its own",
+                ),
+            ),
+            (
+                "pins",
+                Module::Excluded(
+                    "test-only: pins recorded before the model picker and approval modes moved crates",
+                ),
+            ),
             ("privacy", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("questions", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("queue", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            ("quote_bar", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("quote_pills", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "reader",
                 Module::Excluded(
                     "io: the bounded background client thread that talks to the AI service (boot, send, stream, export, settings, agent catalogs); every service call crosses it",
+                ),
+            ),
+            (
+                "reconciliation",
+                Module::Excluded(
+                    "orchestration: reconciling a reply's observed and stored state; draws nothing",
                 ),
             ),
             ("restored_scroll", Module::Records(&["C-AI-CONVERSATION"])),

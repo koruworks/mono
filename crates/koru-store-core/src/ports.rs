@@ -315,6 +315,34 @@ pub struct SyncStateEvent {
 /// this is the only thing opened at startup, and opening anything else is a
 /// response to a request.
 pub trait Catalog {
+    /// Local deny evidence, retained independently of content lifecycle.
+    fn native_effect_fence(
+        &self,
+        _binding: &crate::NativeEffectBinding,
+    ) -> Result<Option<crate::NativeEffectFence>> {
+        Err(crate::errors::Error::bare(
+            crate::errors::Code::VersionUnavailable,
+        ))
+    }
+    fn fence_native_effect(
+        &mut self,
+        _binding: &crate::NativeEffectBinding,
+        _at: Timestamp,
+    ) -> Result<crate::NativeEffectFence> {
+        Err(crate::errors::Error::bare(
+            crate::errors::Code::VersionUnavailable,
+        ))
+    }
+    /// Only the Store owner may call this after settling relevant live windows.
+    fn complete_native_effect_drain(
+        &mut self,
+        _binding: &crate::NativeEffectBinding,
+        _at: Timestamp,
+    ) -> Result<crate::NativeEffectDrainReceipt> {
+        Err(crate::errors::Error::bare(
+            crate::errors::Code::VersionUnavailable,
+        ))
+    }
     fn put_profile(&mut self, profile: &Profile) -> Result<()>;
     fn profile(&self, id: ProfileId) -> Result<Option<Profile>>;
     /// Exact retained row, including one hidden by local Profile removal.
@@ -1004,6 +1032,43 @@ pub struct DocumentVersion {
     pub captured_at: Timestamp,
 }
 
+/// Bounded immutable history metadata, without loading its snapshot bytes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DocumentVersionRevision {
+    pub id: DocumentVersionId,
+    pub document: DocumentId,
+    pub version_vector: Vec<u8>,
+}
+
+pub const MAX_HISTORY_REVISION_BYTES: u32 = 65_536;
+
+pub const MAX_BOUNDED_HISTORY_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BOUNDED_HISTORY_POSITION_BYTES: usize = 64 * 1024;
+pub const MAX_CREATION_SCOPE_BYTES: usize = 256;
+pub const MAX_CREATION_KEY_BYTES: usize = 128;
+pub const MAX_CREATION_HASH_BYTES: usize = 128;
+
+/// Size/type-checked encoded history, not integrity proof or read authority.
+/// Validate checksum, imported position and current authority before consuming.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BoundedDocumentVersion {
+    pub id: DocumentVersionId,
+    pub document: DocumentId,
+    pub snapshot: Vec<u8>,
+    pub version_vector: Vec<u8>,
+    pub frontiers: Vec<u8>,
+    pub checksum: String,
+    pub captured_at: Timestamp,
+}
+impl std::fmt::Debug for BoundedDocumentVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedDocumentVersion")
+            .field("id", &self.id)
+            .field("document", &self.document)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A user-visible marker referring to immutable state.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct HistoryEntry {
@@ -1068,6 +1133,36 @@ pub struct SeededDocument {
     pub replayed: bool,
 }
 
+/// Store-owned local creation evidence. This is not replicated attribution or
+/// current authorization. Content and request identifiers are redacted in Debug.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CreationOrigin {
+    pub document: DocumentId,
+    pub scope: String,
+    pub request_key: String,
+    pub request_hash: String,
+    pub initial_update: Vec<u8>,
+    pub created_at: Timestamp,
+}
+impl std::fmt::Debug for CreationOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreationOrigin")
+            .field("document", &self.document)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreationOriginLookup {
+    Missing,
+    Unknown,
+    Known(CreationOrigin),
+}
+#[derive(Debug)]
+pub struct ProvenSeededDocument {
+    pub seeded: SeededDocument,
+    pub origin: CreationOrigin,
+}
+
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
     fn documents(&self) -> Result<Vec<DocumentState>>;
@@ -1090,6 +1185,27 @@ pub trait WorkspaceRepo {
         Err(crate::errors::Error::new(
             crate::errors::Code::StorageFailed,
             "seeded document creation is not implemented by this repository",
+        ))
+    }
+    /// Strict internal creation: candidate replay requires the original scoped
+    /// request binding. Unsupported repositories must not guess absence/proof.
+    fn seed_document_with_origin(&mut self, _seed: &SeedDocument) -> Result<ProvenSeededDocument> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "strict creation is not implemented by this repository",
+        ))
+    }
+    fn creation_origin(&self, _document: DocumentId) -> Result<CreationOriginLookup> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "creation origin is not implemented by this repository",
+        ))
+    }
+    /// Bounded encoded origin evidence. Unsupported is never proof of absence.
+    fn bounded_creation_origin(&self, _document: DocumentId) -> Result<CreationOriginLookup> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "bounded creation origin is not implemented by this repository",
         ))
     }
     /// Drop a document's rows entirely. Separate from unregistering it in the
@@ -1140,6 +1256,18 @@ pub trait WorkspaceRepo {
             "history is not implemented by this repository",
         ))
     }
+    /// Trusted idempotent history capture. Exact identity reuses its first
+    /// marker/time; a conflicting binding or version refuses before mutation.
+    fn capture_history_once(
+        &mut self,
+        _capture: &HistoryCapture<'_>,
+        _identity: HistoryEntryId,
+    ) -> Result<HistoryEntry> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "idempotent history is not implemented by this repository",
+        ))
+    }
     /// Newest first, with an exclusive `(recorded_at, id)` cursor.
     fn history_entries(
         &self,
@@ -1177,6 +1305,28 @@ pub trait WorkspaceRepo {
         Err(crate::errors::Error::new(
             crate::errors::Code::StorageFailed,
             "history is not implemented by this repository",
+        ))
+    }
+    /// Exact keyed encoded evidence, bounded before transfer; no current-body fallback.
+    fn bounded_document_version(
+        &self,
+        _id: DocumentVersionId,
+    ) -> Result<Option<BoundedDocumentVersion>> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "bounded history is not implemented by this repository",
+        ))
+    }
+    /// Exact history metadata only. No fallback to a snapshot read; a missing
+    /// row differs from an oversized or corrupt stored revision.
+    fn document_version_revision(
+        &self,
+        _id: DocumentVersionId,
+        _max_bytes: u32,
+    ) -> Result<Option<DocumentVersionRevision>> {
+        Err(crate::errors::Error::new(
+            crate::errors::Code::StorageFailed,
+            "history revision metadata is not implemented by this repository",
         ))
     }
     /// Rename a marker. The label lives on the marker, never on the immutable

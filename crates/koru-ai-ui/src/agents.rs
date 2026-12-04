@@ -72,26 +72,50 @@ impl AgentStatus {
         }
     }
 
-    /// The word beside an agent that is not simply ready; `None` when it is.
+    /// The word beside an agent that is not simply ready; `None` when it is
+    /// — the agent-configuration control's words for it ([`readiness`]).
     pub(crate) fn word(self, lang: Lang) -> Option<String> {
-        let key = match self {
-            Self::Ready => return None,
-            Self::Checking => Key::TerminalChecking,
-            Self::NotInstalled => Key::TerminalNotInstalled,
-            // Settings' own headline for the same row, where the detail
-            // names the missing program; the picker has room for the word.
-            Self::AdapterMissing => Key::SettingsAgentNeedsAttention,
-            Self::SignedOut => Key::TerminalManagedSignedOut,
-            Self::UnsupportedVersion => Key::AiAgentUnsupportedVersion,
-            Self::CheckFailed => Key::TerminalManagedCheckFailed,
-            Self::Unavailable => Key::AiAgentUnavailable,
-        };
-        Some(t(lang, key).to_owned())
+        readiness(self).word(lang)
     }
 
     pub(crate) fn selectable(self) -> bool {
         self == Self::Ready
     }
+}
+
+/// How ready one agent is, in the agent-configuration control's words, one
+/// for one.
+pub(crate) fn readiness(status: AgentStatus) -> koru_agent_config_ui::picker::Readiness {
+    use koru_agent_config_ui::picker::Readiness;
+    match status {
+        AgentStatus::Checking => Readiness::Checking,
+        AgentStatus::Ready => Readiness::Ready,
+        AgentStatus::NotInstalled => Readiness::NotInstalled,
+        // Settings' own headline for the same row, where the detail names
+        // the missing program; the picker has room for the word.
+        AgentStatus::AdapterMissing => Readiness::AdapterMissing,
+        AgentStatus::SignedOut => Readiness::SignedOut,
+        AgentStatus::UnsupportedVersion => Readiness::UnsupportedVersion,
+        AgentStatus::CheckFailed => Readiness::CheckFailed,
+        AgentStatus::Unavailable => Readiness::Unavailable,
+    }
+}
+
+/// The service's agents in the person's order: by `order`, by key; an agent
+/// it does not name follows the ones it does, in the service's order.
+pub(crate) fn ordered_views<'a>(
+    settings: Option<&'a koru_ai_wire::ProviderSettingsResponse>,
+    order: &[String],
+) -> Vec<&'a AgentProviderView> {
+    let mut agents: Vec<&AgentProviderView> = settings
+        .map(|settings| settings.agents.iter().collect())
+        .unwrap_or_default();
+    agents.sort_by_key(|agent| {
+        agent_key(&agent.id)
+            .and_then(|key| order.iter().position(|known| known == key))
+            .unwrap_or(usize::MAX)
+    });
+    agents
 }
 
 /// What the picker knows about one agent's models.
@@ -104,6 +128,7 @@ pub(crate) enum AgentModels {
 
 /// The groups an agent's models fall into, in the order first seen. The
 /// agent's own `default` entry is the *Default* row, in no group.
+#[cfg(test)]
 pub(crate) fn model_groups(models: &[AgentModelView]) -> Vec<String> {
     let mut groups: Vec<String> = Vec::new();
     for model in listed_models(models) {
@@ -116,6 +141,7 @@ pub(crate) fn model_groups(models: &[AgentModelView]) -> Vec<String> {
 
 /// An agent's models other than its own `default` entry, which is drawn as
 /// the *Default* row at the top instead of a second time in the list.
+#[cfg(test)]
 pub(crate) fn listed_models(models: &[AgentModelView]) -> impl Iterator<Item = &AgentModelView> {
     models
         .iter()
@@ -153,6 +179,7 @@ pub(crate) fn model_label(model: &AgentModelView) -> String {
 }
 
 /// A group's heading: the agent's own name for it, or the id formatted.
+#[cfg(test)]
 pub(crate) fn group_label(models: &[AgentModelView], group: &str) -> String {
     models
         .iter()
@@ -171,71 +198,9 @@ pub(crate) fn default_model_label(models: &[AgentModelView], lang: Lang) -> Stri
         .unwrap_or_else(|| t(lang, Key::AiModelAgentDefault).to_owned())
 }
 
-/// A model id as a person would write it, when the agent sends no name. A
-/// formatting rule rather than a table, so it never goes stale: the group
-/// prefix (or else everything up to the last `/`) goes, `-`, `_` and spaces
-/// split words, a date (`2025-01-31`) stays whole, runs of one- and
-/// two-digit numbers join with `.`, and each word that starts with a letter
-/// is capitalised. `claude-opus-4-1` reads `Claude Opus 4.1`;
-/// `o3-mini-2025-01-31` reads `O3 Mini 2025-01-31`; `deepseek/v4-pro` under
-/// `deepseek` reads `V4 Pro`.
-pub(crate) fn fallback_label(id: &str, group: &str) -> String {
-    let tail = id
-        .strip_prefix(&format!("{group}/"))
-        .filter(|_| !group.is_empty())
-        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id));
-    let digits = |token: &str, lengths: std::ops::RangeInclusive<usize>| {
-        lengths.contains(&token.len()) && token.bytes().all(|b| b.is_ascii_digit())
-    };
-    let raw: Vec<&str> = tail
-        .split(['-', '_', ' '])
-        .filter(|token| !token.is_empty())
-        .collect();
-    // A year, a month and a day in a row are one date, not a year and a
-    // version number.
-    let mut tokens: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < raw.len() {
-        if let [year, month, day, ..] = raw[index..]
-            && digits(year, 4..=4)
-            && digits(month, 2..=2)
-            && digits(day, 2..=2)
-        {
-            tokens.push(format!("{year}-{month}-{day}"));
-            index += 3;
-        } else {
-            tokens.push(raw[index].to_owned());
-            index += 1;
-        }
-    }
-    let mut words: Vec<String> = Vec::new();
-    let mut previous_short_number = false;
-    for token in &tokens {
-        let token = token.as_str();
-        let number = digits(token, 1..=2);
-        match words.last_mut() {
-            Some(last) if number && previous_short_number => {
-                last.push('.');
-                last.push_str(token);
-            }
-            _ => {
-                let mut chars = token.chars();
-                words.push(match chars.next() {
-                    Some(first) if first.is_alphabetic() => {
-                        first.to_uppercase().chain(chars).collect()
-                    }
-                    _ => token.to_owned(),
-                });
-            }
-        }
-        previous_short_number = number;
-    }
-    if words.is_empty() {
-        id.to_owned()
-    } else {
-        words.join(" ")
-    }
-}
+/// A model id as a person would write it, when the agent sends no name: the
+/// agent-configuration control's rule, which the chip and a row share.
+pub(crate) use koru_agent_config_ui::picker::inputs::fallback_label;
 
 pub(crate) fn is_agent_provider(provider: &AiProviderId) -> bool {
     provider.as_str().starts_with("agent-")
@@ -297,7 +262,11 @@ pub(crate) fn is_agent_row(activity: &ToolActivity) -> bool {
 pub(crate) fn agent_row_title(activity: &ToolActivity, lang: Lang) -> String {
     let kind = AgentToolKind::parse(&activity.tool_name).unwrap_or(AgentToolKind::Other);
     if let Some(summary) = activity.agent_summary.as_deref() {
-        return format!("{} — {summary}", t(lang, Key::AiAgentAsks));
+        return format!(
+            "{} — {}",
+            t(lang, Key::AiAgentAsks),
+            summary_words(lang, summary)
+        );
     }
     if let Some(label) = activity.agent_label.as_deref() {
         if activity.status == ToolActivityStatus::Running {
@@ -314,6 +283,67 @@ pub(crate) fn agent_row_title(activity: &ToolActivity, lang: Lang) -> String {
         AgentToolKind::Approval => Key::AiAgentAskedPermission,
     };
     t(lang, key).to_owned()
+}
+
+/// **A permission's summary in words**: an agent adapter may summarize a
+/// request by its kind's token alone (`command_execution`, the Codex
+/// adapter's approvals); a token Koru knows is said in the person's
+/// language, anything else is the agent's own wording, shown as it is.
+pub(crate) fn summary_words(lang: Lang, summary: &str) -> String {
+    let key = match summary.trim() {
+        "command_execution" => Key::AiAgentAsksRunCommand,
+        "file_change" => Key::AiAgentAsksChangeFiles,
+        "mcp_tool" | "dynamic_tool" => Key::AiAgentAsksUseTool,
+        "web_search" => Key::AiAgentAsksWebSearch,
+        _ => return summary.to_owned(),
+    };
+    t(lang, key).to_owned()
+}
+
+/// **What an offered choice says**: the agent's own words, or — when its
+/// label is empty, which by the adapters' contract asks the surface for
+/// its intent's words (the Codex adapter's one-time approval choices) — its
+/// intent's, in the person's language. Never a button with no words.
+pub(crate) fn choice_words(lang: Lang, choice: &koru_ai_core::OfferedChoice) -> String {
+    let label = choice.label.trim();
+    if !label.is_empty() {
+        return label.to_owned();
+    }
+    let key = match choice.intent {
+        koru_ai_core::ChoiceIntent::AllowOnce => Key::AiAgentAllowOnce,
+        koru_ai_core::ChoiceIntent::AllowAlways => Key::AiAgentAllowAlways,
+        koru_ai_core::ChoiceIntent::RejectOnce => Key::AiAgentReject,
+        koru_ai_core::ChoiceIntent::RejectAlways => Key::AiAgentRejectAlways,
+        koru_ai_core::ChoiceIntent::Unknown => Key::AiAgentChoiceOther,
+    };
+    t(lang, key).to_owned()
+}
+
+/// **The buttons a permission request offers**, in order: each choice's
+/// words and whether it allows — the agent's choices, or the legacy Allow
+/// and Reject when it offered none. What the card draws, and the words an
+/// assistive technology is given for each.
+pub(crate) fn agent_choice_labels(lang: Lang, activity: &ToolActivity) -> Vec<(String, bool)> {
+    match activity.live.as_ref() {
+        Some(live) if !live.choices.is_empty() => live
+            .choices
+            .iter()
+            .map(|choice| {
+                (
+                    choice_words(lang, choice),
+                    matches!(
+                        choice.intent,
+                        koru_ai_core::ChoiceIntent::AllowOnce
+                            | koru_ai_core::ChoiceIntent::AllowAlways
+                    ),
+                )
+            })
+            .collect(),
+        _ => vec![
+            (t(lang, Key::AiAgentAllow).to_owned(), true),
+            (t(lang, Key::AiAgentReject).to_owned(), false),
+        ],
+    }
 }
 
 /// The row's detail: its outcome in the person's language, and, for a
@@ -597,6 +627,74 @@ mod tests {
         );
     }
 
+    /// **A permission card never offers a button with no words** (the
+    /// second window run: *Permission — command_execution · waiting for
+    /// you*, its action a solid bar with no label). An adapter may send its
+    /// choices with empty labels by contract — they ask the surface for the
+    /// intent's words (the Codex adapter's `one_time_approval_choices`) —
+    /// and summarize the request by its kind's token: each choice is drawn
+    /// in its intent's words, in every language, and a known token is said
+    /// in words; the agent's own wording is kept as it is.
+    #[test]
+    fn empty_choice_labels_say_their_intent_and_a_kind_token_is_said_in_words() {
+        let mut asks = row(
+            "agent.approval",
+            ToolActivityStatus::ApprovalRequired,
+            ToolApproval::Pending,
+        );
+        asks.agent_summary = Some("command_execution".into());
+        let choice = |intent, label: &str| koru_ai_core::OfferedChoice {
+            id: format!("{intent:?}"),
+            intent,
+            label: label.into(),
+        };
+        asks.live = Some(koru_ai_core::AgentActivityLive {
+            choices: vec![
+                choice(koru_ai_core::ChoiceIntent::AllowOnce, ""),
+                choice(koru_ai_core::ChoiceIntent::AllowAlways, " "),
+                choice(koru_ai_core::ChoiceIntent::RejectOnce, ""),
+                choice(koru_ai_core::ChoiceIntent::RejectAlways, ""),
+                choice(koru_ai_core::ChoiceIntent::Unknown, ""),
+            ],
+            ..Default::default()
+        });
+        for lang in Lang::ALL {
+            let labels = agent_choice_labels(lang, &asks);
+            assert_eq!(
+                labels,
+                vec![
+                    (t(lang, Key::AiAgentAllowOnce).to_owned(), true),
+                    (t(lang, Key::AiAgentAllowAlways).to_owned(), true),
+                    (t(lang, Key::AiAgentReject).to_owned(), false),
+                    (t(lang, Key::AiAgentRejectAlways).to_owned(), false),
+                    (t(lang, Key::AiAgentChoiceOther).to_owned(), false),
+                ],
+                "{lang:?}"
+            );
+            assert!(labels.iter().all(|(words, _)| !words.trim().is_empty()));
+            assert_eq!(
+                agent_row_title(&asks, lang),
+                format!(
+                    "{} — {}",
+                    t(lang, Key::AiAgentAsks),
+                    t(lang, Key::AiAgentAsksRunCommand)
+                ),
+                "{lang:?}"
+            );
+        }
+        // The agent's own words, when it gave them, are drawn as they are.
+        asks.live = Some(koru_ai_core::AgentActivityLive {
+            choices: vec![choice(koru_ai_core::ChoiceIntent::AllowOnce, "Yes, run it")],
+            ..Default::default()
+        });
+        assert_eq!(agent_choice_labels(Lang::En, &asks)[0].0, "Yes, run it");
+        asks.agent_summary = Some("Run git status?".into());
+        assert_eq!(
+            agent_row_title(&asks, Lang::En),
+            "Permission — Run git status?"
+        );
+    }
+
     fn row(tool_name: &str, status: ToolActivityStatus, approval: ToolApproval) -> ToolActivity {
         let now = Timestamp::now();
         ToolActivity {
@@ -623,6 +721,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         }
     }
 
@@ -743,28 +842,60 @@ mod failure_words {
         assert_eq!(
             crate::failure_text(
                 &failure("ai_provider", "the agent refused that model."),
-                Lang::En
+                Lang::En,
+                &[]
             ),
             "The provider reported an error · the agent refused that model"
         );
         assert_eq!(
             crate::failure_text(
                 &failure("ai_network", "Koru could not reach the provider."),
-                Lang::En
+                Lang::En,
+                &[]
             ),
             "Koru could not reach the provider"
         );
         assert_eq!(
-            crate::failure_text(&failure("ai_rate_limit", ""), Lang::De),
+            crate::failure_text(&failure("ai_rate_limit", ""), Lang::De, &[]),
             "Der Anbieter ist ausgelastet. Versuche es gleich noch einmal"
         );
         assert_eq!(
             crate::failure_text(
                 &failure("something_new", "Only the service knows."),
-                Lang::En
+                Lang::En,
+                &[]
             ),
             "Only the service knows"
         );
+    }
+
+    /// **The chat knows no product's refusal codes.** A Bot's lifecycle
+    /// holds and its settling change are the host's to word
+    /// (`OwnedConversation::refusals`): handed no words, the chat reads
+    /// them as any code it does not know — the service's own words — and
+    /// handed a host's table, as the host's sentence alone.
+    #[test]
+    fn a_hosts_codes_read_as_the_hosts_words_and_only_then() {
+        const HOST: crate::owned::Refusals = &[
+            ("bot_archived", koru_i18n::Key::BotsErrArchived),
+            ("bot_lifecycle_pending", koru_i18n::Key::BotsErrPending),
+        ];
+        for code in ["bot_archived", "bot_lifecycle_pending"] {
+            let refused = failure(code, "The owner's English developer text.");
+            assert_eq!(
+                crate::failure_text(&refused, Lang::En, &[]),
+                "The owner's English developer text",
+                "{code}: an ordinary chat"
+            );
+            let key = HOST.iter().find(|(c, _)| *c == code).unwrap().1;
+            for lang in Lang::ALL {
+                assert_eq!(
+                    crate::failure_text(&refused, lang, HOST),
+                    koru_i18n::t(lang, key),
+                    "{code} {lang:?}"
+                );
+            }
+        }
     }
 }
 
@@ -873,7 +1004,7 @@ impl crate::ChatSurface {
 
     pub(crate) fn close_picker(&mut self) {
         self.chat_model_open = false;
-        self.picker.scroll_drag = None;
+        self.picker.release_drag();
         self.picker_tooltip.clear();
     }
 
@@ -985,6 +1116,32 @@ impl crate::ChatSurface {
             .transcript
             .as_ref()
             .is_some_and(|transcript| !chat_is_empty(Some(transcript)));
+        // **Another agent, where the owner takes handoffs** (2026-12-01):
+        // chosen, not sent — the picker offers its levels, the note and
+        // *Switch*. Back on the chat's own agent, the choice is let go.
+        if begun
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.offers.handoff)
+        {
+            let on = self
+                .transcript
+                .as_ref()
+                .is_some_and(|transcript| transcript.chat.current_model.provider == agent);
+            if !on {
+                self.handoff_choice = Some(crate::model_picker::HandoffChoice {
+                    model: koru_ai_core::ModelSelection {
+                        provider: agent,
+                        requested_model,
+                        default_reasoning: koru_ai_core::ReasoningChoice::Default,
+                    },
+                    note: true,
+                });
+                return true;
+            }
+            self.handoff_choice = None;
+        }
         // *Default* names no model a live session could be moved to: the
         // agent decides it when a session starts.
         if begun
@@ -997,8 +1154,9 @@ impl crate::ChatSurface {
         {
             return true;
         }
-        let name = (begun && self.attempt.is_some())
-            .then(|| self.agent_model_name(&agent, &requested_model));
+        let name = (begun
+            && (self.reply_busy() || self.managed.as_ref().is_some_and(|state| state.running())))
+        .then(|| self.agent_model_name(&agent, &requested_model));
         let mut model = koru_ai_core::ModelSelection {
             provider: agent,
             requested_model,
@@ -1111,17 +1269,7 @@ impl crate::ChatSurface {
 
     /// The service's agents in the person's order.
     pub(crate) fn ordered_agents(&self) -> Vec<&AgentProviderView> {
-        let mut agents: Vec<&AgentProviderView> = self
-            .settings
-            .as_ref()
-            .map(|settings| settings.agents.iter().collect())
-            .unwrap_or_default();
-        agents.sort_by_key(|agent| {
-            agent_key(&agent.id)
-                .and_then(|key| self.agent_order.iter().position(|known| known == key))
-                .unwrap_or(usize::MAX)
-        });
-        agents
+        ordered_views(self.settings.as_ref(), &self.agent_order)
     }
 
     /// Whether `agent` is offered as a choice: not turned off.
@@ -1288,26 +1436,7 @@ pub(crate) fn draw_agent_choices(
     activity: &ToolActivity,
 ) {
     let rects = agent_choice_rects(row, activity);
-    let choices: Vec<(String, bool)> = match activity.live.as_ref() {
-        Some(live) if !live.choices.is_empty() => live
-            .choices
-            .iter()
-            .map(|choice| {
-                (
-                    choice.label.clone(),
-                    matches!(
-                        choice.intent,
-                        koru_ai_core::ChoiceIntent::AllowOnce
-                            | koru_ai_core::ChoiceIntent::AllowAlways
-                    ),
-                )
-            })
-            .collect(),
-        _ => vec![
-            (t(lang, Key::AiAgentAllow).to_owned(), true),
-            (t(lang, Key::AiAgentReject).to_owned(), false),
-        ],
-    };
+    let choices = agent_choice_labels(lang, activity);
     for (rect, (label, allows)) in rects.into_iter().zip(choices) {
         crate::draw_surface_button(
             canvas,

@@ -22,8 +22,17 @@ use koru_i18n::{Key, Lang, t};
 use koru_settings::AgentPermission;
 
 use crate::action::Action;
-use crate::page::Builder;
-use crate::state::{AgentDefaults, AgentProviderRow};
+use crate::page::{BarLaid, Builder};
+use crate::state::{AgentAccounts, AgentDefaults, AgentProviderRow};
+
+/// **The agents' accounts as the page draws them** (agent-accounts): the
+/// host's, which agent's show under its row, and which account's name is
+/// being edited.
+pub(crate) struct Accounts<'a> {
+    pub(crate) agents: &'a [AgentAccounts],
+    pub(crate) open: Option<&'a str>,
+    pub(crate) renaming: Option<&'a str>,
+}
 
 /// Lay the page's content out under its title.
 pub(crate) fn lay_out(
@@ -31,6 +40,7 @@ pub(crate) fn lay_out(
     lang: Lang,
     rows: &[AgentProviderRow],
     defaults: &AgentDefaults,
+    accounts: &Accounts<'_>,
 ) {
     default_agent(b, lang, rows, defaults);
     permissions(b, lang, defaults);
@@ -57,8 +67,53 @@ pub(crate) fn lay_out(
                 Action::AgentGuide(guide),
             );
         }
-        let status = status_words(lang, row);
+        let mine = accounts
+            .agents
+            .iter()
+            .find(|agent| agent.key == row.key)
+            .filter(|_| row.on);
+        let mut status = status_words(lang, row);
+        if let Some(extra) = mine.and_then(|agent| agent.status.as_deref()) {
+            status = koru_i18n::fill(t(lang, Key::SettingsAgentStatusDetail), &[&status, extra]);
+        }
         let switch = Action::AgentEnabled(row.key.clone(), !row.on);
+        // **An agent with accounts** (agent-accounts; the user's design
+        // *5 · Settings, Agent runtimes*): *N accounts* before the switch,
+        // and its accounts in a panel under the row while open.
+        if let Some(agent) = mine {
+            let open = accounts.open == Some(agent.key.as_str());
+            let count = agent.rows.len();
+            let words = if count == 1 {
+                t(lang, Key::AgentAccountCountOne).to_owned()
+            } else {
+                koru_i18n::fill(t(lang, Key::AgentAccountCount), &[&count.to_string()])
+            };
+            let button = if row.install {
+                Some((
+                    t(lang, Key::SettingsAgentInstall),
+                    Action::InstallAgent(row.key.clone()),
+                ))
+            } else if row.update.as_ref().is_some_and(|update| !update.running) {
+                Some((
+                    t(lang, Key::AgentCliUpdate),
+                    Action::UpdateAgent(row.key.clone()),
+                ))
+            } else {
+                None
+            };
+            b.row_disclosure_toggle(
+                &row.name,
+                Some(&status),
+                (&words, open, Action::ToggleAgentAccounts(agent.key.clone())),
+                button,
+                row.on,
+                switch,
+            );
+            if open {
+                account_panel(b, lang, agent, accounts.renaming);
+            }
+            continue;
+        }
         // *Install* only where the host knows the vendor's command and the
         // status says something is missing; it sits before the switch, so
         // every switch on the page stays at the card's right edge.
@@ -92,6 +147,134 @@ pub(crate) fn lay_out(
         }
     }
     b.note(&order_hint(lang));
+}
+
+/// **An agent's accounts, in the panel under its row** (agent-accounts):
+/// each account with its tile and name, the one in use tagged with its
+/// limits under it, the others with how much they have left and *Use*;
+/// *Rename* and *Remove* on an account added in Koru, *Sign in again* on
+/// one whose login is gone, *Open sign-in page* and *Cancel* while one
+/// signs in; then *Add account*, and what using an account means.
+fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renaming: Option<&str>) {
+    use koru_ui::ActionStyle::{Ghost, Secondary};
+    for row in &agent.rows {
+        b.next_row_inset();
+        b.next_row_tile(
+            &row.letter,
+            row.color
+                .as_deref()
+                .and_then(koru_draw::theme::workspace_color),
+        );
+        if row.active {
+            b.next_row_tag(t(lang, Key::AgentAccountActive));
+            b.next_row_bars(
+                row.limits
+                    .iter()
+                    .map(|limit| BarLaid {
+                        label: limit.label.clone(),
+                        left: limit.left,
+                        words: limit.words.clone(),
+                        low: limit.low,
+                    })
+                    .collect(),
+            );
+        }
+        if row.id.is_some() && row.id.as_deref() == renaming {
+            b.next_row_editor();
+        }
+        let use_it = Action::UseAgentAccount(agent.key.clone(), row.id.clone());
+        let mut buttons = Vec::new();
+        match &row.id {
+            // *Default*, the CLI's own login: *Use*, and — while another
+            // account is in use — *Remove*, which takes it out of Koru only.
+            None => {
+                if !row.active {
+                    buttons.push((t(lang, Key::AgentAccountUse).to_owned(), use_it, Secondary));
+                    buttons.push((
+                        t(lang, Key::AgentAccountRemove).to_owned(),
+                        Action::RemoveDefaultLogin(agent.key.clone()),
+                        Ghost,
+                    ));
+                }
+            }
+            Some(id) => {
+                if row.signing_in {
+                    if row.sign_in_page {
+                        buttons.push((
+                            t(lang, Key::AgentAccountOpenSignIn).to_owned(),
+                            Action::OpenAccountSignIn(id.clone()),
+                            Secondary,
+                        ));
+                    }
+                    buttons.push((
+                        t(lang, Key::AgentAccountCancelSignIn).to_owned(),
+                        Action::CancelAccountSignIn(id.clone()),
+                        Ghost,
+                    ));
+                } else {
+                    if row.needs_sign_in {
+                        buttons.push((
+                            t(lang, Key::AgentAccountSignInAgain).to_owned(),
+                            Action::SignInAgentAccount(id.clone()),
+                            Secondary,
+                        ));
+                    } else if row.usable && !row.active {
+                        buttons.push((t(lang, Key::AgentAccountUse).to_owned(), use_it, Secondary));
+                    }
+                    if row.usable {
+                        buttons.push((
+                            t(lang, Key::AgentAccountRename).to_owned(),
+                            Action::RenameAgentAccount(id.clone()),
+                            Ghost,
+                        ));
+                    }
+                    buttons.push((
+                        t(lang, Key::AgentAccountRemove).to_owned(),
+                        Action::RemoveAgentAccount(id.clone()),
+                        Ghost,
+                    ));
+                }
+            }
+        }
+        b.row_buttons(&row.label, Some(&row.detail), buttons);
+        // **Its colour, while it is edited** (2026-11-30): the workspace
+        // colours, the same swatches the profile and workspace pickers offer.
+        if let Some(id) = row.id.as_deref().filter(|id| Some(*id) == renaming) {
+            b.next_row_inset();
+            b.row_swatches(
+                t(lang, Key::AgentAccountColor),
+                None,
+                koru_draw::theme::workspace_color_names()
+                    .into_iter()
+                    .map(|name| {
+                        (
+                            Action::AgentAccountColor(id.to_owned(), name),
+                            koru_draw::theme::workspace_color(name),
+                            row.color.as_deref() == Some(name),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+    }
+    if agent.default_hidden {
+        b.next_row_inset();
+        b.row_button(
+            &koru_i18n::fill(t(lang, Key::AgentAccountDefaultHidden), &[&agent.name]),
+            None,
+            Action::ShowDefaultLogin(agent.key.clone()),
+            t(lang, Key::AgentAccountShow),
+        );
+    }
+    b.next_row_inset();
+    b.row_button(
+        &koru_i18n::fill(t(lang, Key::AgentAccountAddHint), &[&agent.name]),
+        None,
+        Action::AddAgentAccount(agent.key.clone()),
+        t(lang, Key::AgentAccountAdd),
+    );
+    b.next_row_inset();
+    b.row_text(t(lang, Key::AgentAccountsHint), None);
 }
 
 /// The row's sentence: its readiness, and — when its CLI is behind its

@@ -33,6 +33,17 @@ impl AcpControl {
             return Err(malformed());
         }
         if let Some(method) = frame.get("method").and_then(Value::as_str) {
+            if self.loading_session.is_some() {
+                if let Some(id) = frame.get("id") {
+                    // Loading history is not a live turn. In particular a
+                    // replayed permission request cannot authorize a tool.
+                    return self.transport()?.send(&json!({"jsonrpc":"2.0","id":id,
+                        "error":{"code":-32601,"message":"No active turn"}}));
+                }
+                if method == "session/update" {
+                    return self.replay_update(&frame["params"]);
+                }
+            }
             if let Some(id) = frame.get("id") {
                 if !(id.as_i64().is_some() || id.as_str().is_some_and(valid_native_id)) {
                     return Err(malformed());
@@ -42,6 +53,12 @@ impl AcpControl {
                 }
                 if method == super::elicitation::CREATE && self.config.questions {
                     return self.elicitation(id.clone(), &frame["params"]);
+                }
+                if method == super::elicitation::GROK_QUESTION
+                    && self.config.questions
+                    && self.config.route.is_grok()
+                {
+                    return self.grok_question(id.clone(), &frame["params"]);
                 }
                 self.mark_unknown();
                 return self.transport()?.send(&json!({"jsonrpc":"2.0","id":id,
@@ -53,6 +70,23 @@ impl AcpControl {
             }
             if method == "session/update" {
                 return self.update(&frame["params"]);
+            }
+            // Grok says what a turn spent in its own update, just before the
+            // prompt's response (2026-11-26).
+            if method == "_x.ai/session/update"
+                && frame
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("turn_completed")
+                && self.active.is_some()
+            {
+                if let Some(usage) = frame
+                    .pointer("/params/update/usage")
+                    .and_then(usage::from_grok)
+                {
+                    self.turn_usage = Some(usage);
+                    return Ok(());
+                }
             }
             if method == super::elicitation::CANCEL_REQUEST {
                 return self.cancel_request(&frame["params"]);
@@ -72,11 +106,14 @@ impl AcpControl {
             return Err(malformed());
         }
         if frame.get("error").is_some() {
-            return self.finish(None);
+            return self.finish(None, None);
         }
         // Unknown stop reasons must fail, even if the older pinned enum
         // cannot deserialize them. They are never silently end_turn.
-        self.finish(frame.pointer("/result/stopReason").and_then(Value::as_str))
+        self.finish(
+            frame.pointer("/result/stopReason").and_then(Value::as_str),
+            frame.get("result"),
+        )
     }
 
     fn update(&mut self, params: &Value) -> Result<(), ProviderFailure> {
@@ -234,6 +271,7 @@ impl AcpControl {
                     diff: None,
                     text: None,
                     raw_output: None,
+                    parent: None,
                 },
             );
             self.unstarted.push(native_id.to_owned());
@@ -381,6 +419,18 @@ impl AcpControl {
                 .as_str()
                 .unwrap_or("provider_action")
                 .to_owned(),
+            // The command it asks to run, when the call says (2026-12-01).
+            detail: match &params["toolCall"]["rawInput"]["command"] {
+                Value::String(line) => koru_session_protocol::bound_tool_content(line),
+                Value::Array(parts) => koru_session_protocol::bound_tool_content(
+                    &parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                _ => None,
+            },
         })
     }
 
@@ -480,6 +530,15 @@ fn empty_input(input: &Value) -> bool {
 fn refine_tool(tool: &mut Tool, update: &Value) {
     /// A title is a line, not a transcript.
     const TOOL_LABEL_CHARS: usize = 160;
+    // **Which sub-agent made the call** (2026-12-01): Claude stamps a
+    // sub-agent's calls with the Agent or Task call that started it.
+    if let Some(parent) = update
+        .pointer("/_meta/claudeCode/parentToolUseId")
+        .and_then(Value::as_str)
+        .filter(|parent| valid_native_id(parent))
+    {
+        tool.parent = Some(parent.to_owned());
+    }
     if let Some(title) = update["title"]
         .as_str()
         .map(str::trim)

@@ -12,6 +12,31 @@ fn spelled(path: &str) -> ScopeIdentity {
     ScopeIdentity::from_resolved(Path::new(path))
 }
 
+#[test]
+fn retired_bot_folder_is_refused_before_io() {
+    struct NoIo;
+    impl ScopeRoots for NoIo {
+        fn project_root(&self, _: ProjectId) -> RootLookup {
+            panic!("must refuse before lookup")
+        }
+        fn temporary_directory(&self, _: RunId) -> Option<std::path::PathBuf> {
+            panic!("must refuse before lookup")
+        }
+    }
+    let mut claims = ScopeClaims::new();
+    let scope = WorkspaceScope::BotFolder {
+        folder: koru_delegate_core::BotWorkingFolder::new("/bot".into()).unwrap(),
+    };
+    assert_eq!(
+        claims.admit(run_id(1), attempt_id(2), &scope, &NoIo, StartOrigin::Manual),
+        Admission::Refused(ScopeRefusal::NotAdmissible)
+    );
+    assert_eq!(
+        ResolvedScope::resolve(&scope, run_id(1), &NoIo).unwrap_err(),
+        ScopeRefusal::NotAdmissible
+    );
+}
+
 #[cfg(windows)]
 const REPO: &str = r"C:\Work\repo";
 #[cfg(windows)]

@@ -52,8 +52,12 @@ const RADIUS: f32 = 10.0;
 const BADGE: f32 = 34.0;
 const EDGE: f32 = 16.0;
 
-const TITLE: theme::TextStyle = theme::role::section_heading();
-const BODY: theme::TextStyle = theme::role::row();
+fn title_style() -> theme::TextStyle {
+    theme::role::section_heading()
+}
+fn body_style() -> theme::TextStyle {
+    theme::role::row()
+}
 
 /// What the dialog wants done.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -149,6 +153,11 @@ impl Confirm {
     /// destructive answer has to write this line and be read on it.
     pub fn defaulting_to_confirm(mut self) -> Self {
         self.default_action = Some(Outcome::Confirm);
+        // **The ring starts where Enter answers.** It once stayed on Cancel
+        // whatever was declared, so a dialog that Enter confirmed was drawn
+        // with Cancel ringed — and a person who pressed Enter on what they
+        // saw as Cancel archived a Bot (the first window run of Bots).
+        self.focus = Hit::Confirm;
         self
     }
 
@@ -203,6 +212,38 @@ impl Confirm {
         }
     }
 
+    /// **The answer the focus ring is drawn on**, or `None` while none is.
+    ///
+    /// Always the answer [`Self::default_action`] gives — what Enter presses
+    /// is what is ringed — and a test pins that rather than trusting it:
+    /// before a key moves the focus the ring is on the declared default, and
+    /// a dialog declaring none draws no ring until a button is chosen.
+    pub fn focused(&self) -> Option<Outcome> {
+        match self.focus_moved {
+            true => Some(answer(self.focus)),
+            false => self.default_action.map(|_| answer(self.focus)),
+        }
+    }
+
+    /// Where the body is drawn, for a host that publishes it to an
+    /// assistive technology as the dialog's text.
+    pub fn body_rect(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Rect {
+        let panel = self.panel(engine, viewport);
+        let tw = self.text_w(panel.w);
+        let title = engine
+            .simple_layout_wrapped(&self.title, title_style(), tw)
+            .height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), tw)
+            .height();
+        Rect::new(
+            panel.x + self.text_inset(),
+            panel.y + PAD + title + 8.0,
+            tw,
+            body,
+        )
+    }
+
     /// **The same dialog for a question that is not destructive**, with an
     /// accented answer and no warning badge.
     ///
@@ -236,6 +277,22 @@ impl Confirm {
         }
     }
 
+    /// **The answers as a host publishes them to an assistive technology**:
+    /// each answer, its label and where it is drawn, left to right. What
+    /// Enter presses is [`Self::default_action`], so a host marks that answer
+    /// as the default and the tree says what the keyboard will do. Read-only:
+    /// it changes nothing about the dialog.
+    pub fn answers(
+        &self,
+        engine: &mut TextEngine,
+        viewport: (f32, f32),
+    ) -> Vec<(Outcome, String, Rect)> {
+        self.targets(engine, viewport)
+            .into_iter()
+            .map(|(hit, rect)| (answer(hit), self.label_of(hit).to_owned(), rect))
+            .collect()
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -259,8 +316,12 @@ impl Confirm {
 
     fn height(&self, engine: &mut TextEngine, panel_w: f32) -> f32 {
         let w = self.text_w(panel_w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, w).height();
-        let body = engine.simple_layout_wrapped(&self.body, BODY, w).height();
+        let title = engine
+            .simple_layout_wrapped(&self.title, title_style(), w)
+            .height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), w)
+            .height();
         PAD + title + 8.0 + body + 18.0 + button::H + PAD
     }
 
@@ -422,7 +483,7 @@ impl Confirm {
                     (BADGE * 0.5) as f64,
                 ),
             );
-            let bang = engine.simple_layout("!", TITLE);
+            let bang = engine.simple_layout("!", title_style());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -435,24 +496,24 @@ impl Confirm {
 
         let tx = panel.x + self.text_inset();
         let tw = self.text_w(panel.w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, tw);
+        let title = engine.simple_layout_wrapped(&self.title, title_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog title",
                 root,
                 Rect::new(tx, by, tw, title.height()),
-                TITLE,
+                title_style(),
                 "theme::role::section_heading()",
             );
             scene::draw_layout(scene, root, &title, tx, by, Some(p.text));
         }
-        let body = engine.simple_layout_wrapped(&self.body, BODY, tw);
+        let body = engine.simple_layout_wrapped(&self.body, body_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog description",
                 root,
                 Rect::new(tx, by + title.height() + 8.0, tw, body.height()),
-                BODY,
+                body_style(),
                 "theme::role::row()",
             );
             scene::draw_layout(
@@ -465,6 +526,7 @@ impl Confirm {
             );
         }
 
+        let ringed = self.focused();
         for (hit, r) in self.targets(engine, viewport) {
             let role = match hit {
                 Hit::Cancel => ButtonRole::Secondary,
@@ -482,7 +544,7 @@ impl Confirm {
                 label,
                 role,
                 self.hover == Some(hit),
-                self.focus == hit,
+                ringed == Some(answer(hit)),
             );
         }
     }

@@ -269,7 +269,7 @@ impl WelcomeView {
             scene::stroke(
                 canvas,
                 root,
-                if ui.focused(Target::PairQr) {
+                if ui.focused(Target::PairQr) && koru_draw::focus::shown() {
                     p.focus_ring
                 } else {
                     p.control_border
@@ -323,7 +323,7 @@ impl WelcomeView {
                 scene::fill(canvas, root, p.hover_tint, &scene::rect(r.x, r.y, r.w, r.h));
                 canvas.pop_layer();
             }
-            if ui.focused(whole) {
+            if ui.focused(whole) && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     root,
@@ -605,7 +605,7 @@ impl WelcomeView {
         if ui.hot(target) {
             scene::stroke(canvas, root, p.link.fg, theme::BORDER_W, &shape);
         }
-        if ui.focused(target) {
+        if ui.focused(target) && koru_draw::focus::shown() {
             scene::stroke(
                 canvas,
                 root,
@@ -659,7 +659,7 @@ impl WelcomeView {
                 &scene::rect(rect.x, rect.y + rect.h - 2.0, rect.w, 1.0),
             );
         }
-        if ui.focused(target) {
+        if ui.focused(target) && koru_draw::focus::shown() {
             scene::stroke(
                 canvas,
                 root,

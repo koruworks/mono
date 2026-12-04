@@ -12,8 +12,10 @@ mod input;
 mod models;
 mod modes;
 mod probe;
+mod resume;
 mod routes;
 mod steering;
+mod usage;
 
 pub use config::{AcpConfig, AcpRoute};
 pub use probe::{AcpCompatibilityProbe, AcpFactory};
@@ -25,7 +27,8 @@ use std::time::{Duration, Instant};
 use agent_client_protocol_schema::v1 as acp;
 use koru_session_protocol::{
     AgentEvent, AgentTurnId, ApprovalDecision, ApprovalId, CapabilityName, CapabilitySet,
-    ErrorCode, ManagedState, SessionFailure, SessionId, ToolCallId, ToolKind, capability,
+    ErrorCode, ManagedState, ProviderResumeToken, SessionFailure, SessionId, ToolCallId, ToolKind,
+    capability,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -43,6 +46,9 @@ pub struct AcpControl {
     capabilities: Option<AgentCapabilities>,
     session_id: Option<SessionId>,
     native_session: Option<String>,
+    native_resume: bool,
+    loading_session: Option<String>,
+    replayed_inputs: Vec<[u8; 32]>,
     mcp_sse: bool,
     /// The agent advertised the steering extension at initialize
     /// (`_meta.steering.supported`), so text can go into a running turn
@@ -88,6 +94,11 @@ pub struct AcpControl {
     unsaid_notices: Vec<String>,
     /// Latest ACP `usage_update`, including one sent between turns.
     context_usage: Option<(u64, u64)>,
+    /// **What the active turn spent, as the agent said it before its
+    /// answer** (2026-11-26): Grok's `_x.ai/session/update` `turn_completed`
+    /// carries it ahead of the prompt's response. Used when that response
+    /// carries none.
+    turn_usage: Option<koru_session_protocol::AgentUsage>,
     next_request_id: u64,
     turns: BTreeMap<AgentTurnId, Turn>,
     active: Option<AgentTurnId>,
@@ -143,6 +154,9 @@ struct Tool {
     diff: Option<String>,
     text: Option<String>,
     raw_output: Option<String>,
+    /// The provider's id for the call that started the sub-agent making
+    /// this one (Claude's `_meta.claudeCode.parentToolUseId`).
+    parent: Option<String>,
 }
 
 #[derive(Clone)]
@@ -165,6 +179,9 @@ impl AcpControl {
             capabilities: None,
             session_id: None,
             native_session: None,
+            native_resume: false,
+            loading_session: None,
+            replayed_inputs: Vec::new(),
             mcp_sse: false,
             steering: false,
             wrapper_auth: None,
@@ -182,6 +199,7 @@ impl AcpControl {
             turn_model: None,
             unsaid_notices: Vec::new(),
             context_usage: None,
+            turn_usage: None,
             next_request_id: 1,
             turns: BTreeMap::new(),
             active: None,
@@ -366,6 +384,11 @@ impl AcpControl {
     fn ensure_transport(&mut self) -> Result<(), ProviderFailure> {
         if self.transport.is_none() {
             let mut environment = self.config.route.environment.clone();
+            environment.extend(
+                self.config
+                    .route
+                    .installed_claude(koru_session_profiles::resolve_executable),
+            );
             let scratch = if self.config.route.dialect.unpacks_into_temp() {
                 let directory = private_temp()?;
                 for name in ["TMP", "TEMP"] {
@@ -375,10 +398,18 @@ impl AcpControl {
             } else {
                 None
             };
+            let unset = match &self.config.account {
+                Some(account) => {
+                    environment.extend(account.set.iter().cloned());
+                    account.unset.clone()
+                }
+                None => Vec::new(),
+            };
             let spawned = StdioJsonRpc::spawn(
                 &self.config.executable,
                 &self.config.route.arguments,
                 &environment,
+                &unset,
                 &self.config.working_directory,
                 self.config.maximum_inbound_frame_bytes,
                 self.config.maximum_prompt_frame_bytes,
@@ -496,6 +527,13 @@ impl AcpControl {
                     .clone()
                     .unwrap_or_else(|| tool.kind.as_str().to_owned()),
                 input: tool.input.clone(),
+                // The sub-agent's call, under the call that started it,
+                // once that call is known here.
+                parent: tool
+                    .parent
+                    .as_ref()
+                    .and_then(|parent| self.tools.get(parent))
+                    .map(|parent| parent.id),
             };
             self.push_event(event)?;
         }
@@ -643,11 +681,37 @@ impl AcpControl {
         self.unusable = Some(error);
     }
 
-    fn finish(&mut self, stop: Option<&str>) -> Result<(), ProviderFailure> {
+    fn finish(
+        &mut self,
+        stop: Option<&str>,
+        result: Option<&Value>,
+    ) -> Result<(), ProviderFailure> {
         let Some(turn_id) = self.active else {
             self.mark_unknown();
             return Ok(());
         };
+        // **What the turn spent** (2026-11-26: "show the time it took for a
+        // routine to complete and the tokens used"), before its end: the
+        // response's own `usage` (Claude's adapter), else what the agent
+        // said just before it (Grok's).
+        // Claude's adapter counts cache reads beside input; any other's
+        // response is taken as undeclared, never guessed.
+        let cached_input = if self.config.route.is_claude() {
+            koru_session_protocol::CachedInputRelationship::Separate
+        } else {
+            koru_session_protocol::CachedInputRelationship::Undeclared
+        };
+        let response = result.and_then(|result| usage::from_response(result, cached_input));
+        // Grok's own account declares its cache; prefer it to its response.
+        let usage = if self.config.route.is_grok() {
+            self.turn_usage.take().or(response)
+        } else {
+            response.or_else(|| self.turn_usage.take())
+        };
+        self.turn_usage = None;
+        if let Some(usage) = usage {
+            self.queue(AgentEvent::Usage { turn_id, usage })?;
+        }
         let unrepresentable = self.turns[&turn_id]
             .cancelling
             .is_some_and(|value| value.unrepresentable);
@@ -861,7 +925,7 @@ impl AcpControl {
                 Err(invalid_state(ProviderStage::Initialize))
             };
         }
-        if start.resume.is_some() {
+        if start.resume.is_some() && !self.qualified_resume_route() {
             return Err(failure(
                 ErrorCode::InvalidRequest,
                 ProviderStage::Initialize,
@@ -875,7 +939,13 @@ impl AcpControl {
                 ProviderDiagnostic::VersionRejected,
             ));
         }
-        if self.config.delegation.is_some()
+        // A delegated run's children must be stoppable; a Bot's session
+        // may run an agent whose children are not (2026-12-01).
+        if self
+            .config
+            .delegation
+            .as_ref()
+            .is_some_and(|delegation| !delegation.children_allowed)
             && self.config.route.child_sessions == ChildSessionPolicy::Uncontrolled
         {
             return Err(failure(
@@ -900,6 +970,14 @@ impl AcpControl {
         }
         if self.config.route.is_claude() {
             claude::validate_handshake(&initialized)?;
+        }
+        self.native_resume = self.qualified_resume_route()
+            && initialized
+                .pointer("/agentCapabilities/loadSession")
+                .and_then(Value::as_bool)
+                == Some(true);
+        if start.resume.is_some() && !self.native_resume {
+            return Err(handshake_rejected());
         }
         if self.config.route.is_antigravity() {
             antigravity::validate_handshake(&initialized, &self.config.executable_version)?;
@@ -978,14 +1056,31 @@ impl AcpControl {
         let mut params = json!({"cwd":cwd,"mcpServers":servers});
         if let Some(meta) = &self.config.route.session_new_meta {
             params["_meta"] = meta.clone();
+            // **A Bot's Claude may start sub-agents** (2026-12-01): only the
+            // two tools that start them come off the exclusions, which every
+            // other session keeps.
+            if self.config.route.is_claude()
+                && self
+                    .config
+                    .delegation
+                    .as_ref()
+                    .is_some_and(|delegation| delegation.children_allowed)
+            {
+                claude::allow_children(&mut params["_meta"]);
+            }
         }
-        let session = self.call("session/new", params)?;
-        decode::<acp::NewSessionResponse>(&session).map_err(|_| handshake_rejected())?;
-        let native_session = session["sessionId"]
-            .as_str()
-            .filter(|value| valid_native_id(value))
-            .ok_or_else(handshake_rejected)?
-            .to_owned();
+        let (session, native_session) = if let Some(token) = &start.resume {
+            self.load_session(token, params)?
+        } else {
+            let session = self.call("session/new", params)?;
+            decode::<acp::NewSessionResponse>(&session).map_err(|_| handshake_rejected())?;
+            let native = session["sessionId"]
+                .as_str()
+                .filter(|value| valid_native_id(value))
+                .ok_or_else(handshake_rejected)?
+                .to_owned();
+            (session, native)
+        };
         if let Some((early_session, commands)) = self.early_commands.take()
             && early_session == native_session
         {
@@ -1070,6 +1165,9 @@ impl AcpControl {
             names.push(capability::NATIVE_ATTACHMENT_DELIVERY);
         }
         let mut delegation = DelegationFacts::undeclared();
+        if self.native_resume {
+            delegation.resume = ResumeSupport::Native;
+        }
         delegation.starts_in_cwd = true;
         delegation.distinguishes_outcomes = true;
         delegation.follows_up = true;
@@ -1104,6 +1202,10 @@ impl AcpControl {
 }
 
 impl AgentControl for AcpControl {
+    fn submission_known_unsent(&self, turn_id: AgentTurnId) -> bool {
+        // Failed writes poison this connection; accepted identities are retained.
+        !self.turns.contains_key(&turn_id) && self.unusable.is_none() && !self.shut_down
+    }
     fn start(&mut self, start: AgentStart) -> Result<AgentCapabilities, ProviderFailure> {
         let first = self.capabilities.is_none();
         if first {
@@ -1125,6 +1227,18 @@ impl AgentControl for AcpControl {
 
     fn capabilities(&self) -> Option<&AgentCapabilities> {
         self.capabilities.as_ref()
+    }
+
+    fn resume_token(&self) -> Option<ProviderResumeToken> {
+        self.saved_resume_token()
+    }
+
+    fn replayed_input_hashes(&self) -> &[[u8; 32]] {
+        if self.capabilities.is_some() {
+            &self.replayed_inputs
+        } else {
+            &[]
+        }
     }
 
     fn submit(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
@@ -1175,6 +1289,10 @@ impl AgentControl for AcpControl {
             self.apply_turn_reasoning(&native_session, level)?;
         }
         let params = json!({"sessionId":self.native_session,"prompt":prompt});
+        // Load may be followed by queued replay notifications. Keep their
+        // suppression through all pre-prompt configuration calls. The first
+        // actual prompt establishes the live-activity boundary.
+        self.finish_replay()?;
         let request_id = match self.send_request("session/prompt", params) {
             Ok(id) => id,
             Err(error) => {

@@ -2967,6 +2967,335 @@ public nonisolated struct KORAPIRunTimelineWindow: Sendable {
   fileprivate var _errorCode: String? = nil
 }
 
+/// Complete or reopen one task, by the row a TasksView named it with. The same
+/// command the desktop's check mark runs, so a completion cascades to what the
+/// task contains and a reopen reopens the completed tasks above it.
+public nonisolated struct KORAPITaskMutation: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var host: KORAPIHostContext {
+    get {_host ?? KORAPIHostContext()}
+    set {_host = newValue}
+  }
+  /// Returns true if `host` has been explicitly set.
+  public var hasHost: Bool {self._host != nil}
+  /// Clears the value of `host`. Subsequent reads from it will return its default value.
+  public mutating func clearHost() {self._host = nil}
+
+  public var documentID: String = String()
+
+  public var nodeID: String = String()
+
+  public var completed: Bool = false
+
+  /// The reader's calendar day, strict YYYY-MM-DD: the day a completion is
+  /// recorded on. Unused by a reopen.
+  public var on: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _host: KORAPIHostContext? = nil
+}
+
+/// The reader's days, resolved on the phone. The store carries no timezone
+/// database and never guesses a day, so the platform that knows the zone states
+/// the edges: days as strict YYYY-MM-DD, and the instant each one ends at.
+public nonisolated struct KORAPITaskWindows: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var today: String = String()
+
+  /// The last day of Next (today + 7) and of Upcoming (today + 30).
+  public var horizon: String = String()
+
+  public var upcomingHorizon: String = String()
+
+  public var todayEndsMillis: Int64 = 0
+
+  public var horizonEndsMillis: Int64 = 0
+
+  public var upcomingEndsMillis: Int64 = 0
+
+  public var nowMillis: Int64 = 0
+
+  /// The first day the Completed queue still lists (today - 30).
+  public var completedOnOrAfter: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One workspace's tasks: the five queues' counts, the lists with theirs, and
+/// one page of rows when a queue or a list is named. Read-only.
+///
+/// `sort` and `recently_completed_since` shape the page of rows and nothing
+/// else: the counts are how much open work there is, whatever the order.
+public nonisolated struct KORAPITasksRequest: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var host: KORAPIHostContext {
+    get {_storage._host ?? KORAPIHostContext()}
+    set {_uniqueStorage()._host = newValue}
+  }
+  /// Returns true if `host` has been explicitly set.
+  public var hasHost: Bool {_storage._host != nil}
+  /// Clears the value of `host`. Subsequent reads from it will return its default value.
+  public mutating func clearHost() {_uniqueStorage()._host = nil}
+
+  public var workspaceID: String {
+    get {_storage._workspaceID}
+    set {_uniqueStorage()._workspaceID = newValue}
+  }
+
+  public var windows: KORAPITaskWindows {
+    get {_storage._windows ?? KORAPITaskWindows()}
+    set {_uniqueStorage()._windows = newValue}
+  }
+  /// Returns true if `windows` has been explicitly set.
+  public var hasWindows: Bool {_storage._windows != nil}
+  /// Clears the value of `windows`. Subsequent reads from it will return its default value.
+  public mutating func clearWindows() {_uniqueStorage()._windows = nil}
+
+  /// today | next | upcoming | later | completed. At most one of `bucket` and
+  /// `list_id` is set; neither asks for the counts alone.
+  public var bucket: String {
+    get {_storage._bucket}
+    set {_uniqueStorage()._bucket = newValue}
+  }
+
+  public var listID: String {
+    get {_storage._listID}
+    set {_uniqueStorage()._listID = newValue}
+  }
+
+  /// The `task` the previous page ended on. A later page carries rows only.
+  public var after: String {
+    get {_storage._after ?? String()}
+    set {_uniqueStorage()._after = newValue}
+  }
+  /// Returns true if `after` has been explicitly set.
+  public var hasAfter: Bool {_storage._after != nil}
+  /// Clears the value of `after`. Subsequent reads from it will return its default value.
+  public mutating func clearAfter() {_uniqueStorage()._after = nil}
+
+  /// due | priority | modified | manual. Empty is `due`.
+  public var sort: String {
+    get {_storage._sort}
+    set {_uniqueStorage()._sort = newValue}
+  }
+
+  /// Set for *show recently completed*: the first day (strict YYYY-MM-DD)
+  /// whose completions stay on the page they were ticked on, struck through.
+  public var recentlyCompletedSince: String {
+    get {_storage._recentlyCompletedSince ?? String()}
+    set {_uniqueStorage()._recentlyCompletedSince = newValue}
+  }
+  /// Returns true if `recentlyCompletedSince` has been explicitly set.
+  public var hasRecentlyCompletedSince: Bool {_storage._recentlyCompletedSince != nil}
+  /// Clears the value of `recentlyCompletedSince`. Subsequent reads from it will return its default value.
+  public mutating func clearRecentlyCompletedSince() {_uniqueStorage()._recentlyCompletedSince = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct KORAPITaskBucketCount: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var bucket: String = String()
+
+  public var count: UInt32 = 0
+
+  public var overdue: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct KORAPITaskListSummary: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var name: String = String()
+
+  /// The live list this one is drawn under, after repair; absent at the top.
+  public var parentID: String {
+    get {_parentID ?? String()}
+    set {_parentID = newValue}
+  }
+  /// Returns true if `parentID` has been explicitly set.
+  public var hasParentID: Bool {self._parentID != nil}
+  /// Clears the value of `parentID`. Subsequent reads from it will return its default value.
+  public mutating func clearParentID() {self._parentID = nil}
+
+  public var depth: UInt32 = 0
+
+  /// Open tasks in the list itself, not in the lists inside it.
+  public var count: UInt32 = 0
+
+  public var overdue: UInt32 = 0
+
+  public var color: String {
+    get {_color ?? String()}
+    set {_color = newValue}
+  }
+  /// Returns true if `color` has been explicitly set.
+  public var hasColor: Bool {self._color != nil}
+  /// Clears the value of `color`. Subsequent reads from it will return its default value.
+  public mutating func clearColor() {self._color = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _parentID: String? = nil
+  fileprivate var _color: String? = nil
+}
+
+public nonisolated struct KORAPITaskItem: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// task:<workspace>:<document>:<node> — the row's identity and page cursor.
+  public var task: String = String()
+
+  public var documentID: String = String()
+
+  public var nodeID: String = String()
+
+  public var title: String = String()
+
+  public var breadcrumb: String = String()
+
+  public var completed: Bool = false
+
+  /// The document sits in the trash. Flagged, never hidden.
+  public var documentTrashed: Bool = false
+
+  /// date | datetime_floating | datetime_zoned, with the canonical value:
+  /// YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS, or decimal epoch milliseconds.
+  public var dueKind: String {
+    get {_dueKind ?? String()}
+    set {_dueKind = newValue}
+  }
+  /// Returns true if `dueKind` has been explicitly set.
+  public var hasDueKind: Bool {self._dueKind != nil}
+  /// Clears the value of `dueKind`. Subsequent reads from it will return its default value.
+  public mutating func clearDueKind() {self._dueKind = nil}
+
+  public var dueValue: String {
+    get {_dueValue ?? String()}
+    set {_dueValue = newValue}
+  }
+  /// Returns true if `dueValue` has been explicitly set.
+  public var hasDueValue: Bool {self._dueValue != nil}
+  /// Clears the value of `dueValue`. Subsequent reads from it will return its default value.
+  public mutating func clearDueValue() {self._dueValue = nil}
+
+  public var dueZone: String {
+    get {_dueZone ?? String()}
+    set {_dueZone = newValue}
+  }
+  /// Returns true if `dueZone` has been explicitly set.
+  public var hasDueZone: Bool {self._dueZone != nil}
+  /// Clears the value of `dueZone`. Subsequent reads from it will return its default value.
+  public mutating func clearDueZone() {self._dueZone = nil}
+
+  /// low | medium | high | urgent.
+  public var priority: String {
+    get {_priority ?? String()}
+    set {_priority = newValue}
+  }
+  /// Returns true if `priority` has been explicitly set.
+  public var hasPriority: Bool {self._priority != nil}
+  /// Clears the value of `priority`. Subsequent reads from it will return its default value.
+  public mutating func clearPriority() {self._priority = nil}
+
+  public var listID: String {
+    get {_listID ?? String()}
+    set {_listID = newValue}
+  }
+  /// Returns true if `listID` has been explicitly set.
+  public var hasListID: Bool {self._listID != nil}
+  /// Clears the value of `listID`. Subsequent reads from it will return its default value.
+  public mutating func clearListID() {self._listID = nil}
+
+  public var overdue: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _dueKind: String? = nil
+  fileprivate var _dueValue: String? = nil
+  fileprivate var _dueZone: String? = nil
+  fileprivate var _priority: String? = nil
+  fileprivate var _listID: String? = nil
+}
+
+public nonisolated struct KORAPITasksView: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// Five rows in agenda order on a first page; empty on a later one.
+  public var buckets: [KORAPITaskBucketCount] = []
+
+  /// Rail order, parents before their children; empty on a later page.
+  public var lists: [KORAPITaskListSummary] = []
+
+  public var rows: [KORAPITaskItem] = []
+
+  /// False while the read model has not reached this workspace yet.
+  public var projected: Bool = false
+
+  public var nextAfter: String {
+    get {_nextAfter ?? String()}
+    set {_nextAfter = newValue}
+  }
+  /// Returns true if `nextAfter` has been explicitly set.
+  public var hasNextAfter: Bool {self._nextAfter != nil}
+  /// Clears the value of `nextAfter`. Subsequent reads from it will return its default value.
+  public mutating func clearNextAfter() {self._nextAfter = nil}
+
+  public var errorCode: String {
+    get {_errorCode ?? String()}
+    set {_errorCode = newValue}
+  }
+  /// Returns true if `errorCode` has been explicitly set.
+  public var hasErrorCode: Bool {self._errorCode != nil}
+  /// Clears the value of `errorCode`. Subsequent reads from it will return its default value.
+  public mutating func clearErrorCode() {self._errorCode = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _nextAfter: String? = nil
+  fileprivate var _errorCode: String? = nil
+}
+
 public nonisolated struct KORAPIStateEvent: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -8262,6 +8591,506 @@ nonisolated extension KORAPIRunTimelineWindow: SwiftProtobuf.Message, SwiftProto
     if lhs.rows != rhs.rows {return false}
     if lhs.timelineLen != rhs.timelineLen {return false}
     if lhs.revision != rhs.revision {return false}
+    if lhs._errorCode != rhs._errorCode {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITaskMutation: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TaskMutation"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}host\0\u{3}document_id\0\u{3}node_id\0\u{1}completed\0\u{1}on\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._host) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.documentID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.nodeID) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.completed) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.on) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._host {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if !self.documentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.documentID, fieldNumber: 2)
+    }
+    if !self.nodeID.isEmpty {
+      try visitor.visitSingularStringField(value: self.nodeID, fieldNumber: 3)
+    }
+    if self.completed != false {
+      try visitor.visitSingularBoolField(value: self.completed, fieldNumber: 4)
+    }
+    if !self.on.isEmpty {
+      try visitor.visitSingularStringField(value: self.on, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITaskMutation, rhs: KORAPITaskMutation) -> Bool {
+    if lhs._host != rhs._host {return false}
+    if lhs.documentID != rhs.documentID {return false}
+    if lhs.nodeID != rhs.nodeID {return false}
+    if lhs.completed != rhs.completed {return false}
+    if lhs.on != rhs.on {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITaskWindows: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TaskWindows"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}today\0\u{1}horizon\0\u{3}upcoming_horizon\0\u{3}today_ends_millis\0\u{3}horizon_ends_millis\0\u{3}upcoming_ends_millis\0\u{3}now_millis\0\u{3}completed_on_or_after\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.today) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.horizon) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.upcomingHorizon) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.todayEndsMillis) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self.horizonEndsMillis) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self.upcomingEndsMillis) }()
+      case 7: try { try decoder.decodeSingularInt64Field(value: &self.nowMillis) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.completedOnOrAfter) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.today.isEmpty {
+      try visitor.visitSingularStringField(value: self.today, fieldNumber: 1)
+    }
+    if !self.horizon.isEmpty {
+      try visitor.visitSingularStringField(value: self.horizon, fieldNumber: 2)
+    }
+    if !self.upcomingHorizon.isEmpty {
+      try visitor.visitSingularStringField(value: self.upcomingHorizon, fieldNumber: 3)
+    }
+    if self.todayEndsMillis != 0 {
+      try visitor.visitSingularInt64Field(value: self.todayEndsMillis, fieldNumber: 4)
+    }
+    if self.horizonEndsMillis != 0 {
+      try visitor.visitSingularInt64Field(value: self.horizonEndsMillis, fieldNumber: 5)
+    }
+    if self.upcomingEndsMillis != 0 {
+      try visitor.visitSingularInt64Field(value: self.upcomingEndsMillis, fieldNumber: 6)
+    }
+    if self.nowMillis != 0 {
+      try visitor.visitSingularInt64Field(value: self.nowMillis, fieldNumber: 7)
+    }
+    if !self.completedOnOrAfter.isEmpty {
+      try visitor.visitSingularStringField(value: self.completedOnOrAfter, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITaskWindows, rhs: KORAPITaskWindows) -> Bool {
+    if lhs.today != rhs.today {return false}
+    if lhs.horizon != rhs.horizon {return false}
+    if lhs.upcomingHorizon != rhs.upcomingHorizon {return false}
+    if lhs.todayEndsMillis != rhs.todayEndsMillis {return false}
+    if lhs.horizonEndsMillis != rhs.horizonEndsMillis {return false}
+    if lhs.upcomingEndsMillis != rhs.upcomingEndsMillis {return false}
+    if lhs.nowMillis != rhs.nowMillis {return false}
+    if lhs.completedOnOrAfter != rhs.completedOnOrAfter {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITasksRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TasksRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}host\0\u{3}workspace_id\0\u{1}windows\0\u{1}bucket\0\u{3}list_id\0\u{1}after\0\u{1}sort\0\u{3}recently_completed_since\0")
+
+  fileprivate class _StorageClass {
+    var _host: KORAPIHostContext? = nil
+    var _workspaceID: String = String()
+    var _windows: KORAPITaskWindows? = nil
+    var _bucket: String = String()
+    var _listID: String = String()
+    var _after: String? = nil
+    var _sort: String = String()
+    var _recentlyCompletedSince: String? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _host = source._host
+      _workspaceID = source._workspaceID
+      _windows = source._windows
+      _bucket = source._bucket
+      _listID = source._listID
+      _after = source._after
+      _sort = source._sort
+      _recentlyCompletedSince = source._recentlyCompletedSince
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._host) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._workspaceID) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._windows) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._bucket) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._listID) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._after) }()
+        case 7: try { try decoder.decodeSingularStringField(value: &_storage._sort) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._recentlyCompletedSince) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._host {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if !_storage._workspaceID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._workspaceID, fieldNumber: 2)
+      }
+      try { if let v = _storage._windows {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      if !_storage._bucket.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._bucket, fieldNumber: 4)
+      }
+      if !_storage._listID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._listID, fieldNumber: 5)
+      }
+      try { if let v = _storage._after {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+      } }()
+      if !_storage._sort.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._sort, fieldNumber: 7)
+      }
+      try { if let v = _storage._recentlyCompletedSince {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+      } }()
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITasksRequest, rhs: KORAPITasksRequest) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._host != rhs_storage._host {return false}
+        if _storage._workspaceID != rhs_storage._workspaceID {return false}
+        if _storage._windows != rhs_storage._windows {return false}
+        if _storage._bucket != rhs_storage._bucket {return false}
+        if _storage._listID != rhs_storage._listID {return false}
+        if _storage._after != rhs_storage._after {return false}
+        if _storage._sort != rhs_storage._sort {return false}
+        if _storage._recentlyCompletedSince != rhs_storage._recentlyCompletedSince {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITaskBucketCount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TaskBucketCount"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}bucket\0\u{1}count\0\u{1}overdue\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.bucket) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.count) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.overdue) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.bucket.isEmpty {
+      try visitor.visitSingularStringField(value: self.bucket, fieldNumber: 1)
+    }
+    if self.count != 0 {
+      try visitor.visitSingularUInt32Field(value: self.count, fieldNumber: 2)
+    }
+    if self.overdue != 0 {
+      try visitor.visitSingularUInt32Field(value: self.overdue, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITaskBucketCount, rhs: KORAPITaskBucketCount) -> Bool {
+    if lhs.bucket != rhs.bucket {return false}
+    if lhs.count != rhs.count {return false}
+    if lhs.overdue != rhs.overdue {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITaskListSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TaskListSummary"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}parent_id\0\u{1}depth\0\u{1}count\0\u{1}overdue\0\u{1}color\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._parentID) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.depth) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.count) }()
+      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.overdue) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._color) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    try { if let v = self._parentID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    if self.depth != 0 {
+      try visitor.visitSingularUInt32Field(value: self.depth, fieldNumber: 4)
+    }
+    if self.count != 0 {
+      try visitor.visitSingularUInt32Field(value: self.count, fieldNumber: 5)
+    }
+    if self.overdue != 0 {
+      try visitor.visitSingularUInt32Field(value: self.overdue, fieldNumber: 6)
+    }
+    try { if let v = self._color {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITaskListSummary, rhs: KORAPITaskListSummary) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs._parentID != rhs._parentID {return false}
+    if lhs.depth != rhs.depth {return false}
+    if lhs.count != rhs.count {return false}
+    if lhs.overdue != rhs.overdue {return false}
+    if lhs._color != rhs._color {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITaskItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TaskItem"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}task\0\u{3}document_id\0\u{3}node_id\0\u{1}title\0\u{1}breadcrumb\0\u{1}completed\0\u{3}document_trashed\0\u{3}due_kind\0\u{3}due_value\0\u{3}due_zone\0\u{1}priority\0\u{3}list_id\0\u{1}overdue\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.task) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.documentID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.nodeID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.breadcrumb) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.completed) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.documentTrashed) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self._dueKind) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self._dueValue) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self._dueZone) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self._priority) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self._listID) }()
+      case 13: try { try decoder.decodeSingularBoolField(value: &self.overdue) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.task.isEmpty {
+      try visitor.visitSingularStringField(value: self.task, fieldNumber: 1)
+    }
+    if !self.documentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.documentID, fieldNumber: 2)
+    }
+    if !self.nodeID.isEmpty {
+      try visitor.visitSingularStringField(value: self.nodeID, fieldNumber: 3)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 4)
+    }
+    if !self.breadcrumb.isEmpty {
+      try visitor.visitSingularStringField(value: self.breadcrumb, fieldNumber: 5)
+    }
+    if self.completed != false {
+      try visitor.visitSingularBoolField(value: self.completed, fieldNumber: 6)
+    }
+    if self.documentTrashed != false {
+      try visitor.visitSingularBoolField(value: self.documentTrashed, fieldNumber: 7)
+    }
+    try { if let v = self._dueKind {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 8)
+    } }()
+    try { if let v = self._dueValue {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 9)
+    } }()
+    try { if let v = self._dueZone {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 10)
+    } }()
+    try { if let v = self._priority {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+    } }()
+    try { if let v = self._listID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 12)
+    } }()
+    if self.overdue != false {
+      try visitor.visitSingularBoolField(value: self.overdue, fieldNumber: 13)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITaskItem, rhs: KORAPITaskItem) -> Bool {
+    if lhs.task != rhs.task {return false}
+    if lhs.documentID != rhs.documentID {return false}
+    if lhs.nodeID != rhs.nodeID {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.breadcrumb != rhs.breadcrumb {return false}
+    if lhs.completed != rhs.completed {return false}
+    if lhs.documentTrashed != rhs.documentTrashed {return false}
+    if lhs._dueKind != rhs._dueKind {return false}
+    if lhs._dueValue != rhs._dueValue {return false}
+    if lhs._dueZone != rhs._dueZone {return false}
+    if lhs._priority != rhs._priority {return false}
+    if lhs._listID != rhs._listID {return false}
+    if lhs.overdue != rhs.overdue {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension KORAPITasksView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TasksView"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}buckets\0\u{1}lists\0\u{1}rows\0\u{1}projected\0\u{3}next_after\0\u{3}error_code\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.buckets) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.lists) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.projected) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self._nextAfter) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._errorCode) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.buckets.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.buckets, fieldNumber: 2)
+    }
+    if !self.lists.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.lists, fieldNumber: 3)
+    }
+    if !self.rows.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.rows, fieldNumber: 4)
+    }
+    if self.projected != false {
+      try visitor.visitSingularBoolField(value: self.projected, fieldNumber: 5)
+    }
+    try { if let v = self._nextAfter {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._errorCode {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: KORAPITasksView, rhs: KORAPITasksView) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.buckets != rhs.buckets {return false}
+    if lhs.lists != rhs.lists {return false}
+    if lhs.rows != rhs.rows {return false}
+    if lhs.projected != rhs.projected {return false}
+    if lhs._nextAfter != rhs._nextAfter {return false}
     if lhs._errorCode != rhs._errorCode {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true

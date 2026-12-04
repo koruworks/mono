@@ -53,6 +53,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Artifacts"),
                         literal("Canvases"),
                         literal("Socials"),
+                        literal("Bots"),
                     ],
                 )],
             ),
@@ -104,7 +105,9 @@ pub(super) const RECORDS: &[Entry] = &[
         None,
         &[],
         source(KORU, "koru::panes::explore", RAIL),
-        DESKTOP_NOT_ON_PHONES,
+        // Android: the queues and lists with their counts at the top of its
+        // Tasks tab (C-ANDROID-HOME), which open a page and write nothing.
+        desktop_and(Availability::NativePartial, Availability::Unavailable),
         &[
             painter("koru::panes::explore::rail::TasksRail"),
             support("koru::panes::explore::rail::RailTarget"),
@@ -249,6 +252,8 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Tasks"),
                         literal("History"),
                         literal("CloudSync"),
+                        literal("Artifacts"),
+                        literal("Routines"),
                     ],
                 )],
             ),

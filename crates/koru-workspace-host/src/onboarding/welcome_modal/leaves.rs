@@ -99,7 +99,7 @@ impl Leaf for ProviderButtonLeaf {
         if self.hovered {
             scene::fill(scene, root, p.hover_tint, &shape);
         }
-        if self.focused {
+        if self.focused && koru_draw::focus::shown() {
             let gap = WELCOME_RING_GAP.value;
             scene::stroke(
                 scene,
@@ -334,7 +334,7 @@ impl Leaf for BillingSegmentLeaf {
         } else {
             1.0
         };
-        if focused {
+        if focused && koru_draw::focus::shown() {
             let pad_x = 4.0;
             let pad_y = 1.0;
             scene::stroke(
@@ -420,7 +420,7 @@ impl Leaf for SecondaryFullButtonLeaf {
         if self.hovered {
             scene::fill(scene, root, p.hover_tint, &shape);
         }
-        if self.focused {
+        if self.focused && koru_draw::focus::shown() {
             let gap = WELCOME_RING_GAP.value;
             scene::stroke(
                 scene,
@@ -979,7 +979,7 @@ impl Leaf for WelcomeProfileTileLeaf {
                 Some(palette.bubble_fg),
             );
         }
-        if focused {
+        if focused && koru_draw::focus::shown() {
             let out = SETUP_RING_GAP.value;
             let radius = if use_circle {
                 at.w.min(at.h) * 0.5 + out

@@ -27,7 +27,9 @@ base64.workspace = true
 koru-agent-worker = { path = "../koru-agent-worker" }
 koru-api-client = { path = "../koru-api-client" }
 koru-channel = { path = "../koru-channel" }
+koru-delegate-preamble = { path = "../koru-delegate-preamble" }
 koru-env = { path = "../koru-env" }
+koru-settings = { path = "../koru-settings" }
 koru-events = { path = "../koru-events" }
 koru-git = { path = "../koru-git" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
@@ -38,6 +40,8 @@ koru-session-paths = { path = "../koru-session-paths" }
 koru-session-profiles = { path = "../koru-session-profiles" }
 koru-session-protocol = { path = "../koru-session-protocol" }
 koru-session-runtime = { path = "../koru-session-runtime" }
+# Chats and terminal tabs start on the agent's active account.
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-session-wire = { path = "../koru-session-wire" }
 serde = { workspace = true }
 serde_json = { workspace = true }

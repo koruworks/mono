@@ -1,25 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The composer model mark's context report. A current-window percentage is
-//! shown only when the agent reports both used and available tokens.
-
-use std::time::Instant;
-
-use koru_draw::el::{El, ElState, FrameCx, Leaf, col, leaf, row, spacer, text};
-use koru_draw::geometry::Rect;
-use koru_draw::text::TextEngine;
-use koru_draw::theme::{self, Ink, Metric, Space, roles};
-use koru_i18n::{Key, Lang, fill, t};
-use koru_ui::popover::{PopoverAlign, PopoverShell};
-use koru_ui::progress_bar::{ProgressBar, ProgressMode};
-use vello::Scene;
-use vello::kurbo::Affine;
+//! **The chat's context use, for the model picker's *Context* row and its
+//! page** (2026-12-02). A share of the window is shown only when the agent
+//! reports both what is used and the window's size; nothing is estimated.
 
 use crate::{ChatSurface, usage};
-
-const PANEL_W: Metric = Metric::new("CONTEXT_WINDOW_W", 330.0);
-const PANEL_H: Metric = Metric::new("CONTEXT_WINDOW_H", 174.0);
-const BAR_H: Metric = Metric::new("CONTEXT_WINDOW_BAR_H", 6.0);
+use koru_i18n::{Key, Lang, fill, t};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
@@ -29,6 +15,9 @@ pub(crate) struct Snapshot {
     pub total_processed: Option<u64>,
     pub attached: usize,
     pub model: String,
+    /// The agent lists a `compact` command and no reply is running:
+    /// *Compact now* can send it.
+    pub compactable: bool,
 }
 
 impl Snapshot {
@@ -41,144 +30,66 @@ impl Snapshot {
         }
     }
 
-    fn summary(&self, lang: Lang) -> String {
+    /// The reported use and window, when the agent said both.
+    fn known(&self) -> Option<(u64, u64)> {
         match (self.used, self.size) {
-            (Some(used), Some(size)) if size > 0 => format!(
-                "{} · {}",
+            (Some(used), Some(size)) if size > 0 => Some((used, size)),
+            _ => None,
+        }
+    }
+
+    /// **The picker's *Context* row and page**: what is used and free when
+    /// known, the items attached, and *Compact now* while it can be sent.
+    pub(crate) fn report(&self, lang: Lang) -> koru_agent_config_ui::picker::report::Report {
+        use koru_agent_config_ui::picker::report::{Report, ReportRow};
+        let unknown = t(lang, Key::AiContextWindowUnknown).to_owned();
+        let (summary, counts, rows) = match self.known() {
+            Some((used, size)) => (
                 fill(
-                    t(lang, Key::AiContextWindowUsed),
+                    t(lang, Key::AiContextShort),
                     &[
                         &(used.saturating_mul(100) / size).min(100).to_string(),
                         &usage::compact(used),
                         &usage::compact(size),
                     ],
                 ),
-                self.model
-            ),
-            _ => format!("{} · {}", t(lang, Key::AiContextWindowUnknown), self.model),
-        }
-    }
-
-    fn counts(&self) -> String {
-        match (self.used, self.size) {
-            (Some(used), Some(size)) if size > 0 => {
-                format!("{}/{}", precise_count(used), precise_count(size))
-            }
-            _ => "—".into(),
-        }
-    }
-}
-
-fn precise_count(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}k", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
-
-struct Bar(Option<f32>);
-
-impl Leaf for Bar {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (0.0, BAR_H.value)
-    }
-
-    fn paint(
-        &self,
-        canvas: &mut Scene,
-        root: Affine,
-        _engine: &mut TextEngine,
-        at: Rect,
-        _cx: &FrameCx,
-        _state: ElState,
-    ) {
-        ProgressBar::new(
-            ProgressMode::Determinate(self.0.unwrap_or(0.0)),
-            Instant::now(),
-        )
-        .draw(canvas, root, at, Instant::now(), 1.0);
-    }
-}
-
-fn tree(snapshot: &Snapshot, lang: Lang) -> El {
-    let mut panel = col("ContextWindow")
-        .pad_x(Space::S3)
-        .pad_top(Space::S3)
-        .pad_bottom(Space::S3)
-        .gap(Space::S2)
-        .child(
-            row("Context summary")
-                .child(
-                    text(t(lang, Key::AiContextWindowTitle))
-                        .named("Context heading")
-                        .role(roles::ROW)
-                        .ink(Ink::Primary),
-                )
-                .child(spacer())
-                .child(
-                    text(snapshot.counts())
-                        .named("Context counts")
-                        .role(roles::META)
-                        .ink(Ink::Secondary),
+                fill(
+                    t(lang, Key::AiContextTokens),
+                    &[&usage::compact(used), &usage::compact(size)],
                 ),
-        )
-        .child(
-            leaf("Context progress", Bar(snapshot.fraction()))
-                .decorative()
-                .h(BAR_H),
-        )
-        .child(
-            text(snapshot.summary(lang))
-                .named("Context usage")
-                .role(roles::META)
-                .ink(Ink::Secondary)
-                .truncate(),
-        );
-    if let Some(size) = snapshot.size {
-        panel = panel.child(
-            text(fill(
-                t(lang, Key::AiContextWindowLimit),
-                &[&usage::compact(size)],
-            ))
-            .named("Context limit")
-            .role(roles::META)
-            .ink(Ink::Secondary),
-        );
+                vec![
+                    ReportRow {
+                        label: t(lang, Key::AiContextUsed).to_owned(),
+                        value: usage::compact(used),
+                        used: true,
+                    },
+                    ReportRow {
+                        label: t(lang, Key::AiContextFree).to_owned(),
+                        value: usage::compact(size.saturating_sub(used)),
+                        used: false,
+                    },
+                ],
+            ),
+            None => (unknown.clone(), unknown, Vec::new()),
+        };
+        Report {
+            heading: t(lang, Key::AiContextHeading).to_owned(),
+            summary,
+            fraction: self.fraction(),
+            counts,
+            rows,
+            attached: (self.attached > 0).then(|| {
+                fill(
+                    t(lang, Key::AiContextWindowAttached),
+                    &[&self.attached.to_string()],
+                )
+            }),
+            compact: self
+                .compactable
+                .then(|| t(lang, Key::AiContextCompactNow).to_owned()),
+            open_name: t(lang, Key::AiContextDetails).to_owned(),
+        }
     }
-    if let Some(input) = snapshot.last_input {
-        panel = panel.child(
-            text(fill(
-                t(lang, Key::AiContextWindowLastInput),
-                &[&usage::compact(input)],
-            ))
-            .named("Last input")
-            .role(roles::META)
-            .ink(Ink::Secondary),
-        );
-    }
-    if let Some(tokens) = snapshot.total_processed {
-        panel = panel.child(
-            text(fill(
-                t(lang, Key::AiContextWindowTotal),
-                &[&usage::compact(tokens)],
-            ))
-            .named("Total processed")
-            .role(roles::META)
-            .ink(Ink::Secondary),
-        );
-    }
-    panel.child(
-        text(fill(
-            t(lang, Key::AiContextWindowAttached),
-            &[&snapshot.attached.to_string()],
-        ))
-        .named("Attached items")
-        .role(roles::META)
-        .ink(Ink::Secondary),
-    )
 }
 
 impl ChatSurface {
@@ -240,38 +151,61 @@ impl ChatSurface {
             total_processed,
             attached,
             model: self.chip_label(),
+            compactable: self.can_compact(),
         })
     }
+}
 
-    pub(crate) fn context_window_panel(&self) -> Option<PopoverShell> {
-        if !self.context_window_open {
-            return None;
-        }
-        let indicator = self.context_indicator_button()?;
-        let recipe = theme::overlay::popover();
-        let width = PANEL_W
-            .value
-            .min((self.viewport.w - recipe.viewport_inset * 2.0).max(1.0));
-        Some(PopoverShell::anchored(
-            indicator,
-            self.viewport,
-            width,
-            PANEL_H.value,
-            PopoverAlign::Start,
-        ))
+/// The command an agent compacts its conversation with, as it lists it.
+const COMPACT: &str = "compact";
+
+impl ChatSurface {
+    /// **Whether *Compact now* can be sent**: the chat's agent lists a
+    /// `compact` command (Claude's `/compact`) and no reply is running. An
+    /// agent that lists none is not offered it.
+    pub(crate) fn can_compact(&self) -> bool {
+        !self.reply_busy()
+            && !self.observing_bot_thread()
+            && self
+                .transcript
+                .as_ref()
+                .and_then(|transcript| transcript.agent_commands.as_ref())
+                .is_some_and(|commands| {
+                    commands.iter().any(|command| {
+                        command.name == COMPACT
+                            && command.kind == koru_ai_wire::AgentCommandKindView::Command
+                    })
+                })
     }
 
-    pub(crate) fn draw_context_window(&mut self, canvas: &mut Scene, root: Affine) {
-        let (Some(shell), Some(snapshot)) =
-            (self.context_window_panel(), self.context_window_snapshot())
+    /// ***Compact now*** (Steven, 2026-12-02): `/compact`, sent as the
+    /// chat's next message the way a queued message is — what is being
+    /// typed and attached is set aside and put back, never sent with it.
+    pub(crate) fn compact_now(&mut self) -> bool {
+        if !self.can_compact() {
+            return false;
+        }
+        let Some(chat) = self
+            .transcript
+            .as_ref()
+            .map(|transcript| transcript.chat.id)
         else {
-            return;
+            return false;
         };
-        let tree = tree(&snapshot, self.lang);
-        let frame = crate::model_picker::layout_elements(&tree, shell.rect, FrameCx::root());
-        shell.draw_containing(canvas, root, |canvas, root| {
-            frame.paint(&tree, canvas, root, &mut self.engine);
-        });
+        let typing = self.composer.stash();
+        let text = format!("/{COMPACT}");
+        self.composer.set_message(&text, |_| String::new());
+        let composer = self.composer.stash();
+        self.composer.unstash(typing);
+        let item = crate::queue::Queued {
+            routine_context: None,
+            mini_app_target: self.queued_mini_app_target(),
+            composer,
+            attachments: Vec::new(),
+            markdown: text,
+            documents: false,
+        };
+        self.send_queued_item(chat, item)
     }
 }
 
@@ -279,44 +213,55 @@ impl ChatSurface {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_progress_fraction_requires_a_reported_used_count_and_limit() {
-        let mut snapshot = Snapshot {
-            used: None,
-            size: None,
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            used: Some(76_000),
+            size: Some(200_000),
             last_input: Some(48_000),
             total_processed: Some(365_000),
             attached: 3,
-            model: "6.1 Terra".into(),
-        };
-        assert_eq!(snapshot.fraction(), None);
-        snapshot.used = Some(48_000);
-        snapshot.size = Some(475_000);
-        assert!((snapshot.fraction().unwrap() - 0.101).abs() < 0.001);
-        assert!(snapshot.summary(Lang::En).contains("10%"));
+            model: "Sonnet 5.5".into(),
+            compactable: true,
+        }
     }
 
+    /// **The row and the page say only what the agent reported** (Steven,
+    /// 2026-12-02): the share, used and free, the items attached, and
+    /// *Compact now* while it can be sent.
     #[test]
-    fn the_reported_counts_and_progress_fill_the_context_header() {
-        let snapshot = Snapshot {
-            used: Some(173_700),
-            size: Some(258_400),
-            last_input: Some(48_000),
-            total_processed: Some(365_000),
-            attached: 3,
-            model: "6.1 Terra".into(),
-        };
-        assert_eq!(snapshot.counts(), "173.7k/258.4k");
-        let tree = tree(&snapshot, Lang::En);
-        let frame = crate::model_picker::layout_elements(
-            &tree,
-            Rect::new(0.0, 0.0, PANEL_W.value, PANEL_H.value),
-            FrameCx::root(),
+    fn the_context_row_and_page_show_the_reported_window() {
+        let report = snapshot().report(Lang::En);
+        assert_eq!(report.heading, "Context");
+        assert_eq!(report.summary, "38% · 76k of 200k");
+        assert_eq!(report.counts, "76k of 200k tokens");
+        assert!((report.fraction.unwrap() - 0.38).abs() < 0.001);
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .map(|row| (row.label.as_str(), row.value.as_str(), row.used))
+                .collect::<Vec<_>>(),
+            [("Used", "76k", true), ("Free", "124k", false)]
         );
-        let bar = frame.rect_of("Context progress").expect("progress bar");
-        assert!(bar.w >= PANEL_W.value - 2.0 * Space::S3.px(theme::Profile::Desktop) - 1.0);
-        assert_eq!(bar.h, BAR_H.value);
-        let attached = frame.rect_of("Attached items").expect("attached items");
-        assert!(attached.y + attached.h <= PANEL_H.value);
+        assert_eq!(report.attached.as_deref(), Some("3 items attached"));
+        assert_eq!(report.compact.as_deref(), Some("Compact now"));
+        assert!(report.page_height(320.0) > report.height(320.0));
+    }
+
+    /// Unreported, the row says so; no rows, no bar's share, no guess.
+    #[test]
+    fn an_unreported_window_is_not_guessed() {
+        let report = Snapshot {
+            used: None,
+            attached: 0,
+            compactable: false,
+            ..snapshot()
+        }
+        .report(Lang::En);
+        assert_eq!(report.summary, "Current context usage not reported");
+        assert_eq!(report.fraction, None);
+        assert!(report.rows.is_empty());
+        assert_eq!(report.attached, None);
+        assert_eq!(report.compact, None);
     }
 }

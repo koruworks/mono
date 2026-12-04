@@ -1695,10 +1695,22 @@ pub(super) const ROOTS: &[Root] = &[
                     "io: the window's link to the Agent process (AgentLink, update and CLI feeds)",
                 ),
             ),
+            (
+                "agent_accounts",
+                Module::Excluded(
+                    "data: the window's agent accounts, their operations and plan usage; draws nothing",
+                ),
+            ),
             ("ai_chat_view", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "app_menu",
                 Module::Excluded("io: the Linux desktop entry's worker; draws nothing"),
+            ),
+            (
+                "bots",
+                Module::Excluded(
+                    "Bots branch: the Bot tab, roster, context panes and their links; UI Lab record pending",
+                ),
             ),
             (
                 "build_stamp",
@@ -1845,6 +1857,16 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("data: the session catalog behind the tray's Agents rows"),
             ),
             ("app", Module::Records(&["C-AGENT-SEARCH-WINDOW"])),
+            (
+                "bots_host",
+                Module::Excluded(
+                    "io: the Agent's supervision of the native Bots engine worker; draws nothing",
+                ),
+            ),
+            (
+                "bots_worker",
+                Module::Excluded("io: the Bots engine and Bot worker process roles; draws nothing"),
+            ),
             ("build_stamp", Module::Excluded("data: the build record")),
             ("cli", Module::Excluded("orchestration: the command line")),
             (
@@ -1922,6 +1944,12 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "run",
                 Module::Excluded("orchestration: the Agent's window loop host and startup"),
+            ),
+            (
+                "server",
+                Module::Excluded(
+                    "io: the display-free supervisor (koru-agent --server); draws nothing",
+                ),
             ),
             (
                 "service",
@@ -2033,6 +2061,12 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("test-only: #[cfg(test)] fixtures for the container's suite"),
             ),
             ("accessibility", Module::Records(&["H-MAIN-VIEW"])),
+            (
+                "agent_account_ops",
+                Module::Excluded(
+                    "orchestration: the Settings accounts cards, the chats' account rows and the sign-in tab; draws nothing",
+                ),
+            ),
             ("agent_cli_updates", Module::Records(&["C-AGENT-CLI-CARDS"])),
             (
                 "agent_install",
@@ -2050,6 +2084,42 @@ pub(super) const ROOTS: &[Root] = &[
                 "agent_providers",
                 Module::Excluded(
                     "data: the coding-agent provider catalog the container offers; draws nothing",
+                ),
+            ),
+            (
+                "bot_context",
+                Module::Excluded(
+                    "Bots branch: a Bot tab's context pane (Library and Routines) beside the conversation; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_lifecycle",
+                Module::Excluded(
+                    "Bots branch: archive, trash and restore of a Bot from the window; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_onboard",
+                Module::Excluded(
+                    "Bots branch: the empty roster's first-Bot view; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_roster",
+                Module::Excluded(
+                    "orchestration: the window's Bots roster reads, refreshes and its link to the explorer; draws nothing of its own",
+                ),
+            ),
+            (
+                "bot_work",
+                Module::Excluded(
+                    "orchestration: hosting a Bot reply's work reader over the window; draws nothing of its own",
+                ),
+            ),
+            (
+                "bots",
+                Module::Excluded(
+                    "orchestration: opening, labelling and routing Bot tabs in the pane tree; draws nothing of its own",
                 ),
             ),
             (
@@ -2094,6 +2164,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "document_appearance",
                 Module::Excluded(
                     "orchestration: applies a document's page appearance; draws nothing",
+                ),
+            ),
+            (
+                "document_previews",
+                Module::Excluded(
+                    "orchestration: reads and draws the previews of pages Bots made for the chats' tiles; draws nothing of its own",
                 ),
             ),
             (
@@ -2176,6 +2252,10 @@ pub(super) const ROOTS: &[Root] = &[
                 "nav_debug",
                 Module::Excluded("io: navigation diagnostics to stderr"),
             ),
+            (
+                "new_bot",
+                Module::Excluded("Bots branch: the New bot dialog; UI Lab record pending"),
+            ),
             ("new_document", Module::Records(&["C-NAME-PROMPTS"])),
             ("new_list", Module::Records(&["C-NAME-PROMPTS"])),
             (
@@ -2216,6 +2296,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             ("reminders_view", Module::Records(&["C-REMINDER-EDITOR"])),
+            (
+                "routine_startup",
+                Module::Excluded(
+                    "Bots branch: the one-time start-at-login offer when a first Routine is on; UI Lab record pending",
+                ),
+            ),
             (
                 "routing",
                 Module::Excluded("orchestration: which surface an input goes to"),
@@ -2539,6 +2625,12 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "attributes",
                 Module::Excluded("io: the attribute query service the daemon serves"),
+            ),
+            (
+                "bot_peers",
+                Module::Excluded(
+                    "io: which linked devices count for this computer's Bots (the Bot client protocol's admission port); draws nothing",
+                ),
             ),
             (
                 "cli",

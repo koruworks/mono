@@ -24,6 +24,7 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod instructions;
 mod settings;
 
 use std::path::Path;
@@ -33,11 +34,9 @@ use koru_api_gateway_core::GatewayState;
 
 use crate::lifecycle::GatewayConfig;
 
-/// The composed runtime, and the two tasks that pump the Agent's network edge.
+/// The composed runtime and the tasks that carry the Agent's network edge.
 pub(crate) struct Composition {
     pub(crate) state: Arc<GatewayState>,
-    /// The forwarders that carry the Agent bridge's accepted sessions and
-    /// connection events into the Store worker. Aborted with the router.
     pub(crate) bridge_forwarders:
         Option<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)>,
 }
@@ -54,7 +53,7 @@ pub(crate) fn open(
     sessions: Option<koru_api_gateway_core::SessionBridge>,
 ) -> Result<Composition, String> {
     let segment = config.build.segment.as_str();
-    let ai_root = config.channel_root.join("ai");
+    let ai_root = koru_channel::ai_root_under(&config.channel_root);
     // Sibling of a conventional store/ directory, inside a bare test root —
     // koru-channel owns the rule. The old inside-the-root location is passed
     // as the legacy dir so an existing journal is adopted by rename.
@@ -68,6 +67,14 @@ pub(crate) fn open(
         Some(bridge) => {
             let (sessions_tx, sessions_rx) = tokio::sync::mpsc::channel(32);
             let (connections_tx, connections_rx) = tokio::sync::mpsc::channel(32);
+            // The bridge link carries Store replication sessions.
+            let worker_config = koru_store_server::WorkerConfig::embedded_with_network_edge(
+                store_root.to_path_buf(),
+                segment,
+                Arc::new(bridge.clone()),
+                sessions_rx,
+                connections_rx,
+            );
             let session_link = bridge.clone();
             let session_forwarder = tokio::spawn(async move {
                 while let Some(session) = session_link.accepted().await {
@@ -85,13 +92,7 @@ pub(crate) fn open(
                 }
             });
             (
-                koru_store_server::WorkerConfig::embedded_with_network_edge(
-                    store_root.to_path_buf(),
-                    segment,
-                    Arc::new(bridge),
-                    sessions_rx,
-                    connections_rx,
-                ),
+                worker_config,
                 Some((session_forwarder, connection_forwarder)),
             )
         }
@@ -126,7 +127,7 @@ pub(crate) fn open(
         store_client.clone(),
     ));
     let tools = Arc::new(koru_ai_server::AiToolDispatcher::new(
-        koru_ai_server::StoreToolAdapter::new(store_client),
+        koru_ai_server::StoreToolAdapter::new(store_client.clone()),
         koru_ai_server::ChatToolAdapter::new(ai_root.clone()),
     ));
     let ai_config = if config.deterministic_ai_test {
@@ -143,6 +144,7 @@ pub(crate) fn open(
                 let worker_config = worker_config
                     .with_store_context(store_context)
                     .with_tool_executor(tools);
+                let worker_config = instructions::configure(worker_config, &config.channel_root);
                 // Local agents drive the session host over its private,
                 // root-qualified endpoint — the same rule the session
                 // bridge follows. A host that is not up costs nothing
@@ -161,6 +163,23 @@ pub(crate) fn open(
             })
             .map_err(|error| error.public_message)
     };
+    // Ordinary Run tools retain their positive, generation-bound authority.
+    let run_authority = config.bootstrap.as_ref().and_then(|bootstrap| {
+        let credential = koru_delegate_api::authority::RunAuthorityCredential::new(
+            bootstrap.run_authority.as_ref()?.expose().to_owned(),
+        )?;
+        let endpoint = koru_ipc::Endpoint::for_service_channel_root(
+            koru_ipc::DELEGATE,
+            segment,
+            &config.channel_root,
+        )
+        .ok()?;
+        Some(
+            Arc::new(koru_delegate_api::authority::LocalRunAuthority::new(
+                endpoint, credential,
+            )) as Arc<dyn koru_delegate_api::authority::RunAuthorityPort>,
+        )
+    });
     let state = match ai_config.and_then(|ai_config| {
         koru_ai_server::AiWorker::new(ai_config)
             .spawn()
@@ -178,6 +197,10 @@ pub(crate) fn open(
             GatewayState::new_with_services(segment.to_owned(), worker, events, sessions)
         }
     };
+
+    if let Some(authority) = run_authority {
+        state.set_run_authority_port(authority);
+    }
 
     // The Artifact Store, hosted here (D13) with its own database. Opening
     // it is a migration from empty on the first run and a stamp check on

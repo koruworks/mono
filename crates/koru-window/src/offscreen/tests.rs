@@ -113,3 +113,116 @@ fn the_flowchart_showcase_rasters_at_two_x() {
         "and the page shows between the boxes"
     );
 }
+
+/// **A contact sheet of every face** (2026-11-23), to look at by eye:
+/// `target/face-sheet.rgba`, one row per style, the Initial Faces first.
+/// Opt-in: it needs a GPU.
+#[test]
+#[ignore = "renders on the GPU and writes target/face-sheet.rgba; run by hand"]
+fn every_face_draws_on_a_contact_sheet() {
+    use koru_draw::face::{ALL_FACES, FACE_COUNT, Face, styles::FACES_PER_STYLE};
+    let side = 64.0_f32;
+    let gap = 8.0_f32;
+    let columns = u32::from(FACE_COUNT.max(FACES_PER_STYLE));
+    let rows = 1 + u32::from((ALL_FACES - FACE_COUNT) / FACES_PER_STYLE);
+    let width = (columns as f32 * (side + gap) + gap) as u32;
+    let height = (rows as f32 * (side + gap) + gap) as u32;
+    let mut scene = vello::Scene::new();
+    let mut engine = koru_draw::text::TextEngine::new();
+    for face in 0..ALL_FACES {
+        let (row, column) = if face < FACE_COUNT {
+            (0, u32::from(face))
+        } else {
+            let styled = face - FACE_COUNT;
+            (
+                1 + u32::from(styled / FACES_PER_STYLE),
+                u32::from(styled % FACES_PER_STYLE),
+            )
+        };
+        let at = koru_draw::geometry::Rect::new(
+            gap + column as f32 * (side + gap),
+            gap + row as f32 * (side + gap),
+            side,
+            side,
+        );
+        Face::new(face, "Scout").draw(&mut scene, Affine::IDENTITY, &mut engine, at);
+    }
+    let mut render = RenderContext::new();
+    let pixels = match raster(
+        &mut render,
+        &scene,
+        width,
+        height,
+        Color::from_rgba8(255, 255, 255, 255),
+    ) {
+        Ok(pixels) => pixels,
+        Err(OffscreenError::NoAdapter) => return,
+        Err(error) => panic!("{error}"),
+    };
+    // Raw RGBA after a `width height` line; any image tool converts it.
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/face-sheet.rgba");
+    let mut bytes = format!(
+        "{} {}
+",
+        pixels.width, pixels.height
+    )
+    .into_bytes();
+    bytes.extend_from_slice(&pixels.bytes);
+    std::fs::write(&out, bytes).unwrap();
+    eprintln!("wrote {}", out.display());
+}
+
+/// **The animated styles, frame by frame** (2026-11-23), to look at by eye:
+/// `target/face-motion.rgba`, one row per animated style, eight moments
+/// across its motion. Opt-in: it needs a GPU.
+#[test]
+#[ignore = "renders on the GPU and writes target/face-motion.rgba; run by hand"]
+fn the_animated_faces_move_frame_by_frame() {
+    use koru_draw::face::{FACE_COUNT, Face, FacePose, styles};
+    let side = 96.0_f32;
+    let gap = 8.0_f32;
+    let animated: Vec<usize> = (0..styles::STYLES.len())
+        .filter(|s| styles::animated(*s))
+        .collect();
+    let times = [0u64, 600, 1300, 1900, 2350, 2600, 3300, 4300];
+    let width = (times.len() as f32 * (side + gap) + gap) as u32;
+    let height = (animated.len() as f32 * (side + gap) + gap) as u32;
+    let mut scene = vello::Scene::new();
+    let mut engine = koru_draw::text::TextEngine::new();
+    for (row, style) in animated.iter().enumerate() {
+        let face = FACE_COUNT + (*style as u8) * styles::FACES_PER_STYLE + 1;
+        for (column, at_ms) in times.iter().enumerate() {
+            let at = koru_draw::geometry::Rect::new(
+                gap + column as f32 * (side + gap),
+                gap + row as f32 * (side + gap),
+                side,
+                side,
+            );
+            let mut pose = FacePose::STILL;
+            pose.elapsed_ms = Some(*at_ms);
+            Face::new(face, "Scout").posed(pose).draw(
+                &mut scene,
+                Affine::IDENTITY,
+                &mut engine,
+                at,
+            );
+        }
+    }
+    let mut render = RenderContext::new();
+    let pixels = match raster(
+        &mut render,
+        &scene,
+        width,
+        height,
+        Color::from_rgba8(255, 255, 255, 255),
+    ) {
+        Ok(pixels) => pixels,
+        Err(OffscreenError::NoAdapter) => return,
+        Err(error) => panic!("{error}"),
+    };
+    let out =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/face-motion.rgba");
+    let mut bytes = format!("{} {}\n", pixels.width, pixels.height).into_bytes();
+    bytes.extend_from_slice(&pixels.bytes);
+    std::fs::write(&out, bytes).unwrap();
+}

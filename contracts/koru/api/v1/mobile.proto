@@ -706,6 +706,104 @@ message RunTimelineWindow {
   optional string error_code = 6;
 }
 
+// Complete or reopen one task, by the row a TasksView named it with. The same
+// command the desktop's check mark runs, so a completion cascades to what the
+// task contains and a reopen reopens the completed tasks above it.
+message TaskMutation {
+  HostContext host = 1;
+  string document_id = 2;
+  string node_id = 3;
+  bool completed = 4;
+  // The reader's calendar day, strict YYYY-MM-DD: the day a completion is
+  // recorded on. Unused by a reopen.
+  string on = 5;
+}
+
+// The reader's days, resolved on the phone. The store carries no timezone
+// database and never guesses a day, so the platform that knows the zone states
+// the edges: days as strict YYYY-MM-DD, and the instant each one ends at.
+message TaskWindows {
+  string today = 1;
+  // The last day of Next (today + 7) and of Upcoming (today + 30).
+  string horizon = 2;
+  string upcoming_horizon = 3;
+  int64 today_ends_millis = 4;
+  int64 horizon_ends_millis = 5;
+  int64 upcoming_ends_millis = 6;
+  int64 now_millis = 7;
+  // The first day the Completed queue still lists (today - 30).
+  string completed_on_or_after = 8;
+}
+// One workspace's tasks: the five queues' counts, the lists with theirs, and
+// one page of rows when a queue or a list is named. Read-only.
+//
+// `sort` and `recently_completed_since` shape the page of rows and nothing
+// else: the counts are how much open work there is, whatever the order.
+message TasksRequest {
+  HostContext host = 1;
+  string workspace_id = 2;
+  TaskWindows windows = 3;
+  // today | next | upcoming | later | completed. At most one of `bucket` and
+  // `list_id` is set; neither asks for the counts alone.
+  string bucket = 4;
+  string list_id = 5;
+  // The `task` the previous page ended on. A later page carries rows only.
+  optional string after = 6;
+  // due | priority | modified | manual. Empty is `due`.
+  string sort = 7;
+  // Set for *show recently completed*: the first day (strict YYYY-MM-DD)
+  // whose completions stay on the page they were ticked on, struck through.
+  optional string recently_completed_since = 8;
+}
+message TaskBucketCount {
+  string bucket = 1;
+  uint32 count = 2;
+  uint32 overdue = 3;
+}
+message TaskListSummary {
+  string id = 1;
+  string name = 2;
+  // The live list this one is drawn under, after repair; absent at the top.
+  optional string parent_id = 3;
+  uint32 depth = 4;
+  // Open tasks in the list itself, not in the lists inside it.
+  uint32 count = 5;
+  uint32 overdue = 6;
+  optional string color = 7;
+}
+message TaskItem {
+  // task:<workspace>:<document>:<node> — the row's identity and page cursor.
+  string task = 1;
+  string document_id = 2;
+  string node_id = 3;
+  string title = 4;
+  string breadcrumb = 5;
+  bool completed = 6;
+  // The document sits in the trash. Flagged, never hidden.
+  bool document_trashed = 7;
+  // date | datetime_floating | datetime_zoned, with the canonical value:
+  // YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS, or decimal epoch milliseconds.
+  optional string due_kind = 8;
+  optional string due_value = 9;
+  optional string due_zone = 10;
+  // low | medium | high | urgent.
+  optional string priority = 11;
+  optional string list_id = 12;
+  bool overdue = 13;
+}
+message TasksView {
+  string workspace_id = 1;
+  // Five rows in agenda order on a first page; empty on a later one.
+  repeated TaskBucketCount buckets = 2;
+  // Rail order, parents before their children; empty on a later page.
+  repeated TaskListSummary lists = 3;
+  repeated TaskItem rows = 4;
+  // False while the read model has not reached this workspace yet.
+  bool projected = 5;
+  optional string next_after = 6;
+  optional string error_code = 7;
+}
+
 message StateEvent {
   optional int64 event_id = 1;
   int64 at_millis = 2;

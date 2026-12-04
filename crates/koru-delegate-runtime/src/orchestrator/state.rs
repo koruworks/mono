@@ -20,6 +20,7 @@ use koru_delegate_core::{
 use crate::{CapturedContext, RunDocumentHandle};
 
 pub struct RunState {
+    pub(crate) instructions: super::instructions::Snapshot,
     pub workspace: WorkspaceId,
     pub document: DocumentId,
     pub doc: Box<dyn RunDocumentHandle>,
@@ -46,6 +47,7 @@ impl RunState {
         doc: Box<dyn RunDocumentHandle>,
     ) -> Self {
         Self {
+            instructions: Default::default(),
             workspace,
             document,
             doc,

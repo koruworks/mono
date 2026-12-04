@@ -113,6 +113,8 @@ pub fn protocol_offer() -> koru_session_protocol::ProtocolOffer {
         capability::MANAGED_QUESTIONS,
         capability::AGENT_COMMANDS,
         capability::PATH_REFERENCES,
+        capability::CONDITIONAL_TURN_STEERING,
+        capability::BEGIN_PENDING_INPUT,
         capability::CODE,
     ]
     .into_iter()

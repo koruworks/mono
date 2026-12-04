@@ -26,22 +26,38 @@ use uuid::Uuid;
 use crate::db::{self, OpenError};
 
 mod attachments;
+mod mutations;
+#[cfg(any(test, feature = "fixtures"))]
+mod retirement_fixture;
+#[cfg(test)]
+mod retirement_tests;
 
 pub use attachments::{KnownAttachmentDirs, RemovedAttachment};
-
 pub struct Repository {
     connection: Connection,
 }
 
 impl Repository {
-    pub fn open(path: &Path) -> Result<Self, OpenError> {
-        Ok(Self {
-            connection: db::open(path)?,
-        })
+    /// Ownership-only exclusion for retired conversations. Never decodes a Bot
+    /// or one of its execution records, including malformed retained payloads.
+    pub fn is_retired_bot_chat(&self, chat: ChatId) -> Result<bool, AiError> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_chats WHERE chat_id = ?1)",
+                [chat.to_storage()],
+                |row| row.get(0),
+            )
+            .map_err(storage_failed)
     }
 
-    #[cfg(test)]
-    fn in_memory() -> Result<Self, OpenError> {
+    pub fn open(path: &Path) -> Result<Self, OpenError> {
+        let connection = db::open(path)?;
+        Ok(Self { connection })
+    }
+
+    /// Isolated in-memory persistence for unit and integration fixtures.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn in_memory() -> Result<Self, OpenError> {
         Ok(Self {
             connection: db::open_in_memory()?,
         })
@@ -78,9 +94,28 @@ impl Repository {
         collect_rows(rows)
     }
 
+    /// Raw connection for isolated SQL fixtures.
     #[cfg(test)]
     fn connection(&self) -> &Connection {
         &self.connection
+    }
+}
+
+impl Repository {
+    /// One atomic change of an ordinary chat row.
+    fn change_chat(
+        &mut self,
+        chat: ChatId,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<bool, AiError> {
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        if query_chat(&transaction, chat)?.is_none() {
+            return Ok(false);
+        }
+        let updated = transaction.execute(sql, params).map_err(storage_failed)?;
+        transaction.commit().map_err(storage_failed)?;
+        Ok(updated != 0)
     }
 }
 
@@ -183,13 +218,11 @@ impl AiPersistence for Repository {
     fn rename_chat(&mut self, chat: ChatId, title: &str) -> Result<bool, AiError> {
         // **Not `updated_at_ms`** (the user's call, 2026-10-31): the Chats
         // list is ordered by it, and a renamed chat stays where it was.
-        self.connection
-            .execute(
-                "UPDATE chats SET title = ?2 WHERE id = ?1",
-                params![chat.to_storage(), title],
-            )
-            .map(|updated| updated != 0)
-            .map_err(storage_failed)
+        self.change_chat(
+            chat,
+            "UPDATE chats SET title = ?2 WHERE id = ?1",
+            params![chat.to_storage(), title],
+        )
     }
 
     // **Only messages move a chat** (koru-ai D85, the user's call
@@ -199,27 +232,28 @@ impl AiPersistence for Repository {
     // A message sent (`begin_turn`, `append_user_message`, `begin_retry`)
     // and a reply ending (`apply_event`) are what move it.
     fn update_chat_model(&mut self, chat: ChatId, model: &ModelSelection) -> Result<bool, AiError> {
-        self.connection
-            .execute(
-                "UPDATE chats
-                    SET current_provider = ?2,
-                        current_model = ?3,
-                        current_reasoning = ?4
-                  WHERE id = ?1",
-                params![
-                    chat.to_storage(),
-                    model.provider.as_str(),
-                    model.requested_model,
-                    model.default_reasoning.as_token(),
-                ],
-            )
-            .map(|updated| updated != 0)
-            .map_err(storage_failed)
+        self.change_chat(
+            chat,
+            "UPDATE chats
+                SET current_provider = ?2,
+                    current_model = ?3,
+                    current_reasoning = ?4
+              WHERE id = ?1",
+            params![
+                chat.to_storage(),
+                model.provider.as_str(),
+                model.requested_model,
+                model.default_reasoning.as_token(),
+            ],
+        )
     }
 
     fn set_chat_private(&mut self, chat: ChatId, private: bool) -> Result<Option<Chat>, AiError> {
-        let updated = self
-            .connection
+        if self.is_retired_bot_chat(chat)? {
+            return Ok(None);
+        }
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        let updated = transaction
             .execute(
                 "UPDATE chats SET private = ?2 WHERE id = ?1",
                 params![chat.to_storage(), private],
@@ -228,6 +262,7 @@ impl AiPersistence for Repository {
         if updated == 0 {
             return Ok(None);
         }
+        transaction.commit().map_err(storage_failed)?;
         query_chat(&self.connection, chat)
     }
 
@@ -236,14 +271,11 @@ impl AiPersistence for Repository {
         chat: ChatId,
         folder: Option<&str>,
     ) -> Result<Option<Chat>, AiError> {
-        let updated = self
-            .connection
-            .execute(
-                "UPDATE chats SET agent_working_folder = ?2 WHERE id = ?1",
-                params![chat.to_storage(), folder],
-            )
-            .map_err(storage_failed)?;
-        if updated == 0 {
+        if !self.change_chat(
+            chat,
+            "UPDATE chats SET agent_working_folder = ?2 WHERE id = ?1",
+            params![chat.to_storage(), folder],
+        )? {
             return Ok(None);
         }
         query_chat(&self.connection, chat)
@@ -254,14 +286,11 @@ impl AiPersistence for Repository {
         chat: ChatId,
         mode: Option<&str>,
     ) -> Result<Option<Chat>, AiError> {
-        let updated = self
-            .connection
-            .execute(
-                "UPDATE chats SET agent_mode = ?2 WHERE id = ?1",
-                params![chat.to_storage(), mode],
-            )
-            .map_err(storage_failed)?;
-        if updated == 0 {
+        if !self.change_chat(
+            chat,
+            "UPDATE chats SET agent_mode = ?2 WHERE id = ?1",
+            params![chat.to_storage(), mode],
+        )? {
             return Ok(None);
         }
         query_chat(&self.connection, chat)
@@ -272,17 +301,35 @@ impl AiPersistence for Repository {
         chat: ChatId,
         fast: Option<bool>,
     ) -> Result<Option<Chat>, AiError> {
-        let updated = self
-            .connection
-            .execute(
-                "UPDATE chats SET agent_fast = ?2 WHERE id = ?1",
-                params![chat.to_storage(), fast],
-            )
-            .map_err(storage_failed)?;
-        if updated == 0 {
+        if !self.change_chat(
+            chat,
+            "UPDATE chats SET agent_fast = ?2 WHERE id = ?1",
+            params![chat.to_storage(), fast],
+        )? {
             return Ok(None);
         }
         query_chat(&self.connection, chat)
+    }
+
+    fn patch_chat_agent_settings(
+        &mut self,
+        chat: ChatId,
+        mode: Option<&str>,
+        fast: Option<bool>,
+    ) -> Result<Option<Chat>, AiError> {
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        if query_chat(&transaction, chat)?.is_none() {
+            return Ok(None);
+        }
+        transaction.execute(
+            "UPDATE chats SET agent_mode = COALESCE(?2, agent_mode), agent_fast = COALESCE(?3, agent_fast) WHERE id = ?1",
+            params![chat.to_storage(), mode, fast],
+        ).map_err(storage_failed)?;
+        let Some(chat) = query_chat(&transaction, chat)? else {
+            return Ok(None);
+        };
+        transaction.commit().map_err(storage_failed)?;
+        Ok(Some(chat))
     }
 
     fn set_chat_pinned(
@@ -290,14 +337,11 @@ impl AiPersistence for Repository {
         chat: ChatId,
         pinned_at: Option<Timestamp>,
     ) -> Result<Option<Chat>, AiError> {
-        let updated = self
-            .connection
-            .execute(
-                "UPDATE chats SET pinned_at_ms = ?2 WHERE id = ?1",
-                params![chat.to_storage(), pinned_at.map(Timestamp::millis)],
-            )
-            .map_err(storage_failed)?;
-        if updated == 0 {
+        if !self.change_chat(
+            chat,
+            "UPDATE chats SET pinned_at_ms = ?2 WHERE id = ?1",
+            params![chat.to_storage(), pinned_at.map(Timestamp::millis)],
+        )? {
             return Ok(None);
         }
         query_chat(&self.connection, chat)
@@ -314,6 +358,9 @@ impl AiPersistence for Repository {
         workspace_ids: &[WorkspaceId],
         granted_at: Timestamp,
     ) -> Result<Option<ChatToolPolicy>, AiError> {
+        if query_chat(&self.connection, chat)?.is_none() {
+            return Ok(None);
+        }
         let mut workspace_ids = workspace_ids.to_vec();
         workspace_ids.sort_unstable();
         workspace_ids.dedup();
@@ -358,6 +405,9 @@ impl AiPersistence for Repository {
         workspace_ids: &[WorkspaceId],
         granted_at: Timestamp,
     ) -> Result<Option<ChatToolPolicy>, AiError> {
+        if query_chat(&self.connection, chat)?.is_none() {
+            return Ok(None);
+        }
         let mut workspace_ids = workspace_ids.to_vec();
         workspace_ids.sort_unstable();
         workspace_ids.dedup();
@@ -392,12 +442,14 @@ impl AiPersistence for Repository {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT id, title, current_provider, current_model, current_reasoning,
-                        branched_from_chat_id, branched_from_message_id,
-                        created_at_ms, updated_at_ms, private, agent_working_folder, agent_mode,
-                        agent_fast, pinned_at_ms, profile_id
+                "SELECT chats.id, chats.title, chats.current_provider, chats.current_model,
+                        chats.current_reasoning, chats.branched_from_chat_id,
+                        chats.branched_from_message_id, chats.created_at_ms, chats.updated_at_ms,
+                        chats.private, chats.agent_working_folder, chats.agent_mode,
+                        chats.agent_fast, chats.pinned_at_ms, chats.profile_id
                    FROM chats
-                  ORDER BY updated_at_ms DESC, id",
+                  WHERE NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chats.id)
+                  ORDER BY chats.updated_at_ms DESC, chats.id",
             )
             .map_err(storage_failed)?;
         let rows = statement
@@ -413,7 +465,7 @@ impl AiPersistence for Repository {
     fn unplaced_chats(&self) -> Result<Vec<ChatPlacementEvidence>, AiError> {
         let mut chats = self
             .connection
-            .prepare("SELECT id FROM chats WHERE profile_id IS NULL ORDER BY created_at_ms, id")
+            .prepare("SELECT id FROM chats WHERE NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chats.id) AND profile_id IS NULL ORDER BY created_at_ms, id")
             .map_err(storage_failed)?;
         let ids = collect_rows(
             chats
@@ -497,13 +549,11 @@ impl AiPersistence for Repository {
 
     fn assign_chat_profile(&mut self, chat: ChatId, profile: ProfileId) -> Result<bool, AiError> {
         // Only a chat with none: a chat never moves between profiles here.
-        self.connection
-            .execute(
-                "UPDATE chats SET profile_id = ?2 WHERE id = ?1 AND profile_id IS NULL",
-                params![chat.to_storage(), profile.to_storage()],
-            )
-            .map(|updated| updated != 0)
-            .map_err(storage_failed)
+        self.change_chat(
+            chat,
+            "UPDATE chats SET profile_id = ?2 WHERE id = ?1 AND profile_id IS NULL",
+            params![chat.to_storage(), profile.to_storage()],
+        )
     }
 
     fn chat_overviews(&self) -> Result<Vec<ChatOverview>, AiError> {
@@ -516,6 +566,7 @@ impl AiPersistence for Repository {
                    FROM chats AS chat
                    LEFT JOIN messages AS message
                      ON message.chat_id = chat.id AND message.state = 'complete'
+                  WHERE NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chat.id)
                   GROUP BY chat.id
                   ORDER BY chat.updated_at_ms DESC, chat.id",
             )
@@ -631,6 +682,7 @@ impl AiPersistence for Repository {
                           JOIN chats AS chat ON chat.id = message.chat_id
                          WHERE message_blocks_fts MATCH ?1
                            AND message.state = 'complete'
+                           AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id = chat.id)
                            AND (?3 = 0 OR chat.private = 0 OR chat.id = ?4)
                            AND (?5 IS NULL OR chat.profile_id = ?5)
                            AND (?6 IS NULL OR chat.profile_id IS NULL
@@ -701,6 +753,7 @@ impl AiPersistence for Repository {
                 "SELECT chat.id, chat.title, chat.profile_id
                    FROM chats AS chat
                   WHERE EXISTS (SELECT 1 FROM messages WHERE messages.chat_id = chat.id)
+                    AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id = chat.id)
                     AND (?1 = 0 OR chat.private = 0 OR chat.id = ?2)
                     AND (?3 IS NULL OR chat.profile_id = ?3)
                     AND (?4 IS NULL OR chat.profile_id IS NULL
@@ -823,10 +876,14 @@ impl AiPersistence for Repository {
     }
 
     fn append_feedback(&mut self, event: &FeedbackEvent) -> Result<FeedbackEvent, AiError> {
+        if let Some(chat) = event.chat_id {
+            require_ordinary_chat(&self.connection, chat)?;
+        }
         if event.message_id.is_none() && event.attempt_id.is_none() {
             return Err(invariant_failed());
         }
-        self.connection
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        transaction
             .execute(
                 "INSERT INTO feedback_events
                 (id, chat_id, message_id, attempt_id, value, surface, created_at_ms)
@@ -843,6 +900,7 @@ impl AiPersistence for Repository {
                 ],
             )
             .map_err(storage_failed)?;
+        transaction.commit().map_err(storage_failed)?;
         self.connection
             .query_row(
                 "SELECT id, chat_id, message_id, attempt_id, value, surface, created_at_ms
@@ -867,6 +925,11 @@ impl AiPersistence for Repository {
     }
 
     fn usage(&self, chat: Option<ChatId>) -> Result<UsageReport, AiError> {
+        if let Some(id) = chat
+            && self.chat(id)?.is_none()
+        {
+            return Err(storage_missing());
+        }
         let current_chat = chat
             .map(|chat_id| query_usage_totals(&self.connection, chat_id))
             .transpose()?;
@@ -879,14 +942,20 @@ impl AiPersistence for Repository {
 
     fn delete_chat(&mut self, chat: ChatId) -> Result<bool, AiError> {
         self.connection
-            .execute("DELETE FROM chats WHERE id = ?1", [chat.to_storage()])
+            .execute(
+                "DELETE FROM chats WHERE id = ?1 AND id NOT IN (SELECT chat_id FROM bot_chats)",
+                [chat.to_storage()],
+            )
             .map(|deleted| deleted != 0)
             .map_err(storage_failed)
     }
 
     fn clear_history(&mut self) -> Result<u64, AiError> {
         self.connection
-            .execute("DELETE FROM chats", [])
+            .execute(
+                "DELETE FROM chats WHERE id NOT IN (SELECT chat_id FROM bot_chats)",
+                [],
+            )
             .map(|deleted| u64::try_from(deleted).unwrap_or(u64::MAX))
             .map_err(storage_failed)
     }
@@ -894,10 +963,10 @@ impl AiPersistence for Repository {
     fn clear_usage(&mut self) -> Result<UsageClearResult, AiError> {
         let transaction = self.connection.transaction().map_err(storage_failed)?;
         let feedback_events = transaction
-            .execute("DELETE FROM feedback_events", [])
+            .execute("DELETE FROM feedback_events WHERE chat_id IS NULL OR chat_id NOT IN (SELECT chat_id FROM bot_chats)", [])
             .map_err(storage_failed)?;
         let attempts = transaction
-            .execute("DELETE FROM inference_attempts", [])
+            .execute("DELETE FROM inference_attempts WHERE chat_id IS NULL OR chat_id NOT IN (SELECT chat_id FROM bot_chats)", [])
             .map_err(storage_failed)?;
         transaction.commit().map_err(storage_failed)?;
         Ok(UsageClearResult {
@@ -931,7 +1000,7 @@ impl AiPersistence for Repository {
                    FROM message_blocks AS block
                    JOIN messages AS message ON message.id = block.message_id
                    JOIN chats AS chat ON chat.id = message.chat_id
-                  WHERE block.id = ?1",
+                  WHERE block.id = ?1 AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chat.id)",
                 [block.to_storage()],
                 |row| {
                     Ok(MessageBlockContext {
@@ -996,100 +1065,22 @@ impl AiPersistence for Repository {
     }
 
     fn create_agent_notice(&mut self, notice: &AgentNotice) -> Result<AgentNotice, AiError> {
-        let attempt = self
-            .attempt(notice.attempt_id)?
-            .ok_or_else(invariant_failed)?;
-        if attempt.chat_id != Some(notice.chat_id)
-            || attempt.assistant_message_id != Some(notice.assistant_message_id)
-        {
-            return Err(invariant_failed());
-        }
-        // Where the reply stood when the notice came: text deltas are
-        // written before the next event is applied, so the length is exact.
-        self.connection
-            .execute(
-                "INSERT INTO agent_notices (
-                    id, attempt_id, chat_id, text, text_offset, created_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4,
-                           (SELECT length(CAST(markdown AS BLOB)) FROM messages WHERE id = ?5),
-                           ?6)",
-                params![
-                    notice.id.to_storage(),
-                    notice.attempt_id.to_storage(),
-                    notice.chat_id.to_storage(),
-                    notice.text,
-                    notice.assistant_message_id.to_storage(),
-                    notice.created_at.millis(),
-                ],
-            )
-            .map_err(storage_failed)?;
-        self.connection
-            .query_row(
-                &format!("SELECT {AGENT_NOTICE_COLUMNS} FROM agent_notices WHERE id = ?1"),
-                [notice.id.to_storage()],
-                agent_notice_from_row,
-            )
-            .map_err(storage_failed)
+        require_ordinary_chat(&self.connection, notice.chat_id)?;
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        let stored = mutations::create_agent_notice_on(&transaction, notice)?;
+        transaction.commit().map_err(storage_failed)?;
+        Ok(stored)
     }
 
     fn create_tool_activity(&mut self, activity: &ToolActivity) -> Result<(), AiError> {
-        if activity.status != ToolActivityStatus::Proposed
-            || activity.started_at.is_some()
-            || activity.completed_at.is_some()
-            || activity.result_bytes.is_some()
-            || activity.error_code.is_some()
-            || activity.error_message.is_some()
-        {
-            return Err(invariant_failed());
-        }
-        let attempt = self
-            .attempt(activity.attempt_id)?
-            .ok_or_else(invariant_failed)?;
-        if attempt.chat_id != Some(activity.chat_id)
-            || attempt.assistant_message_id != Some(activity.assistant_message_id)
-        {
-            return Err(invariant_failed());
-        }
-        self.connection
-            .execute(
-                "INSERT INTO tool_invocations (
-                    id, attempt_id, chat_id, tool_name, read_only, status, approval,
-                    proposed_at_ms, started_at_ms, completed_at_ms, result_bytes, error_code,
-                    target_workspace_id, target_document_id, error_message,
-                    agent_label, agent_summary, agent_input, agent_output, text_offset
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, NULL, ?9, ?10, NULL,
-                           ?11, ?12, ?13, ?14,
-                           CASE WHEN ?15 THEN (
-                               SELECT length(CAST(markdown AS BLOB)) FROM messages
-                                WHERE id = ?16
-                           ) END)",
-                params![
-                    activity.id.to_storage(),
-                    activity.attempt_id.to_storage(),
-                    activity.chat_id.to_storage(),
-                    activity.tool_name,
-                    activity.read_only,
-                    tool_activity_status_token(activity.status),
-                    tool_approval_token(activity.approval),
-                    activity.proposed_at.millis(),
-                    activity.target_workspace_id.map(|id| id.to_storage()),
-                    activity.target_document_id.map(|id| id.to_storage()),
-                    activity.agent_label,
-                    activity.agent_summary,
-                    activity.agent_input,
-                    activity.agent_output,
-                    // Where the reply stood when a local agent's call began
-                    // (schema 10). Text deltas are written before the next
-                    // event is applied, so the length is exact.
-                    AgentToolKind::is_agent_token(&activity.tool_name),
-                    activity.assistant_message_id.to_storage(),
-                ],
-            )
-            .map_err(storage_failed)?;
-        Ok(())
+        require_ordinary_chat(&self.connection, activity.chat_id)?;
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        mutations::create_tool_activity_on(&transaction, activity)?;
+        transaction.commit().map_err(storage_failed)
     }
 
     fn update_tool_activity(&mut self, activity: &ToolActivity) -> Result<bool, AiError> {
+        require_ordinary_chat(&self.connection, activity.chat_id)?;
         let start_required = matches!(
             activity.status,
             ToolActivityStatus::Running | ToolActivityStatus::Complete | ToolActivityStatus::Failed
@@ -1116,7 +1107,8 @@ impl AiPersistence for Repository {
         {
             return Err(invariant_failed());
         }
-        self.connection
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        let updated = transaction
             .execute(
                 "UPDATE tool_invocations
                     SET status = ?6, approval = ?7, started_at_ms = ?8,
@@ -1142,79 +1134,16 @@ impl AiPersistence for Repository {
                     activity.target_document_id.map(|id| id.to_storage()),
                 ],
             )
-            .map(|updated| updated != 0)
-            .map_err(storage_failed)
+            .map_err(storage_failed)?;
+        transaction.commit().map_err(storage_failed)?;
+        Ok(updated != 0)
     }
 
     fn advance_agent_activity(&mut self, activity: &ToolActivity) -> Result<(), AiError> {
-        if !AgentToolKind::is_agent_token(&activity.tool_name) {
-            return Err(invariant_failed());
-        }
-        // The same timestamp invariants as a workspace tool's row: a running
-        // or finished tool has started; a proposed, pending or denied one has
-        // not; a terminal row has completed; prose sits only on a failure.
-        let start_required = matches!(
-            activity.status,
-            ToolActivityStatus::Running | ToolActivityStatus::Complete | ToolActivityStatus::Failed
-        );
-        let start_forbidden = matches!(
-            activity.status,
-            ToolActivityStatus::Proposed
-                | ToolActivityStatus::ApprovalRequired
-                | ToolActivityStatus::Denied
-        );
-        if activity.completed_at.is_some() != activity.status.is_terminal()
-            || (start_required && activity.started_at.is_none())
-            || (start_forbidden && activity.started_at.is_some())
-            || activity
-                .completed_at
-                .is_some_and(|completed| completed < activity.proposed_at)
-            || (activity.error_message.is_some()
-                && !matches!(
-                    activity.status,
-                    ToolActivityStatus::Denied
-                        | ToolActivityStatus::Failed
-                        | ToolActivityStatus::Cancelled
-                ))
-        {
-            return Err(invariant_failed());
-        }
-        // Identity is the row, not its kind: an agent names a tool's kind
-        // only when it completes, so `tool_name` is what this call may
-        // change. A row that is already terminal stays terminal, so a stale
-        // or duplicate event changes nothing — and that is an error here.
-        let updated = self
-            .connection
-            .execute(
-                "UPDATE tool_invocations
-                    SET tool_name = ?4, status = ?5, approval = ?6, started_at_ms = ?7,
-                        completed_at_ms = ?8, error_code = ?9, error_message = ?10,
-                        agent_label = ?11, agent_summary = ?12, agent_input = ?13,
-                        agent_output = ?14
-                  WHERE id = ?1 AND attempt_id = ?2 AND chat_id = ?3
-                    AND status NOT IN ('complete', 'denied', 'failed', 'cancelled')",
-                params![
-                    activity.id.to_storage(),
-                    activity.attempt_id.to_storage(),
-                    activity.chat_id.to_storage(),
-                    activity.tool_name,
-                    tool_activity_status_token(activity.status),
-                    tool_approval_token(activity.approval),
-                    activity.started_at.map(Timestamp::millis),
-                    activity.completed_at.map(Timestamp::millis),
-                    activity.error_code.map(tool_error_code_token),
-                    activity.error_message,
-                    activity.agent_label,
-                    activity.agent_summary,
-                    activity.agent_input,
-                    activity.agent_output,
-                ],
-            )
-            .map_err(storage_failed)?;
-        if updated == 0 {
-            return Err(invariant_failed());
-        }
-        Ok(())
+        require_ordinary_chat(&self.connection, activity.chat_id)?;
+        let transaction = self.connection.transaction().map_err(storage_failed)?;
+        mutations::advance_agent_activity_on(&transaction, activity)?;
+        transaction.commit().map_err(storage_failed)
     }
 
     fn delete_chats(&mut self, chats: &[ChatId]) -> Result<u64, AiError> {
@@ -1223,7 +1152,7 @@ impl AiPersistence for Repository {
         for chat in chats {
             deleted = deleted.saturating_add(
                 transaction
-                    .execute("DELETE FROM chats WHERE id = ?1", [chat.to_storage()])
+                    .execute("DELETE FROM chats WHERE id = ?1 AND id NOT IN (SELECT chat_id FROM bot_chats)", [chat.to_storage()])
                     .map(|count| u64::try_from(count).unwrap_or(u64::MAX))
                     .map_err(storage_failed)?,
             );
@@ -1233,45 +1162,16 @@ impl AiPersistence for Repository {
     }
 
     fn begin_turn(&mut self, turn: &PendingTurn) -> Result<InferenceAttempt, AiError> {
-        validate_turn(turn)?;
         let started = Instant::now();
         let transaction = self.connection.transaction().map_err(storage_failed)?;
-        if let Some(existing) = query_attempt(
-            &transaction,
-            "operation_id",
-            &turn.attempt.operation_id.to_string(),
-        )? {
-            trace_attempt_transaction("begin_turn", existing.id, "replayed", started);
-            return Ok(existing);
-        }
-
-        insert_message(&transaction, &turn.user_message)?;
-        insert_message(&transaction, &turn.assistant_message)?;
-        insert_attempt(&transaction, &turn.attempt)?;
-        attachments::bind_attachments(
-            &transaction,
-            turn.user_message.chat_id,
-            turn.user_message.id,
-            &turn.attachment_ids,
-            turn.user_message.created_at,
-        )?;
-        transaction
-            .execute(
-                "UPDATE chats
-                    SET updated_at_ms = max(updated_at_ms, ?2)
-                  WHERE id = ?1",
-                params![
-                    turn.user_message.chat_id.to_storage(),
-                    turn.assistant_message.created_at.millis()
-                ],
-            )
-            .map_err(storage_failed)?;
+        let result = mutations::begin_turn_on(&transaction, turn)?;
         transaction.commit().map_err(storage_failed)?;
-        trace_attempt_transaction("begin_turn", turn.attempt.id, "committed", started);
-        Ok(turn.attempt.clone())
+        trace_attempt_transaction("begin_turn", result.id, "committed", started);
+        Ok(result)
     }
 
     fn append_user_message(&mut self, message: &Message) -> Result<Message, AiError> {
+        require_ordinary_chat(&self.connection, message.chat_id)?;
         if message.role != ChatRole::User || message.state != MessageState::Complete {
             return Err(invariant_failed());
         }
@@ -1316,143 +1216,33 @@ impl AiPersistence for Repository {
     }
 
     fn begin_retry(&mut self, retry: &PendingRetry) -> Result<InferenceAttempt, AiError> {
-        if retry.assistant_message.role != ChatRole::Assistant
-            || retry.assistant_message.state != MessageState::Pending
-            || retry.attempt.assistant_message_id != Some(retry.assistant_message.id)
-            || retry.attempt.chat_id != Some(retry.assistant_message.chat_id)
-        {
-            return Err(invariant_failed());
-        }
         let started = Instant::now();
         let transaction = self.connection.transaction().map_err(storage_failed)?;
-        if let Some(existing) = query_attempt(
-            &transaction,
-            "operation_id",
-            &retry.attempt.operation_id.to_string(),
-        )? {
-            trace_attempt_transaction("begin_retry", existing.id, "replayed", started);
-            return Ok(existing);
-        }
-        insert_message(&transaction, &retry.assistant_message)?;
-        insert_attempt(&transaction, &retry.attempt)?;
-        transaction
-            .execute(
-                "UPDATE chats SET updated_at_ms = max(updated_at_ms, ?2) WHERE id = ?1",
-                params![
-                    retry.assistant_message.chat_id.to_storage(),
-                    retry.assistant_message.created_at.millis()
-                ],
-            )
-            .map_err(storage_failed)?;
+        let attempt = mutations::begin_retry_on(&transaction, retry)?;
         transaction.commit().map_err(storage_failed)?;
-        trace_attempt_transaction("begin_retry", retry.attempt.id, "committed", started);
-        Ok(retry.attempt.clone())
+        trace_attempt_transaction("begin_retry", attempt.id, "committed", started);
+        Ok(attempt)
     }
 
     fn create_branch(&mut self, branch: &BranchCopy) -> Result<(), AiError> {
-        if branch.chat.branched_from.is_none()
-            || branch.tool_policy.chat_id != branch.chat.id
-            || branch
-                .messages
-                .iter()
-                .any(|message| message.chat_id != branch.chat.id)
-            || branch.blocks.iter().any(|block| {
-                !branch
-                    .messages
-                    .iter()
-                    .any(|message| message.id == block.message_id)
-            })
-            || branch.citations.iter().any(|(message, _)| {
-                !branch
-                    .messages
-                    .iter()
-                    .any(|candidate| candidate.id == *message)
-            })
-            || branch
-                .pinned_documents
-                .iter()
-                .any(|pin| pin.chat_id != branch.chat.id)
-            || branch.attachments.iter().any(|record| {
-                record.chat_id != branch.chat.id
-                    || !record.attachment.message_id.is_some_and(|message| {
-                        branch
-                            .messages
-                            .iter()
-                            .any(|candidate| candidate.id == message)
-                    })
-            })
-        {
-            return Err(invariant_failed());
+        validate_branch(branch)?;
+        if let Some(origin) = &branch.chat.branched_from {
+            require_ordinary_chat(&self.connection, origin.chat_id)?;
+        }
+        if self.is_retired_bot_chat(branch.chat.id)? {
+            return Err(storage_missing());
         }
         let transaction = self.connection.transaction().map_err(storage_failed)?;
         if query_chat(&transaction, branch.chat.id)?.is_some() {
             return Ok(());
         }
-        insert_chat(&transaction, &branch.chat)?;
-        transaction
-            .execute(
-                "UPDATE chats SET tool_mode = ?2 WHERE id = ?1",
-                params![
-                    branch.chat.id.to_storage(),
-                    tool_mode_token(branch.tool_policy.mode)
-                ],
-            )
-            .map_err(storage_failed)?;
-        for workspace in &branch.tool_policy.workspace_ids {
-            transaction
-                .execute(
-                    "INSERT INTO chat_workspace_grants
-                        (chat_id, workspace_id, granted_at_ms)
-                     VALUES (?1, ?2, ?3)",
-                    params![
-                        branch.chat.id.to_storage(),
-                        workspace.to_storage(),
-                        branch.chat.created_at.millis()
-                    ],
-                )
-                .map_err(storage_failed)?;
-        }
-        for message in &branch.messages {
-            insert_message(&transaction, message)?;
-        }
-        for block in &branch.blocks {
-            insert_block(&transaction, block)?;
-        }
-        for (message, source) in &branch.citations {
-            transaction
-                .execute(
-                    "INSERT INTO message_citations (message_id, ordinal, url, title)
-                     SELECT ?1, COALESCE(MAX(ordinal) + 1, 0), ?2, ?3
-                       FROM message_citations WHERE message_id = ?1",
-                    params![message.to_storage(), source.url, source.title],
-                )
-                .map_err(storage_failed)?;
-        }
-        for pin in &branch.pinned_documents {
-            transaction
-                .execute(
-                    "INSERT INTO chat_documents
-                    (chat_id, document_id, display_title, pinned, first_used_at_ms, last_used_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        pin.chat_id.to_storage(),
-                        pin.document_id.to_storage(),
-                        pin.display_title,
-                        pin.pinned,
-                        pin.first_used_at.millis(),
-                        pin.last_used_at.millis()
-                    ],
-                )
-                .map_err(storage_failed)?;
-        }
-        for record in &branch.attachments {
-            attachments::insert_attachment(&transaction, record, Some(branch.chat.created_at))?;
-        }
+        insert_branch_on(&transaction, branch)?;
         transaction.commit().map_err(storage_failed)?;
         Ok(())
     }
 
     fn begin_export(&mut self, export: &DocumentExport) -> Result<DocumentExport, AiError> {
+        require_ordinary_chat(&self.connection, export.chat_id)?;
         if export.status != koru_ai_core::ExportStatus::Pending
             || export.document_id.is_some()
             || export.completed_at.is_some()
@@ -1488,12 +1278,19 @@ impl AiPersistence for Repository {
                 ],
             )
             .map_err(storage_failed)?;
-        query_export(
+        let existing = query_export(
             &self.connection,
             "idempotency_key",
             &export.idempotency_key.to_string(),
         )?
-        .ok_or_else(storage_missing)
+        .ok_or_else(storage_missing)?;
+        if existing.chat_id != export.chat_id
+            || existing.through_message_id != export.through_message_id
+            || existing.destination != export.destination
+        {
+            return Err(invariant_failed());
+        }
+        Ok(existing)
     }
 
     fn export(&self, id: DocumentExportId) -> Result<Option<DocumentExport>, AiError> {
@@ -1517,6 +1314,7 @@ impl AiPersistence for Repository {
         let transaction = self.connection.transaction().map_err(storage_failed)?;
         let current =
             query_export(&transaction, "id", &id.to_storage())?.ok_or_else(storage_missing)?;
+        require_ordinary_chat(&transaction, current.chat_id)?;
         if current.status != koru_ai_core::ExportStatus::Pending {
             return Ok(current);
         }
@@ -1577,6 +1375,9 @@ impl AiPersistence for Repository {
         let transaction = self.connection.transaction().map_err(storage_failed)?;
         let current = query_attempt(&transaction, "id", &context.attempt_id.to_storage())?
             .ok_or_else(storage_missing)?;
+        if let Some(chat) = current.chat_id {
+            require_ordinary_chat(&transaction, chat)?;
+        }
         if current.status.is_terminal() {
             trace_attempt_transaction("commit_context", current.id, "terminal_noop", started);
             return Ok(current);
@@ -1687,303 +1488,84 @@ impl AiPersistence for Repository {
         event: &AiEvent,
         finalized_blocks: &[MessageBlock],
     ) -> Result<InferenceAttempt, AiError> {
-        if !matches!(event, AiEvent::Completed { .. }) && !finalized_blocks.is_empty() {
-            return Err(invariant_failed());
-        }
         let started = Instant::now();
         let transaction = self.connection.transaction().map_err(storage_failed)?;
-        let attempt_id = event.attempt_id();
-        let current = query_attempt(&transaction, "id", &attempt_id.to_storage())?
+        let current = query_attempt(&transaction, "id", &event.attempt_id().to_storage())?
             .ok_or_else(storage_missing)?;
-        if current.status.is_terminal() {
-            trace_attempt_transaction("apply_event", current.id, "terminal_noop", started);
-            return Ok(current);
+        if let Some(chat) = current.chat_id {
+            require_ordinary_chat(&transaction, chat)?;
         }
-        let assistant = current.assistant_message_id.map(MessageId::to_storage);
-
-        match event {
-            AiEvent::Started {
-                provider_response_id,
-                request_payload_bytes,
-                resolved_model,
-                effective_reasoning,
-                at,
-                ..
-            } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'streaming', provider_started_at_ms =
-                                    coalesce(provider_started_at_ms, ?2),
-                                provider_response_id = ?3, resolved_model = ?4,
-                                effective_reasoning = ?5,
-                                request_payload_bytes = coalesce(?6, request_payload_bytes)
-                          WHERE id = ?1",
-                        params![
-                            attempt_id.to_storage(),
-                            at.millis(),
-                            provider_response_id,
-                            resolved_model,
-                            effective_reasoning.map(ReasoningChoice::as_token),
-                            optional_u64(*request_payload_bytes)?,
-                        ],
-                    )
-                    .map_err(storage_failed)?;
-                update_message_resolved_model(&transaction, assistant.as_deref(), resolved_model)?;
-            }
-            AiEvent::TextDelta { text, at, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'streaming',
-                                provider_started_at_ms = coalesce(provider_started_at_ms, ?2),
-                                first_token_at_ms = coalesce(first_token_at_ms, ?2)
-                          WHERE id = ?1",
-                        params![attempt_id.to_storage(), at.millis()],
-                    )
-                    .map_err(storage_failed)?;
-                if let Some(message) = assistant.as_deref() {
-                    transaction
-                        .execute(
-                            "UPDATE messages SET markdown = markdown || ?2
-                              WHERE id = ?1 AND state = 'pending'",
-                            params![message, text],
-                        )
-                        .map_err(storage_failed)?;
-                }
-            }
-            AiEvent::ReasoningDelta { at, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'streaming',
-                                provider_started_at_ms = coalesce(provider_started_at_ms, ?2)
-                          WHERE id = ?1",
-                        params![attempt_id.to_storage(), at.millis()],
-                    )
-                    .map_err(storage_failed)?;
-            }
-            AiEvent::Usage { usage, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET prompt_tokens = ?2, cached_prompt_tokens = ?3,
-                                completion_tokens = ?4, reasoning_tokens = ?5,
-                                total_tokens = ?6, usage_source = ?7
-                          WHERE id = ?1",
-                        params![
-                            attempt_id.to_storage(),
-                            optional_u64(usage.prompt_tokens)?,
-                            optional_u64(usage.cached_prompt_tokens)?,
-                            optional_u64(usage.completion_tokens)?,
-                            optional_u64(usage.reasoning_tokens)?,
-                            optional_u64(usage.total_tokens)?,
-                            usage_source_token(usage.source),
-                        ],
-                    )
-                    .map_err(storage_failed)?;
-            }
-            AiEvent::ContextUsage { used, size, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET context_used_tokens = ?2, context_limit_tokens = ?3
-                          WHERE id = ?1",
-                        params![
-                            attempt_id.to_storage(),
-                            required_u64(*used)?,
-                            required_u64(*size)?,
-                        ],
-                    )
-                    .map_err(storage_failed)?;
-            }
-            AiEvent::ToolCalls { at, .. } => {
-                // Tool-call details become their own sanitized durable records
-                // in the workspace-tool migration. Until then this event keeps
-                // the parent attempt active without writing arguments or
-                // provider reasoning into ai.db.
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'streaming',
-                                provider_started_at_ms = coalesce(provider_started_at_ms, ?2)
-                          WHERE id = ?1",
-                        params![attempt_id.to_storage(), at.millis()],
-                    )
-                    .map_err(storage_failed)?;
-            }
-            AiEvent::ToolActivity { .. }
-            | AiEvent::AgentActivity { .. }
-            | AiEvent::AgentNotice { .. }
-            | AiEvent::Notice { .. } => {}
-            AiEvent::WebSearch { phase, at, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'streaming',
-                                provider_started_at_ms = coalesce(provider_started_at_ms, ?2),
-                                web_search_calls = web_search_calls + ?3
-                          WHERE id = ?1",
-                        params![
-                            attempt_id.to_storage(),
-                            at.millis(),
-                            i64::from(matches!(phase, WebSearchPhase::Completed)),
-                        ],
-                    )
-                    .map_err(storage_failed)?;
-            }
-            AiEvent::Citation { source, .. } => {
-                if let Some(message) = assistant.as_deref() {
-                    transaction
-                        .execute(
-                            "INSERT OR IGNORE INTO message_citations (message_id, ordinal, url, title)
-                             SELECT ?1, COALESCE(MAX(ordinal) + 1, 0), ?2, ?3
-                               FROM message_citations WHERE message_id = ?1",
-                            params![message, source.url, source.title],
-                        )
-                        .map_err(storage_failed)?;
-                }
-            }
-            AiEvent::Completed {
-                stop_reason, at, ..
-            } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'complete', completed_at_ms = ?2, stop_reason = ?3
-                          WHERE id = ?1",
-                        params![attempt_id.to_storage(), at.millis(), stop_reason],
-                    )
-                    .map_err(storage_failed)?;
-                complete_message(
-                    &transaction,
-                    assistant.as_deref(),
-                    MessageState::Complete,
-                    None,
-                    *at,
-                )?;
-                let Some(assistant) = current.assistant_message_id else {
-                    if !finalized_blocks.is_empty() {
-                        return Err(invariant_failed());
-                    }
-                    let updated = query_attempt(&transaction, "id", &attempt_id.to_storage())?
-                        .ok_or_else(storage_missing)?;
-                    transaction.commit().map_err(storage_failed)?;
-                    trace_attempt_transaction(
-                        ai_event_transaction_name(event),
-                        updated.id,
-                        "committed",
-                        started,
-                    );
-                    return Ok(updated);
-                };
-                for block in finalized_blocks {
-                    if block.message_id != assistant {
-                        return Err(invariant_failed());
-                    }
-                    insert_block(&transaction, block)?;
-                }
-            }
-            AiEvent::Failed { error, at, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'failed', completed_at_ms = ?2, error_class = ?3
-                          WHERE id = ?1",
-                        params![
-                            attempt_id.to_storage(),
-                            at.millis(),
-                            error_class_token(error.class)
-                        ],
-                    )
-                    .map_err(storage_failed)?;
-                complete_message(
-                    &transaction,
-                    assistant.as_deref(),
-                    MessageState::Failed,
-                    Some(error.class),
-                    *at,
-                )?;
-            }
-            AiEvent::Cancelled { at, .. } => {
-                transaction
-                    .execute(
-                        "UPDATE inference_attempts
-                            SET status = 'cancelled', completed_at_ms = ?2,
-                                error_class = 'cancelled'
-                          WHERE id = ?1",
-                        params![attempt_id.to_storage(), at.millis()],
-                    )
-                    .map_err(storage_failed)?;
-                complete_message(
-                    &transaction,
-                    assistant.as_deref(),
-                    MessageState::Interrupted,
-                    Some(AiErrorClass::Cancelled),
-                    *at,
-                )?;
-            }
-        }
-
-        let updated = query_attempt(&transaction, "id", &attempt_id.to_storage())?
-            .ok_or_else(storage_missing)?;
+        let result = mutations::apply_event_on(&transaction, event, finalized_blocks)?;
         transaction.commit().map_err(storage_failed)?;
         trace_attempt_transaction(
             ai_event_transaction_name(event),
-            updated.id,
+            result.id,
             "committed",
             started,
         );
-        Ok(updated)
+        Ok(result)
     }
 
     fn recover_interrupted(&mut self, now: Timestamp) -> Result<RecoveryCounts, AiError> {
-        let started = Instant::now();
-        let transaction = self.connection.transaction().map_err(storage_failed)?;
-        let attempts = transaction
-            .execute(
-                "UPDATE inference_attempts
+        recover_interrupted(self, now)
+    }
+}
+
+fn recover_interrupted(
+    repository: &mut Repository,
+    now: Timestamp,
+) -> Result<RecoveryCounts, AiError> {
+    let started = Instant::now();
+    let transaction = repository
+        .connection
+        .transaction()
+        .map_err(storage_failed)?;
+    let attempts = transaction
+        .execute(
+            "UPDATE inference_attempts
                     SET status = 'interrupted',
                         completed_at_ms = max(queued_at_ms, ?1)
-                  WHERE status IN ('pending', 'streaming')",
-                [now.millis()],
-            )
-            .map_err(storage_failed)?;
-        let messages = transaction
-            .execute(
-                "UPDATE messages
+                  WHERE status IN ('pending', 'streaming')
+                    AND (chat_id IS NULL OR chat_id NOT IN (SELECT chat_id FROM bot_chats))",
+            [now.millis()],
+        )
+        .map_err(storage_failed)?;
+    let messages = transaction
+        .execute(
+            "UPDATE messages
                     SET state = 'interrupted',
                         completed_at_ms = max(created_at_ms, ?1)
-                  WHERE role = 'assistant' AND state = 'pending'",
-                [now.millis()],
-            )
-            .map_err(storage_failed)?;
-        transaction
-            .execute(
-                "UPDATE tool_invocations
+                  WHERE role = 'assistant' AND state = 'pending'
+                    AND (chat_id IS NULL OR chat_id NOT IN (SELECT chat_id FROM bot_chats))",
+            [now.millis()],
+        )
+        .map_err(storage_failed)?;
+    transaction
+        .execute(
+            "UPDATE tool_invocations
                     SET status = 'cancelled', approval = CASE
                             WHEN approval = 'pending' THEN 'denied' ELSE approval END,
                         completed_at_ms = max(proposed_at_ms, ?1),
                         error_code = 'cancelled',
                         error_message = 'The workspace tool was cancelled.'
-                  WHERE status IN ('proposed', 'approval_required', 'running')",
-                [now.millis()],
-            )
-            .map_err(storage_failed)?;
-        transaction.commit().map_err(storage_failed)?;
-        tracing::debug!(
-            target: "koru_ai::sqlite",
-            transaction = "recover_interrupted",
-            attempts,
-            messages,
-            elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
-            "AI SQLite transaction committed"
-        );
-        Ok(RecoveryCounts {
-            attempts: attempts as u64,
-            messages: messages as u64,
-        })
-    }
+                  WHERE status IN ('proposed', 'approval_required', 'running')
+                    AND (chat_id IS NULL OR chat_id NOT IN (SELECT chat_id FROM bot_chats))",
+            [now.millis()],
+        )
+        .map_err(storage_failed)?;
+    transaction.commit().map_err(storage_failed)?;
+    tracing::debug!(
+        target: "koru_ai::sqlite",
+        transaction = "recover_interrupted",
+        attempts,
+        messages,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
+        "AI SQLite transaction committed"
+    );
+    Ok(RecoveryCounts {
+        attempts: attempts as u64,
+        messages: messages as u64,
+    })
 }
 
 fn trace_attempt_transaction(
@@ -2105,14 +1687,130 @@ const ATTEMPT_COLUMNS: &str = "id, operation_id, chat_id, assistant_message_id,
     stop_reason, error_class, provider_response_id, web_search_requested, web_search_calls,
     context_used_tokens, context_limit_tokens";
 
+/// A branch copy whose rows all belong to its new Chat (D14).
+pub(super) fn validate_branch(branch: &BranchCopy) -> Result<(), AiError> {
+    if branch.chat.branched_from.is_none()
+        || branch.tool_policy.chat_id != branch.chat.id
+        || branch
+            .messages
+            .iter()
+            .any(|message| message.chat_id != branch.chat.id)
+        || branch.blocks.iter().any(|block| {
+            !branch
+                .messages
+                .iter()
+                .any(|message| message.id == block.message_id)
+        })
+        || branch.citations.iter().any(|(message, _)| {
+            !branch
+                .messages
+                .iter()
+                .any(|candidate| candidate.id == *message)
+        })
+        || branch
+            .pinned_documents
+            .iter()
+            .any(|pin| pin.chat_id != branch.chat.id)
+        || branch.attachments.iter().any(|record| {
+            record.chat_id != branch.chat.id
+                || !record.attachment.message_id.is_some_and(|message| {
+                    branch
+                        .messages
+                        .iter()
+                        .any(|candidate| candidate.id == message)
+                })
+        })
+    {
+        return Err(invariant_failed());
+    }
+    Ok(())
+}
+
+/// Insert a validated branch copy inside the caller's open transaction. It
+/// neither checks that the Chat is new nor commits; its callers do both.
+pub(super) fn insert_branch_on(
+    transaction: &rusqlite::Transaction<'_>,
+    branch: &BranchCopy,
+) -> Result<(), AiError> {
+    insert_chat(transaction, &branch.chat)?;
+    transaction
+        .execute(
+            "UPDATE chats SET tool_mode = ?2 WHERE id = ?1",
+            params![
+                branch.chat.id.to_storage(),
+                tool_mode_token(branch.tool_policy.mode)
+            ],
+        )
+        .map_err(storage_failed)?;
+    for workspace in &branch.tool_policy.workspace_ids {
+        transaction
+            .execute(
+                "INSERT INTO chat_workspace_grants
+                    (chat_id, workspace_id, granted_at_ms)
+                 VALUES (?1, ?2, ?3)",
+                params![
+                    branch.chat.id.to_storage(),
+                    workspace.to_storage(),
+                    branch.chat.created_at.millis()
+                ],
+            )
+            .map_err(storage_failed)?;
+    }
+    for message in &branch.messages {
+        insert_message(transaction, message)?;
+    }
+    for block in &branch.blocks {
+        insert_block(transaction, block)?;
+    }
+    for (message, source) in &branch.citations {
+        transaction
+            .execute(
+                "INSERT INTO message_citations (message_id, ordinal, url, title)
+                 SELECT ?1, COALESCE(MAX(ordinal) + 1, 0), ?2, ?3
+                   FROM message_citations WHERE message_id = ?1",
+                params![message.to_storage(), source.url, source.title],
+            )
+            .map_err(storage_failed)?;
+    }
+    for pin in &branch.pinned_documents {
+        transaction
+            .execute(
+                "INSERT INTO chat_documents
+                (chat_id, document_id, display_title, pinned, first_used_at_ms, last_used_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    pin.chat_id.to_storage(),
+                    pin.document_id.to_storage(),
+                    pin.display_title,
+                    pin.pinned,
+                    pin.first_used_at.millis(),
+                    pin.last_used_at.millis()
+                ],
+            )
+            .map_err(storage_failed)?;
+    }
+    for record in &branch.attachments {
+        attachments::insert_attachment(transaction, record, Some(branch.chat.created_at))?;
+    }
+    Ok(())
+}
+
+fn require_ordinary_chat(connection: &Connection, chat: ChatId) -> Result<(), AiError> {
+    query_chat(connection, chat)?
+        .map(|_| ())
+        .ok_or_else(storage_missing)
+}
+
 fn query_chat(connection: &Connection, id: ChatId) -> Result<Option<Chat>, AiError> {
     connection
         .query_row(
-            "SELECT id, title, current_provider, current_model, current_reasoning,
-                    branched_from_chat_id, branched_from_message_id, created_at_ms, updated_at_ms,
-                    private, agent_working_folder, agent_mode, agent_fast, pinned_at_ms,
-                    profile_id
-               FROM chats WHERE id = ?1",
+            "SELECT chats.id, chats.title, chats.current_provider, chats.current_model,
+                    chats.current_reasoning, chats.branched_from_chat_id,
+                    chats.branched_from_message_id, chats.created_at_ms, chats.updated_at_ms,
+                    chats.private, chats.agent_working_folder, chats.agent_mode, chats.agent_fast,
+                    chats.pinned_at_ms, chats.profile_id
+               FROM chats
+              WHERE chats.id = ?1 AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chats.id)",
             [id.to_storage()],
             chat_from_row,
         )
@@ -2315,6 +2013,7 @@ fn query_usage_groups(connection: &Connection) -> Result<Vec<UsageGroup>, AiErro
            LEFT JOIN current_message_feedback AS feedback
              ON feedback.attempt_id = attempt.id
           WHERE attempt.completed_at_ms IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=attempt.chat_id)
           GROUP BY 1, 2, 3, 4, 5, 6, 7
           ORDER BY 1 DESC, 2, 3, 4, 5, 6, 7"
     );
@@ -2577,6 +2276,7 @@ fn chat_from_row(row: &Row<'_>) -> rusqlite::Result<Chat> {
         agent_fast: row.get(12)?,
         pinned_at: row.get::<_, Option<i64>>(13)?.map(Timestamp::from_millis),
         profile_id: optional_id(row, 14, ProfileId::parse, "ProfileId")?,
+        bot: None,
         created_at: Timestamp::from_millis(row.get(7)?),
         updated_at: Timestamp::from_millis(row.get(8)?),
     })
@@ -2738,6 +2438,7 @@ fn tool_activity_from_row(row: &Row<'_>) -> rusqlite::Result<ToolActivity> {
             .transpose()?,
         display_target: None,
         live: None,
+        parent: None,
     })
 }
 

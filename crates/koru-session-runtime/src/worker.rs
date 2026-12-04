@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,9 @@ mod agent_stream;
 mod control;
 mod delivery;
 mod managed;
+mod orientation;
 mod render;
+mod reply_seam;
 
 pub use agent_stream::AgentEventUpdate;
 use agent_stream::AgentStreamState;
@@ -94,6 +96,11 @@ pub struct SessionRuntimeConfig {
     pub resources: Arc<dyn SessionResourceLifecycle>,
     pub attachment_paths: Arc<dyn AttachmentPathResolver>,
     pub managed_providers: Arc<ManagedProviderRegistry>,
+    /// **The device's agent accounts** (docs/features/agent-accounts): a
+    /// managed session, and a terminal tab running Claude's or Codex's CLI,
+    /// start on the agent's active account. `None` launches everything on
+    /// System default, as before accounts existed.
+    pub accounts: Option<koru_agent_accounts::Accounts>,
 }
 
 impl Default for SessionRuntimeConfig {
@@ -105,6 +112,7 @@ impl Default for SessionRuntimeConfig {
             resources: Arc::new(NoopResourceLifecycle),
             attachment_paths: Arc::new(NoopAttachmentPathResolver),
             managed_providers: Arc::new(ManagedProviderRegistry::default()),
+            accounts: None,
         }
     }
 }
@@ -118,6 +126,7 @@ impl SessionRuntimeConfig {
             resources: Arc::new(NoopResourceLifecycle),
             attachment_paths: Arc::new(NoopAttachmentPathResolver),
             managed_providers: Arc::new(ManagedProviderRegistry::default()),
+            accounts: None,
         }
     }
 
@@ -134,6 +143,31 @@ impl SessionRuntimeConfig {
     pub fn with_managed_providers(mut self, providers: Arc<ManagedProviderRegistry>) -> Self {
         self.managed_providers = providers;
         self
+    }
+
+    pub fn with_accounts(mut self, accounts: koru_agent_accounts::Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
+    }
+
+    /// The account a launch of `kind` from `origin` runs on now: a chat's
+    /// own account, else the agent's default. A refusal is the session's
+    /// failure to start: the account shown is the account used, or the work
+    /// stops (agent-accounts D10, D12).
+    fn account_for(
+        &self,
+        kind: &str,
+        origin: SessionOrigin,
+    ) -> Result<Option<koru_agent_accounts::AccountEnv>, SessionFailure> {
+        let Some(accounts) = &self.accounts else {
+            return Ok(None);
+        };
+        let chat = origin.chat().map(|chat| chat.to_string());
+        let holder = chat.as_deref().map(koru_agent_accounts::Holder::Chat);
+        accounts.launch_env_for(kind, holder).map_err(|refusal| {
+            tracing::warn!(target: "koru::accounts", kind, %refusal, "launch refused by its account");
+            failure(ErrorCode::ProviderUnavailable)
+        })
     }
 }
 
@@ -156,6 +190,9 @@ pub enum SessionLaunch {
         /// The creator draws an agent's questions (protocol v21, koru-ai
         /// D108); every other launch's agent declines them.
         questions: bool,
+        /// Captured off-thread by the host for a manual, nondelegated session.
+        /// Never forwarded as launch arguments or persisted in the wire model.
+        orientation: Option<koru_delegate_preamble::Resolved>,
     },
 }
 
@@ -204,8 +241,16 @@ impl SessionCreate {
             SessionLaunch::Raw(spawn) => {
                 self.working_directory == spawn.cwd && spawn.validate().is_ok()
             }
-            SessionLaunch::Managed { executable, .. } => {
-                self.working_directory.is_absolute() && !executable.is_empty()
+            SessionLaunch::Managed {
+                executable,
+                delegation,
+                orientation,
+                ..
+            } => {
+                self.working_directory.is_absolute()
+                    && !executable.is_empty()
+                    && (orientation.is_none()
+                        || (self.origin == SessionOrigin::Manual && delegation.is_none()))
             }
         };
         if self.display_name.is_empty() || self.display_name.chars().count() > 200 || !launch_valid
@@ -326,10 +371,16 @@ struct State {
     /// accepted and stamped on the `TurnCancelled` the adapter reports,
     /// which knows nothing of reasons.
     cancel_reasons: BTreeMap<koru_session_protocol::AgentTurnId, CancelReason>,
+    /// Where the running turn's words resume after a tool call, so they
+    /// start a new paragraph rather than running on (2026-11-27).
+    reply_seam: reply_seam::ReplySeam,
     event_subscribers: Vec<EventSubscriber>,
     output_subscribers: Vec<OutputSubscriber>,
     idempotency: VecDeque<MutationRecord>,
     pending_inputs: BTreeMap<IdempotencyKey, PendingSubmission>,
+    orientation: orientation::Orientation,
+    /// Bounded strict-only conflict markers; saturation closes new strict admission.
+    failed_ordinary_steers: BTreeSet<IdempotencyKey>,
     attachments: BTreeMap<AttachmentId, Attachment>,
 }
 
@@ -386,6 +437,42 @@ impl Clone for SessionHandle {
     }
 }
 
+/// The agent a terminal profile runs, when accounts are offered for it:
+/// Claude's CLI, and Codex's in either of its two profiles.
+fn raw_agent_kind(profile: &SessionProfileKey) -> Option<&'static str> {
+    let SessionProfileKey::BuiltIn(key) = profile else {
+        return None;
+    };
+    match key.as_str() {
+        koru_session_protocol::built_in_profile::CLAUDE => Some(koru_agent_accounts::CLAUDE),
+        koru_session_protocol::built_in_profile::CODEX
+        | koru_session_protocol::built_in_profile::CODEX_CLI => Some(koru_agent_accounts::CODEX),
+        _ => None,
+    }
+}
+
+/// `policy` with an account's variables set and its outranking ones removed.
+fn with_account(
+    policy: crate::command::EnvironmentPolicy,
+    account: &koru_agent_accounts::AccountEnv,
+) -> crate::command::EnvironmentPolicy {
+    use crate::command::EnvironmentPolicy;
+    let (mut set, mut remove) = match policy {
+        EnvironmentPolicy::Clean => return EnvironmentPolicy::Clean,
+        EnvironmentPolicy::Inherit => (Default::default(), Default::default()),
+        EnvironmentPolicy::InheritWith { set, remove } => (set, remove),
+    };
+    for name in &account.unset {
+        set.remove(name);
+        remove.insert(name.clone());
+    }
+    for (name, value) in &account.set {
+        remove.remove(name);
+        set.insert(name.clone(), value.clone());
+    }
+    EnvironmentPolicy::InheritWith { set, remove }
+}
+
 pub(crate) struct SessionOwner {
     handle: SessionHandle,
     reader: Option<JoinHandle<()>>,
@@ -402,7 +489,15 @@ impl SessionOwner {
         let started = Instant::now();
         match &create.launch {
             SessionLaunch::Raw(spawn) => {
-                let (transport, reader) = PtyTransport::spawn(spawn.clone()).map_err(|error| {
+                // A terminal tab running Claude's or Codex's CLI follows the
+                // agent's active account, as a chat does (agent-accounts R7).
+                let mut spawn = spawn.clone();
+                if let Some(kind) = raw_agent_kind(&create.profile)
+                    && let Some(account) = config.account_for(kind, create.origin)?
+                {
+                    spawn.environment = with_account(spawn.environment, &account);
+                }
+                let (transport, reader) = PtyTransport::spawn(spawn).map_err(|error| {
                     log_raw_launch_failure(&create, &error);
                     spawn_failure(error)
                 })?;
@@ -415,6 +510,7 @@ impl SessionOwner {
                 selection,
                 mcp_servers,
                 questions,
+                orientation,
             } => Self::start_managed(
                 create.clone(),
                 config,
@@ -424,6 +520,7 @@ impl SessionOwner {
                 selection.clone(),
                 mcp_servers.clone(),
                 *questions,
+                orientation.clone(),
                 started,
             ),
         }
@@ -483,16 +580,21 @@ impl SessionOwner {
                 }),
                 event_sequence: counter(1),
                 output_sequence: counter(1),
-                agent_stream: AgentStreamState::new(counter(1)),
+                agent_stream: AgentStreamState::new(counter(
+                    koru_session_protocol::AGENT_EVENT_INITIAL_CURSOR,
+                )),
                 agent_commands: None,
                 managed_attention: None,
                 controller: None,
                 had_controller: false,
                 cancel_reasons: BTreeMap::new(),
+                reply_seam: reply_seam::ReplySeam::default(),
                 event_subscribers: Vec::new(),
                 output_subscribers: Vec::new(),
                 idempotency: VecDeque::with_capacity(IDEMPOTENCY_HISTORY),
                 pending_inputs: BTreeMap::new(),
+                orientation: orientation::Orientation::default(),
+                failed_ordinary_steers: BTreeSet::new(),
                 attachments: BTreeMap::new(),
             }),
             io: SessionIo::Raw {
@@ -564,11 +666,13 @@ impl SessionOwner {
         selection: Option<LaunchSelection>,
         mcp_servers: Vec<crate::providers::McpServerLaunch>,
         questions: bool,
+        orientation: Option<koru_delegate_preamble::Resolved>,
         started: Instant,
     ) -> Result<Self, SessionFailure> {
         let id = SessionId::mint();
         let delegated = delegation.is_some();
         let resume = delegation.as_ref().and_then(|launch| launch.resume.clone());
+        let account = config.account_for(provider.as_str(), create.origin)?;
         let mut managed = config
             .managed_providers
             .create(ManagedProviderRequest {
@@ -579,6 +683,7 @@ impl SessionOwner {
                 selection,
                 mcp_servers,
                 questions,
+                account,
             })
             .map_err(|failure| {
                 log_provider_launch_failure(&provider, &failure);
@@ -633,18 +738,23 @@ impl SessionOwner {
             state: Mutex::new(State {
                 summary,
                 terminal: None,
+                orientation: orientation::Orientation::new(orientation),
                 event_sequence: counter(1),
                 output_sequence: counter(1),
-                agent_stream: AgentStreamState::new(counter(1)),
+                agent_stream: AgentStreamState::new(counter(
+                    koru_session_protocol::AGENT_EVENT_INITIAL_CURSOR,
+                )),
                 agent_commands: None,
                 managed_attention: None,
                 controller: None,
                 had_controller: false,
                 cancel_reasons: BTreeMap::new(),
+                reply_seam: reply_seam::ReplySeam::default(),
                 event_subscribers: Vec::new(),
                 output_subscribers: Vec::new(),
                 idempotency: VecDeque::with_capacity(IDEMPOTENCY_HISTORY),
                 pending_inputs: BTreeMap::new(),
+                failed_ordinary_steers: BTreeSet::new(),
                 attachments: BTreeMap::new(),
             }),
             io: SessionIo::Managed(managed_handle),
@@ -1721,6 +1831,8 @@ impl Shared {
     fn apply_agent_event(&self, event: AgentEvent) {
         let mut state = self.lock();
         let event = stamp_cancel_reason(&mut state, event);
+        let event = state.reply_seam.join(event);
+        let orientation_notice = delivery::observe_orientation(&mut state, &event);
         let mut delivery_report = None;
         let approval_required = match &event {
             AgentEvent::ApprovalRequired { approval_id, .. } => Some(*approval_id),
@@ -1860,6 +1972,16 @@ impl Shared {
             delivery_report = None;
         }
         let sequence = state.agent_stream.publish(self.id, event, &self.stats);
+        if let Some((turn_id, notice)) = orientation_notice {
+            state.agent_stream.publish(
+                self.id,
+                AgentEvent::Notice {
+                    turn_id,
+                    text: notice.message(koru_i18n::Lang::En),
+                },
+                &self.stats,
+            );
+        }
         if let Some(approval_id) = approval_required {
             state.managed_attention = Some(ManagedAttention {
                 approval_id,

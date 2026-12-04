@@ -155,6 +155,7 @@ fn the_multi_node_menu_offers_one_counted_action_and_bins_every_node() {
             crate::mainview::context_menu::MenuAction::MoveNodesTo(2),
             crate::mainview::context_menu::MenuAction::OpenInNewTab,
             crate::mainview::context_menu::MenuAction::OpenDocumentInNewWindow,
+            crate::mainview::context_menu::MenuAction::CopyUrl,
             crate::mainview::context_menu::MenuAction::ExportAs,
             crate::mainview::context_menu::MenuAction::Divider,
             crate::mainview::context_menu::MenuAction::MoveNodesToTrash(2),

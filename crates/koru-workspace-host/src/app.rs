@@ -316,6 +316,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -387,6 +388,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -726,6 +728,44 @@ fn drop_unfocused_key_press(pane_focused: Option<bool>) -> bool {
 /// Ctrl/Shift/Alt/Super: holding them auto-repeats, and a repeat is not a new
 /// chord. Dispatching each one is how a Ctrl+click's held Ctrl flooded the
 /// log and kept `down_keys` from noticing the key had already come up.
+/// **Focus rings for the keyboard only** (Steven, 2026-12-03: "The active
+/// effect stays even if I click somewhere outside"): a pointer press hides
+/// them, the next key that is not a modifier shows them again
+/// ([`koru_draw::focus`]). The press and the key repaint the window anyway.
+fn note_focus_modality(event: &WindowEvent) {
+    match event {
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } => {
+            koru_draw::focus::pointer_pressed();
+        }
+        WindowEvent::KeyboardInput { event, .. }
+            if event.state == ElementState::Pressed
+                && !is_modifier_key(event.physical_key, &event.logical_key) =>
+        {
+            koru_draw::focus::key_pressed();
+        }
+        _ => {}
+    }
+}
+
+/// **Scrollbars show while the pointer moves over their pane** (Steven,
+/// 2026-12-03; [`koru_draw::scrollbar::reveal`]): the pointer's moves, the
+/// wheel and its leaving, told to the bars. Whether `window` needs a frame
+/// for a bar to start fading in or out.
+fn note_scrollbar_pointer(window: WindowId, event: &WindowEvent) -> bool {
+    let window = u64::from(window);
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            koru_draw::scrollbar::pointer_moved(window, position.x as f32, position.y as f32)
+        }
+        WindowEvent::MouseWheel { .. } => koru_draw::scrollbar::pointer_scrolled(window),
+        WindowEvent::CursorLeft { .. } => koru_draw::scrollbar::pointer_left(window),
+        _ => false,
+    }
+}
+
 fn is_modifier_key(physical: PhysicalKey, logical: &Key) -> bool {
     matches!(
         physical,
@@ -2594,7 +2634,12 @@ struct App<H: Host> {
     renderers: HashMap<usize, Renderer>,
     /// Every open window. Keyed by id because that is what winit hands back
     /// with each event.
-    panes: HashMap<WindowId, Pane<H::V>>,
+    ///
+    /// **Boxed.** Inserting and removing panes runs on the main thread inside
+    /// `about_to_wait` / `open_pane` / `close_pane`; keeping `Pane` behind a
+    /// `Box` ensures `HashMap::insert` and `HashMap::remove` move one pointer
+    /// instead of a full `Pane<H::V>` on the 1 MB Windows stack.
+    panes: HashMap<WindowId, Box<Pane<H::V>>>,
     /// The window currently previewing a tab dragged out of **another**
     /// window's strip, so the preview is cleared when the drag moves on. The
     /// pointer keeps its capture with the source for the whole gesture, so
@@ -4915,7 +4960,9 @@ impl<H: Host> OnboardingApp<H> {
             ),
             live.window.is_maximized(),
         );
+        koru_draw::scrollbar::begin_frame(u64::from(live.window.id()));
         self.view.draw(&mut self.scene, Affine::scale(scale));
+        koru_draw::scrollbar::end_frame();
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
             let snapshot = frame.finish();
@@ -5337,12 +5384,21 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         self.poll_sync_probe();
         let blink = self.view.caret_blink_deadline(now);
         let tip = self.view.tooltip_deadline(now);
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal).
+        let fade = self
+            .live
+            .as_ref()
+            .and_then(|live| koru_draw::scrollbar::due(u64::from(live.window.id())));
+        if fade.is_some_and(|due| due <= now) {
+            self.request_redraw();
+        }
         let deadline = [
             account_deadline,
             blink,
             tip,
             checkout_deadline,
             self.sync_poll_at,
+            fade,
         ]
         .into_iter()
         .flatten()
@@ -5378,6 +5434,10 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         }
         if self.live.as_ref().is_none_or(|live| live.window.id() != id) {
             return;
+        }
+        note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw();
         }
         // **The adapter sees a window event before the application does.**
         // Documented on `Adapter::process_event`; empty on Windows, where the
@@ -8416,14 +8476,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             timing::record("gpu pipeline ready", process_started().elapsed());
         }
 
-        let mut view = view;
         view.attach_surface_host(crate::native_surface::SurfaceHost::new(
             window.clone(),
             self.wake_proxy.clone(),
         ));
         self.panes.insert(
             id,
-            Pane {
+            Box::new(Pane {
                 inspector: None,
                 inspector_window: None,
                 inspector_geometry: None,
@@ -8457,7 +8516,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 focused: false,
                 quarantine: Default::default(),
                 access,
-            },
+            }),
         );
         // Everything a new window inherits from the app is applied here.
         self.sync_pinned(id);
@@ -10667,6 +10726,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::RescanWorkspaceFiles(workspace) => self.rescan_workspace_files(workspace),
             PaneRequest::SaveDiagram(request) => self.save_diagram(source, request),
             PaneRequest::CopyDiagram(request) => self.copy_diagram(source, &request),
+            PaneRequest::SavePicture { name, bytes } => self.save_picture(name, bytes),
             PaneRequest::OpenFile(id) => {
                 crate::attach_debug!("shell drain PaneRequest::OpenFile id={}", id.to_storage());
                 self.open_file(source, id, false);
@@ -12210,6 +12270,46 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Err(error) = &result {
                     eprintln!("[Koru][diagram] save failed: {error}");
                 }
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination: worker_destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't start saving the file", "Nothing was written.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Save a picture's bytes, already in hand, at a path the person picks:
+    /// the dialog a workspace file's Save raises, the write on a worker, and
+    /// the same notice when it lands or fails.
+    fn save_picture(&mut self, name: String, bytes: std::sync::Arc<[u8]>) {
+        // No parent window — same reason as a workspace file's Save.
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::MenuSaveAs),
+            &name,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(dir) = destination.parent() {
+            self.remember_export_dir(dir.to_path_buf());
+        }
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let worker_destination = destination.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-save-file".into())
+            .spawn(move || {
+                let result = koru_export_markdown::write_bytes_atomic(&worker_destination, &bytes)
+                    .map_err(|error| error.to_string());
                 let _ = tx.send(ImportMessage::FileSaved {
                     name,
                     destination: worker_destination,
@@ -15932,6 +16032,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.runtime.settings.heading_weight = theme::chosen_heading_weight();
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
+        self.runtime.settings.app_text_size = theme::chosen_app_text_size();
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -17727,6 +17828,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         {
             let _phase = timing::Watch::start("redraw.draw");
+            koru_draw::scrollbar::begin_frame(u64::from(id));
             pane.view.draw(
                 &mut self.scene,
                 &self.runtime.workspace,
@@ -17735,6 +17837,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 caret_on,
                 pointer,
             );
+            koru_draw::scrollbar::end_frame();
         }
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
@@ -18991,6 +19094,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // and it names the *kind* of event, never its content: a log somebody
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
+        note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw(id);
+        }
         if self.inspector_event(event_loop, id, &event) {
             return;
         }
@@ -20907,10 +21014,16 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
+        // animation of its window's.
+        let fading = |id: &WindowId| {
+            koru_draw::scrollbar::due(u64::from(*id))
+                .is_some_and(|due| due <= now + ANIMATION_FRAME)
+        };
         let animating: Vec<WindowId> = self
             .panes
             .iter()
-            .filter(|(_, p)| p.view.animating())
+            .filter(|(id, p)| p.view.animating() || fading(id))
             .map(|(id, _)| *id)
             .collect();
         let mut deadline = if animating.is_empty() {
@@ -20946,8 +21059,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if let Some(due) = self.dictation.deadline() {
             deadline = deadline.min(due);
         }
-        for pane in self.panes.values() {
+        for (id, pane) in &self.panes {
             if let Some(due) = pane.view.maintenance_deadline() {
+                deadline = deadline.min(due);
+            }
+            // A bar shown while the pointer moved fades once it stops.
+            if let Some(due) = koru_draw::scrollbar::due(u64::from(*id)) {
                 deadline = deadline.min(due);
             }
             if let Some(moved_at) = pane.moved_at {
@@ -22135,16 +22252,19 @@ mod tests {
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
-    /// to save. While the chat follows the App font, an App font change
-    /// moves the chat's face with it. The only test in this crate that moves
+    /// to save. While the chat follows the documents' body font (since
+    /// 2026-12-01), a body font change moves the chat's face with it, and
+    /// an App font change does not. The only test in this crate that moves
     /// the font globals, so it needs no lock of its own.
     #[test]
     fn a_chat_font_change_lays_every_window_out_again() {
         use koru_settings::FontSetting;
         let was_ui = theme::font_setting(theme::FontSlot::Ui);
+        let was_body = theme::font_setting(theme::FontSlot::Body);
         let was_chat = theme::font_setting(theme::FontSlot::Chat);
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         theme::set_ui_font(theme::FontChoice::Inter);
+        theme::set_body_font(theme::FontChoice::Inter);
 
         let before = AppearanceShown::now();
         theme::set_chat_font(theme::FontChoice::Lora);
@@ -22160,13 +22280,19 @@ mod tests {
 
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         let following = AppearanceShown::now();
-        theme::set_ui_font(theme::FontChoice::Nunito);
+        theme::set_body_font(theme::FontChoice::Nunito);
         let moved = AppearanceShown::now();
         assert!(moved.typography_moved(&following));
         assert_eq!(
             moved.faces[4],
             theme::FontChoice::Nunito,
-            "the chat followed"
+            "the chat followed the body font"
+        );
+        theme::set_ui_font(theme::FontChoice::Lora);
+        assert_eq!(
+            AppearanceShown::now().faces[4],
+            theme::FontChoice::Nunito,
+            "and not the app's"
         );
         assert_eq!(
             theme::font_setting(theme::FontSlot::Chat),
@@ -22175,6 +22301,7 @@ mod tests {
         );
 
         theme::set_font_setting(theme::FontSlot::Ui, was_ui);
+        theme::set_font_setting(theme::FontSlot::Body, was_body);
         theme::set_font_setting(theme::FontSlot::Chat, was_chat);
     }
 
@@ -23372,6 +23499,7 @@ struct AppearanceShown {
     /// an App font change moves it too while it follows.
     faces: [theme::FontChoice; 5],
     doc_text_size: f32,
+    app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
     /// The base color per theme: paint only, like the icons' artwork, and
@@ -23382,7 +23510,7 @@ struct AppearanceShown {
     accent: [Option<u32>; 2],
     choices: (
         [koru_settings::FontSetting; 5],
-        Option<u8>,
+        (Option<u8>, Option<u8>),
         Option<koru_draw::icons::IconPack>,
     ),
 }
@@ -23405,6 +23533,7 @@ impl AppearanceShown {
                 theme::chat_font(),
             ],
             doc_text_size: theme::doc_text_size(),
+            app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
             base: [theme::base_color(false), theme::base_color(true)],
@@ -23417,7 +23546,7 @@ impl AppearanceShown {
                     theme::font_setting(FontSlot::Code),
                     theme::font_setting(FontSlot::Chat),
                 ],
-                theme::chosen_doc_text_size(),
+                (theme::chosen_doc_text_size(), theme::chosen_app_text_size()),
                 koru_draw::icons::chosen_pack(),
             ),
         }
@@ -23428,6 +23557,7 @@ impl AppearanceShown {
         self.faces != before.faces
             || self.heading_weight != before.heading_weight
             || self.doc_text_size != before.doc_text_size
+            || self.app_text_size != before.app_text_size
             || self.density != before.density
             || self.accent != before.accent
     }

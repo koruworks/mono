@@ -61,6 +61,9 @@ pub(crate) fn attention(lang: Lang, status: &RunStatus) -> Vec<String> {
                     Attention::WaitingForInput => Key::RunNeedsInput,
                     Attention::ChildSessionDetected => Key::RunNeedsChildStopped,
                     Attention::FinishedNeedingAttention => Key::RunNeedsAttentionNoResult,
+                    // M6: the Bot asked another Bot and its Run is held
+                    // until the result comes back (contract 4.1).
+                    Attention::WaitingForBot => Key::RunNeedsOtherBot,
                 },
             )
             .to_owned()
@@ -88,6 +91,7 @@ pub(crate) fn scope(lang: Lang, scope: &WorkspaceScope) -> &'static str {
             WorkspaceScope::ProjectRoot { .. } => Key::RunScopeProjectRoot,
             WorkspaceScope::ProjectFolder { .. } => Key::RunScopeProjectFolder,
             WorkspaceScope::Temporary => Key::RunScopeTemporary,
+            WorkspaceScope::BotFolder { .. } => Key::RunScopeBotFolder,
         },
     )
 }
@@ -176,6 +180,9 @@ pub(crate) fn step(lang: Lang, kind: StepKind) -> String {
         )
         .to_owned(),
         StepKind::WaitingForInput => t(lang, Key::RunStepWaitingForInput).to_owned(),
+        // M6: the step a `ChildWaiting` projection writes when the Bot asked
+        // another Bot and waits for its result.
+        StepKind::WaitingForBot => t(lang, Key::RunStepWaitingForBot).to_owned(),
         StepKind::AttachmentAccepted => t(lang, Key::RunStepAttachmentAccepted).to_owned(),
         StepKind::AttachmentRejected => t(lang, Key::RunStepAttachmentRejected).to_owned(),
         StepKind::ChildSessionDetected => t(lang, Key::RunStepChildSession).to_owned(),
@@ -367,23 +374,7 @@ pub(crate) fn duration(lang: Lang, elapsed_ms: Option<u64>) -> String {
     let Some(ms) = elapsed_ms else {
         return t(lang, Key::RunUnavailable).to_owned();
     };
-    let seconds = ms / 1_000;
-    if seconds < 60 {
-        return fill(t(lang, Key::RunDurationSeconds), &[&decimal(lang, seconds)]);
-    }
-    if seconds < 3_600 {
-        return fill(
-            t(lang, Key::RunDurationMinutes),
-            &[&decimal(lang, seconds / 60), &decimal(lang, seconds % 60)],
-        );
-    }
-    fill(
-        t(lang, Key::RunDurationHours),
-        &[
-            &decimal(lang, seconds / 3_600),
-            &decimal(lang, (seconds % 3_600) / 60),
-        ],
-    )
+    koru_i18n::time::elapsed(lang, ms)
 }
 
 /// Actionable copy from a closed, content-free retained cause.

@@ -14,6 +14,7 @@ use super::{
 };
 
 pub(crate) struct MessageLayout {
+    pub bot_prose: bool,
     pub id: Option<MessageId>,
     pub top: f32,
     pub role: ChatRole,
@@ -34,6 +35,26 @@ pub(crate) struct MessageLayout {
     pub attachments: Vec<Tile>,
 }
 
+impl MessageLayout {
+    pub(crate) fn padding(&self) -> f32 {
+        if self.folded_empty_answer() {
+            0.0
+        } else if self.bot_prose {
+            crate::bot_presentation::PROSE_PAD
+        } else {
+            crate::message_padding(self.role)
+        }
+    }
+
+    pub(crate) fn folded_empty_answer(&self) -> bool {
+        self.role == ChatRole::Assistant
+            && self.state.is_terminal()
+            && self.display.trim().is_empty()
+            && self.blocks.is_empty()
+            && self.attachments.is_empty()
+    }
+}
+
 pub(crate) struct BlockLayout {
     pub id: MessageBlockId,
     pub markdown: String,
@@ -44,6 +65,9 @@ pub(crate) struct BlockLayout {
     pub table: Option<koru_markdown::table::TableGrid>,
     pub image: Option<ImageSpec>,
     pub diagram: Option<crate::diagrams::Diagram>,
+    /// A quote: set in and dim, with its bar drawn beside it — one bar down
+    /// a run of quote blocks, through the gaps between them.
+    pub quote: bool,
 }
 
 /// How tall a reply's picture box is; the picture is fitted inside it. A
@@ -131,7 +155,17 @@ pub(crate) fn reconcile(
     engine: &mut TextEngine,
     old: Vec<MessageLayout>,
     inputs: Vec<MessageInput>,
+    render: impl FnMut(&mut TextEngine, MessageBlockId, &str, f32) -> BlockLayout,
+) -> (Vec<MessageLayout>, RebuildStats) {
+    reconcile_with_faces(engine, old, inputs, render, &HashMap::new())
+}
+
+pub(crate) fn reconcile_with_faces(
+    engine: &mut TextEngine,
+    old: Vec<MessageLayout>,
+    inputs: Vec<MessageInput>,
     mut render: impl FnMut(&mut TextEngine, MessageBlockId, &str, f32) -> BlockLayout,
+    faces: &HashMap<uuid::Uuid, u8>,
 ) -> (Vec<MessageLayout>, RebuildStats) {
     let mut old = old
         .into_iter()
@@ -184,9 +218,16 @@ pub(crate) fn reconcile(
         let layout = if input.state == MessageState::Pending && !input.blocks.is_empty() {
             crate::chat_text_layout(engine, "", input.wrap_width)
         } else {
-            display_layout(engine, &input.display, &input.links, input.wrap_width)
+            display_layout_with_faces(
+                engine,
+                &input.display,
+                &input.links,
+                input.wrap_width,
+                faces,
+            )
         };
         output.push(MessageLayout {
+            bot_prose: false,
             id: Some(input.id),
             top: 0.0,
             role: input.role,
@@ -209,38 +250,62 @@ pub(crate) fn reconcile(
 /// A message's own text, wrapped, with any links in the link color — the
 /// token a chip was sent as reads as the document's title
 /// (`crate::doc_links::titled`).
-pub(crate) fn display_layout(
+pub(crate) fn display_layout_with_faces(
     engine: &mut TextEngine,
     display: &str,
     links: &[koru_markdown::LinkSpan],
     wrap_width: f32,
+    faces: &HashMap<uuid::Uuid, u8>,
 ) -> Layout<Brush> {
-    // A quote the person sent (D88) is set behind the reply's blockquote bar
-    // (`crate::quote_pills::quote_bars`) and drawn in the dim ink, so what
-    // they quoted reads apart from what they said about it.
-    let mut quoted = Vec::new();
-    let mut start = 0;
-    for line in display.split_inclusive('\n') {
-        if line.starts_with(crate::quote_pills::QUOTE_BAR.trim_end()) {
-            quoted.push(start..start + line.trim_end_matches('\n').len());
-        }
-        start += line.len();
-    }
+    // A quote the person sent (D88) is drawn in the dim ink, so what they
+    // quoted reads apart from what they said about it, with one bar down
+    // the card's edge beside it (`crate::quote_pills::draw_quote_bars`).
+    // Its lines keep their `│` marker in the text — every transform after
+    // `quote_bars` finds them by it, and a copy still says what was quoted
+    // — but the marker takes no room and no ink: the bar is drawn.
+    let quoted = crate::quote_pills::quoted_lines(display);
     if links.is_empty() && quoted.is_empty() {
         return crate::chat_text_layout(engine, display, wrap_width);
     }
     let style = theme::role::ui();
+    let marker = crate::quote_pills::QUOTE_BAR.trim_end().len();
     let ranges: Vec<koru_draw::text::RangeStyle> = quoted
         .into_iter()
-        .map(|range| koru_draw::text::RangeStyle {
-            range,
-            color: Some(theme::p().text_dim),
-            strikethrough: false,
+        .flat_map(|range| {
+            let bar_end = display[range.clone()]
+                .strip_prefix(crate::quote_pills::QUOTE_BAR)
+                .map_or(range.start + marker, |_| {
+                    range.start + crate::quote_pills::QUOTE_BAR.len()
+                });
+            [
+                koru_draw::text::RangeStyle {
+                    range: range.start..bar_end,
+                    color: None,
+                    strikethrough: false,
+                    hidden: true,
+                },
+                koru_draw::text::RangeStyle {
+                    range: bar_end..range.end,
+                    color: Some(theme::p().text_dim),
+                    strikethrough: false,
+                    hidden: false,
+                },
+            ]
         })
         .chain(links.iter().map(|link| koru_draw::text::RangeStyle {
             range: link.range.clone(),
-            color: Some(theme::p().accent),
+            color: Some(match koru_link::parse(&link.url) {
+                Ok(koru_link::KoruLink::Bot { bot, .. }) => {
+                    let face = faces.get(&bot).copied().unwrap_or(0);
+                    theme::p().accents[koru_draw::face::ROWS
+                        [face as usize % koru_draw::face::ROWS.len()]
+                    .accent as usize]
+                        .ink
+                }
+                _ => theme::p().accent,
+            }),
             strikethrough: false,
+            hidden: false,
         }))
         .collect();
     engine.styled_layout_in(

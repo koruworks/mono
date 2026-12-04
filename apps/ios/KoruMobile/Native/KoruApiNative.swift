@@ -42,9 +42,11 @@ enum KoruApiNative {
     static func blobArrivals(_ r: KORAPIBlobArrivalsRequest) throws -> KORAPIBlobArrivals { try call(r, koru_api_store_blob_arrivals, as: KORAPIBlobArrivals.self) }
     static func run(_ r: KORAPIRunRequest) throws -> KORAPIRunView { try call(r, koru_api_store_run, as: KORAPIRunView.self) }
     static func runTimeline(_ r: KORAPIRunTimelineRequest) throws -> KORAPIRunTimelineWindow { try call(r, koru_api_store_run_timeline, as: KORAPIRunTimelineWindow.self) }
+    static func tasks(_ r: KORAPITasksRequest) throws -> KORAPITasksView { try call(r, koru_api_store_tasks, as: KORAPITasksView.self) }
     static func mutateWorkspace(_ r: KORAPIWorkspaceMutation) throws -> KORAPIMutationResult { try call(r, koru_api_store_mutate_workspace, as: KORAPIMutationResult.self) }
     static func mutateProfile(_ r: KORAPIProfileMutation) throws -> KORAPIMutationResult { try call(r, koru_api_store_mutate_profile, as: KORAPIMutationResult.self) }
     static func mutateDocument(_ r: KORAPIDocumentMutation) throws -> KORAPIMutationResult { try call(r, koru_api_store_mutate_document, as: KORAPIMutationResult.self) }
+    static func mutateTask(_ r: KORAPITaskMutation) throws -> KORAPIMutationResult { try call(r, koru_api_store_mutate_task, as: KORAPIMutationResult.self) }
     static func importFile(_ r: KORAPIImportFileRequest) throws -> KORAPIDocumentIdResult { try call(r, koru_api_store_import_file, as: KORAPIDocumentIdResult.self) }
     static func ensureFileNote(_ r: KORAPIFileNoteRequest) throws -> KORAPIDocumentIdResult { try call(r, koru_api_store_ensure_file_note, as: KORAPIDocumentIdResult.self) }
     static func startPairing(_ r: KORAPIStartPairingRequest) throws -> KORAPIPairingOffer { try call(r, koru_api_start_pairing, as: KORAPIPairingOffer.self) }

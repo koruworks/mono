@@ -254,7 +254,7 @@ fn check_scripted_refinement(mcp: bool) {
     use koru_ai_core::{
         AiToolExecutionContext, ChatId, InferenceAttemptId, ToolInvocationId, mini_apps,
     };
-    let (mut view, workspace, document, task) = fixture();
+    let (mut view, mut workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,
@@ -533,7 +533,7 @@ fn collect(nodes: &[SemanticNode], ids: &mut std::collections::HashSet<accesskit
 
 #[test]
 fn task_source_lands_in_child_without_a_shell_reservation() {
-    let (mut view, workspace, document, task) = fixture();
+    let (mut view, mut workspace, document, task) = fixture();
     let count = view.tabs().len();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
@@ -566,7 +566,7 @@ fn newer_intent_and_missing_task_refuse_old_land() {
 
 #[test]
 fn full_and_delta_semantics_keep_document_and_tasks_under_one_content_parent() {
-    let (mut view, workspace, document, task) = fixture();
+    let (mut view, mut workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,
@@ -636,7 +636,15 @@ fn accessible_task_focus_transfers_from_document_and_completion_uses_canonical_c
     assert!(
         matches!(commands[0],koru_workspace_host::tasks::TaskCommand::Complete { document: id,node,completed:true } if id == document && node == task)
     );
-    let mut owned = Workspace::holding_for_tests(workspace.ws, document);
+    let mut owned = Workspace::holding_for_tests(
+        // Swapped out rather than moved: a `Workspace` hands its saved peer
+        // back when it drops, so its fields cannot be moved out of it.
+        std::mem::replace(
+            &mut workspace.ws,
+            koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "").unwrap(),
+        ),
+        document,
+    );
     let landed = koru_workspace_host::tasks::serve(&mut owned, &commands[0]).unwrap();
     assert_eq!(landed.document, document);
     assert_eq!(
@@ -680,7 +688,7 @@ fn retained_child_reactivation_preserves_region_focus_and_never_opens_shell_tab(
 #[test]
 fn newest_admission_refusal_preserves_earlier_echo_and_other_windows_intent() {
     use koru_workspace_host::tasks::TaskCommand;
-    let (mut view, workspace, document, task) = fixture();
+    let (mut view, mut workspace, document, task) = fixture();
     let first = TaskCommand::Complete {
         document,
         node: task,
@@ -725,7 +733,15 @@ fn newest_admission_refusal_preserves_earlier_echo_and_other_windows_intent() {
         },
         true,
     );
-    let mut owned = Workspace::holding_for_tests(workspace.ws, document);
+    let mut owned = Workspace::holding_for_tests(
+        // Swapped out rather than moved: a `Workspace` hands its saved peer
+        // back when it drops, so its fields cannot be moved out of it.
+        std::mem::replace(
+            &mut workspace.ws,
+            koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "").unwrap(),
+        ),
+        document,
+    );
     let landed = koru_workspace_host::tasks::serve(&mut owned, &first).unwrap();
     View::task_command_observed(&mut sibling, &landed);
     assert_eq!(sibling.pending_task_receipts.len(), 1);
@@ -803,7 +819,7 @@ fn ordinary_tasks_note_native_owner_can_be_canceled_after_body_focus_moves() {
 
 #[test]
 fn child_image_import_ticket_is_ended_on_the_retained_leaf() {
-    let (mut view, workspace, document, task) = fixture();
+    let (mut view, mut workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,

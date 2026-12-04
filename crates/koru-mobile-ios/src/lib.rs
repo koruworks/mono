@@ -192,6 +192,12 @@ protobuf_export!(
     koru_mobile_host::protobuf::run_timeline
 );
 protobuf_export!(
+    koru_api_store_tasks,
+    pb::TasksRequest,
+    pb::TasksView,
+    koru_mobile_host::protobuf::tasks
+);
+protobuf_export!(
     koru_api_store_mutate_workspace,
     pb::WorkspaceMutation,
     pb::MutationResult,
@@ -208,6 +214,12 @@ protobuf_export!(
     pb::DocumentMutation,
     pb::MutationResult,
     koru_mobile_host::protobuf::mutate_document
+);
+protobuf_export!(
+    koru_api_store_mutate_task,
+    pb::TaskMutation,
+    pb::MutationResult,
+    koru_mobile_host::protobuf::mutate_task
 );
 protobuf_export!(
     koru_api_store_import_file,
@@ -360,7 +372,7 @@ mod tests {
             .into_iter()
             .chain(names(header, "void koru_"))
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(declared.len(), 35, "34 catalog calls plus buffer_free");
+        assert_eq!(declared.len(), 37, "36 catalog calls plus buffer_free");
         for symbol in declared {
             assert!(source.contains(&symbol), "{symbol} has no Rust export");
         }

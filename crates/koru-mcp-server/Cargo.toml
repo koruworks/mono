@@ -8,6 +8,11 @@ publish = false
 description = "Transport-neutral MCP tools for Koru."
 
 [features]
+# Off in every product build. Exports `test_support::MemoryStore`, the
+# in-memory Store this crate's own tests run the tools over, so another
+# crate's tests can run the same tools without a Store process (first user:
+# `koru-mcp-client`'s fake). It adds no dependency and changes nothing else:
+# without it the module is compiled only under this crate's `cfg(test)`.
 test-support = []
 
 [dependencies]
@@ -30,6 +35,7 @@ koru-store-core = { path = "../koru-store-core" }
 koru-store-wire = { path = "../koru-store-wire" }
 chrono = { workspace = true }
 koru-core = { path = "../koru-core" }
+koru-link = { path = "../koru-link" }
 koru-workspace = { path = "../koru-workspace" }
 # A task's title, by the one rule the read model answers `list_tasks` with, so
 # `update_task` checks the `title` it was handed against the same chain.
@@ -43,6 +49,8 @@ image = "0.25"
 emojis.workspace = true
 
 [dev-dependencies]
+# Native semantics exercise the real Store over memory-only SQLite.
+koru-store-sqlite = { path = "../koru-store-sqlite" }
 rmcp = { version = "=3.9.0", features = ["client", "transport-io"] }
 # The golden cases, run through this crate's own task wrapper (ADR-249). The
 # feature is off in every product build; a dependency is never compiled with

@@ -78,6 +78,11 @@ pub(super) enum ColumnPlace {
         worktree_path: Option<String>,
         session: Option<koru_session_protocol::SessionId>,
     },
+    /// A Bot, in the Bots roster: `Ctrl+Shift+E` in a Bot tab shows the
+    /// roster with that Bot selected and the keyboard on it — not the
+    /// Chats view its conversation would otherwise name (2026-11-25).
+    /// `None` is a tab still creating its Bot: the roster, nothing selected.
+    Bot(Option<koru_ai_core::bots::BotId>),
 }
 
 impl ColumnPlace {
@@ -92,8 +97,8 @@ impl ColumnPlace {
             )),
             TabView::Run(run) => run.run().map(Self::Run),
             TabView::Result(result) => result.version().map(Self::Result),
-            TabView::AiChat(view) => view.chat_id().map(Self::Chat),
-            _ => None,
+            TabView::Bot(bot) => Some(Self::Bot(bot.bot())),
+            _ => view.chat_id().map(Self::Chat),
         }
     }
 }
@@ -270,6 +275,35 @@ impl MainView {
         let drawn = self.ai_rect();
         let edge = drawn.x;
         Rect::new(edge - GRIP * 0.5, drawn.y, GRIP, drawn.h)
+    }
+
+    /// The context column's grip, on its drawn left edge, as the AI pane's.
+    pub(super) fn context_grip(&self) -> Rect {
+        if !self.context.is_open() || self.ai_panel.is_open() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let drawn = self.context_rect();
+        Rect::new(drawn.x - GRIP * 0.5, drawn.y, GRIP, drawn.h)
+    }
+
+    /// Set the context column's width, clamped; chrome geometry only, as
+    /// [`set_sidebar_width`](Self::set_sidebar_width).
+    pub(super) fn set_context_width(&mut self, w: f32) -> bool {
+        let moved = self
+            .context
+            .set_full(w.clamp(koru_draw::theme::CONTEXT_W, koru_draw::theme::CONTEXT_MAX_W));
+        if moved {
+            self.resolve_regions();
+        }
+        moved
+    }
+
+    pub(super) fn commit_context_width(&mut self) -> bool {
+        if !self.context.commit_width() {
+            return false;
+        }
+        self.relayout();
+        true
     }
 
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
@@ -451,6 +485,7 @@ impl MainView {
                     Mode::Artifacts => self.explore.show_artifacts(),
                     Mode::Canvases => self.explore.show_canvases(),
                     Mode::Socials => self.explore.show_socials(),
+                    Mode::Bots => self.explore.show_bots(),
                 }
                 self.sync_code_visibility();
                 self.explore_stale = true;
@@ -838,6 +873,7 @@ impl MainView {
             // than here.
             ColumnPlace::Result(_) => {}
             ColumnPlace::Chat(_) => self.explore.show_chats(),
+            ColumnPlace::Bot(_) => self.explore.show_bots(),
         }
         if !self.sidebar.is_open() {
             let _ = self.sidebar.toggle(Instant::now());
@@ -855,9 +891,17 @@ impl MainView {
                 self.explore.reveal_chat(chat, self.explore_area());
                 true
             }
+            // Likewise a Bot the roster has not listed yet.
+            ColumnPlace::Bot(Some(bot)) => {
+                let _ = self.explore.bots_mut().reveal(bot);
+                true
+            }
             // The rail owns its own rows, so `focus_tree` is a no-op on a Tasks
             // column and the selection above is the whole of it.
-            ColumnPlace::Task(_) | ColumnPlace::Run(_) | ColumnPlace::CodeItem { .. } => false,
+            ColumnPlace::Task(_)
+            | ColumnPlace::Run(_)
+            | ColumnPlace::Bot(None)
+            | ColumnPlace::CodeItem { .. } => false,
         };
         if !landed {
             self.explore.focus_tree(self.explore_area());
@@ -1023,12 +1067,20 @@ impl MainView {
         }
         let now = Instant::now();
         let opening = !self.context.is_open();
+        if opening && !self.context_has_sections() {
+            return false;
+        }
         if opening {
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
         }
         self.context.toggle(now);
         self.relayout();
+        if opening && self.bot_context_stands() {
+            self.focus_bot_context();
+        } else if !opening {
+            self.return_bot_context_focus();
+        }
         true
     }
 
@@ -1240,12 +1292,17 @@ impl MainView {
         id: koru_ai_ui::ChatId,
         block: Option<koru_ai_ui::MessageBlockId>,
     ) -> bool {
-        if !koru_features::ai() {
+        // A build that hides Koru AI opens no chat — but a Bot's
+        // conversation follows agents, not that switch (QUESTIONS O32).
+        let target = koru_editor::ChatTarget {
+            chat: id.as_uuid(),
+            block: block.map(|block| block.as_uuid()),
+        };
+        if !self.chat_door_open(target, koru_editor::OpenWhere::Reuse) {
             return false;
         }
         // Standing still is not a jump.
-        if matches!(&self.tabs().active_tab().view, TabView::AiChat(view) if view.chat_id() == Some(id))
-        {
+        if self.tabs().active_tab().view.chat_id() == Some(id) {
             self.move_active_chat_to(id, block);
             return true;
         }
@@ -1253,9 +1310,7 @@ impl MainView {
             group
                 .tabs()
                 .iter()
-                .position(
-                    |tab| matches!(&tab.view, TabView::AiChat(view) if view.chat_id() == Some(id)),
-                )
+                .position(|tab| tab.view.chat_id() == Some(id))
                 .map(|index| (path, index))
         });
         if let Some((path, index)) = showing {
@@ -1266,7 +1321,9 @@ impl MainView {
             return true;
         }
         self.record_jump();
-        self.tabs_mut().push(Tab::ai_chat_existing_at(id, block));
+        // A Bot's conversation opens as its Bot's tab (`bots.rs`).
+        let tab = self.chat_tab(id, block);
+        self.tabs_mut().push(tab);
         true
     }
 
@@ -1278,7 +1335,7 @@ impl MainView {
         block: Option<koru_ai_ui::MessageBlockId>,
     ) {
         if block.is_some()
-            && let TabView::AiChat(view) = &mut self.tabs_mut().active_mut().view
+            && let Some(view) = self.tabs_mut().active_mut().view.chat_view_mut()
         {
             view.open_link(id, block);
         }

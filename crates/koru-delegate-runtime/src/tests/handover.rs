@@ -242,6 +242,7 @@ fn approval_event(n: u8) -> AgentEvent {
         approval_id: v4(n).to_string().parse().unwrap(),
         summary: "fixture permission".into(),
         choices: Vec::new(),
+        detail: None,
     }
 }
 fn resolve_approval(h: &mut Harness, run: RunId, n: u8) {

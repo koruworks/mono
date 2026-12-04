@@ -189,6 +189,91 @@ use koru_settings::{
     GlobalSettings,
 };
 
+#[test]
+fn bots_capacity_is_positive_resettable_and_sent_to_the_existing_host_owner() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = koru();
+    surface.show_page(PageId::Bots);
+    assert!(switch_on(&mut surface, "Use the automatic limit"));
+    assert!(flip(&mut surface, "Use the automatic limit"));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetBotsCapacity(Some(1))]
+    );
+    surface.relayout();
+    let stepper = |surface: &SettingsSurface| {
+        surface
+            .laid
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Card(card) => card.rows.iter().find_map(|row| match row.widget {
+                    crate::page::Widget::Stepper {
+                        control,
+                        less,
+                        more,
+                        ..
+                    } => Some((control, less, more)),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (control, less, more) = stepper(&surface);
+    assert!(less.is_none() && more.is_some());
+    press_rect(&mut surface, control.more);
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetBotsCapacity(Some(2))]
+    );
+    surface.set_bots_capacity(Some(u32::MAX));
+    surface.relayout();
+    assert!(stepper(&surface).2.is_none());
+    assert!(flip(&mut surface, "Use the automatic limit"));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetBotsCapacity(None)]
+    );
+    assert!(!Sections::terminal().pages().contains(&PageId::Bots));
+    for lang in koru_i18n::Lang::ALL {
+        assert!(PageId::Bots.matches(
+            lang,
+            koru_i18n::t(lang, koru_i18n::Key::BotsEngineCapacityLabel)
+        ));
+    }
+}
+
+#[test]
+fn bots_capacity_uses_one_field_patch_and_reconciles_a_refusal() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface =
+        SettingsSurface::with_links(Sections::koru(), crate::SettingsLinks::inert(true, false));
+    surface.perform(crate::action::Action::BotsCapacity(Some(3)));
+    assert!(surface.take_requests().is_empty());
+    let patch = surface.links.take_outstanding_global().unwrap();
+    assert_eq!(patch.bots_session_capacity, koru_settings::Field::Set(3));
+    assert_eq!(patch.start_on_login, None);
+    surface.perform(crate::action::Action::BotsCapacity(Some(4)));
+    surface.adopt_global(&GlobalSettings {
+        bots_session_capacity: Some(2),
+        ..Default::default()
+    });
+    assert_eq!(surface.global.bots_session_capacity, Some(2));
+    assert!(surface.notice().is_some());
+    surface.perform(crate::action::Action::BotsCapacity(None));
+    assert_eq!(
+        surface
+            .links
+            .take_outstanding_global()
+            .unwrap()
+            .bots_session_capacity,
+        koru_settings::Field::Clear
+    );
+    surface.perform(crate::action::Action::BotsCapacity(Some(0)));
+    assert!(surface.links.take_outstanding_global().is_none());
+}
+
 /// The names every setting is found under. If one disappears, a setting
 /// disappeared with it.
 const ROWS: [&str; 17] = [
@@ -539,17 +624,20 @@ fn every_font_picker_moves_its_own_role_and_no_other() {
     }
 }
 
-/// **The Chat font row** (koru-ai D79): beside the App font, *Follow app*
-/// first and ticked until a family is chosen; while it follows, the chat
-/// draws the app font and moves with it; a family chosen holds whatever the
-/// app font does; and *Follow app* takes it back.
+/// **The Chat font row** (koru-ai D79): beside the App font, *Same as
+/// documents* first and ticked until a family is chosen; while it follows,
+/// the chat draws the documents' body font and moves with it, not with the
+/// app font (2026-12-01: "consistent across chats and documents"); a family
+/// chosen holds whatever the body font does; and *Same as documents* takes
+/// it back.
 #[test]
-fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
+fn the_chat_font_follows_the_body_font_until_a_family_is_chosen() {
     use koru_settings::FontSetting;
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let was = (
         theme::font_setting(theme::FontSlot::Ui),
         theme::font_setting(theme::FontSlot::Chat),
+        theme::font_setting(theme::FontSlot::Body),
     );
     theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
     theme::set_ui_font(theme::FontChoice::Inter);
@@ -580,21 +668,35 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
                 ))
             )
         })
-        .expect("the chat's list opens with Follow app");
+        .expect("the chat's list opens with Same as documents");
     let ticked: Vec<_> = chat_list
         .options
         .iter()
         .filter(|(_, option)| option.selected)
         .map(|(_, option)| option.label.as_str())
         .collect();
-    assert_eq!(ticked, ["Follow app"], "not the face it happens to draw");
+    assert_eq!(
+        ticked,
+        ["Same as documents"],
+        "not the face it happens to draw"
+    );
 
     choose_in(
         &mut surface,
-        FontRole::App,
+        FontRole::Body,
         theme::FontChoice::Poppins.label(),
     );
     assert_eq!(theme::chat_font(), theme::FontChoice::Poppins, "it follows");
+    choose_in(
+        &mut surface,
+        FontRole::App,
+        theme::FontChoice::Manrope.label(),
+    );
+    assert_eq!(
+        theme::chat_font(),
+        theme::FontChoice::Poppins,
+        "not the app font"
+    );
     assert_eq!(
         theme::font_setting(theme::FontSlot::Chat),
         FontSetting::FollowDefault
@@ -607,13 +709,13 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
     );
     assert_eq!(theme::chat_font(), theme::FontChoice::Lora);
     assert_eq!(
-        theme::ui_font(),
+        theme::body_font(),
         theme::FontChoice::Poppins,
-        "the app keeps its own"
+        "documents keep their own"
     );
     choose_in(
         &mut surface,
-        FontRole::App,
+        FontRole::Body,
         theme::FontChoice::Nunito.label(),
     );
     assert_eq!(
@@ -622,7 +724,7 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
         "a choice holds"
     );
 
-    choose_in(&mut surface, FontRole::Chat, "Follow app");
+    choose_in(&mut surface, FontRole::Chat, "Same as documents");
     assert_eq!(
         theme::font_setting(theme::FontSlot::Chat),
         FontSetting::FollowDefault
@@ -631,6 +733,7 @@ fn the_chat_font_follows_the_app_font_until_a_family_is_chosen() {
 
     theme::set_font_setting(theme::FontSlot::Ui, was.0);
     theme::set_font_setting(theme::FontSlot::Chat, was.1);
+    theme::set_font_setting(theme::FontSlot::Body, was.2);
 }
 
 /// Font options are set in their own face — the point of a font picker.
@@ -817,6 +920,27 @@ fn the_spelling_switch_asks_the_host_and_hides_the_language_while_off() {
     assert!(
         rect_of(&surface, "Automatic").is_none(),
         "no language to choose for a check that is off"
+    );
+}
+
+/// **Link previews** are on until the person turns them off, and the switch
+/// asks the host rather than writing anything itself: the host feeds every
+/// chat it owns.
+#[test]
+fn the_link_previews_switch_starts_on_and_asks_the_host() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = koru();
+    assert!(surface.link_previews(), "on by default");
+    assert!(flip(&mut surface, "Link previews"));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetLinkPreviews(false)]
+    );
+    assert!(!surface.link_previews());
+    assert!(surface.set_link_previews(true), "the host's value moves it");
+    assert!(
+        !surface.set_link_previews(true),
+        "and the same value does not"
     );
 }
 

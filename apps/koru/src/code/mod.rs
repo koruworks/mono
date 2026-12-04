@@ -1230,6 +1230,7 @@ impl AiGatewayPort for RealAiGatewayPort {
             attachment_ids: Vec::new(),
             answers: None,
             skills: Vec::new(),
+            destination_workspace: None,
         };
         // `send_turn` returns once the chat accepted the user message into its
         // history (TECHNICAL.final §7: *Delivered* means accepted into history).

@@ -366,6 +366,18 @@ impl MainView {
         )
     }
 
+    /// **The person's own choices about agents, for a Bot tab's catalog**
+    /// (Bots P1.8 S6): the same off list, order, favorites and default agent
+    /// every chat surface is handed, read from what the window holds.
+    pub(super) fn bot_agent_settings(&self) -> crate::bots::catalog::AgentSettings {
+        crate::bots::catalog::AgentSettings {
+            hidden: self.disabled_agents().to_vec(),
+            order: self.agent_order(),
+            favorites: self.favorite_models(),
+            default_agent: self.delegate_folder.authoritative().default_agent.clone(),
+        }
+    }
+
     /// The models starred in the chat's picker, as the Global link last read
     /// (or was just told) them.
     pub(super) fn favorite_models(&self) -> Vec<koru_ai_ui::FavoriteModel> {
@@ -378,7 +390,13 @@ impl MainView {
     pub(super) fn save_favorite_models_from_chat(&mut self) -> bool {
         let mut asked = self.ai_chat.take_favorite_models_request();
         self.each_tab_mut(|tab| {
-            if let TabView::AiChat(view) = &mut tab.view
+            if let Some(view) = tab.view.chat_view_mut()
+                && let Some(list) = view.take_favorite_models_request()
+            {
+                asked = Some(list);
+            }
+            // A ☆ in a Bot's *Agent and model* card (S7).
+            if let TabView::Bot(view) = &mut tab.view
                 && let Some(list) = view.take_favorite_models_request()
             {
                 asked = Some(list);
@@ -436,10 +454,14 @@ impl MainView {
     pub(super) fn sync_agent_providers(&mut self) -> bool {
         let rows = self.agent_provider_rows();
         let defaults = self.agent_defaults(&rows);
+        let capacity = self.delegate_folder.authoritative().bots_session_capacity;
+        let cards = self.agent_account_cards();
         self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Settings(view) => {
-                let rows_moved = view.set_agent_providers(rows.clone());
-                view.set_agent_defaults(defaults.clone()) || rows_moved
+                let rows_moved =
+                    view.set_agent_providers(rows.clone()) | view.set_agent_accounts(cards.clone());
+                let capacity_moved = view.set_bots_capacity(capacity);
+                view.set_agent_defaults(defaults.clone()) || capacity_moved || rows_moved
             }
             _ => false,
         })
@@ -468,14 +490,14 @@ impl MainView {
         changed |= self.ai_chat.set_agent_defaults(defaults.clone());
         changed |= self.ai_chat.set_agent_order(order.clone());
         changed |= self.ai_chat.set_favorite_models(favorites.clone());
-        changed |= self.each_tab_mut(|tab| match &mut tab.view {
-            TabView::AiChat(view) => {
+        changed |= self.each_tab_mut(|tab| match tab.view.chat_view_mut() {
+            Some(view) => {
                 let hidden = view.set_hidden_agents(keys.clone());
                 let defaults = view.set_agent_defaults(defaults.clone());
                 let favorites = view.set_favorite_models(favorites.clone());
                 view.set_agent_order(order.clone()) || hidden || defaults || favorites
             }
-            _ => false,
+            None => false,
         });
         changed
     }

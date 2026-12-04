@@ -67,6 +67,28 @@ fn shift_tab(surface: &mut ChatSurface) -> bool {
     surface.key(&Key::Named(NamedKey::Tab), None, ModifiersState::SHIFT)
 }
 
+#[test]
+fn hovering_the_badge_opens_the_panel_without_changing_permissions() {
+    let (mut surface, commands) = surface();
+    let mode = surface.approval_mode_button().unwrap();
+    assert!(surface.approval_mode_hover_open((0.0, 0.0), mode.x + 1.0, mode.y + 1.0));
+    assert!(surface.approval_mode_panel().is_some());
+    assert_eq!(
+        surface.approval_mode_mouse_down(mode.x + 1.0, mode.y + 1.0),
+        Some(true)
+    );
+    assert!(
+        surface.approval_mode_panel().is_some(),
+        "a click after hover keeps the panel open"
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "opening a panel cannot change permission mode"
+    );
+    surface.close_approval_modes();
+    assert!(surface.approval_mode_panel().is_none());
+}
+
 fn chosen(commands: &std::sync::mpsc::Receiver<Command>) -> Option<String> {
     match commands.recv_timeout(Duration::from_millis(50)).ok()? {
         Command::UpdateAgentSettings(_, request) => request.mode,
@@ -725,15 +747,16 @@ fn the_chip_comes_when_the_modes_come_after_the_models() {
     assert!(surface.agent_modes.contains_key(&claude));
 }
 
-/// An agent that offers no modes is asked a few times, then left alone; and
-/// a chat that is not an agent's owes nothing.
+/// **An agent slower than the quick asks is still asked** (2026-12-01): its
+/// modes come and the chip with them, minutes after the chat opened.
 #[test]
-fn an_agent_with_no_modes_is_not_asked_forever() {
+fn a_slow_agent_is_asked_again_after_the_quick_asks() {
     let (mut surface, commands) = surface();
     surface.agent_modes.clear();
     let start = std::time::Instant::now();
-    for ask in 0..u32::from(MODES_ASKS) + 3 {
-        surface.follow_agent_modes(start + MODES_ASK_AGAIN * ask);
+    let mut at = start;
+    for ask in 0..MODES_QUICK_ASKS {
+        surface.follow_agent_modes(at);
         surface.apply_update(crate::reader::Update::AgentModels(
             koru_ai_wire::AgentModelsResponse {
                 provider: agent("agent-claude"),
@@ -744,12 +767,48 @@ fn an_agent_with_no_modes_is_not_asked_forever() {
                 models_per_turn: false,
             },
         ));
+        at += modes_interval(ask + 1);
     }
+    while commands.recv_timeout(Duration::from_millis(20)).is_ok() {}
+    let next = surface.modes_deadline().expect("still owed");
+    assert_eq!(next, at, "the slower pace after the quick asks");
+    assert_eq!(modes_interval(MODES_QUICK_ASKS), MODES_ASK_LATER);
+    surface.follow_agent_modes(next);
+    assert!(
+        std::iter::from_fn(|| commands.recv_timeout(Duration::from_millis(20)).ok())
+            .any(|command| matches!(command, Command::DiscoverModels(_))),
+        "asked again, later"
+    );
+}
+
+/// An agent that offers no modes is asked a few times, then left alone; and
+/// a chat that is not an agent's owes nothing.
+#[test]
+fn an_agent_with_no_modes_is_not_asked_forever() {
+    let (mut surface, commands) = surface();
+    surface.agent_modes.clear();
+    let start = std::time::Instant::now();
+    let mut at = start;
     let mut asked = 0;
-    while let Ok(command) = commands.recv_timeout(Duration::from_millis(20)) {
-        if matches!(command, Command::DiscoverModels(_)) {
-            asked += 1;
+    for ask in 0..MODES_ASKS + 3 {
+        surface.follow_agent_modes(at);
+        // The reader's queue is short: count each ask as it goes.
+        while let Ok(command) = commands.recv_timeout(Duration::from_millis(5)) {
+            if matches!(command, Command::DiscoverModels(_)) {
+                asked += 1;
+            }
         }
+        at += modes_interval(ask + 1);
+        surface.apply_update(crate::reader::Update::AgentModels(
+            koru_ai_wire::AgentModelsResponse {
+                provider: agent("agent-claude"),
+                models: Vec::new(),
+                modes: Vec::new(),
+                default_mode: None,
+                levels_per_turn: false,
+                models_per_turn: false,
+            },
+        ));
     }
     assert_eq!(asked, usize::from(MODES_ASKS));
     assert!(surface.modes_deadline().is_none());
@@ -766,8 +825,8 @@ fn an_agent_with_no_modes_is_not_asked_forever() {
 }
 
 /// **The composer's toolbar for a Claude chat** holds, left to right, the
-/// context button, the approval-mode chip naming its mode, the model chip
-/// and the send button — each where it is drawn and hit, none
+/// context button, the model icon, send button and compact approval-mode
+/// target — each where it is drawn and hit, none
 /// over another. No globe: web search is an OpenAI model's.
 #[test]
 fn a_claude_chats_toolbar_holds_spaces_mode_model_and_send() {
@@ -795,7 +854,7 @@ fn a_claude_chats_toolbar_holds_spaces_mode_model_and_send() {
         assert!(left.w > 0.0 && right.w > 0.0);
         assert!(left.x + left.w <= right.x, "{left:?} runs into {right:?}");
     }
-    assert_eq!(mode.w, koru_ui::split_button::SplitButton::MENU_W);
+    assert_eq!(mode.w, koru_ui::split_button::SplitButton::RESTING_MENU_W);
 }
 
 /// The open list with the pointer on *Ask first* and the keyboard on
@@ -1061,6 +1120,8 @@ fn the_pointer_finds_the_row_the_frame_draws() {
 
 /// **The list wears the same colours as the send button** (2026-11-10):
 /// each row's tone is the one the button takes when that mode is chosen.
+/// The row's tone is read from the open list's frame, which the control
+/// draws (Bots P1.8 moved the list there).
 #[test]
 fn every_rows_tone_is_the_send_buttons_for_that_mode() {
     let (mut surface, _commands) = surface();
@@ -1071,8 +1132,9 @@ fn every_rows_tone_is_the_send_buttons_for_that_mode() {
         .collect();
     assert!(ids.len() > 2, "{ids:?}");
     for id in ids {
-        let row_tone = surface
-            .approval_mode_specs()
+        surface.approval_mode_open = true;
+        let (specs, _) = surface.approval_mode_frame().expect("the open list");
+        let row_tone = specs
             .into_iter()
             .find(|spec| spec.key == elements::row_key(&id))
             .unwrap()

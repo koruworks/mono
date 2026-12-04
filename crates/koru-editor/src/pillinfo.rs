@@ -55,7 +55,9 @@ pub fn schedule_entity_key(schedule: &str) -> String {
 /// `Attr::labelled`'s braces. Not localized on purpose: the localized label is
 /// the one the writer stored, and this is the shape of a record that has none.
 const RUN_WITHOUT_A_LABEL: &str = "Run";
-const SCHEDULE_WITHOUT_A_LABEL: &str = "Schedule";
+const SCHEDULE_WITHOUT_A_LABEL: &str = "Routine";
+/// The same belt for a mention: its writer always stores the name.
+const MENTION_WITHOUT_A_LABEL: &str = "bot";
 
 /// How many characters of a quoted passage its chip shows before the `…`.
 const QUOTE_LABEL_CHARS: usize = 24;
@@ -109,6 +111,29 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
             trashed: false,
             url: None,
             entity: None,
+        };
+    }
+    // **A Bot mentioned in the chat's composer**, keyed on its role: `@` and
+    // the name the chip was picked under. The record's value is the Bot's
+    // id, which is never a caption: a record with no label says so in a
+    // word rather than showing it.
+    if attr.role == koru_core::attributes::ROLE_BOT {
+        let name = attr
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(MENTION_WITHOUT_A_LABEL);
+        return PillInfo {
+            kind: PillKind::Bot(0),
+            label: format!("@{name}"),
+            dangling: false,
+            trashed: false,
+            url: None,
+            entity: match &attr.value {
+                AttrValue::Text(id) => Some(id.clone()),
+                _ => None,
+            },
         };
     }
     if attr.role == koru_core::attributes::ROLE_SCHEDULE {
@@ -377,6 +402,26 @@ mod tests {
         assert_eq!(info_for(&ws(), &bare).label, "$review-pr");
     }
 
+    /// A Bot mentioned in the chat's composer is its own kind, captioned
+    /// `@` and its name — and never by the id its record holds.
+    #[test]
+    fn bot_mention_chip_is_its_own_kind_and_never_shows_the_id() {
+        let id = "0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11";
+        let labelled = Attr::labelled(
+            koru_core::attributes::ROLE_BOT,
+            AttrValue::Text(id.into()),
+            "CFO".to_owned(),
+        );
+        let info = info_for(&ws(), &labelled);
+        assert_eq!(info.kind, PillKind::Bot(0));
+        assert_eq!(info.label, "@CFO");
+        assert_eq!(info.entity.as_deref(), Some(id));
+        let bare = Attr::new(koru_core::attributes::ROLE_BOT, AttrValue::Text(id.into()));
+        let info = info_for(&ws(), &bare);
+        assert_eq!(info.label, "@bot");
+        assert!(!info.label.contains(id));
+    }
+
     /// The key is what `Paragraph::adopt` matches on and what a caption cache
     /// is looked up by, so a deep link has to key on both ids or two links into
     /// one document become interchangeable.
@@ -617,6 +662,16 @@ mod tests {
             Some("schedule:00000000-0000-0000-0000-000000000123")
         );
         assert!(!info.dangling);
+        let unlabeled = info_for(
+            &ws(),
+            &Attr::new(
+                koru_core::attributes::ROLE_SCHEDULE,
+                AttrValue::Text(schedule.into()),
+            ),
+        );
+        assert_eq!(unlabeled.label, "Routine");
+        assert_eq!(unlabeled.entity, info.entity);
+        assert_eq!(unlabeled.kind, info.kind);
     }
 
     /// **Nothing on the drawing path can block.** A structural assertion, the

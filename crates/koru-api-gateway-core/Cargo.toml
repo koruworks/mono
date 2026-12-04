@@ -16,9 +16,13 @@ futures-util.workspace = true
 koru-ai-api = { path = "../koru-ai-api" }
 koru-ai-client = { path = "../koru-ai-client" }
 koru-ai-core = { path = "../koru-ai-core" }
+koru-ai-provider-agent = { path = "../koru-ai-provider-agent" }
 koru-ai-server = { path = "../../apps/koru-ai-server" }
 koru-ai-wire = { path = "../koru-ai-wire" }
 koru-api-wire = { path = "../koru-api-wire" }
+koru-bots-engine = { path = "../koru-bots-engine", features = ["schema"] }
+koru-core = { path = "../koru-core" }
+koru-import-markdown = { path = "../koru-import-markdown" }
 # The Artifact Store's typed port, model and wire. The store itself
 # (`koru-artifact-sqlite`) is opened by the host and handed down, so this
 # crate links the port and not the database — except under test.
@@ -41,6 +45,7 @@ koru-session-wire = { path = "../koru-session-wire" }
 # routes here are its only network surface, and the host hands it its paths.
 koru-settings = { path = "../koru-settings" }
 koru-ipc = { path = "../koru-ipc" }
+koru-mcp-server = { path = "../koru-mcp-server" }
 koru-store-api = { path = "../koru-store-api" }
 koru-store-core = { path = "../koru-store-core" }
 koru-store-server = { path = "../../apps/koru-store-server" }

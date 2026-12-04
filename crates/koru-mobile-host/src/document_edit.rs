@@ -18,7 +18,6 @@ impl MobileHost {
             return Err("text_edit_too_large".into());
         }
         let at = Timestamp::from_millis(now_millis());
-        let peer = self.document_edit_peer;
         self.with_store(move |store| {
             let workspace = store
                 .locate(document)
@@ -36,7 +35,12 @@ impl MobileHost {
             let fork = store
                 .fork_document(workspace, document)
                 .map_err(store_error)?;
-            fork.set_peer_id(peer).map_err(|_| "document_peer_failed")?;
+            // The Store's own peer, persisted for the install: a fresh peer per
+            // edit or per launch is a version-vector entry every replica keeps
+            // forever. Safe because the Store worker serializes this fork with
+            // every other write, and the fork holds all of that peer's ops.
+            fork.set_peer_id(store.peer_id())
+                .map_err(|_| "document_peer_failed")?;
             let mut model = WorkspaceDoc::adopt(fork).map_err(|_| "invalid_document_snapshot")?;
             let before = model.version();
             apply_text_edit(&mut model, block, &edit)?;

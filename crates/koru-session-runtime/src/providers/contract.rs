@@ -114,6 +114,11 @@ pub struct ManagedProviderRequest {
     /// koru-ai D108). Off, the adapter declines an agent's question as it
     /// always has, and offers it no way to ask.
     pub questions: bool,
+    /// **The account the agent runs on** (docs/features/agent-accounts):
+    /// its home variable set and the credentials that would outrank it
+    /// removed. `None` is System default, the person's own login, launched
+    /// exactly as before accounts existed.
+    pub account: Option<koru_agent_accounts::AccountEnv>,
 }
 
 /// One stdio MCP server the agent starts as its own child: the program,
@@ -144,6 +149,13 @@ impl fmt::Debug for ManagedProviderRequest {
             .debug_struct("ManagedProviderRequest")
             .field("provider", &self.provider)
             .field("delegated", &self.delegation.is_some())
+            .field(
+                "account",
+                &self
+                    .account
+                    .as_ref()
+                    .map(|account| account.account.as_str()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -396,6 +408,20 @@ pub struct VersionRefusal {
 }
 
 impl ProviderFailure {
+    /// **A failed shutdown that still ended the process.** An agent that
+    /// did not exit in time (`Timeout`), or exited with an error
+    /// (`UnexpectedExit`), is reported only after its whole process tree
+    /// was terminated and its primary reaped; a termination that itself
+    /// failed is reported as `Io`. So the process is gone, though not in
+    /// order — what an owner that must know no process outlives it asks.
+    pub fn ended_by_force(&self) -> bool {
+        self.stage == ProviderStage::Shutdown
+            && matches!(
+                self.diagnostic,
+                ProviderDiagnostic::Timeout | ProviderDiagnostic::UnexpectedExit
+            )
+    }
+
     pub fn new(code: ErrorCode, stage: ProviderStage, diagnostic: ProviderDiagnostic) -> Self {
         Self {
             code,
@@ -454,6 +480,12 @@ pub struct ProviderDiagnostics {
 /// Koru ids to provider-native ids. All methods may block and therefore run on
 /// a session worker, never a window or Agent event thread.
 pub trait AgentControl: Send {
+    /// Proves this turn has never reached the provider. Called immediately
+    /// after a failed submit on the same serialized owner. Absence of proof
+    /// is deliberately ambiguous; implementations must retain sent identities.
+    fn submission_known_unsent(&self, _turn_id: AgentTurnId) -> bool {
+        false
+    }
     /// Starts the provider transport and completes its initialize handshake.
     fn start(&mut self, start: AgentStart) -> Result<AgentCapabilities, ProviderFailure>;
 
@@ -552,7 +584,17 @@ pub trait AgentControl: Send {
         None
     }
 
+    /// BLAKE3 hashes of complete text input blocks observed in qualified
+    /// native history during this start. Never assistant text or tool output.
+    /// Match against the exact submitted input, not a marker substring. A
+    /// missing hash (including split or truncated replay) is no evidence of
+    /// acceptance. Replay itself never enters `next_event` as new activity.
+    fn replayed_input_hashes(&self) -> &[[u8; 32]] {
+        &[]
+    }
+
     /// Performs a bounded orderly shutdown. The owning session worker remains
-    /// responsible for forceful process-tree cleanup after an error/timeout.
+    /// responsible for forceful process-tree cleanup after an error/timeout,
+    /// except after one [`ProviderFailure::ended_by_force`] answers for.
     fn shutdown(&mut self) -> Result<(), ProviderFailure>;
 }

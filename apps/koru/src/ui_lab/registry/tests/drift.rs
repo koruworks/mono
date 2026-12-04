@@ -510,6 +510,12 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
     ("segmented", Module::Records(&["C-SEGMENTED"])),
     ("selectable_list", Module::Records(&["C-SELECTABLE-LIST"])),
     ("split_button", Module::Records(&["C-SPLIT-BUTTON"])),
+    (
+        "status_card",
+        Module::Excluded(
+            "Bots branch control: a Bot's status card in its tab; UI Lab record pending",
+        ),
+    ),
     ("stepper", Module::Records(&["C-STEPPER"])),
     ("swatch", Module::Records(&["C-SWATCH"])),
     ("table", Module::Records(&["C-TABLE"])),
@@ -559,6 +565,18 @@ const KORU_DRAW_MODULES: &[(&str, Module)] = &[
         ]),
     ),
     ("emoji", Module::Records(&["H-EMOJI"])),
+    (
+        "face",
+        Module::Excluded(
+            "Bots branch: the animated Bot face drawn in avatars and activity rows; UI Lab record pending",
+        ),
+    ),
+    (
+        "focus",
+        Module::Excluded(
+            "whether focus rings show (keyboard) or hide (pointer), read by whatever paints a ring; no visual of its own",
+        ),
+    ),
     ("geometry", Module::Records(&["H-GEOMETRY"])),
     ("icons", Module::Records(&["P-ICONS"])),
     ("image", Module::Records(&["P-IMAGE"])),
@@ -676,7 +694,7 @@ fn every_koru_ui_module_is_classified() {
         .iter()
         .filter(|(_, public)| *public)
         .count();
-    assert_eq!(public, 61, "the inventory's baseline is 61 public modules");
+    assert_eq!(public, 62, "the inventory's baseline is 62 public modules");
     // Each record of the shared widgets sits in the module that names it,
     // and every koru-ui record is reached from a module.
     for (name, module) in KORU_UI_MODULES {
