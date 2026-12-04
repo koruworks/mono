@@ -159,10 +159,10 @@ impl Host for Manager {
             self.support = Some(support::SupportSession::new(origin, format::lang()));
         }
         let session = self.support.clone()?;
-        Some(ManagerView::Container(MainView::support_window(
+        Some(ManagerView::Container(Box::new(MainView::support_window(
             self.agent.update_feed(),
             session,
-        )))
+        ))))
     }
 
     fn open_fab(&mut self, _ws: &WorkspaceDoc) -> Option<ManagerView> {
@@ -170,10 +170,10 @@ impl Host for Manager {
         if session.borrow().state == support::session::State::Closed {
             return None;
         }
-        Some(ManagerView::Container(MainView::fab_window(
+        Some(ManagerView::Container(Box::new(MainView::fab_window(
             self.agent.update_feed(),
             session,
-        )))
+        ))))
     }
 
     fn exiting(&mut self) {
@@ -624,7 +624,7 @@ impl Host for Manager {
         if document.is_some() || node.is_some() || trash_root.is_some() {
             view.defer_search_target(document, node, trash_root, match_text);
         }
-        ManagerView::Container(view)
+        ManagerView::Container(Box::new(view))
     }
 
     fn duplicate(&mut self, _ws: &WorkspaceDoc) -> ManagerView {
@@ -642,7 +642,7 @@ impl Host for Manager {
         if let Some(proxy) = self.wake.clone() {
             view.install_reminder_wake_proxy(proxy);
         }
-        ManagerView::Container(view)
+        ManagerView::Container(Box::new(view))
     }
 
     /// The shell swapped the document under every view.
@@ -662,23 +662,23 @@ impl Host for Manager {
     /// `popout_close` is the remembered close choice read from `Settings`, so a
     /// popped-out window that was told to remember skips its close dialog.
     fn open_document(&mut self, ws: &WorkspaceDoc, doc: NodeId) -> Option<ManagerView> {
-        Some(ManagerView::Document(DocumentPane::open(
+        Some(ManagerView::Document(Box::new(DocumentPane::open(
             ws,
             doc,
             PopoutClose::default(),
-        )))
+        ))))
     }
 
     fn open_search(&mut self, _ws: &WorkspaceDoc) -> Option<ManagerView> {
-        Some(ManagerView::Container(MainView::search_window(
+        Some(ManagerView::Container(Box::new(MainView::search_window(
             self.agent.update_feed(),
-        )))
+        ))))
     }
 
     fn open_feedback(&mut self, _ws: &WorkspaceDoc) -> Option<ManagerView> {
-        Some(ManagerView::Container(MainView::feedback_window(
+        Some(ManagerView::Container(Box::new(MainView::feedback_window(
             self.agent.update_feed(),
-        )))
+        ))))
     }
 }
 

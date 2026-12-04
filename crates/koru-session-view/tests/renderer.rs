@@ -427,3 +427,31 @@ fn host_reset_removes_rows_selection_and_surface_identity() {
     assert!(view.selected_text().is_none());
     assert!(view.geometry().is_none());
 }
+
+#[test]
+fn terminal_draw_records_its_own_dark_or_light_surface_theme() {
+    let mut view = TerminalView::new(Recorder::default());
+    view.apply(RenderUpdate::Snapshot {
+        snapshot: snapshot(100),
+    })
+    .unwrap();
+    let mut engine = TextEngine::new();
+    let bounds = Rect::new(0.0, 0.0, 640.0, 200.0);
+
+    for dark in [true, false] {
+        view.set_appearance(koru_session_view::TerminalAppearance {
+            dark,
+            font: koru_draw::theme::FontChoice::default(),
+            custom_stack: None,
+            zoom: 1.0,
+        });
+        let mut scene = Scene::new();
+        view.draw(&mut engine, &mut scene, Affine::IDENTITY, bounds, 1.0);
+        let run_count = scene.encoding().resources.glyph_runs.len();
+        assert!(run_count > 0);
+        assert_eq!(
+            koru_draw::text_rendering::take_surface_themes(&scene),
+            vec![(0..run_count, dark)]
+        );
+    }
+}

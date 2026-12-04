@@ -43,15 +43,15 @@ use crate::mainview::MainView;
 /// the container and a popped-out document share this enum rather than the shell
 /// learning a second view type. Each arm delegates [`View`] straight through.
 ///
-// Both arms are large — a `MainView` carries a whole tab set, and a
-// `DocumentPane` carries an editor — so the enum is sized to the bigger of
-// them. Boxing would save bytes on a `HashMap` that holds a handful of panes,
-// at the cost of an indirection on every key, mouse and draw dispatch. Not
-// worth it, for the same reason `TabView` is not boxed.
-#[allow(clippy::large_enum_variant)]
+/// **Both arms are boxed, and must stay boxed.** `MainView` is tens of
+/// kilobytes and `koru-workspace-host` moves `Host::V` by value across
+/// `about_to_wait`, `open_document`, `open_pane` and `HashMap::insert`.
+/// Unboxed, detaching a tab stacked enough copies (>1 MB) to overflow the
+/// main thread's 1 MB Windows stack (`0xc00000fd`) in both debug and release
+/// builds. Boxing keeps `ManagerView` at two words.
 pub enum ManagerView {
-    Container(MainView),
-    Document(DocumentPane),
+    Container(Box<MainView>),
+    Document(Box<DocumentPane>),
 }
 
 /// A document that *is* its window, popped out of a container's tab strip.
@@ -841,7 +841,7 @@ impl ManagerView {
                 let edits = Editing::body_mut(&mut v.doc).take_task_text_edits();
                 let DocumentPane {
                     doc, task_caret, ..
-                } = v;
+                } = &mut **v;
                 task_caret.dispatched(edits, || Editing::body(doc).caret_task(ws))
             }
         };
@@ -907,7 +907,7 @@ impl View for ManagerView {
         view: koru_workspace_host::accessibility::ViewSlot,
     ) {
         if let Self::Container(container) = self {
-            View::seat_accessibility(container, window, view);
+            View::seat_accessibility(&mut **container, window, view);
         }
     }
 
@@ -917,14 +917,14 @@ impl View for ManagerView {
         scope: koru_workspace_host::accessibility::Scope,
     ) -> Vec<koru_workspace_host::accessibility::SemanticNode> {
         match self {
-            Self::Container(container) => View::semantics(container, view, scope),
+            Self::Container(container) => View::semantics(&**container, view, scope),
             Self::Document(_) => Vec::new(),
         }
     }
 
     fn accessibility_retired(&self) -> Vec<koru_workspace_host::accessibility::Occurrence> {
         match self {
-            Self::Container(container) => View::accessibility_retired(container),
+            Self::Container(container) => View::accessibility_retired(&**container),
             Self::Document(_) => Vec::new(),
         }
     }
@@ -934,21 +934,21 @@ impl View for ManagerView {
         view: koru_workspace_host::accessibility::ViewSlot,
     ) -> Option<koru_workspace_host::accessibility::Occurrence> {
         match self {
-            Self::Container(container) => View::accessibility_focus(container, view),
+            Self::Container(container) => View::accessibility_focus(&**container, view),
             Self::Document(_) => None,
         }
     }
 
     fn window_command_bounds(&self) -> koru_workspace_host::accessibility::CaptionGeometry {
         match self {
-            Self::Container(container) => View::window_command_bounds(container),
+            Self::Container(container) => View::window_command_bounds(&**container),
             Self::Document(_) => Default::default(),
         }
     }
 
     fn semantics_revision(&self) -> u64 {
         match self {
-            Self::Container(container) => View::semantics_revision(container),
+            Self::Container(container) => View::semantics_revision(&**container),
             Self::Document(_) => 0,
         }
     }
@@ -963,7 +963,7 @@ impl View for ManagerView {
         match self {
             // The trait route also drains the ordinary post-gesture requests.
             Self::Container(container) => {
-                View::accessibility_action(container, ws, target, action, data)
+                View::accessibility_action(&mut **container, ws, target, action, data)
             }
             Self::Document(_) => false,
         }
@@ -1715,7 +1715,7 @@ impl View for ManagerView {
 
     fn create_document_failed(&mut self) {
         if let Self::Container(c) = self {
-            koru_workspace_host::View::create_document_failed(c);
+            koru_workspace_host::View::create_document_failed(&mut **c);
         }
     }
 

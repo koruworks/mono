@@ -112,19 +112,20 @@ fn copy_interrupt_paste_and_ime_are_one_policy_boundary() {
         },
     }));
     let copied = view.handle_key(shortcut(TerminalShortcut::CopyOrInterrupt));
+    assert!(copied.redraw);
     assert_eq!(
         copied.clipboard,
         Some(ClipboardAction::Copy("alpha".into()))
     );
+    assert!(view.selected_text().is_none(), "copy clears selection");
     assert!(view.interaction_mut().intents.is_empty());
 
-    view.set_selection(None);
+    // Pressing Ctrl+C again now interrupts immediately without manual deselection.
     view.handle_key(shortcut(TerminalShortcut::CopyOrInterrupt));
-    assert!(matches!(
+    assert_eq!(
         view.interaction_mut().intents.last(),
-        Some(TerminalIntent::Raw(RawCommand::SendKey { key }))
-            if key.modifiers.control
-    ));
+        Some(&TerminalIntent::Raw(RawCommand::Interrupt))
+    );
     assert_eq!(
         view.handle_key(shortcut(TerminalShortcut::PasteAlternate))
             .clipboard,
@@ -211,7 +212,10 @@ fn wrapped_wide_and_click_selection_follow_terminal_cells() {
         },
     })
     .unwrap();
-    view.pointer_press(
+    // Clicking the continuation half of a wide glyph clears the previous
+    // selection without creating a 1-cell selection; dragging normalizes the
+    // anchor back to column 0.
+    let cleared = view.pointer_press(
         CellPoint {
             row: RowIndex(12),
             column: ColumnIndex(1),
@@ -220,6 +224,25 @@ fn wrapped_wide_and_click_selection_follow_terminal_cells() {
         PointerModifiers::default(),
         1,
     );
+    assert!(cleared.redraw);
+    assert!(view.selected_text().is_none());
+    let dragged = view.pointer_drag(
+        CellPoint {
+            row: RowIndex(12),
+            column: ColumnIndex(2),
+        },
+        PointerModifiers::default(),
+    );
+    assert!(dragged.redraw);
+    assert_eq!(view.selected_text().as_deref(), Some("界 "));
+    let back = view.pointer_drag(
+        CellPoint {
+            row: RowIndex(12),
+            column: ColumnIndex(0),
+        },
+        PointerModifiers::default(),
+    );
+    assert!(back.redraw);
     assert_eq!(view.selected_text().as_deref(), Some("界"));
 }
 
@@ -254,9 +277,18 @@ fn mouse_reporting_preserves_shift_local_selection() {
 
     let before = view.interaction_mut().intents.len();
     let local = view.pointer_press(point, MouseButton::Left, shifted, 1);
-    assert!(local.redraw);
+    assert!(local.handled);
     assert_eq!(view.interaction_mut().intents.len(), before);
-    assert_eq!(view.selected_text().as_deref(), Some("l"));
+    let dragged = view.pointer_drag(
+        CellPoint {
+            row: RowIndex(12),
+            column: ColumnIndex(2),
+        },
+        shifted,
+    );
+    assert!(dragged.redraw);
+    assert_eq!(view.interaction_mut().intents.len(), before);
+    assert_eq!(view.selected_text().as_deref(), Some("lp"));
 }
 
 #[test]
@@ -536,4 +568,65 @@ fn shift_page_up_page_down_home_and_end_scroll_history() {
         view.interaction_mut().intents.last(),
         Some(TerminalIntent::SetViewport { .. })
     ));
+}
+
+#[test]
+fn single_click_and_typing_do_not_block_ctrl_c_interrupt() {
+    let mut view = view(TerminalModes::default());
+
+    // Clicking a character cell to focus the terminal must not leave a 1-cell
+    // selection that hijacks Ctrl+C as Copy.
+    let cell = CellPoint {
+        row: RowIndex(12),
+        column: ColumnIndex(2),
+    };
+    view.pointer_press(cell, MouseButton::Left, PointerModifiers::default(), 1);
+    view.pointer_release(cell, MouseButton::Left, PointerModifiers::default());
+    assert!(view.selected_text().is_none());
+
+    let interrupt = view.handle_key(shortcut(TerminalShortcut::CopyOrInterrupt));
+    assert!(interrupt.handled);
+    assert_eq!(interrupt.clipboard, None);
+    assert_eq!(
+        view.interaction_mut().intents.last(),
+        Some(&TerminalIntent::Raw(RawCommand::Interrupt))
+    );
+
+    // Clicking empty whitespace behaves the same way.
+    let blank = CellPoint {
+        row: RowIndex(12),
+        column: ColumnIndex(5),
+    };
+    view.pointer_press(blank, MouseButton::Left, PointerModifiers::default(), 1);
+    view.pointer_release(blank, MouseButton::Left, PointerModifiers::default());
+    view.interaction_mut().intents.clear();
+    let interrupt = view.handle_key(shortcut(TerminalShortcut::CopyOrInterrupt));
+    assert_eq!(interrupt.clipboard, None);
+    assert_eq!(
+        view.interaction_mut().intents.last(),
+        Some(&TerminalIntent::Raw(RawCommand::Interrupt))
+    );
+
+    // Selecting a word and then typing clears the selection so Ctrl+C interrupts.
+    view.pointer_press(cell, MouseButton::Left, PointerModifiers::default(), 2);
+    view.pointer_release(cell, MouseButton::Left, PointerModifiers::default());
+    assert_eq!(view.selected_text().as_deref(), Some("alpha"));
+    let typed = view.handle_key(TerminalKeyEvent {
+        input: TerminalKeyInput::Stroke(koru_session_protocol::KeyStroke {
+            key: koru_session_protocol::TerminalKey::Enter,
+            modifiers: KeyModifiers::default(),
+        }),
+        phase: KeyPhase::Pressed,
+        repeat: false,
+    });
+    assert!(typed.redraw);
+    assert!(view.selected_text().is_none());
+
+    view.interaction_mut().intents.clear();
+    let interrupt = view.handle_key(shortcut(TerminalShortcut::CopyOrInterrupt));
+    assert_eq!(interrupt.clipboard, None);
+    assert_eq!(
+        view.interaction_mut().intents.last(),
+        Some(&TerminalIntent::Raw(RawCommand::Interrupt))
+    );
 }

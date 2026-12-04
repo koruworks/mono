@@ -39,7 +39,7 @@ fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selecti
     );
     // The shipping host sees ManagerView, whose defaults must not swallow
     // the asynchronous image delivery before it reaches this container.
-    let mut hosted = crate::manager_view::ManagerView::Container(view);
+    let mut hosted = crate::manager_view::ManagerView::Container(Box::new(view));
     assert!(View::begin_file_image_open(&mut hosted, file));
     assert!(View::show_file_image(
         &mut hosted,
@@ -47,9 +47,10 @@ fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selecti
         "Picture.png".into(),
         picture()
     ));
-    let crate::manager_view::ManagerView::Container(mut view) = hosted else {
+    let crate::manager_view::ManagerView::Container(view) = hosted else {
         panic!("container")
     };
+    let mut view = *view;
     view.refresh_explore(&workspace.ws, true);
     assert_eq!(
         view.explore.navigator_mode(),

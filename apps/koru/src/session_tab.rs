@@ -605,7 +605,12 @@ impl View for SessionView {
             return false;
         }
         let (x, y) = self.pointer;
-        let Some(point) = self.cell_at(x, y) else {
+        let terminal = self.surface.split().0;
+        let Some(point) = self.cell_at(x, y).or_else(|| {
+            let cx = x.clamp(terminal.x, (terminal.x + terminal.w - 1.0).max(terminal.x));
+            let cy = y.clamp(terminal.y, (terminal.y + terminal.h - 1.0).max(terminal.y));
+            self.cell_at(cx, cy)
+        }) else {
             return false;
         };
         let outcome = self.surface.view.pointer_release(
@@ -739,6 +744,7 @@ impl View for SessionView {
                 &koru_draw::scene::rect(bounds.x, bounds.y, bounds.w, bounds.h),
             );
             let dark = crate::terminal_prefs::appearance_for(self.profile_key.as_ref()).dark;
+            let runs_start = scene.encoding().resources.glyph_runs.len();
             offer.draw(
                 scene,
                 root,
@@ -747,13 +753,12 @@ impl View for SessionView {
                 bounds,
                 dark,
             );
+            let runs_end = scene.encoding().resources.glyph_runs.len();
+            koru_draw::text_rendering::record_surface_theme(scene, runs_start..runs_end, dark);
             return;
         }
-        self.surface
-            .view
-            .set_appearance(crate::terminal_prefs::appearance_for(
-                self.profile_key.as_ref(),
-            ));
+        let appearance = crate::terminal_prefs::appearance_for(self.profile_key.as_ref());
+        self.surface.view.set_appearance(appearance);
         if self.surface.view.prepare_style(&mut self.engine, scale) {
             // Font/terminal text zoom changes the PTY's cell count as well as
             // its paint. Reuse the same resize path as viewport changes.
@@ -779,6 +784,7 @@ impl View for SessionView {
             .draw_pane(scene, &mut self.engine, root, terminal, scale, managed);
         let p = theme::p();
         if self.surface.shows_status(&frame, managed) {
+            let runs_start = scene.encoding().resources.glyph_runs.len();
             draw_label(
                 scene,
                 root,
@@ -788,6 +794,14 @@ impl View for SessionView {
                 theme::role::ui(),
                 p.placeholder,
             );
+            let runs_end = scene.encoding().resources.glyph_runs.len();
+            if !managed {
+                koru_draw::text_rendering::record_surface_theme(
+                    scene,
+                    runs_start..runs_end,
+                    appearance.dark,
+                );
+            }
         }
         if composer.h > 0.0 {
             if self.surface.watching().watching() {
@@ -1061,6 +1075,83 @@ mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn ctrl_c_sends_interrupt_after_focus_click_in_running_terminal() {
+        use koru_session_backend::BackendCommand;
+        use koru_session_protocol::{
+            AttentionState, CellWidth, ColumnIndex, CursorShape, CursorState, RawCommand,
+            RenderSnapshot, RenderUpdate, RowIndex, RowRange, SessionId, StreamSequence,
+            TerminalCell, TerminalGeneration, TerminalModes, TerminalRow, ViewportGeneration,
+        };
+        use koru_session_view::TerminalIntent;
+
+        let (sender, commands) = koru_session_backend::channel();
+        let mut v = SessionView::new(&SessionSender(sender), None);
+        v.surface.status = PaneStatus::Running;
+        v.surface.bounds = Rect::new(0.0, 0.0, 640.0, 320.0);
+        v.surface.view.prepare_style(&mut v.engine, 1.0);
+        let row = TerminalRow {
+            index: RowIndex(0),
+            wrapped_to_next: false,
+            cells: "D:\\build>tube.bat run"
+                .chars()
+                .enumerate()
+                .map(|(col, ch)| TerminalCell {
+                    column: ColumnIndex(col as u16),
+                    text: ch.to_string(),
+                    width: CellWidth::One,
+                    style: Default::default(),
+                })
+                .collect(),
+        };
+        v.surface
+            .view
+            .apply(RenderUpdate::Snapshot {
+                snapshot: RenderSnapshot {
+                    session_id: SessionId::mint(),
+                    terminal_generation: TerminalGeneration::new(1).unwrap(),
+                    viewport_generation: ViewportGeneration::new(1).unwrap(),
+                    sequence: StreamSequence::new(1).unwrap(),
+                    size: GridSize::new(80, 24).unwrap(),
+                    viewport: RowRange {
+                        first: RowIndex(0),
+                        count: 1,
+                    },
+                    rows: vec![row],
+                    cursor: CursorState {
+                        row: RowIndex(0),
+                        column: ColumnIndex(0),
+                        shape: CursorShape::Block,
+                        blinking: false,
+                    },
+                    modes: TerminalModes::default(),
+                    attention: AttentionState::default(),
+                },
+            })
+            .expect("apply snapshot");
+
+        let mut ws = koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t")
+            .expect("create");
+        // Single-click directly on a character in the terminal to focus it.
+        View::mouse_down(&mut v, &mut ws, 40.0, 12.0, false);
+        View::mouse_up(&mut v, &mut ws);
+
+        // Ctrl+C must interrupt the foreground process rather than copying 1 cell.
+        assert!(View::key(
+            &mut v,
+            &mut ws,
+            &Key::Character("c".into()),
+            Some("\u{3}"),
+            koru_keys::PRIMARY,
+        ));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(BackendCommand::Intent(TerminalIntent::Raw(
+                RawCommand::Interrupt
+            )))
+        ));
     }
 }
 
