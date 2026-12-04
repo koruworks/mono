@@ -59,6 +59,7 @@ mod capabilities;
 mod chat_tools;
 pub mod effects;
 pub mod hosted;
+pub mod relay_session;
 pub mod relay_wire;
 pub use access::{
     AccessResolution, AccessResolver, AccessResolverSeam, AccessRevision, PendingWorkspace,
@@ -645,6 +646,14 @@ impl RequestContext {
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
         }
+    }
+
+    /// Local desktop person context isolated to one supervised MCP relay
+    /// session so per-session upload grants cannot cross relay sessions.
+    pub fn local_for_session(session_id: uuid::Uuid) -> Self {
+        let mut ctx = Self::local();
+        ctx.principal = format!("desktop-user:{session_id}");
+        ctx
     }
 
     /// Build a context whose workspace authority is explicit and deny-by-default.
@@ -6724,6 +6733,8 @@ pub struct KoruMcp {
     toolsets: Toolsets,
     // Handler families implemented by this MCP server instance.
     families: HandlerFamilies,
+    // Optional transport-free Bot-domain port for Person Bot tools (M3).
+    bot_tools: Option<Arc<dyn bot_tools::BotTools>>,
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
@@ -6753,7 +6764,21 @@ impl KoruMcp {
             paged_tools: PAGED_TOOLS_BY_DEFAULT,
             toolsets: Toolsets::all(),
             families: HandlerFamilies::local_mcp_m2(),
+            bot_tools: None,
         }
+    }
+
+    /// Select which handler families this MCP server exposes.
+    pub fn with_families(mut self, families: HandlerFamilies) -> Self {
+        self.families = families;
+        self
+    }
+
+    /// Attach the transport-free Bot-domain port used when
+    /// `HandlerFamily::BotDomain` is enabled.
+    pub fn with_bot_tools(mut self, bot_tools: Arc<dyn bot_tools::BotTools>) -> Self {
+        self.bot_tools = Some(bot_tools);
+        self
     }
 
     /// Serve `tools/list` in pages, or in one reply.
@@ -7270,6 +7295,77 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(result));
         }
+        if registry::spec(&request.name).is_some_and(|spec| {
+            spec.family == HandlerFamily::BotDomain && spec.callers.allows(CallerKind::Person)
+        }) {
+            let Some(bot_tools) = self.bot_tools.clone() else {
+                return Ok(rmcp::model::CallToolResponse::Complete(
+                    CallToolResult::structured_error(json!({
+                        "code": "bots_unavailable",
+                        "message": "the local Bots service is not connected",
+                        "details": { "tool": request.name },
+                    })),
+                ));
+            };
+            let tool_name = request.name.to_string();
+            let group = Toolset::of(&tool_name).map(Toolset::name).unwrap_or("bots");
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let context = self.context.clone();
+            let started = Instant::now();
+            tracing::debug!(tool = %tool_name, group, caller = "person", "bot tool started");
+            let outcome = tokio::task::spawn_blocking(move || {
+                bot_tools.invoke(&context, &tool_name, arguments)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(ToolError {
+                    code: "internal_error".into(),
+                    message: "the Koru Bot tool worker stopped unexpectedly".into(),
+                    details: None,
+                })
+            });
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            let result = match outcome {
+                Ok(value @ Value::Object(_)) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(value)
+                }
+                Ok(value) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(json!({ "result": value }))
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = %error.code,
+                        elapsed_ms,
+                        "bot tool failed"
+                    );
+                    let mut body = json!({"code": error.code, "message": error.message});
+                    if let (Value::Object(object), Some(details)) = (&mut body, error.details) {
+                        object.insert("details".into(), details);
+                    }
+                    CallToolResult::structured_error(body)
+                }
+            };
+            return Ok(rmcp::model::CallToolResponse::Complete(result));
+        }
         // A view tool is in no router: it runs as the tool it presents
         // (`apps`), and is served with that tool's toolset.
         if let (Some(runs_as), Some(listed_with)) = (
@@ -7339,6 +7435,13 @@ impl ServerHandler for KoruMcp {
         tools.extend(apps::app_tools().into_iter().filter(|tool| {
             apps::listed_with(&tool.name).is_some_and(|with| self.toolsets.refusal(with).is_none())
         }));
+        if self.families.contains(HandlerFamily::BotDomain) {
+            tools.extend(
+                bot_tools::rmcp_tools(CallerKind::Person)
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
         tools.sort_by(|a, b| a.name.cmp(&b.name));
         let page = if self.paged_tools {
             tool_pages::page(tools, cursor.as_deref())

@@ -5128,6 +5128,7 @@ impl Agent {
             .spawn(move || {
                 // The delegate worker first: it reaches the gateway, and a
                 // run's last commit must not race the Store it goes to.
+                crate::mcp_host::stop();
                 crate::bots_host::stop();
                 if let Some(delegate) = crate::delegate_host::current() {
                     routing_log.event(format_args!(

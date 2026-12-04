@@ -42,6 +42,7 @@ pub fn status(paths: &Paths) -> Result<(), String> {
         println!("koru-agent is not running");
         println!("{}", gateway_status(paths));
         println!("{}", delegate_status(paths));
+        println!("{}", crate::mcp_host::status_line(paths));
         return Ok(());
     };
     match ask(&stream, Request::Status)? {
@@ -110,6 +111,7 @@ pub fn status(paths: &Paths) -> Result<(), String> {
             );
             println!("{}", gateway_status(paths));
             println!("{}", delegate_status(paths));
+            println!("{}", crate::mcp_host::status_line(paths));
             println!("{}", routing_log_status(paths));
             Ok(())
         }

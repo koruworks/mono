@@ -863,7 +863,9 @@ fn gateway_spec(
                 bots_engine: Some(koru_network_bridge::BotEngineAuthority::new(
                     crate::bots_host::authority(),
                 )),
-                mcp_bots_service: None,
+                mcp_bots_service: Some(koru_network_bridge::McpBotsServiceAuthority::new(
+                    crate::mcp_host::bots_service_authority(),
+                )),
                 launch_id: launch_id.clone(),
                 bridge_version: koru_network_bridge::BRIDGE_VERSION,
                 channel: launch_segment.clone(),

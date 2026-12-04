@@ -38,6 +38,7 @@ fn main() {
             koru_agent::delegate_worker::role(),
             koru_agent::bots_worker::role(),
             koru_agent::bots_worker::bot_role(),
+            koru_agent::mcp_worker::role(),
         ],
     );
 

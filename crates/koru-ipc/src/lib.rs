@@ -79,7 +79,7 @@ pub use interprocess::local_socket::Stream;
 #[cfg(feature = "tokio")]
 pub use interprocess::local_socket::tokio::Stream as AsyncStream;
 #[cfg(feature = "tokio")]
-pub use listener_async::AsyncListener;
+pub use listener_async::{AsyncListener, connect_async};
 
 /// The service token for the Koru Store's rendezvous.
 ///

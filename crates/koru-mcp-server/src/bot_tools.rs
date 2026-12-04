@@ -645,6 +645,26 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
     tools
 }
 
+/// Convert Bot-domain declarations into published `rmcp::model::Tool` values
+/// with full safety annotations (`readOnlyHint`, `destructiveHint`,
+/// `idempotentHint`, `openWorldHint`) matching [`crate::registry::REGISTRY`].
+pub fn rmcp_tools(caller: CallerKind) -> Vec<rmcp::model::Tool> {
+    definitions(caller)
+        .into_iter()
+        .map(|tool| {
+            let schema = tool.input_schema.as_object().cloned().unwrap_or_default();
+            let annotations = rmcp::model::ToolAnnotations::new()
+                .read_only(tool.safety.read_only)
+                .destructive(tool.safety.destructive)
+                .idempotent(tool.safety.idempotent)
+                .open_world(tool.safety.open_world);
+            rmcp::model::Tool::new(tool.name, tool.description, std::sync::Arc::new(schema))
+                .with_title(tool.title)
+                .with_annotations(annotations)
+        })
+        .collect()
+}
+
 /// Build an object schema where `bot_id` is required for `Person` and optional
 /// (nullable) self-selector for `Bot`.
 fn bot_scoped_schema(
