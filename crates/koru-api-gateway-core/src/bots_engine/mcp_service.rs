@@ -33,10 +33,18 @@ pub(crate) trait McpBotPort {
     fn execute_person(&self, command: Command) -> Result<Value, Error>;
     fn read_live_page(&self, workspace: WorkspaceId, document: Uuid)
     -> Result<Value, ServiceReply>;
+    fn create_bot(
+        &self,
+        workspace: WorkspaceId,
+        name: String,
+        role: Option<String>,
+        idempotency_key: Uuid,
+    ) -> ServiceReply;
 }
 
 struct LivePort<'a> {
     gateway: &'a Gateway,
+    state: &'a GatewayState,
     store: &'a StoreWorkerClient,
 }
 
@@ -106,6 +114,30 @@ impl McpBotPort for LivePort<'_> {
                 details: error.details,
             })
     }
+
+    fn create_bot(
+        &self,
+        workspace: WorkspaceId,
+        name: String,
+        role: Option<String>,
+        idempotency_key: Uuid,
+    ) -> ServiceReply {
+        let ai = self.state.ai_client();
+        let defaults = super::mcp_creation::LiveCreationDefaults {
+            settings: self.state.settings.get(),
+            ai: ai.as_ref(),
+            store: self.store,
+        };
+        self.gateway.mcp_create_bot(
+            &defaults,
+            super::mcp_creation::McpCreateBotParams {
+                workspace,
+                name,
+                role,
+                idempotency_key,
+            },
+        )
+    }
 }
 
 impl GatewayState {
@@ -124,6 +156,7 @@ impl GatewayState {
         };
         let port = LivePort {
             gateway: gateway.as_ref(),
+            state: self,
             store: &self.store.client(),
         };
         handle_operation(&port, operation)
@@ -178,13 +211,17 @@ pub(crate) fn handle_operation(
             thread,
             deadline_ms,
         } => handle_message_bot(port, id, to, body, thread, deadline_ms),
-        BotServiceOperation::CreateBot { .. } => {
-            // Implemented in Plan 3.4 through the existing creation owner.
-            ServiceReply::err(
-                "tool_not_available",
-                "create_bot adapter is wired in Plan 3.4",
-            )
-        }
+        BotServiceOperation::CreateBot {
+            workspace_id,
+            name,
+            role,
+            idempotency_key,
+        } => port.create_bot(
+            WorkspaceId::from_uuid(workspace_id),
+            name,
+            role,
+            idempotency_key,
+        ),
     }
 }
 

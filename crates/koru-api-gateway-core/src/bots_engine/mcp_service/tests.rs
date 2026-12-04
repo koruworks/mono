@@ -180,6 +180,17 @@ impl McpBotPort for InMemoryPort {
                 details: error.details,
             })
     }
+
+    fn create_bot(
+        &self,
+        _workspace: WorkspaceId,
+        _name: String,
+        _role: Option<String>,
+        _idempotency_key: Uuid,
+    ) -> ServiceReply {
+        // Dedicated creation adapter tests live in `bots_engine::mcp_creation::tests`.
+        ServiceReply::err("not_tested_here", "tested in mcp_creation::tests")
+    }
 }
 
 #[test]
