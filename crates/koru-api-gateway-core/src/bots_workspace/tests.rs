@@ -3,7 +3,11 @@ use super::*;
 use koru_bots_engine::{authority::Binding, messages::Turn};
 use std::cell::RefCell;
 
-struct ResolverFixture(RefCell<Result<Resolution, Error>>, RefCell<usize>);
+struct ResolverFixture(
+    RefCell<Result<Resolution, Error>>,
+    RefCell<usize>,
+    RefCell<(Option<Uuid>, Vec<koru_bots_engine::seen::List>)>,
+);
 impl Resolver for ResolverFixture {
     fn catalog(&self, _: &Secret) -> Result<Value, Error> {
         self.0
@@ -14,6 +18,17 @@ impl Resolver for ResolverFixture {
     fn resolve(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Resolution, Error> {
         *self.1.borrow_mut() += 1;
         self.0.borrow().clone()
+    }
+    fn resolve_bot_memory(
+        &self,
+        _: &Secret,
+        _: Uuid,
+        _: &Call,
+    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error> {
+        *self.1.borrow_mut() += 1;
+        let resolved = self.0.borrow().clone()?;
+        let (page, lists) = self.2.borrow().clone();
+        Ok((resolved, page, lists))
     }
 }
 
@@ -83,7 +98,11 @@ fn fixture() -> (ResolverFixture, Secret, Uuid, Call) {
         current_grant: grant,
     };
     (
-        ResolverFixture(RefCell::new(Ok(resolved)), RefCell::new(0)),
+        ResolverFixture(
+            RefCell::new(Ok(resolved)),
+            RefCell::new(0),
+            RefCell::new((None, Vec::new())),
+        ),
         Secret::parse("ab".repeat(32)).unwrap(),
         binding.id,
         Call::parse(Uuid::new_v4(), "read_document".into(), br#"{}"#).unwrap(),
@@ -502,7 +521,11 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
         captured_grant: grant.clone(),
         current_grant: grant,
     };
-    let resolver = ResolverFixture(RefCell::new(Ok(resolved)), RefCell::new(0));
+    let resolver = ResolverFixture(
+        RefCell::new(Ok(resolved)),
+        RefCell::new(0),
+        RefCell::new((None, Vec::new())),
+    );
     let secret = Secret::parse("cd".repeat(32)).unwrap();
 
     let run_tool = |tool: &str, args: Value| {
@@ -598,4 +621,62 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
 
     drop(boundary);
     memory.close();
+}
+
+#[test]
+fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
+    let (resolver, secret, binding, _) = fixture();
+    let self_bot = resolver.0.borrow().as_ref().unwrap().bot;
+    let foreign_bot = Uuid::new_v4();
+    let seen = vec![koru_bots_engine::seen::List {
+        name: "daily-links".into(),
+        count: 3,
+        updated_at_ms: 1_700_000_000_000,
+    }];
+
+    // 1. Unbound Memory returns memory_page: null + seen_lists without touching Store.
+    *resolver.2.borrow_mut() = (None, seen.clone());
+    let call_unbound = Call::parse(Uuid::new_v4(), "read_bot_memory".into(), br#"{}"#).unwrap();
+    let req = workspace::Request::new(secret.clone(), binding, &call_unbound).unwrap();
+    let answer = execute_read_bot_memory(&resolver, req, |_, _| {
+        panic!("unbound memory must not read Store")
+    })
+    .unwrap();
+    assert_eq!(answer["bot_id"], serde_json::json!(self_bot));
+    assert!(answer["memory_page"].is_null());
+    assert_eq!(answer["seen_lists"][0]["list"], "daily-links");
+    assert_eq!(answer["seen_lists"][0]["count"], 3);
+
+    // 2. Explicit self bot_id succeeds and reads the bound page.
+    let mem_page = Uuid::new_v4();
+    *resolver.2.borrow_mut() = (Some(mem_page), seen.clone());
+    let args_self = serde_json::to_vec(&serde_json::json!({"bot_id": self_bot})).unwrap();
+    let call_self = Call::parse(Uuid::new_v4(), "read_bot_memory".into(), &args_self).unwrap();
+    let req = workspace::Request::new(secret.clone(), binding, &call_self).unwrap();
+    let answer = execute_read_bot_memory(&resolver, req, |_, page_id| {
+        assert_eq!(page_id, mem_page);
+        Ok(serde_json::json!({"document_id": page_id.to_string(), "title": "Memory"}))
+    })
+    .unwrap();
+    assert_eq!(answer["memory_page"]["title"], "Memory");
+
+    // 3. Missing or trashed bound page refuses explicitly — NEVER silently returns null.
+    let req = workspace::Request::new(secret.clone(), binding, &call_self).unwrap();
+    assert_eq!(
+        execute_read_bot_memory(&resolver, req, |_, _| Err(Error::NotFound)).err(),
+        Some(Error::NotFound)
+    );
+
+    // 4. Foreign bot_id refuses NotAllowed BEFORE reading Store.
+    let args_foreign = serde_json::to_vec(&serde_json::json!({"bot_id": foreign_bot})).unwrap();
+    let call_foreign =
+        Call::parse(Uuid::new_v4(), "read_bot_memory".into(), &args_foreign).unwrap();
+    let req = workspace::Request::new(secret, binding, &call_foreign).unwrap();
+    assert_eq!(
+        execute_read_bot_memory(&resolver, req, |_, _| {
+            panic!("foreign bot_id must refuse before Store")
+        })
+        .err(),
+        Some(Error::NotAllowed)
+    );
 }

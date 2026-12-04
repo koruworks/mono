@@ -25,6 +25,12 @@ pub struct Engine {
 trait Resolver {
     fn catalog(&self, secret: &Secret) -> Result<Value, Error>;
     fn resolve(&self, secret: &Secret, binding: Uuid, call: &Call) -> Result<Resolution, Error>;
+    fn resolve_bot_memory(
+        &self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &Call,
+    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error>;
 }
 impl Resolver for Engine {
     fn catalog(&self, secret: &Secret) -> Result<Value, Error> {
@@ -51,6 +57,30 @@ impl Resolver for Engine {
             },
         )? {
             worker::Reply::Resolved(resolution) => Ok(resolution),
+            worker::Reply::Refused(error) => Err(error),
+            _ => Err(Error::EngineUnavailable),
+        }
+    }
+    fn resolve_bot_memory(
+        &self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &Call,
+    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error> {
+        match worker::request(
+            &self.endpoint,
+            self.authority.expose(),
+            worker::Command::ResolveBotMemory {
+                secret: secret.clone(),
+                binding,
+                descriptor: call.descriptor().clone(),
+            },
+        )? {
+            worker::Reply::BotMemory {
+                resolution,
+                memory_page,
+                seen_lists,
+            } => Ok((resolution, memory_page, seen_lists)),
             worker::Reply::Refused(error) => Err(error),
             _ => Err(Error::EngineUnavailable),
         }
@@ -178,6 +208,22 @@ impl Boundary {
                 .write(request)
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
+        }
+        if request.tool == "read_bot_memory" {
+            return execute_read_bot_memory(&self.engine, request, |identity, page| {
+                let arguments = serde_json::json!({
+                    "workspace_id": identity.workspace.to_storage(),
+                    "document_id": page.to_string(),
+                });
+                let read_call = Call::parse(
+                    Uuid::new_v4(),
+                    "read_document".into(),
+                    &serde_json::to_vec(&arguments).map_err(|_| Error::InvalidRequest)?,
+                )?;
+                self.read(identity, &read_call)
+            })
+            .map(workspace::Reply::Result)
+            .unwrap_or_else(workspace::Reply::Refused);
         }
         execute(&self.engine, request, |identity, call| {
             self.read(identity, call)
@@ -373,6 +419,55 @@ fn execute(
     }
     let identity = read_authority(resolved)?;
     read(identity, &call)
+}
+
+/// Composite Bot self-only `read_bot_memory` handler (TECHNICAL.final Part 2
+/// closing review #1): combines engine Memory binding + seen-list summaries
+/// with the live Store `read_document` check, without giving the engine a Store
+/// dependency.
+fn execute_read_bot_memory(
+    resolver: &dyn Resolver,
+    request: workspace::Request,
+    read_page: impl FnOnce(ReadAuthority, Uuid) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Arguments {
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+    }
+    let call = request.call()?;
+    if call.tool() != "read_bot_memory" {
+        return Err(Error::NotAllowed);
+    }
+    let args: Arguments =
+        serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+    let (resolved, memory_page, seen_lists) =
+        resolver.resolve_bot_memory(&request.secret, request.binding, &call)?;
+    if args.bot_id.is_some_and(|id| id != resolved.bot) {
+        return Err(Error::NotAllowed);
+    }
+    let bot_id = resolved.bot;
+    let identity = read_authority(resolved)?;
+    let page = match memory_page {
+        None => Value::Null,
+        Some(doc_id) => read_page(identity, doc_id)?,
+    };
+    let summaries: Vec<Value> = seen_lists
+        .into_iter()
+        .map(|entry| {
+            serde_json::json!({
+                "list": entry.name,
+                "count": entry.count,
+                "updated_at_ms": entry.updated_at_ms,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "bot_id": bot_id,
+        "memory_page": page,
+        "seen_lists": summaries,
+    }))
 }
 fn read_authority(resolved: Resolution) -> Result<ReadAuthority, Error> {
     let captured: CapturedBotPolicy =

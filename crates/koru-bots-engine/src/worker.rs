@@ -61,6 +61,13 @@ pub enum Command {
         binding: Uuid,
         descriptor: crate::authority::Descriptor,
     },
+    /// Resolve a Bot's self-only `read_bot_memory` binding and return its
+    /// bound Memory page reference plus seen-list summaries atomically.
+    ResolveBotMemory {
+        secret: crate::authority::Secret,
+        binding: Uuid,
+        descriptor: crate::authority::Descriptor,
+    },
     Stop,
     WakeBot {
         bot: Uuid,
@@ -79,12 +86,21 @@ struct Request {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Reply {
-    Hello { launch_id: Uuid },
+    Hello {
+        launch_id: Uuid,
+    },
     Status(Status),
     Stopping,
     Queued,
-    Capacity { sessions: u32 },
+    Capacity {
+        sessions: u32,
+    },
     Resolved(crate::authority::Resolution),
+    BotMemory {
+        resolution: crate::authority::Resolution,
+        memory_page: Option<Uuid>,
+        seen_lists: Vec<crate::seen::List>,
+    },
     Input(crate::authority::input::Grant),
     Catalog(CatalogGrant),
     Person(crate::person::Reply),
