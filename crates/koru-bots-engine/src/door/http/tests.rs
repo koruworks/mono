@@ -12,7 +12,11 @@ impl Port for Fixture {
         if self.revoked.load(Ordering::Acquire) {
             return Err(Error::CredentialRevoked);
         }
-        Ok(crate::own_tools::catalog())
+        Ok(vec![serde_json::json!({
+            "name": "read_older_messages",
+            "description": "Read an ordered page of messages in this conversation.",
+            "inputSchema": {"type": "object", "properties": {"after": {"type": "integer", "minimum": 0}}, "additionalProperties": false}
+        })])
     }
     fn bind(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Binding, Error> {
         if !self.open.load(Ordering::Acquire) {

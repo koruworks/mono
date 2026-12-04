@@ -25,6 +25,7 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         tools.as_array().unwrap().len(),
         koru_mcp_server::native::NATIVE_READ_TOOLS.len()
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
+            + koru_mcp_server::bot_tools::ENGINE_TOOLS.len()
     );
     for tool in tools.as_array().unwrap() {
         let write = matches!(
@@ -207,12 +208,11 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     use koru_session_protocol::{DelegationLaunch, McpToolAllowlist, McpToolName};
 
     let (resolver, secret, _, _) = fixture();
-    let mut combined = catalog(&resolver, &secret)
+    let combined = catalog(&resolver, &secret)
         .unwrap()
         .as_array()
         .unwrap()
         .clone();
-    combined.extend(koru_bots_engine::own_tools::catalog());
     assert_eq!(combined.len(), 32);
 
     struct StaticDoorPort(Vec<Value>);
@@ -235,9 +235,25 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         secret.clone(),
         std::sync::Arc::new(StaticDoorPort(combined)),
     )
-    .expect("door accepts the combined 32-tool Bot catalog");
+    .expect("door accepts the complete 32-tool Bot catalog");
     let listed = door.catalog().unwrap();
     assert_eq!(listed.len(), 32);
+
+    for disallowed in [
+        "create_bot",
+        "read_bot_memory",
+        "update_task",
+        "save_document_version",
+        "claim_document",
+        "nonexistent_tool",
+    ] {
+        let raw = serde_json::json!({"name": disallowed, "arguments": {}}).to_string();
+        assert_eq!(
+            door.call(raw.as_bytes()).err(),
+            Some(Error::NotAllowed),
+            "door must reject {disallowed} outside session allowlist"
+        );
+    }
 
     let names: Vec<McpToolName> = listed
         .iter()
@@ -263,6 +279,59 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     let wire = serde_json::to_vec(&launch).unwrap();
     let decoded: DelegationLaunch = serde_json::from_slice(&wire).unwrap();
     assert_eq!(decoded.tools, allowlist);
+}
+
+#[test]
+fn engine_handles_and_shared_bounds_match_registry_contract() {
+    use koru_mcp_server::{bot_tools, registry};
+    use std::collections::BTreeSet;
+
+    let expected_engine: BTreeSet<&str> = bot_tools::ENGINE_TOOLS.iter().copied().collect();
+    let handled_from_registry: BTreeSet<&str> = registry::REGISTRY
+        .iter()
+        .filter(|spec| koru_bots_engine::own_tools::handles(spec.name))
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(
+        handled_from_registry, expected_engine,
+        "engine own_tools::handles must match registry ENGINE_TOOLS exactly"
+    );
+    assert!(!koru_bots_engine::own_tools::handles("create_bot"));
+    assert!(!koru_bots_engine::own_tools::handles("read_bot_memory"));
+    assert!(!koru_bots_engine::own_tools::handles("read_document"));
+    assert!(!koru_bots_engine::own_tools::handles("unknown_tool"));
+
+    // Seen-list bounds agree between engine and shared MCP declarations.
+    assert_eq!(koru_bots_engine::seen::LIST_CAP, bot_tools::SEEN_LIST_CAP);
+    assert_eq!(
+        koru_bots_engine::seen::LISTS_PER_BOT,
+        bot_tools::SEEN_LISTS_PER_BOT
+    );
+    assert_eq!(koru_bots_engine::seen::NAME_MAX, bot_tools::SEEN_NAME_MAX);
+    assert_eq!(koru_bots_engine::seen::ITEM_MAX, bot_tools::SEEN_ITEM_MAX);
+    assert_eq!(
+        koru_bots_engine::seen::ITEMS_PER_CALL,
+        bot_tools::SEEN_ITEMS_PER_CALL
+    );
+
+    // Terminal program keys agree between engine and shared MCP declarations.
+    let engine_programs: Vec<&str> = koru_bots_engine::open_terminal::PROGRAMS
+        .iter()
+        .map(|(key, _)| *key)
+        .collect();
+    assert_eq!(engine_programs.as_slice(), bot_tools::TERMINAL_PROGRAMS);
+    assert_eq!(koru_bots_engine::open_terminal::TOOL, "open_terminal");
+
+    // Recurrence types agree between schema and typed RecurrenceRule parser.
+    assert_eq!(bot_tools::RECURRENCE_TYPES, &["floating", "zoned"]);
+    let floating: koru_bots_engine::routines::RecurrenceRule =
+        serde_json::from_value(serde_json::json!({"type": "floating", "cron": "0 9 * * *"}))
+            .expect("floating recurrence parses");
+    let zoned: koru_bots_engine::routines::RecurrenceRule = serde_json::from_value(
+        serde_json::json!({"type": "zoned", "cron": "0 9 * * MON-FRI", "zone": "UTC"}),
+    )
+    .expect("zoned recurrence parses");
+    assert_ne!(floating, zoned);
 }
 
 #[test]

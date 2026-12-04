@@ -53,6 +53,7 @@ use koru_workspace::store::{StoreSession, Synced};
 pub mod access;
 pub mod apps;
 mod attribution;
+pub mod bot_tools;
 mod capabilities;
 mod chat_tools;
 pub mod effects;

@@ -13,7 +13,7 @@ use crate::{
 };
 pub use control::change;
 use koru_delegate_core::{BotAccess, CapturedBotPolicy};
-use koru_recurrence::RecurrenceRule;
+pub use koru_recurrence::RecurrenceRule;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 pub use startup::claim as claim_startup;

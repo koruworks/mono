@@ -414,12 +414,6 @@ fn weekday_numbers_create_and_a_bad_schedule_is_invalid_schedule() {
             "{recurrence}"
         );
     }
-    let described = crate::routines::tools::catalog()
-        .into_iter()
-        .find(|tool| tool["name"] == "create_routine")
-        .unwrap();
-    let words = described["description"].as_str().unwrap();
-    assert!(words.contains("MON-FRI or 1-5") && words.contains("invalid_schedule"));
 }
 
 /// **A Routine result's card** (Steven, 2026-11-24: "explain to the bot how
@@ -1222,5 +1216,85 @@ fn the_main_conversation_lists_and_reads_the_bots_other_conversations() {
         )
         .err(),
         Some(Error::NotAllowed)
+    );
+}
+
+#[test]
+fn bot_self_selectors_accept_self_and_refuse_foreign_ids() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let (worker, secret, _turn) = session(&mut f);
+    let foreign_bot = Uuid::new_v4();
+    let foreign_ws = Uuid::new_v4();
+
+    // Matching self bot_id succeeds; foreign bot_id yields NotAllowed.
+    for (tool, ok_args, bad_args) in [
+        (
+            "list_routines",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "list_seen",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "list_conversations",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "read_conversation",
+            json!({"bot_id": f.bot, "conversation": routine.thread}),
+            json!({"bot_id": foreign_bot, "conversation": routine.thread}),
+        ),
+    ] {
+        assert!(
+            call(&mut f, worker, &secret, tool, ok_args).is_ok(),
+            "{tool} with own bot_id should succeed"
+        );
+        assert_eq!(
+            call(&mut f, worker, &secret, tool, bad_args).err(),
+            Some(Error::NotAllowed),
+            "{tool} with foreign bot_id must refuse NotAllowed"
+        );
+    }
+
+    // list_bots accepts home workspace_id (and omitted) and refuses foreign workspace_id.
+    let home_ws: String =
+        f.db.connection
+            .query_row(
+                "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1",
+                [f.bot.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert!(
+        call(&mut f, worker, &secret, "list_bots", json!({})).is_ok(),
+        "list_bots with omitted workspace_id should succeed"
+    );
+    assert!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "list_bots",
+            json!({"workspace_id": home_ws})
+        )
+        .is_ok(),
+        "list_bots with home workspace_id should succeed"
+    );
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "list_bots",
+            json!({"workspace_id": foreign_ws})
+        )
+        .err(),
+        Some(Error::NotAllowed),
+        "list_bots with foreign workspace_id must refuse NotAllowed"
     );
 }

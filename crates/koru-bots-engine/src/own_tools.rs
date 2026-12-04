@@ -10,47 +10,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub fn catalog() -> Vec<Value> {
-    let mut tools = vec![
-        json!({
-            "name":"read_routine_result",
-            "description":"Read the exact retained Routine result attached to a person's message in this Bot's main conversation. Use routine_context.occurrence and pass next as offset until complete. The excerpt can be partial; this tool reads the full result without granting access to linked documents or other Bots.",
-            "inputSchema":{"type":"object","properties":{"occurrence":{"type":"string","format":"uuid"},"offset":{"type":"integer","minimum":0}},"required":["occurrence"],"additionalProperties":false}
-        }),
-        json!({
-            "name": "read_older_messages",
-            "description": "Read an ordered page of messages in this conversation. Use the last sequence as after to read the next page.",
-            "inputSchema": {"type":"object", "properties":{"after":{"type":"integer","minimum":0}}, "additionalProperties":false}
-        }),
-        json!({
-            "name":"message_bot",
-        "description":"Ask another Bot without waiting. Briefly tell the person which Bots you are asking and why before calling this tool. Omit thread to open a side thread; its answer continues your originating conversation. After acceptance, give one short confirmation for the group of requests. When replies arrive, answer the person's original question using their actual contents; say which replies are still outstanding and never claim a Bot replied without a received message. The UI shows delivery and reply progress, so do not repeat those status lines. source_message must name a work item offered to this turn. Reuse id and identical arguments after uncertainty.",
-            "inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"to":{"type":"string","format":"uuid"},"source_message":{"type":"string","format":"uuid"},"body":{"type":"string"},"thread":{"type":["string","null"],"format":"uuid"},"deadline_ms":{"type":["integer","null"]}},"required":["id","to","source_message","body"],"additionalProperties":false}
-        }),
-        json!({
-            "name":"list_conversations",
-            "description":"List your other conversations, newest activity first: side threads with other Bots, each Routine's own conversation, conversations the person opened, and your main one. Each has its id, kind, title, the other Bots in it, its Routine when it is one, how many messages it holds and when it last moved. When the person refers to something said elsewhere, or a thread reference in this conversation names one, find it here and read it with read_conversation instead of asking them to repeat it. Pass next as before for an older page.",
-            "inputSchema":{"type":"object","properties":{"before":{"type":["object","null"],"properties":{"at_ms":{"type":"integer"},"id":{"type":"string","format":"uuid"}},"required":["at_ms","id"],"additionalProperties":false}},"additionalProperties":false}
-        }),
-        json!({
-            "name":"read_conversation",
-            "description":"Read an ordered page of messages in another conversation you take part in, by its id from list_conversations or from a thread reference in this conversation. Each message says who sent it. Use the last sequence as after to read the next page. Reading changes nothing there; answer the person here.",
-            "inputSchema":{"type":"object","properties":{"conversation":{"type":"string","format":"uuid"},"after":{"type":"integer","minimum":0}},"required":["conversation"],"additionalProperties":false}
-        }),
-        json!({
-            "name": crate::open_terminal::TOOL,
-            "description": crate::open_terminal::DESCRIPTION,
-            "inputSchema": crate::open_terminal::input_schema(),
-        }),
-        json!({
-            "name":"list_bots",
-            "description":"List active Bots in your workspace, with addresses usable by message_bot. Pass next as after for another page.",
-            "inputSchema":{"type":"object","properties":{"after":{"type":["string","null"],"format":"uuid"}},"additionalProperties":false}
-        }),
-    ];
-    tools.extend(crate::routines::tools::catalog());
-    tools.extend(crate::seen::catalog());
-    tools
+pub fn handles(name: &str) -> bool {
+    crate::routines::tools::handles(name)
+        || crate::seen::handles(name)
+        || matches!(
+            name,
+            "read_routine_result"
+                | "read_older_messages"
+                | "message_bot"
+                | "list_conversations"
+                | "read_conversation"
+                | "list_bots"
+                | "open_terminal"
+        )
 }
 
 pub(crate) fn execute(
@@ -112,10 +84,30 @@ pub(crate) fn execute(
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Arguments {
+                #[serde(default)]
+                workspace_id: Option<Uuid>,
                 after: Option<Uuid>,
             }
             let args: Arguments = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
+            if let Some(requested_workspace) = args.workspace_id {
+                let home: Option<String> = db
+                    .connection
+                    .query_row(
+                        "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1 AND lifecycle='active'",
+                        [identity.bot.to_string()],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten();
+                let home = home
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .ok_or(Error::NotAllowed)?;
+                if requested_workspace != home {
+                    return Err(Error::NotAllowed);
+                }
+            }
             let mut items: Vec<Value> = db.connection.prepare("SELECT b.id,b.name FROM bots a JOIN bots b ON b.owner=a.owner WHERE a.id=?1 AND b.lifecycle='active' AND b.id<>a.id AND b.id>?2 AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace') ORDER BY b.id LIMIT 65")?
                 .query_map(rusqlite::params![identity.bot.to_string(), args.after.map(|id| id.to_string()).unwrap_or_default()], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?})))?.collect::<Result<_,_>>()?;
             let more = items.len() > 64;
@@ -142,10 +134,15 @@ pub(crate) fn execute(
             #[serde(deny_unknown_fields)]
             struct Arguments {
                 #[serde(default)]
+                bot_id: Option<Uuid>,
+                #[serde(default)]
                 before: Option<Before>,
             }
             let args: Arguments = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
+            if args.bot_id.is_some_and(|id| id != identity.bot) {
+                return Err(Error::NotAllowed);
+            }
             let (at, after_id) = match &args.before {
                 Some(before) => (Some(before.at_ms), before.id.to_string()),
                 None => (None, String::new()),
@@ -187,12 +184,17 @@ pub(crate) fn execute(
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Arguments {
+                #[serde(default)]
+                bot_id: Option<Uuid>,
                 conversation: Uuid,
                 #[serde(default)]
                 after: u64,
             }
             let args: Arguments = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
+            if args.bot_id.is_some_and(|id| id != identity.bot) {
+                return Err(Error::NotAllowed);
+            }
             // Only a conversation the Bot takes part in: the same rule its
             // own history is read by.
             let messages = db.read_messages_for_bot(identity.bot, args.conversation, args.after)?;

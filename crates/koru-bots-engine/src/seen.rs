@@ -60,16 +60,6 @@ pub fn handles(name: &str) -> bool {
     matches!(name, "mark_seen" | "list_seen" | "forget_seen")
 }
 
-pub fn catalog() -> Vec<Value> {
-    let list = json!({"type":"string","minLength":1,"maxLength":NAME_MAX});
-    let items = json!({"type":"array","minItems":1,"maxItems":ITEMS_PER_CALL,"items":{"type":"string","minLength":1,"maxLength":ITEM_MAX}});
-    vec![
-        json!({"name":"mark_seen","description":format!("Record items in one of your seen lists and get back only those that were not already there: report those, skip the rest. One step, so two overlapping runs never both report an item. Use it for what a Routine must not report twice (handles, post ids, links). A list is yours by name, shared by all your Routines; name it after what it holds, e.g. reported-handles. Up to {ITEMS_PER_CALL} items of up to {ITEM_MAX} characters per call; a list keeps the newest {LIST_CAP} and you have at most {LISTS_PER_BOT} lists. The person can read and change these lists. Not for facts to remember: those are Memory. Reuse id and identical arguments after uncertainty."),"inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"list":list,"items":items},"required":["id","list","items"],"additionalProperties":false}}),
-        json!({"name":"list_seen","description":"Without list: your seen lists, each with how many items it holds. With list: its items in order, optionally only those starting with prefix; pass next as after for the next page.","inputSchema":{"type":"object","properties":{"list":list,"prefix":{"type":"string","maxLength":ITEM_MAX},"after":{"type":"string"}},"additionalProperties":false}}),
-        json!({"name":"forget_seen","description":"Remove items from one of your seen lists, so they count as new again. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"list":list,"items":items},"required":["id","list","items"],"additionalProperties":false}}),
-    ]
-}
-
 fn name(list: &str) -> Result<&str, Error> {
     let list = list.trim();
     if list.is_empty() || list.chars().count() > NAME_MAX || list.chars().any(char::is_control) {
@@ -194,6 +184,8 @@ pub(crate) fn execute(
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
+            #[serde(default)]
+            bot_id: Option<Uuid>,
             list: Option<String>,
             #[serde(default)]
             prefix: String,
@@ -201,6 +193,9 @@ pub(crate) fn execute(
         }
         let args: Arguments =
             serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+        if args.bot_id.is_some_and(|id| id != bot) {
+            return Err(Error::NotAllowed);
+        }
         let Some(list) = args.list else {
             let lists = lists(&db.connection, bot)?;
             return Ok(
