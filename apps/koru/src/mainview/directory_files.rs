@@ -52,7 +52,11 @@ impl Operation {
 enum Reply {
     Read(ReadTicket, Result<DirectoryFile, Failure>),
     Save(u64, Result<DirectoryWriteResult, Failure>),
-    Copy(u64, Result<DirectoryWriteResult, Failure>),
+    /// The copy made, and where: a preview opens it in its tab.
+    Copy(
+        u64,
+        Result<(DirectoryTarget, DirectoryWriteResult), Failure>,
+    ),
     /// A Markdown file's page, built: the document's snapshot, or `None`
     /// when the text is not a document Koru can build.
     Page(u64, Option<Vec<u8>>),
@@ -161,6 +165,31 @@ impl DirectoryFiles {
             receiver,
         });
     }
+}
+
+/// A preview's file, read from disk: the bytes, and a fingerprint of its
+/// size and modification time so a focus check notices a change. A file too
+/// large to edit is not read at all; the tab says Koru cannot show it.
+fn read_preview(path: &std::path::Path) -> Result<DirectoryFile, Failure> {
+    use koru_workspace_host::directory_roots::text::MAX_EDIT_BYTES;
+    let unsupported = || Failure {
+        failure: FileFailure::Unsupported(String::new()),
+        recovery: Vec::new(),
+    };
+    let metadata = std::fs::metadata(path).map_err(|error| Failure::message(error.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_EDIT_BYTES as u64 {
+        return Err(unsupported());
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let bytes = std::fs::read(path).map_err(|error| Failure::message(error.to_string()))?;
+    Ok(DirectoryFile {
+        fingerprint: format!("{}:{modified}", bytes.len()),
+        bytes,
+    })
 }
 
 /// The page a Markdown file is shown as: the document Koru reads in `text`.
@@ -280,6 +309,86 @@ impl MainView {
         self.relayout();
         true
     }
+    /// **A file no attached folder holds, opened from outside** — *Open
+    /// with Koru* on a text file: a read-only preview, in a tab of its own
+    /// beside what is open, or the tab that already previews it.
+    pub(super) fn open_file_preview(&mut self, path: PathBuf) -> bool {
+        let existing = self.panes.iter_groups().find_map(|(group_path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| {
+                    tab.notepad_view()
+                        .is_some_and(|view| view.preview_path() == Some(path.as_path()))
+                })
+                .map(|index| (group_path.clone(), index))
+        });
+        if let Some((group, index)) = existing {
+            self.panes.set_focus(group);
+            self.select(index);
+            return true;
+        }
+        let convert = koru_workspace_host::formats::dropped_content_format(&path).is_some();
+        let Some(view) = NotepadView::preview(path, convert) else {
+            return false;
+        };
+        let tab = Tab::notepad(view);
+        self.tabs_mut().push(tab);
+        self.slides_mut().clear();
+        self.relayout();
+        self.select(self.tabs().len() - 1);
+        true
+    }
+
+    /// A preview's file becomes a Koru document or a file of the workspace,
+    /// through the same import a drop onto the window runs.
+    fn import_preview(&mut self, action: crate::notepad_view::Action, path: PathBuf) {
+        use koru_workspace_host::ImportSourceSelection;
+        match action {
+            crate::notepad_view::Action::Convert => {
+                if let Some(format) = koru_workspace_host::formats::dropped_content_format(&path) {
+                    self.ask_pane(PaneRequest::ImportContent {
+                        format,
+                        source: ImportSourceSelection::Files(vec![path]),
+                    });
+                }
+            }
+            crate::notepad_view::Action::ImportFile => {
+                self.ask_pane(PaneRequest::ImportFiles(ImportSourceSelection::Files(
+                    vec![path],
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    /// The preview in tab `id` was added to an attached folder as `target`:
+    /// the tab is that file now, editable, read through the Store.
+    fn replace_preview(&mut self, id: u64, target: DirectoryTarget) -> bool {
+        if let Some(file) = FileTabRef::new(target.root, target.relative.clone()) {
+            self.directory_files.recents.record(file);
+        }
+        self.directory_files.forget_tab(id);
+        let mut fresh = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        self.join_directory_rename(&mut fresh);
+        let mut replaced = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            if let Some(tab) = group.tabs_mut().iter_mut().find(|tab| tab.id == id) {
+                tab.view = fresh.view;
+                tab.label = fresh.label;
+                tab.invalidate_size();
+                replaced = true;
+                break;
+            }
+        }
+        if replaced {
+            self.directory_files.explicit_loads.insert(id);
+            self.mark_tab_widths_stale();
+            self.refresh_directory_tree();
+        }
+        replaced
+    }
+
     pub(super) fn directory_copy_destination(
         &mut self,
         tab: u64,
@@ -335,15 +444,17 @@ impl MainView {
                             .to_path_buf()
                             .map_err(|error| Failure::message(error.to_string()))?;
                         relative.push(name);
+                        let target = DirectoryTarget {
+                            root: binding.root.id,
+                            relative: DirectoryPath::from_path(&relative),
+                        };
                         client
                             .directory_roots()
                             .copy_file(&CopyDirectoryFile {
-                                target: DirectoryTarget {
-                                    root: binding.root.id,
-                                    relative: DirectoryPath::from_path(&relative),
-                                },
+                                target: target.clone(),
                                 bytes,
                             })
+                            .map(|result| (target, result))
                             .map_err(Failure::public)
                     }),
                 )
@@ -418,6 +529,7 @@ impl MainView {
             }
         }
         let mut replies = Vec::new();
+        let mut opened = Vec::new();
         self.directory_files
             .jobs
             .retain(|job| match job.receiver.try_recv() {
@@ -460,8 +572,15 @@ impl MainView {
                     changed = true;
                 }
                 Reply::Copy(id, result) => {
+                    // **A preview added to a folder is that file now**: the
+                    // tab opens the copy, editable, where it was written.
+                    if view.is_preview()
+                        && let Ok((target, _)) = &result
+                    {
+                        opened.push((tab, target.clone()));
+                    }
                     let (answer, recovery) = match result {
-                        Ok(result) => (Ok(()), result.recovery_paths),
+                        Ok((_, result)) => (Ok(()), result.recovery_paths),
                         Err(error) => {
                             let message = match error.failure {
                                 FileFailure::ChangedOnDisk => koru_i18n::t(
@@ -483,6 +602,18 @@ impl MainView {
                 Reply::PageText(id, text) => changed |= view.apply_page_text(id, text),
             }
         }
+        for (tab, target) in opened {
+            changed |= self.replace_preview(tab, target);
+        }
+        // Whether *Add to folder* has anywhere to go, for every preview.
+        let folders = !self.attached_folder_paths().is_empty();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let Some(view) = tab.notepad_view_mut() {
+                    changed |= view.set_preview_folders(folders);
+                }
+            }
+        }
         let mut requests = Vec::new();
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
@@ -499,6 +630,18 @@ impl MainView {
         for (tab, request) in requests {
             changed = true;
             match request {
+                // A preview's file is no attached folder's: it is read from
+                // disk directly, on a worker, and never through the Store.
+                NotepadRequest::Read { ticket, .. }
+                    if let Some(path) = self
+                        .file_view_mut(tab)
+                        .and_then(|view| view.preview_path().map(std::path::Path::to_path_buf)) =>
+                {
+                    self.directory_files
+                        .compute(tab, Operation::Read(ticket), move || {
+                            Reply::Read(ticket, read_preview(&path))
+                        })
+                }
                 NotepadRequest::Read { target, ticket } => {
                     let unavailable = self.directory_ui.supported == Some(false)
                         || self.directory_ui.snapshot.as_ref().is_some_and(|snapshot| {
@@ -570,16 +713,62 @@ impl MainView {
                         continue;
                     };
                     let name = view.name().to_owned();
+                    // A preview's copy is *Add to folder*: the dialog opens in
+                    // the workspace's first attached folder and says so.
+                    let adding = view.is_preview();
+                    let (start, title) = if adding {
+                        (
+                            self.attached_folder_paths().into_iter().next(),
+                            Some(
+                                koru_i18n::t(
+                                    crate::format::lang(),
+                                    koru_i18n::Key::FilePreviewAddToFolder,
+                                )
+                                .to_owned(),
+                            ),
+                        )
+                    } else {
+                        (None, None)
+                    };
                     self.directory_files.copies.push((tab, request_id, bytes));
                     self.ask_pane(PaneRequest::ChooseDirectoryFileCopy {
                         tab,
                         request: request_id,
                         name,
+                        start,
+                        title,
                     });
                 }
                 NotepadRequest::ConfirmReload => self.confirm_directory_reload(tab),
                 NotepadRequest::OpenInApp { target } => {
-                    self.directory_action(crate::panes::directory_tree::Action::OpenInApp(target));
+                    let preview = self
+                        .file_view_mut(tab)
+                        .and_then(|view| view.preview_path().map(std::path::Path::to_path_buf));
+                    match preview {
+                        // Off the window thread: the shell can take a while.
+                        Some(path) => {
+                            std::thread::Builder::new()
+                                .name("koru-open-preview".into())
+                                .spawn(move || {
+                                    let _ = koru_window::open_path(&path);
+                                })
+                                .ok();
+                        }
+                        None => {
+                            self.directory_action(crate::panes::directory_tree::Action::OpenInApp(
+                                target,
+                            ));
+                        }
+                    }
+                }
+                NotepadRequest::Preview(action) => {
+                    let Some(path) = self
+                        .file_view_mut(tab)
+                        .and_then(|view| view.preview_path().map(std::path::Path::to_path_buf))
+                    else {
+                        continue;
+                    };
+                    self.import_preview(action, path);
                 }
                 // Pressed by a screen reader: the menu a click on the `…`
                 // opens, under the same button — only for the tab in front,

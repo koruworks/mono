@@ -132,7 +132,7 @@ impl NotepadView {
             return false;
         }
         formatted.building = None;
-        match snapshot.and_then(|snapshot| ResultDocument::of(&snapshot, true)) {
+        match snapshot.and_then(|snapshot| ResultDocument::of(&snapshot, self.preview.is_none())) {
             Some(page) => {
                 formatted.seen = Some(page.version());
                 formatted.size = (0.0, 0.0);

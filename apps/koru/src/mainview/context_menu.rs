@@ -1324,6 +1324,9 @@ impl MenuAction {
                         Action::OpenInApp => koru_i18n::Key::DirectoryOpenInApp,
                         Action::ShowPlain => koru_i18n::Key::DirectoryOpenPlainText,
                         Action::ShowFormatted => koru_i18n::Key::DirectoryOpenFormatted,
+                        Action::Convert => koru_i18n::Key::FilePreviewConvert,
+                        Action::AddToFolder => koru_i18n::Key::FilePreviewAddToFolder,
+                        Action::ImportFile => koru_i18n::Key::FilePreviewImportFile,
                     },
                 )
             }
@@ -1774,6 +1777,9 @@ impl MenuAction {
                 crate::notepad_view::Action::OpenInApp => koru_draw::icons::POP_OUT,
                 crate::notepad_view::Action::ShowPlain => koru_draw::icons::FILE_CODE,
                 crate::notepad_view::Action::ShowFormatted => koru_draw::icons::FILE_MD,
+                crate::notepad_view::Action::Convert => koru_draw::icons::NOTE_PENCIL,
+                crate::notepad_view::Action::AddToFolder => koru_draw::icons::FOLDER,
+                crate::notepad_view::Action::ImportFile => koru_draw::icons::IMPORT,
             }),
             MenuAction::Socials | MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::OpenWelcome => Some(koru_draw::icons::HOUSE),
@@ -2788,8 +2794,23 @@ pub fn document_items() -> Vec<MenuAction> {
 
 /// A file's `…`: save, reload, a copy elsewhere, the system's app — and for
 /// a Markdown file, the other way to show it (`view`).
-pub fn open_file_items(view: Option<crate::notepad_view::Action>) -> Vec<MenuAction> {
+///
+/// A preview offers what its file can become first — the banner's buttons,
+/// reachable from the keyboard and a screen reader here — and keeps only
+/// the rows that read it: nothing in a preview can be saved.
+pub fn open_file_items(
+    view: Option<crate::notepad_view::Action>,
+    preview: &[crate::notepad_view::Action],
+) -> Vec<MenuAction> {
     let [save, reload, copy, open] = crate::notepad_view::Action::ALL.map(MenuAction::File);
+    if !preview.is_empty() {
+        let mut items: Vec<_> = preview.iter().copied().map(MenuAction::File).collect();
+        items.push(MenuAction::Divider);
+        items.push(reload);
+        items.extend(view.map(MenuAction::File));
+        items.push(open);
+        return items;
+    }
     let mut items = vec![save, reload, MenuAction::Divider];
     items.extend(view.map(MenuAction::File));
     items.extend([copy, open]);

@@ -100,9 +100,8 @@ fn dormant_file_use_elsewhere_keeps_original_file_and_releases_nothing_on_cancel
     assert!(view.directory_ui.jobs.is_empty());
 }
 
-fn outside_file_answer(view: &mut MainView) -> (u64, PathBuf, PathBuf) {
-    let folder = PathBuf::from("outside-folder");
-    let file = folder.join("selected.txt");
+fn outside_file_answer(view: &mut MainView, name: &str) -> (u64, PathBuf) {
+    let file = PathBuf::from("outside-folder").join(name);
     view.directory_ui.workspace = view.current_workspace();
     view.directory_ui.supported = Some(true);
     let intent = view.directory_ui.generations.begin_launch();
@@ -129,26 +128,18 @@ fn outside_file_answer(view: &mut MainView) -> (u64, PathBuf, PathBuf) {
         .unwrap();
     view.directory_ui.jobs.push(Job { ticket, receiver });
     assert!(view.maintain_directories());
-    (intent, folder, file)
+    (intent, file)
 }
 
-#[test]
-fn outside_file_cancel_never_queues_sibling_listing_indexing_or_attachment() {
-    let (mut view, _) = crate::mainview::harness::container();
-    let (intent, folder, file) = outside_file_answer(&mut view);
-    assert_eq!(
-        view.directory_ui.confirm.as_ref().map(|(path, _)| path),
-        Some(&folder)
-    );
-    assert_eq!(view.directory_ui.launch_path.as_ref(), Some(&file));
+/// Nothing a launch of a file outside every attached folder may leave
+/// behind: no folder attached, listed, indexed or chosen for.
+fn attached_nothing(view: &MainView, intent: u64) {
+    assert!(view.directory_ui.can_start_launch());
+    assert!(!view.directory_ui.generations.launch_is_current(intent));
     assert!(view.directory_ui.jobs.is_empty());
     assert!(view.directory_ui.expanded.is_empty());
     assert!(view.directory_ui.indexed_roots.is_empty());
     assert!(view.directory_ui.chooser.is_none());
-    view.directory_confirmation(koru_ui::ChoiceOutcome::Chosen(1));
-    assert!(view.directory_ui.can_start_launch());
-    assert!(!view.directory_ui.generations.launch_is_current(intent));
-    assert!(view.directory_ui.jobs.is_empty());
     assert!(
         view.directory_ui
             .snapshot
@@ -159,27 +150,44 @@ fn outside_file_cancel_never_queues_sibling_listing_indexing_or_attachment() {
     );
 }
 
+/// **Open with Koru on a text file outside every attached folder** (the
+/// user's note of 2026-12-03): a read-only preview, never the question of
+/// attaching the folder it sits in.
 #[test]
-fn accepting_folder_scope_preserves_selected_file_until_workspace_choice() {
+fn an_outside_text_file_opens_as_a_preview_and_attaches_nothing() {
     let (mut view, _) = crate::mainview::harness::container();
-    let (intent, folder, file) = outside_file_answer(&mut view);
-    view.directory_confirmation(koru_ui::ChoiceOutcome::Chosen(0));
-    let chooser = view.directory_ui.chooser.as_ref().unwrap();
-    assert_eq!(chooser.path, folder);
-    assert_eq!(chooser.intent, intent);
-    assert_eq!(view.directory_ui.launch_path.as_ref(), Some(&file));
-    assert!(view.directory_ui.jobs.is_empty());
-    assert!(
-        view.directory_ui
-            .snapshot
-            .as_ref()
-            .unwrap()
-            .roots
-            .is_empty()
-    );
-    // Scope consent opens the ordinary workspace chooser, not a scan. Escape
-    // from this second step still leaves the outside directory unattached.
-    view.cancel_directory_launch();
-    assert!(view.directory_ui.can_start_launch());
-    assert!(view.directory_ui.jobs.is_empty());
+    let tabs = view.tabs().len();
+    let (intent, file) = outside_file_answer(&mut view, "selected.txt");
+    assert!(view.directory_ui.confirm.is_none());
+    attached_nothing(&view, intent);
+    assert_eq!(view.tabs().len(), tabs + 1);
+    let preview = view.tabs().active_tab().notepad_view().expect("a file tab");
+    assert_eq!(preview.preview_path(), Some(file.as_path()));
+}
+
+/// Anything else is offered as a file of the workspace — imported when
+/// accepted, and nothing at all when cancelled.
+#[test]
+fn an_outside_file_koru_cannot_show_asks_to_import_it() {
+    for (answer, imports) in [(0, true), (1, false)] {
+        let (mut view, _) = crate::mainview::harness::container();
+        let (intent, file) = outside_file_answer(&mut view, "photo.png");
+        assert_eq!(
+            view.directory_ui.confirm.as_ref().map(|(path, _)| path),
+            Some(&file)
+        );
+        view.pane_requests.clear();
+        view.directory_confirmation(koru_ui::ChoiceOutcome::Chosen(answer));
+        attached_nothing(&view, intent);
+        let asked: Vec<_> = view.pane_requests.drain(..).collect();
+        assert_eq!(
+            asked.iter().any(|request| matches!(
+                request,
+                PaneRequest::ImportFiles(koru_workspace_host::ImportSourceSelection::Files(paths))
+                    if paths == &[file.clone()]
+            )),
+            imports,
+            "{asked:?}"
+        );
+    }
 }

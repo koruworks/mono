@@ -446,3 +446,55 @@ fn clear_recents_reports_change_when_only_local_files_are_present() {
     assert!(view.directory_files.recents.as_slice().is_empty());
     assert!(!view.clear_recents());
 }
+
+/// **Open with Koru on a text file no attached folder holds** (the user's
+/// note of 2026-12-03): a read-only preview read from disk off the window
+/// thread, never saved with the session, whose actions are the window's
+/// own imports.
+#[test]
+fn a_file_from_outside_opens_as_a_preview_whose_actions_import_it() {
+    use crate::notepad_view::Action;
+    let dir = std::env::temp_dir().join(format!("koru-preview-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("notes.md");
+    std::fs::write(&path, "# Notes\n\nFrom outside.\n").unwrap();
+
+    let (mut view, _workspace) = crate::mainview::harness::on_document();
+    let count = view.tabs().len();
+    assert!(view.open_file_preview(path.clone()));
+    assert!(
+        view.open_file_preview(path.clone()),
+        "the same file: the same tab"
+    );
+    assert_eq!(view.tabs().len(), count + 1);
+    let id = view.tabs().active_tab().id;
+    view.maintain_directory_files();
+    view.maintain_directory_files();
+    let file = view.file_view_mut(id).unwrap();
+    assert!(file.is_preview());
+    assert_eq!(file.raw_text(), Some("# Notes\n\nFrom outside.\n"));
+    assert_eq!(
+        file.preview_actions()[0],
+        Action::Convert,
+        "Markdown has an importer"
+    );
+    assert!(
+        !view.file_view_mut(id).unwrap().can_restore_target(),
+        "a preview is not restored with the session"
+    );
+
+    view.pane_requests.clear();
+    view.file_view_mut(id).unwrap().action(Action::Convert);
+    view.file_view_mut(id).unwrap().action(Action::ImportFile);
+    view.maintain_directory_files();
+    let asked: Vec<_> = view.pane_requests.drain(..).collect();
+    assert!(asked.iter().any(|request| matches!(
+        request,
+        PaneRequest::ImportContent { format: "markdown", source: koru_workspace_host::ImportSourceSelection::Files(paths) } if paths == &[path.clone()]
+    )), "{asked:?}");
+    assert!(asked.iter().any(|request| matches!(
+        request,
+        PaneRequest::ImportFiles(koru_workspace_host::ImportSourceSelection::Files(paths)) if paths == &[path.clone()]
+    )), "{asked:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

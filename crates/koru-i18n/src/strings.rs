@@ -3489,6 +3489,12 @@ pub enum Key {
     DirectoryIntegrationFailed,
     DirectoryIntegrationIsolated,
     DirectoryIntegrationRootMenus,
+    FilePreviewBanner,
+    FilePreviewConvert,
+    FilePreviewAddToFolder,
+    FilePreviewImportFile,
+    FileImportPromptTitle,
+    FileImportPromptBody,
     // ---- The first-run setup card (welcome step 1). One card in place of
     // the two-step form: a name, a first workspace, its color.
     /// The card's title, first run only.
@@ -4692,7 +4698,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 3581] = [
+    pub const ALL: [Key; 3587] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -7170,6 +7176,12 @@ impl Key {
         Key::DirectoryIntegrationFailed,
         Key::DirectoryIntegrationIsolated,
         Key::DirectoryIntegrationRootMenus,
+        Key::FilePreviewBanner,
+        Key::FilePreviewConvert,
+        Key::FilePreviewAddToFolder,
+        Key::FilePreviewImportFile,
+        Key::FileImportPromptTitle,
+        Key::FileImportPromptBody,
         Key::SetupTitle,
         Key::SetupLead,
         Key::SetupYouLabel,
@@ -19448,6 +19460,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectoryIntegrationFailed, en: "Could not change directory integration", es: "No se pudo cambiar la integración de carpetas", pt_br: "Não foi possível alterar a integração de pastas", de: "Ordnerintegration konnte nicht geändert werden", fr: "Impossible de modifier l’intégration des dossiers", ar: "تعذّر تغيير تكامل المجلدات", zh_hans: "无法更改文件夹集成", ja: "フォルダー連携を変更できませんでした" },
     Row { key: Key::DirectoryIntegrationIsolated, en: "Unavailable for an isolated data root", es: "No disponible con una raíz de datos aislada", pt_br: "Indisponível para uma raiz de dados isolada", de: "Für ein isoliertes Datenverzeichnis nicht verfügbar", fr: "Indisponible avec un dossier de données isolé", ar: "غير متاح لجذر بيانات معزول", zh_hans: "隔离的数据根目录无法使用", ja: "分離されたデータルートでは利用できません" },
     Row { key: Key::DirectoryIntegrationRootMenus, en: "Menus open this isolated data root; PATH stays with the installed Koru", es: "Los menús abren esta raíz de datos aislada; el PATH sigue siendo del Koru instalado", pt_br: "Os menus abrem esta raiz de dados isolada; o PATH continua com o Koru instalado", de: "Menüs öffnen dieses isolierte Datenverzeichnis; PATH bleibt beim installierten Koru", fr: "Les menus ouvrent ce dossier de données isolé ; le PATH reste celui du Koru installé", ar: "تفتح القوائم جذر البيانات المعزول هذا؛ ويبقى PATH لـ Koru المثبّت", zh_hans: "菜单将打开此隔离的数据根目录；PATH 仍归已安装的 Koru 所有", ja: "メニューはこの分離されたデータルートを開きます。PATH はインストール済みの Koru のままです" },
+    Row { key: Key::FilePreviewBanner, en: "Read-only preview of {}", es: "Vista previa de solo lectura de {}", pt_br: "Pré-visualização somente leitura de {}", de: "Schreibgeschützte Vorschau von {}", fr: "Aperçu en lecture seule de {}", ar: "معاينة للقراءة فقط لـ {}", zh_hans: "{} 的只读预览", ja: "{} の読み取り専用プレビュー" },
+    Row { key: Key::FilePreviewConvert, en: "Convert to Koru doc", es: "Convertir en documento de Koru", pt_br: "Converter em documento do Koru", de: "In Koru-Dokument umwandeln", fr: "Convertir en document Koru", ar: "تحويل إلى مستند Koru", zh_hans: "转换为 Koru 文档", ja: "Koru ドキュメントに変換" },
+    Row { key: Key::FilePreviewAddToFolder, en: "Add to folder", es: "Añadir a una carpeta", pt_br: "Adicionar a uma pasta", de: "Zu Ordner hinzufügen", fr: "Ajouter à un dossier", ar: "إضافة إلى مجلد", zh_hans: "添加到文件夹", ja: "フォルダーに追加" },
+    Row { key: Key::FilePreviewImportFile, en: "Import as file", es: "Importar como archivo", pt_br: "Importar como arquivo", de: "Als Datei importieren", fr: "Importer comme fichier", ar: "استيراد كملف", zh_hans: "作为文件导入", ja: "ファイルとしてインポート" },
+    Row { key: Key::FileImportPromptTitle, en: "Import this file?", es: "¿Importar este archivo?", pt_br: "Importar este arquivo?", de: "Diese Datei importieren?", fr: "Importer ce fichier ?", ar: "هل تريد استيراد هذا الملف؟", zh_hans: "导入此文件？", ja: "このファイルをインポートしますか？" },
+    Row { key: Key::FileImportPromptBody, en: "Koru can't show {} here. Import it into this workspace as a file?", es: "Koru no puede mostrar {} aquí. ¿Importarlo a este espacio de trabajo como archivo?", pt_br: "O Koru não pode exibir {} aqui. Importar para este espaço de trabalho como arquivo?", de: "Koru kann {} hier nicht anzeigen. Als Datei in diesen Arbeitsbereich importieren?", fr: "Koru ne peut pas afficher {} ici. L’importer dans cet espace de travail comme fichier ?", ar: "لا يمكن لـ Koru عرض {} هنا. هل تريد استيراده إلى مساحة العمل هذه كملف؟", zh_hans: "Koru 无法在此显示 {}。要将其作为文件导入此工作区吗？", ja: "Koru ではここで {} を表示できません。このワークスペースにファイルとしてインポートしますか？" },
     // ------------------------------------------- the first-run setup card
     Row { key: Key::SetupTitle, en: "Set up your profile and workspace", es: "Configura tu perfil y tu espacio de trabajo", pt_br: "Configure seu perfil e seu espaço de trabalho", de: "Profil und Arbeitsbereich einrichten", fr: "Configurez votre profil et votre espace de travail", ar: "إعداد ملفك الشخصي ومساحة عملك", zh_hans: "设置你的个人资料和工作区", ja: "プロフィールとワークスペースを設定" },
     Row { key: Key::SetupLead, en: "Both live on this computer, and you can change them later.", es: "Ambos se guardan en este equipo y puedes cambiarlos más adelante.", pt_br: "Os dois ficam neste computador, e você pode alterá-los depois.", de: "Beides bleibt auf diesem Computer und lässt sich später ändern.", fr: "Les deux restent sur cet ordinateur, et vous pourrez les modifier plus tard.", ar: "يُحفظ كلاهما على هذا الكمبيوتر، ويمكنك تغييرهما لاحقًا.", zh_hans: "两者都保存在这台电脑上，之后可以随时更改。", ja: "どちらもこのコンピューターに保存され、あとから変更できます。" },

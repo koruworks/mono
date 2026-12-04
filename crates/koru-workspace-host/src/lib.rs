@@ -3257,6 +3257,10 @@ pub enum PaneRequest {
         tab: u64,
         request: u64,
         name: String,
+        /// Where the dialog opens; `None` is the system's choice.
+        start: Option<std::path::PathBuf>,
+        /// The dialog's title; `None` is *Save a copy*.
+        title: Option<String>,
     },
     OpenDirectoryTarget {
         workspace: WorkspaceId,

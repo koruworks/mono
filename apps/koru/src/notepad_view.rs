@@ -5,6 +5,7 @@
 
 pub(crate) mod accessibility;
 mod formatted;
+mod preview;
 mod rename;
 mod state;
 mod text_access;
@@ -65,6 +66,9 @@ pub enum NotepadRequest {
         base: String,
         snapshot: Vec<u8>,
     },
+    /// A preview's banner or menu chose what the file becomes: the
+    /// container converts, copies or imports it.
+    Preview(Action),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +119,8 @@ pub struct NotepadView {
     text_access: std::cell::RefCell<text_access::TextAccess>,
     /// A Markdown file shown as a page; `None` shows the text.
     formatted: Option<formatted::Formatted>,
+    /// A file no attached folder holds, shown read-only under a banner.
+    preview: Option<preview::Preview>,
 }
 
 /// What the file's `…` menu does. The menu is the container's — the same
@@ -129,6 +135,12 @@ pub enum Action {
     ShowPlain,
     /// A Markdown file's text, shown as a page.
     ShowFormatted,
+    /// A preview's file, imported as a Koru document.
+    Convert,
+    /// A preview's file, copied into one of the workspace's attached folders.
+    AddToFolder,
+    /// A preview's file, imported as a file of the workspace.
+    ImportFile,
 }
 
 impl Action {
@@ -195,6 +207,7 @@ impl NotepadView {
             painted_revision: None,
             text_access: std::cell::RefCell::default(),
             formatted,
+            preview: None,
         };
         view.request_check();
         view
@@ -243,7 +256,7 @@ impl NotepadView {
         self.is_dirty() || self.is_saving()
     }
     pub fn can_restore_target(&self) -> bool {
-        !self.root_removed && !self.target_unconfirmed
+        !self.root_removed && !self.target_unconfirmed && self.preview.is_none()
     }
     pub fn is_dragging(&self) -> bool {
         self.dragging || self.page().is_some_and(|page| page.is_dragging())
@@ -306,7 +319,12 @@ impl NotepadView {
     pub fn menu_rect(&self) -> Rect {
         let side = koru_editor::rowlayout::TITLE_ACTION_SIDE;
         let (left, width) = self.chrome_column();
-        Rect::new((left + width - side).max(0.0), 8.0, side, side)
+        Rect::new(
+            (left + width - side).max(0.0),
+            self.banner_h() + 8.0,
+            side,
+            side,
+        )
     }
 
     /// Where the status line and the `…` sit across the pane: over the
@@ -328,10 +346,18 @@ impl NotepadView {
         }
         match action {
             Action::Save => {
-                self.status == FileStatus::Ready && self.is_dirty() && !self.is_saving()
+                self.preview.is_none()
+                    && self.status == FileStatus::Ready
+                    && self.is_dirty()
+                    && !self.is_saving()
             }
             Action::Reload => !self.root_removed && !self.is_saving(),
-            Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
+            Action::SaveCopy => {
+                self.preview.is_none() && self.buffer.is_some() && self.pending_copy.is_none()
+            }
+            Action::Convert | Action::AddToFolder | Action::ImportFile => {
+                self.preview_enabled(action)
+            }
             Action::OpenInApp => !self.root_removed && !self.target_unconfirmed,
             Action::ShowPlain => self.page().is_some() && !self.is_saving(),
             Action::ShowFormatted => {
@@ -699,10 +725,13 @@ impl NotepadView {
             .is_some_and(|b| b.editor.is_composing())
     }
     pub fn editor_input_active(&self) -> bool {
-        self.focused && self.buffer.is_some() && self.formatted.is_none()
+        self.focused && self.buffer.is_some() && self.formatted.is_none() && self.preview.is_none()
     }
 
     pub fn paste_text(&mut self, text: &str) -> bool {
+        if self.preview.is_some() {
+            return false;
+        }
         if self.formatted.is_some() {
             let Some(page) = self.page_mut() else {
                 return false;
@@ -817,6 +846,12 @@ impl NotepadView {
             }),
             Action::ShowPlain => self.show_plain(),
             Action::ShowFormatted => self.show_formatted(),
+            // Into an attached folder: the copy Save a copy makes, which the
+            // container then opens in this tab as the file it now is.
+            Action::AddToFolder => self.copy_buffer(),
+            Action::Convert | Action::ImportFile => {
+                self.requests.push(NotepadRequest::Preview(action));
+            }
         }
     }
 }
@@ -845,6 +880,10 @@ impl View for NotepadView {
             self.request_save();
             return true;
         }
+        // A preview is read: keys that would change it do nothing.
+        if self.preview.is_some() && !preview::reads_only(key, mods) {
+            return false;
+        }
         if self.formatted.is_some() {
             let handled = self
                 .page_mut()
@@ -860,6 +899,10 @@ impl View for NotepadView {
         handled
     }
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        if let Some(action) = self.banner_hit(x, y) {
+            self.action(action);
+            return true;
+        }
         if self.formatted.is_some() {
             let top = self.content_top;
             let handled = y >= top
@@ -988,7 +1031,13 @@ impl View for NotepadView {
     ) {
         // Save, Reload, Save a copy and Open in app are the `…` menu's, at
         // the top right (`menu_rect`); the status line keeps the row.
+        self.draw_banner(canvas, root);
         let status = self.notice.as_deref().unwrap_or_else(|| {
+            // A preview has nothing to save, so a ready one says nothing:
+            // its banner says what it is.
+            if self.preview.is_some() && self.status == FileStatus::Ready {
+                return "";
+            }
             label(match self.status {
                 FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
                 FileStatus::ChangedOnDisk => koru_i18n::Key::DirectoryExternalChanged,

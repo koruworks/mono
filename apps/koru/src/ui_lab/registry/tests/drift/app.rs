@@ -732,6 +732,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/notepad_view/formatted.rs"),
     ),
     (
+        "apps/koru/src/notepad_view/preview.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/preview.rs"),
+    ),
+    (
         "apps/koru/src/notepad_view/rename.rs",
         include_str!("../../../../../../../apps/koru/src/notepad_view/rename.rs"),
     ),
@@ -2040,6 +2044,7 @@ pub(super) const ROOTS: &[Root] = &[
         modules: &[
             ("accessibility", Module::Records(&["H-APP-TAB-HOSTS"])),
             ("formatted", Module::Records(&["H-APP-TAB-HOSTS"])),
+            ("preview", Module::Records(&["H-APP-TAB-HOSTS"])),
             ("rename", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "state",

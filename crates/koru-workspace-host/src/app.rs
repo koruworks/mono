@@ -10767,14 +10767,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     );
                 }
             }
-            PaneRequest::ChooseDirectoryFileCopy { tab, request, name } => {
-                let title = koru_i18n::t(
-                    koru_i18n::Lang::for_system(
-                        koru_window::system_locale::system_locale().as_deref(),
-                    ),
-                    koru_i18n::Key::DirectorySaveCopy,
-                );
-                let path = crate::dialogs::pick_save_file(title, &name, &[], None, None);
+            PaneRequest::ChooseDirectoryFileCopy {
+                tab,
+                request,
+                name,
+                start,
+                title,
+            } => {
+                let title = title.unwrap_or_else(|| {
+                    koru_i18n::t(
+                        koru_i18n::Lang::for_system(
+                            koru_window::system_locale::system_locale().as_deref(),
+                        ),
+                        koru_i18n::Key::DirectorySaveCopy,
+                    )
+                    .to_owned()
+                });
+                let path =
+                    crate::dialogs::pick_save_file(&title, &name, &[], start.as_deref(), None);
                 if let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.directory_copy_chosen(tab, request, path)
                 {

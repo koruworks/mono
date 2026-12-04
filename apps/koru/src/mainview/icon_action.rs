@@ -161,12 +161,13 @@ impl MainView {
         let tab = self.tabs().active_tab();
         if let TabView::Notepad(file) = &tab.view {
             let view = file.view_action();
+            let preview = file.preview_actions();
             let tab = tab.id;
             let mut menu = super::ContextMenu::aligned(
                 &mut self.engine,
                 super::MenuSubject::File { tab },
                 (button.x + button.w, button.y + button.h),
-                super::context_menu::open_file_items(view),
+                super::context_menu::open_file_items(view, &preview),
                 super::MenuAnchor::ButtonRight,
             );
             let enabled = self.enabled_items(&menu);

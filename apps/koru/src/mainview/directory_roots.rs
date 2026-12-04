@@ -163,6 +163,9 @@ pub(super) struct DirectoryUi {
     unavailable: Vec<DirectoryTarget>,
     chooser: Option<Choosing>,
     confirm: Option<(PathBuf, koru_ui::Choice)>,
+    /// The confirmation asks whether to import a file Koru cannot show,
+    /// rather than whether to add a folder.
+    confirm_import: bool,
     confirm_geometry: Option<(Rect, Vec<Rect>)>,
     dormant: Option<DirectoryRootState>,
     release_dormant: Option<DirectoryRootId>,
@@ -326,6 +329,7 @@ impl DirectoryUi {
     fn cancel_launch(&mut self) {
         self.generations.cancel_launch();
         self.confirm = None;
+        self.confirm_import = false;
         self.confirm_geometry = None;
         self.chooser = None;
         self.dormant = None;
@@ -416,6 +420,14 @@ impl MainView {
         }
         match answer {
             koru_ui::ChoiceOutcome::Keep => {}
+            koru_ui::ChoiceOutcome::Chosen(0) if self.directory_ui.confirm_import => {
+                if let Some((path, _)) = self.directory_ui.confirm.take() {
+                    self.ask_pane(PaneRequest::ImportFiles(
+                        koru_workspace_host::ImportSourceSelection::Files(vec![path]),
+                    ));
+                }
+                self.cancel_directory_launch();
+            }
             koru_ui::ChoiceOutcome::Chosen(0) => {
                 if let Some((path, _)) = self.directory_ui.confirm.take() {
                     self.choose_directory_workspace(path);
@@ -551,6 +563,27 @@ impl MainView {
         }
         self.directory_ui.attach_here = self.current_workspace();
         true
+    }
+
+    /// The workspace in front's attached folders that can be reached, as
+    /// paths on disk: where *Add to folder* can put a file.
+    pub(super) fn attached_folder_paths(&self) -> Vec<PathBuf> {
+        let current = self.current_workspace();
+        self.directory_ui
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                snapshot
+                    .roots
+                    .iter()
+                    .filter(|state| {
+                        state.status == DirectoryRootStatus::Active
+                            && Some(app_id(state.root.workspace)) == current
+                    })
+                    .filter_map(|state| state.root.path.to_path_buf().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn cancel_directory_launch(&mut self) {
@@ -1066,21 +1099,33 @@ impl MainView {
                             self.choose_directory_workspace(path);
                             continue;
                         }
-                        let folder = path.parent().unwrap_or(&path).to_path_buf();
-                        let body = koru_i18n::fill(
-                            label(koru_i18n::Key::DirectoryIncludeFolderBody),
-                            &[&folder.to_string_lossy()],
-                        );
+                        // **A file no attached folder holds** (the user's note
+                        // of 2026-12-03): a text file opens as a read-only
+                        // preview whose banner offers what it can become;
+                        // anything else asks whether to import it as a file.
+                        // Neither attaches the folder it happens to sit in.
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if crate::panes::directory_tree::opens_as_text(&name) {
+                            self.cancel_directory_launch();
+                            self.open_file_preview(path);
+                            continue;
+                        }
+                        let body =
+                            koru_i18n::fill(label(koru_i18n::Key::FileImportPromptBody), &[&name]);
                         let choice = koru_ui::Choice::new(
-                            label(koru_i18n::Key::DirectoryIncludeFolder),
+                            label(koru_i18n::Key::FileImportPromptTitle),
                             body,
                         )
-                        .answer(label(koru_i18n::Key::DirectoryChooseWorkspace))
+                        .answer(label(koru_i18n::Key::FilePreviewImportFile))
                         .answer(koru_i18n::t(
                             crate::format::lang(),
                             koru_i18n::Key::WorkspacesCancel,
                         ));
-                        self.directory_ui.confirm = Some((folder, choice));
+                        self.directory_ui.confirm_import = true;
+                        self.directory_ui.confirm = Some((path, choice));
                     }
                 }
                 Ok(Answer::Opened) => {}
@@ -1368,7 +1413,7 @@ impl MainView {
         self.refresh_directory_tree();
     }
 
-    fn refresh_directory_tree(&mut self) {
+    pub(super) fn refresh_directory_tree(&mut self) {
         let mut rows = Vec::new();
         if let (Some(workspace), Some(snapshot)) =
             (self.current_workspace(), &self.directory_ui.snapshot)
