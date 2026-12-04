@@ -676,7 +676,23 @@ async fn serve_one(
     } else {
         match path.strip_prefix(UPLOAD_PATH_PREFIX) {
             Some(id) if uuid::Uuid::parse_str(id).is_ok() => {
-                uploads.complete(id, &token, &body, Timestamp::now().millis(), store.as_ref())
+                // **The store write blocks, so it leaves the async task.** The
+                // desktop store is the Store's blocking client, which panics
+                // inside a Tokio task; the connection then closed with no
+                // answer (acceptance E.1, 2026-12-04). Tool calls already run
+                // it off the transport runtime for the same reason.
+                let id = id.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    uploads.complete(&id, &token, &body, Timestamp::now().millis(), store.as_ref())
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ToolError {
+                        code: "internal_error".into(),
+                        message: "the image could not be stored".into(),
+                        details: None,
+                    })
+                })
             }
             _ => Err(upload_not_found()),
         }
@@ -1210,6 +1226,34 @@ mod tests {
 
     #[test]
     fn the_loopback_put_completes_an_upload_without_base64() {
+        put_over_loopback(Arc::new(MapStore));
+    }
+
+    /// The desktop store is a blocking client, which panics if it is driven
+    /// from inside a Tokio task. This store blocks the same way, so a server
+    /// that calls it on the async task drops the connection unanswered.
+    #[test]
+    fn the_loopback_put_answers_when_the_store_blocks() {
+        struct BlockingStore;
+        impl ImageBlobStore for BlockingStore {
+            fn put_image(
+                &self,
+                _: &str,
+                bytes: Vec<u8>,
+                mime: &str,
+                filename: Option<&str>,
+            ) -> Result<Blob, ToolError> {
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(async {});
+                Ok(content_addressed_blob(&bytes, mime, filename))
+            }
+        }
+        put_over_loopback(Arc::new(BlockingStore));
+    }
+
+    fn put_over_loopback(store: Arc<dyn ImageBlobStore>) {
         let uploads = ImageUploads::new();
         let grant = uploads
             .create(scope("ws-1"), None, Timestamp::now().millis())
@@ -1223,7 +1267,7 @@ mod tests {
                 .unwrap();
             runtime.block_on(async move {
                 let listener = bind_loopback().unwrap();
-                let addr = spawn_upload_server(listener, serving, Arc::new(MapStore)).unwrap();
+                let addr = spawn_upload_server(listener, serving, store).unwrap();
                 tokio::task::yield_now().await;
                 addr_tx.send(addr).unwrap();
                 std::future::pending::<()>().await;
