@@ -1472,6 +1472,7 @@ impl MainView {
             self.toggle_sidebar();
         }
         self.explore.show_agents();
+        self.sync_code_visibility();
         let Some(node) = self.explore.agent_schedule_node(schedule) else {
             self.explore_stale = true;
             return true;

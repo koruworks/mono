@@ -495,7 +495,14 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // carry how much of its context window is occupied. There is no
     // capability for it, so there is nothing here to decline; a terminal
     // view simply reads it as one more event.
-    assert_eq!(offer.versions.max, 24);
+    // **v25 is Koru Code** (`code`): project-scoped Git worktree management
+    // routed through the backend's off-thread two-lane worker.
+    assert_eq!(offer.versions.max, 25);
+    assert!(
+        offer
+            .capabilities
+            .supports(koru_session_protocol::capability::CODE)
+    );
     assert!(
         !offer
             .capabilities
@@ -929,6 +936,7 @@ fn event_label(event: &BackendEvent) -> &'static str {
         BackendEvent::Recovered { .. } => "Recovered",
         BackendEvent::SessionsLost { .. } => "SessionsLost",
         BackendEvent::Backpressure => "Backpressure",
+        BackendEvent::Code { .. } => "Code",
     }
 }
 

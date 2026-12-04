@@ -70,6 +70,7 @@ mod canvas;
 mod canvas_chain;
 mod canvas_runs;
 mod chat_status;
+mod code;
 mod chrome_debug;
 mod chrome_focus;
 mod closed_tabs;
@@ -401,6 +402,9 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::OpenFile(_)
             | Outcome::DownloadFile(_)
             | Outcome::OpenSession(_)
+            | Outcome::OpenWorktree { .. }
+            | Outcome::NewWorktree(_)
+            | Outcome::WorktreeMenu { .. }
             | Outcome::OpenRun(_)
             | Outcome::OpenAiChat(_)
             | Outcome::NewAiChat
@@ -698,6 +702,13 @@ enum AiChatFolderSource {
     AiChatTab,
 }
 
+/// Who asked the shell for a native OS folder picker (`ChooseProjectFolder`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProjectFolderAsk {
+    SetProjectRoot(koru_session_protocol::ProjectId),
+    CodeHome { open_existing: bool },
+}
+
 #[derive(Clone, Copy)]
 struct DraftOrigin {
     tab: u64,
@@ -733,6 +744,8 @@ pub struct MainView {
     explore_preview_fade: Option<Instant>,
     explore_preview_deadline: Option<Instant>,
     explore: ExploreView,
+    /// Koru Code worktree state, dialogs, refresh coordinator and custody tasks.
+    pub(super) code: crate::code::CodeState,
     /// Whether the tree needs rebuilding before it is next drawn. Set by
     /// `adopt` and by anything that expands a row, so a rebuild costs one walk
     /// per change rather than one per frame.
@@ -773,6 +786,9 @@ pub struct MainView {
     /// The chat whose folder pick is out with the shell, and which surface
     /// asked: the pane's, or an AI chat tab's.
     ai_chat_folder_ask: Option<(AiChatFolderSource, koru_ai_ui::ChatId)>,
+    /// Who is waiting on the native OS folder picker
+    /// (`PaneRequest::ChooseProjectFolder`).
+    project_folder_ask: Option<ProjectFolderAsk>,
     ai_computer_ask: Option<(AiChatFolderSource, koru_ai_ui::ComputerPickerKind)>,
     ai_import_asks: std::collections::HashMap<uuid::Uuid, (AiChatFolderSource, koru_ai_ui::ChatId)>,
     ai_focused: bool,
@@ -2004,6 +2020,7 @@ impl MainView {
             context_view: ContextView::new(),
             ai_panel: Panel::new(480.0, false),
             ai_chat_folder_ask: None,
+            project_folder_ask: None,
             ai_computer_ask: None,
             ai_import_asks: std::collections::HashMap::new(),
             ai_diagrams: Default::default(),
@@ -2080,6 +2097,7 @@ impl MainView {
             place_chooser: None,
             launcher: None,
             new_document: None,
+            code: crate::code::CodeState::default(),
             new_workspace_owner: None,
             snapshot_prompt: None,
             deferred_search_target: None,
@@ -2921,11 +2939,37 @@ impl MainView {
             return false;
         }
         if self.sidebar.is_open()
-            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Agents
-            && let Some(node) = self.explore.row_node_at(self.explore_area(), px, py)
-            && let Some(schedule) = self.explore.agent_schedule_at(node)
+            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code
+            && let Some(node) = self
+                .explore
+                .row_node_at(self.explore_area(), px, py)
+                .or_else(|| self.explore.has_focus().then(|| self.explore.focused()).flatten())
         {
-            return self.start_schedule_rename(schedule);
+            if let Some(session) = self.explore.agent_session_id(node) {
+                return self.prompt_rename_agent_session(session);
+            }
+            if let Some(chat) = self.explore.code_chat_session_id(node) {
+                return self.start_chat_rename(chat);
+            }
+            if let Some((project, path)) = self
+                .explore
+                .code_worktree_at(node)
+                .map(|(p, s)| (p, s.to_owned()))
+            {
+                return self.prompt_rename_worktree(project, path);
+            }
+            if let Some(schedule) = self.explore.agent_schedule_at(node) {
+                return self.start_schedule_rename(schedule);
+            }
+            if let Some(project) = self.explore.agent_project_at(node) {
+                return self.prompt_rename_agent_project(project);
+            }
+        }
+        if let TabView::Session(view) = &self.tabs().active_tab().view
+            && let Some(session) = view.session
+            && !self.explore.has_focus()
+        {
+            return self.prompt_rename_agent_session(session);
         }
         // The Chats view: the chat under the pointer, else the one the
         // keyboard is on while the view holds it.
@@ -3309,6 +3353,23 @@ impl MainView {
         }
     }
 
+    /// Ask the host for a native folder picker to set or change a project's
+    /// directory (`SetProjectRoot`). Cancelling leaves the project untouched.
+    fn ask_project_folder(&mut self, project_id: koru_session_protocol::ProjectId) -> bool {
+        self.menu = None;
+        self.project_folder_ask = Some(ProjectFolderAsk::SetProjectRoot(project_id));
+        let start = self
+            .explore
+            .agent_project_root(project_id)
+            .map(std::path::PathBuf::from);
+        self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
+            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalSetFolder)
+                .to_owned(),
+            start,
+        });
+        true
+    }
+
     /// Whether a reference on a page's lane is a file, from the current
     /// listing or the metadata resolved for another workspace.
     pub(super) fn linked_is_file(&self, id: koru_core::DocumentId) -> bool {
@@ -3411,6 +3472,51 @@ impl MainView {
         true
     }
 
+    fn prompt_rename_agent_session(&mut self, id: koru_session_protocol::SessionId) -> bool {
+        let name = self
+            .explore
+            .agent_session(id)
+            .map(|s| s.display_name.clone())
+            .unwrap_or_default();
+        self.menu = None;
+        if self.new_document.is_some() {
+            return false;
+        }
+        self.new_document = Some(NewDocument::rename_agent_session(
+            &mut self.engine,
+            id,
+            &name,
+        ));
+        true
+    }
+
+    fn prompt_rename_worktree(
+        &mut self,
+        project: koru_session_protocol::ProjectId,
+        path: String,
+    ) -> bool {
+        let Some(wt) = self.code.find_worktree(project, &path).cloned() else {
+            return false;
+        };
+        if wt.home
+            || wt.missing
+            || !matches!(wt.head, koru_session_protocol::WorktreeHead::Branch { .. })
+        {
+            return false;
+        }
+        self.menu = None;
+        if self.new_document.is_some() {
+            return false;
+        }
+        self.code.pending_rename_worktree = Some(path);
+        self.new_document = Some(NewDocument::rename_worktree(
+            &mut self.engine,
+            project,
+            &wt.name,
+        ));
+        true
+    }
+
     /// Delete a project, behind Koru Terminal's own confirmation: the record
     /// and its folder setting go, nothing on disk does (ADR-264). The verb is
     /// sent by `settle_confirm` on a yes, so cancel costs nothing.
@@ -3458,11 +3564,14 @@ impl MainView {
     ) -> bool {
         self.profile_probe.refresh(self.agent.wake_proxy());
         self.snapshot_plus_menu();
+        let has_github = project
+            .and_then(|id| self.project_github_url(id))
+            .is_some();
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::AgentTree { project },
             at,
-            context_menu::agent_tree_items(project.is_some()),
+            context_menu::agent_tree_items(project.is_some(), has_github),
         );
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -3848,13 +3957,11 @@ impl MainView {
                 // `(profile, workspace)` — Koru Terminal's creation rule — so
                 // the new project appears in the tree that asked for it.
                 let scope = self.explore.agent_creation_scope();
+                let project_id = koru_session_protocol::ProjectId::mint();
                 if let Some(sender) = self.session_verbs() {
-                    sender.create_project(
-                        koru_session_protocol::ProjectId::mint(),
-                        name.trim().to_owned(),
-                        scope,
-                    );
+                    sender.create_project(project_id, name.trim().to_owned(), scope);
                 }
+                self.ask_project_folder(project_id);
                 true
             }
             NewDocumentAction::CreateDocument(name)
@@ -3865,6 +3972,79 @@ impl MainView {
                     (purpose, self.session_verbs())
                 {
                     sender.rename_project(id, name.trim().to_owned());
+                }
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(purpose, PromptPurpose::RenameAgentSession(_)) =>
+            {
+                self.new_document = None;
+                let trimmed = name.trim().to_owned();
+                if let PromptPurpose::RenameAgentSession(session_id) = purpose
+                    && !trimmed.is_empty()
+                {
+                    if let Some(sender) = self.session_verbs() {
+                        sender.rename_session(session_id, trimmed.clone());
+                    }
+                    // Reflect the new name immediately in any open session tab.
+                    for (_, group) in self.panes.iter_groups_mut() {
+                        for tab in group.tabs_mut().iter_mut() {
+                            if let TabView::Session(view) = &tab.view
+                                && view.session == Some(session_id)
+                            {
+                                tab.label = trimmed.clone();
+                            }
+                        }
+                    }
+                    self.mark_tab_widths_stale();
+                }
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(purpose, PromptPurpose::RenameWorktree(_)) =>
+            {
+                self.new_document = None;
+                let trimmed = name.trim().to_owned();
+                if let Some(wt_path) = self.code.pending_rename_worktree.take()
+                    && !trimmed.is_empty()
+                {
+                    let mut cmd = std::process::Command::new("git");
+                    cmd.arg("-C")
+                        .arg(&wt_path)
+                        .args(["branch", "-m", "--", &trimmed]);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    match cmd.output() {
+                        Ok(out) if out.status.success() => {
+                            self.trigger_code_refresh();
+                        }
+                        Ok(out) => {
+                            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                            let msg = if err.is_empty() {
+                                "Could not rename worktree branch".to_owned()
+                            } else {
+                                err
+                            };
+                            self.toast = Some((
+                                koru_ui::Toast::new(msg, None, Instant::now()),
+                                ToastPayload::None,
+                            ));
+                        }
+                        Err(err) => {
+                            self.toast = Some((
+                                koru_ui::Toast::new(
+                                    format!("Could not rename worktree: {err}"),
+                                    None,
+                                    Instant::now(),
+                                ),
+                                ToastPayload::None,
+                            ));
+                        }
+                    }
                 }
                 true
             }
@@ -4766,6 +4946,9 @@ impl MainView {
                 let show_title = self.tabs().get(tab).is_some_and(|t| t.show_title);
                 match action {
                     MenuAction::PopOut => self.is_poppable(tab),
+                    MenuAction::SwitchToChatUi | MenuAction::SwitchToTerminalUi => {
+                        in_range && self.tab_code_switch_target(tab).is_some()
+                    }
                     MenuAction::InstallMcp | MenuAction::UninstallMcp => {
                         self.agent_mcp_target(tab).is_some() && !self.agent_mcp_running()
                     }
@@ -4832,7 +5015,11 @@ impl MainView {
                 // menu's rows: a missing shell dims, a missing agent is not
                 // listed.
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
-                MenuAction::Rename => project.is_some(),
+                MenuAction::SetProjectFolder | MenuAction::Rename => project.is_some(),
+                MenuAction::CodeNewWorktree | MenuAction::CodeProjectSettings => {
+                    project.is_some_and(|id| self.explore.agent_project_root(id).is_some())
+                }
+                MenuAction::CodeViewInGitHub => project.is_some(),
                 // Koru Terminal's refusal, in this window's local answer: a
                 // project with running sessions dims Delete and says why. The
                 // host still refuses on the wire, and that refusal is
@@ -4840,6 +5027,24 @@ impl MainView {
                 MenuAction::DeleteProject => {
                     project.is_some_and(|id| !self.explore.agent_project_has_running(id))
                 }
+                _ => false,
+            },
+            MenuSubject::Worktree { .. } => match action {
+                MenuAction::NewShell
+                | MenuAction::NewAgent
+                | MenuAction::ManageAgents
+                | MenuAction::ActiveShells
+                | MenuAction::ActiveAgents
+                | MenuAction::OpenRunningSession(_)
+                | MenuAction::CodeStartAgent
+                | MenuAction::CodeNewSession
+                | MenuAction::CodeOpenTerminalHere
+                | MenuAction::CodeShowInFolder
+                | MenuAction::CodeCopyPath
+                | MenuAction::CodeViewInGitHub
+                | MenuAction::Rename
+                | MenuAction::CodeRemoveWorktree => true,
+                MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
                 _ => false,
             },
             // Every row of a run pill's menu is one of its results, and a
@@ -4906,6 +5111,7 @@ impl MainView {
             }
             MenuSubject::AgentSession { session } => match action {
                 MenuAction::SessionOpenInNewTab
+                | MenuAction::Rename
                 | MenuAction::SessionMoveToNewWindow
                 | MenuAction::SessionMoveToProject => true,
                 // The project the session is already in is dimmed — the check
@@ -5210,6 +5416,22 @@ impl MainView {
                     self.social_post_from_document(document)
                 }
                 MenuAction::PopOut => self.pop_out(tab),
+                MenuAction::SwitchToChatUi => {
+                    if let Some((_, pid, folder)) = self.tab_code_switch_target(tab) {
+                        self.switch_to_project_chat(pid, &folder);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MenuAction::SwitchToTerminalUi => {
+                    if let Some((_, pid, folder)) = self.tab_code_switch_target(tab) {
+                        self.switch_to_project_terminal(pid, &folder);
+                        true
+                    } else {
+                        false
+                    }
+                }
                 MenuAction::InstallMcp => self.install_agent_mcp(tab),
                 MenuAction::UninstallMcp => self.remove_agent_mcp(tab),
                 MenuAction::TerminalFontMore => self.open_font_picker(tab),
@@ -5271,8 +5493,25 @@ impl MainView {
                 MenuAction::ManageAgents => {
                     self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
                 }
+                MenuAction::SetProjectFolder => {
+                    project.is_some_and(|id| self.ask_project_folder(id))
+                }
                 MenuAction::Rename => {
                     project.is_some_and(|id| self.prompt_rename_agent_project(id))
+                }
+                MenuAction::CodeNewWorktree => {
+                    project.is_some_and(|id| self.open_new_worktree_tab(id))
+                }
+                MenuAction::CodeProjectSettings => {
+                    project.is_some_and(|id| self.open_project_git_settings(id))
+                }
+                MenuAction::CodeViewInGitHub => {
+                    if let Some(url) = project.and_then(|id| self.project_github_url(id)) {
+                        self.ask_pane(PaneRequest::OpenWebsite(url));
+                        true
+                    } else {
+                        false
+                    }
                 }
                 MenuAction::DeleteProject => {
                     project.is_some_and(|id| self.confirm_delete_agent_project(id))
@@ -5283,6 +5522,75 @@ impl MainView {
                 | MenuAction::ActiveAgents => false,
                 MenuAction::OpenRunningSession(session) => {
                     self.open_session_tab_for_existing(session)
+                }
+                _ => false,
+            },
+            MenuSubject::Worktree { project, path } => match action {
+                MenuAction::TerminalProfile(index) => self.open_session_tab_for_profile_in(
+                    index,
+                    Some(project),
+                    Some(std::path::PathBuf::from(&path)),
+                ),
+                MenuAction::ManageAgents => {
+                    self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
+                }
+                MenuAction::NewShell
+                | MenuAction::NewAgent
+                | MenuAction::ActiveShells
+                | MenuAction::ActiveAgents => false,
+                MenuAction::OpenRunningSession(session) => {
+                    self.open_session_tab_for_existing(session)
+                }
+                MenuAction::CodeStartAgent => {
+                    if let Some(wt) = self.code.find_worktree(project, &path).cloned() {
+                        self.start_worktree_agent(project, wt);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MenuAction::CodeNewSession => {
+                    let name = self
+                        .code
+                        .find_worktree(project, &path)
+                        .map(|w| w.name.clone())
+                        .unwrap_or_else(|| path.clone());
+                    self.open_code_home_for_new_session(project, &path, &name, None)
+                }
+                MenuAction::CodeOpenTerminalHere => self.open_terminal_in_worktree(project, &path),
+                MenuAction::CodeShowInFolder => {
+                    let _ = koru_workspace_host::reveal::reveal(std::path::Path::new(&path));
+                    true
+                }
+                MenuAction::CodeCopyPath => {
+                    koru_editor::clipboard::put_system_text(&path);
+                    self.toast = Some((
+                        koru_ui::Toast::new("Path copied".to_owned(), None, Instant::now()),
+                        ToastPayload::None,
+                    ));
+                    true
+                }
+                MenuAction::CodeViewInGitHub => {
+                    if let Some(url) = self.worktree_github_url(project, &path) {
+                        self.ask_pane(PaneRequest::OpenWebsite(url));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MenuAction::Rename => self.prompt_rename_worktree(project, path),
+                MenuAction::CodeRemoveWorktree => {
+                    let name = self
+                        .code
+                        .find_worktree(project, &path)
+                        .map(|w| w.name.clone())
+                        .unwrap_or_else(|| path.clone());
+                    if let Some(sender) = self.session_verbs() {
+                        self.code.open_remove_dialog(&sender, project, name, path);
+                        true
+                    } else {
+                        false
+                    }
                 }
                 _ => false,
             },
@@ -5362,6 +5670,7 @@ impl MainView {
             },
             MenuSubject::AgentSession { session } => match action {
                 MenuAction::SessionOpenInNewTab => self.open_session_tab_for_existing(session),
+                MenuAction::Rename => self.prompt_rename_agent_session(session),
                 MenuAction::SessionMoveToNewWindow => self.move_session_to_new_window(session),
                 MenuAction::SessionAssignProject(project) => {
                     if let Some(sender) = self.session_verbs() {
@@ -8298,7 +8607,11 @@ impl MainView {
         context_menu::set_profile_presence(self.profile_probe.snapshot());
         if !matches!(
             self.menu.as_ref().map(|m| &m.subject),
-            Some(MenuSubject::NewTab | MenuSubject::AgentTree { .. })
+            Some(
+                MenuSubject::NewTab
+                    | MenuSubject::AgentTree { .. }
+                    | MenuSubject::Worktree { .. }
+            )
         ) {
             return false;
         }
@@ -8632,10 +8945,19 @@ impl MainView {
             // session host, with the tree reflecting the catalog that answers
             // — the container keeps no project truth (ADR-264, Q-E6).
             Outcome::NewAgentProject => {
-                self.prompt_new_agent_project();
-                true
+                if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
+                    self.open_code_home_tab(true)
+                } else {
+                    self.prompt_new_agent_project();
+                    true
+                }
             }
+            Outcome::NewWorktree(project_id) => self.open_new_worktree_tab(project_id),
             Outcome::AgentTreeMenu { project, at } => self.open_agent_tree_menu(project, at),
+            Outcome::OpenWorktree { project, path } => self.open_worktree_row(project, path),
+            Outcome::WorktreeMenu { project, path, at } => {
+                self.open_worktree_menu(project, path, at)
+            }
             Outcome::AgentSessionMenu { session, at } => self.open_session_menu(session, at),
             Outcome::AgentRunMenu { runs, at } => self.open_run_menu(runs, at),
             Outcome::AgentScheduleMenu { schedules, at } => self.open_schedule_menu(schedules, at),
@@ -9105,7 +9427,11 @@ impl MainView {
             }
             // A dimmed toggle (the column has nothing to show) swallows the
             // press rather than opening an empty column.
-            Hit::ToggleContext if !context_has_sections() => Outcome::Consumed,
+            Hit::ToggleContext
+                if !context_has_sections() && !self.active_tab_has_code_files_pane() =>
+            {
+                Outcome::Consumed
+            }
             Hit::ToggleContext => Outcome::ToggleContext,
             // The lane's New opens the same launcher as Ctrl+N.
             Hit::New => {
@@ -9516,7 +9842,7 @@ impl MainView {
         self.sync_taskbar_recents();
         // Never highlight a draft's private root in the library tree.
         let selected =
-            if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Agents {
+            if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
                 // The Agents rows are keyed by the session's UUID bytes, so the
                 // row to mark is the active session tab's session — a document id
                 // could never match one, and the reverse also holds.
@@ -9530,6 +9856,12 @@ impl MainView {
                 match &self.tabs().active_tab().view {
                     TabView::Session(view) => view.session.map(|s| NodeId::from_uuid(s.as_uuid())),
                     TabView::Run(view) => view.run().map(|r| NodeId::from_uuid(r.as_uuid())),
+                    TabView::AiChat(_) | TabView::CodeWorktree(_) => self
+                        .code_place_of_tab(&self.tabs().active_tab().view)
+                        .map(|(project, wt_path, session)| {
+                            self.explore
+                                .code_item_node(project, wt_path.as_deref(), session)
+                        }),
                     _ => None,
                 }
             } else if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files {
@@ -11125,6 +11457,9 @@ impl MainView {
             dialog.mouse_down(&mut self.engine, self.viewport, x, y);
             return true;
         }
+        if self.code_modal_mouse_down(x, y) {
+            return true;
+        }
         // A press outside dismisses nothing, in either direction — the same
         // rule the confirmation panel follows. The press is swallowed so it
         // cannot reach the document behind the scrim.
@@ -11440,8 +11775,18 @@ impl MainView {
                 )
             );
             let shut = !door && self.explore.close_popover();
+            let was_code =
+                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
-            return self.apply(ws, out) || shut;
+            let now_code =
+                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
+            self.sync_code_visibility();
+            let opened_home = if !was_code && now_code && !self.has_open_code_tab() {
+                self.open_code_home_tab(false)
+            } else {
+                false
+            };
+            return self.apply(ws, out) || shut || opened_home;
         }
         if hit == Hit::Sidebar {
             // Reached only by a press that landed in the column, so it is on
@@ -11516,6 +11861,9 @@ impl MainView {
                 View::mouse_down(h, doc, lx, ly, ctrl)
             }
             TabView::Feedback(f) => View::mouse_down(f, doc, lx, ly, ctrl),
+            TabView::CodeHome(c) => View::mouse_down(c, doc, lx, ly, ctrl),
+            TabView::CodeWorktree(c) => View::mouse_down(c, doc, lx, ly, ctrl),
+            TabView::CodeFile(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::Diff(d) => View::mouse_down(d, doc, lx, ly, ctrl),
             TabView::AiChat(a) => {
                 View::set_mods(a, mods);
@@ -11550,6 +11898,7 @@ impl MainView {
         }
         let opened = self.drain_wants_chat_open() | opened;
         let opened = self.drain_place_chooser() | opened;
+        let opened = self.drain_code_surface_actions() | opened;
         let toasted = self.drain_editor_toast();
         let entity_changed = self.sync_entity_picker();
         let asked = self.drain_manage_profiles_request();
@@ -11779,6 +12128,9 @@ impl MainView {
             TabView::Settings(s) => View::mouse_up(s, doc),
             TabView::Home(h) => View::mouse_up(h, doc),
             TabView::Feedback(f) => View::mouse_up(f, doc),
+            TabView::CodeHome(c) => View::mouse_up(c, doc),
+            TabView::CodeWorktree(c) => View::mouse_up(c, doc),
+            TabView::CodeFile(c) => View::mouse_up(c, doc),
             TabView::Diff(d) => View::mouse_up(d, doc),
             TabView::AiChat(a) => View::mouse_up(a, doc),
             TabView::Socials(a) => View::mouse_up(a, doc),
@@ -11789,7 +12141,8 @@ impl MainView {
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
         };
-        handled || was_dragging_tab
+        let code_actions = self.drain_code_surface_actions();
+        handled || was_dragging_tab || code_actions
     }
 }
 
@@ -12303,6 +12656,7 @@ impl View for MainView {
             || self.file_paste.is_some()
             || self.workspace_controller.borrow().is_confirming()
             || self.new_document.is_some()
+            || self.code_modal_open()
             || self.snapshot_prompt.is_some()
             || self.link_device.is_some()
             || self.workspace_icon.is_some()
@@ -12398,6 +12752,7 @@ impl View for MainView {
                         profile,
                     ));
                 }
+                let code_switch = self.tab_code_switch_target(i).map(|(action, _, _)| action);
                 let mut m = ContextMenu::for_tab(
                     &mut self.engine,
                     i,
@@ -12407,6 +12762,7 @@ impl View for MainView {
                     show_title,
                     mcp,
                     terminal_look,
+                    code_switch,
                     (x, y),
                 );
                 // Open with the first item already highlighted, the way a native
@@ -12447,7 +12803,12 @@ impl View for MainView {
                 let handled = match view {
                     TabView::Welcome(_) => false,
                     // Settings opens no context menu: every row is one press.
-                    TabView::Settings(_) | TabView::Feedback(_) | TabView::Home(_) => false,
+                    TabView::Settings(_)
+                    | TabView::Feedback(_)
+                    | TabView::CodeHome(_)
+                    | TabView::CodeWorktree(_)
+                    | TabView::CodeFile(_)
+                    | TabView::Home(_) => false,
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
                     TabView::AiChat(_) => false,
@@ -12747,6 +13108,9 @@ impl View for MainView {
             TabView::Settings(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Home(h) => View::mouse_double_click(h, doc, lx, ly),
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
+            TabView::CodeHome(c) => View::mouse_double_click(c, doc, lx, ly),
+            TabView::CodeWorktree(c) => View::mouse_double_click(c, doc, lx, ly),
+            TabView::CodeFile(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Diff(d) => View::mouse_double_click(d, doc, lx, ly),
             TabView::AiChat(a) => View::mouse_double_click(a, doc, lx, ly),
             TabView::Socials(a) => View::mouse_double_click(a, doc, lx, ly),
@@ -12757,8 +13121,9 @@ impl View for MainView {
             TabView::Canvas(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
         };
-        // A Profile page's double-clicked workspace opens through the window.
-        handled | self.drain_manage_requests()
+        // A Profile page's double-clicked workspace opens through the window,
+        // and a Files pane double-click opens the file in a preview tab.
+        handled | self.drain_manage_requests() | self.drain_code_surface_actions()
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
@@ -12842,10 +13207,14 @@ impl View for MainView {
         if self.link_device.is_some() {
             return;
         }
+        if self.code_modal_scroll(delta) {
+            return;
+        }
         if self.file_paste.is_some()
             || self.confirm.is_some()
             || self.workspace_controller.borrow().is_confirming()
             || self.new_document.is_some()
+            || self.code_modal_open()
             || self.snapshot_prompt.is_some()
         {
             return;
@@ -12976,6 +13345,9 @@ impl View for MainView {
             TabView::Settings(s) => View::scroll_by(s, delta),
             TabView::Home(h) => View::scroll_by(h, delta),
             TabView::Feedback(f) => View::scroll_by(f, delta),
+            TabView::CodeHome(c) => View::scroll_by(c, delta),
+            TabView::CodeWorktree(c) => View::scroll_by(c, delta),
+            TabView::CodeFile(c) => View::scroll_by(c, delta),
             TabView::Diff(d) => View::scroll_by(d, delta),
             TabView::AiChat(a) => View::scroll_by(a, delta),
             TabView::Socials(a) => View::scroll_by(a, delta),
@@ -13291,6 +13663,9 @@ impl View for MainView {
                 TabView::Settings(s) => View::cursor_icon(s),
                 TabView::Home(h) => View::cursor_icon(h),
                 TabView::Feedback(f) => View::cursor_icon(f),
+                TabView::CodeHome(c) => View::cursor_icon(c),
+                TabView::CodeWorktree(c) => View::cursor_icon(c),
+                TabView::CodeFile(c) => View::cursor_icon(c),
                 TabView::Diff(d) => View::cursor_icon(d),
                 TabView::AiChat(a) => View::cursor_icon(a),
                 TabView::Socials(a) => View::cursor_icon(a),
@@ -13553,6 +13928,9 @@ impl View for MainView {
                     TabView::Settings(s) => View::invalidate(s),
                     TabView::Home(h) => View::invalidate(h),
                     TabView::Feedback(f) => View::invalidate(f),
+                    TabView::CodeHome(c) => View::invalidate(c),
+                    TabView::CodeWorktree(c) => View::invalidate(c),
+                    TabView::CodeFile(c) => View::invalidate(c),
                     TabView::Diff(d) => View::invalidate(d),
                     TabView::AiChat(a) => View::invalidate(a),
                     TabView::Socials(a) => View::invalidate(a),
@@ -13753,6 +14131,27 @@ impl View for MainView {
         }
     }
 
+    fn project_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
+        let Some(ask) = self.project_folder_ask.take() else {
+            return false;
+        };
+        match ask {
+            ProjectFolderAsk::SetProjectRoot(project_id) => {
+                if let Some(sender) = self.session_verbs() {
+                    sender.set_project_root(
+                        project_id,
+                        Some(chosen.to_string_lossy().into_owned()),
+                    );
+                    return true;
+                }
+                false
+            }
+            ProjectFolderAsk::CodeHome { open_existing } => {
+                self.deliver_code_home_folder(chosen, open_existing)
+            }
+        }
+    }
+
     fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
         let Some((source, kind)) = self.ai_computer_ask.take() else {
             return false;
@@ -13863,6 +14262,7 @@ impl View for MainView {
     fn set_window_focused(&mut self, focused: bool) {
         if focused {
             self.refresh_mini_app_pins();
+            self.trigger_code_refresh();
         }
         self.each_tab_mut(|tab| {
             if let TabView::MiniApp(app) = &mut tab.view {
@@ -15688,7 +16088,11 @@ impl View for MainView {
             Some(Ok(block)) => Some(koru_ai_ui::MessageBlockId::from_uuid(block)),
             Some(Err(_)) => return false,
         };
-        self.open_ai_chat_tab_at(koru_ai_ui::ChatId::from_uuid(chat), block)
+        let opened = self.open_ai_chat_tab_at(koru_ai_ui::ChatId::from_uuid(chat), block);
+        if opened && let Some(search) = self.search.take() {
+            self.retained_search = Some(search);
+        }
+        opened
     }
 
     /// Open `doc` as a tab — the receiving end of a popped-out window's "restore
@@ -16654,12 +17058,14 @@ impl View for MainView {
             Some(crate::panes::explore::NavigatorMode::Home) => self.explore.show_home(),
             Some(crate::panes::explore::NavigatorMode::Files) => self.explore.show_files(),
             Some(crate::panes::explore::NavigatorMode::Tasks) => self.explore.show_tasks(),
+            Some(crate::panes::explore::NavigatorMode::Code) => self.explore.show_agents(),
             Some(crate::panes::explore::NavigatorMode::Artifacts) => self.explore.show_artifacts(),
             Some(crate::panes::explore::NavigatorMode::Chats) => self.explore.show_chats(),
             Some(crate::panes::explore::NavigatorMode::Canvases) => self.explore.show_canvases(),
             Some(crate::panes::explore::NavigatorMode::Socials) => self.explore.show_socials(),
             _ => self.explore.show_documents(),
         }
+        self.sync_code_visibility();
         self.restore_session(ws, settings);
         if let Some((document, node, match_text)) = self.deferred_navigation.take() {
             self.pane_requests.push_back(PaneRequest::Navigate {
@@ -16811,6 +17217,7 @@ impl View for MainView {
             // screen** — and a background chat tab's news only while its
             // reply is on its way (D83). An idle window asks for nothing.
             self.chat_status_deadline(),
+            self.code_maintenance_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -16931,7 +17338,8 @@ impl View for MainView {
         let search_changed = self
             .search
             .as_mut()
-            .is_some_and(|search| search.maintain(ws, now));
+            .is_some_and(|search| search.maintain(ws, now))
+            | self.maintain_code(now);
         // Move to… and the @ entity picker share EntitySearch; only one is
         // open at a time, and both must not drain the same poll.
         let faces_changed = self.poll_entity_faces(ws);
@@ -17448,6 +17856,9 @@ impl MainView {
             self.mark_tab_used();
         }
         self.trace_input_state("key");
+        if self.code_modal_key(key, text, mods) {
+            return true;
+        }
         // **The blocking prefix, in an order this function no longer owns.**
         //
         // Every arm below is a surface that takes the key and lets nothing
@@ -17792,6 +18203,30 @@ impl MainView {
         if self.undo_key_takes_back_a_trash(key, mods) {
             return true;
         }
+        // **Ctrl+Shift+X — Terminate** for a focused terminal tab or a session
+        // row selected in the Code sidebar. Checked only when a session target
+        // exists so Document editors keep `Ctrl+Shift+X` (`SaveDiagramAs`).
+        if koru_keys::registry::get(koru_keys::ShortcutId::TerminateSession)
+            .chord
+            .matches(key, text, mods)
+            && !self.tabs().active_tab().view.is_prompting()
+        {
+            let target = if (self.sidebar.is_open() || self.explore_preview)
+                && self.explore.has_focus()
+                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code
+            {
+                self.explore
+                    .focused()
+                    .and_then(|node| self.explore.agent_session_id(node))
+            } else if let TabView::Session(view) = &self.tabs().active_tab().view {
+                view.session
+            } else {
+                None
+            };
+            if let Some(session_id) = target {
+                return self.begin_terminate_session(session_id);
+            }
+        }
         // Container chords first: a tab is not the active view's to close.
         if let Some(chord) = keys::resolve(key, text, mods).filter(|chord| {
             // A rail digit with no view in its slot is nobody's: it falls
@@ -17887,6 +18322,9 @@ impl MainView {
             TabView::Settings(s) => View::key(s, doc, key, text, mods),
             TabView::Home(h) => View::key(h, doc, key, text, mods),
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
+            TabView::CodeHome(c) => View::key(c, doc, key, text, mods),
+            TabView::CodeWorktree(c) => View::key(c, doc, key, text, mods),
+            TabView::CodeFile(c) => View::key(c, doc, key, text, mods),
             TabView::Diff(d) => View::key(d, doc, key, text, mods),
             TabView::AiChat(a) => View::key(a, doc, key, text, mods),
             TabView::Socials(a) => View::key(a, doc, key, text, mods),
@@ -17918,6 +18356,7 @@ impl MainView {
             self.drain_trash_all(ws);
             self.drain_welcome();
             self.drain_home();
+            self.drain_code_surface_actions();
             self.drain_settings_requests();
             let microphones = self.serve_chat_microphones();
             self.drain_feedback();
@@ -19844,7 +20283,7 @@ impl MainView {
                 self.explore.focus_tree(self.explore_area());
             }
             crate::panes::explore::NavigatorMode::Home => self.explore.show_home(),
-            crate::panes::explore::NavigatorMode::Agents => self.explore.show_agents(),
+            crate::panes::explore::NavigatorMode::Code => self.explore.show_agents(),
             crate::panes::explore::NavigatorMode::Artifacts => self.explore.show_artifacts(),
             crate::panes::explore::NavigatorMode::Canvases => self.explore.show_canvases(),
             crate::panes::explore::NavigatorMode::Socials => {
@@ -19853,6 +20292,7 @@ impl MainView {
             }
         }
         self.retain_rail_focus(rail_focus);
+        self.sync_code_visibility();
         self.explore_stale = true;
         if self.explore_preview {
             self.explore.focus_tree(self.explore_area());
@@ -19927,6 +20367,9 @@ impl MainView {
         }
         if let Some(dialog) = self.new_document.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x);
+        }
+        if let Some(changed) = self.code_modal_mouse_move(x, y) {
+            return changed;
         }
         if let Some(dialog) = self.snapshot_prompt.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x);
@@ -20382,6 +20825,9 @@ impl MainView {
             TabView::Settings(s) => View::mouse_move(s, lx, ly),
             TabView::Home(h) => View::mouse_move(h, lx, ly),
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
+            TabView::CodeHome(c) => View::mouse_move(c, lx, ly),
+            TabView::CodeWorktree(c) => View::mouse_move(c, lx, ly),
+            TabView::CodeFile(c) => View::mouse_move(c, lx, ly),
             TabView::Diff(d) => View::mouse_move(d, lx, ly),
             TabView::AiChat(a) => View::mouse_move(a, lx, ly),
             TabView::Socials(a) => View::mouse_move(a, lx, ly),

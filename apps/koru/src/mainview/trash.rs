@@ -111,6 +111,14 @@ pub(super) enum ConfirmSubject {
     /// row, with a sentence under it, if the service refuses — a chat whose
     /// agent could not be stopped is not gone (UC13).
     DeleteChats(Vec<koru_ai_ui::ChatId>),
+    /// **A Koru Code worktree with a recorded conversation**: Confirm resumes
+    /// `chat_id`; Alternative starts a fresh chat scoped to `worktree_path`.
+    ResumeWorktreeChat {
+        project_id: koru_session_protocol::ProjectId,
+        worktree_path: String,
+        worktree_name: String,
+        chat_id: koru_ai_ui::ChatId,
+    },
 }
 
 /// More nested documents than this and the deletion is confirmed first.
@@ -453,11 +461,24 @@ impl MainView {
         }
     }
 
-    /// The alternative answer. See [`ConfirmSubject::TrashRun`].
+    /// The alternative answer. See [`ConfirmSubject::TrashRuns`] and
+    /// [`ConfirmSubject::ResumeWorktreeChat`].
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
             Some((_, ConfirmSubject::TrashRuns(runs))) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Delete)
+            }
+            Some((
+                _,
+                ConfirmSubject::ResumeWorktreeChat {
+                    project_id,
+                    worktree_path,
+                    worktree_name,
+                    ..
+                },
+            )) => {
+                self.start_fresh_worktree_chat(project_id, &worktree_path, &worktree_name);
+                true
             }
             other => {
                 self.confirm = other;
@@ -858,6 +879,9 @@ impl MainView {
                 for chat in chats {
                     self.explore.chats_mut().delete(chat);
                 }
+            }
+            ConfirmSubject::ResumeWorktreeChat { chat_id, .. } => {
+                self.open_ai_chat_tab_for(chat_id);
             }
         }
         true

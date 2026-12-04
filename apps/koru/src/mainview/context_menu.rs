@@ -83,6 +83,11 @@ pub enum MenuSubject {
     AgentTree {
         project: Option<ProjectId>,
     },
+    /// A right-click on a Koru Code worktree row.
+    Worktree {
+        project: ProjectId,
+        path: String,
+    },
     /// A right-click on a **session** row in the Agents navigator: koru-
     /// terminal's session menu (Open in new tab, Move to new window, Move to
     /// project ▸, Terminate). The session id, never a row index: the tree is
@@ -332,11 +337,35 @@ pub enum MenuAction {
     /// A recent chat under Chats. Title comes from the snapshot
     /// [`set_plus_snapshots`] captures when the menu opens.
     OpenRecentChat(koru_ai_ui::ChatId),
+    /// Set or change a project's directory on disk (`SetProjectRoot`).
+    SetProjectFolder,
     /// Delete a project from the Agents tree — bookkeeping, never a process
     /// operation in disguise (ADR-264): the record and its folder setting go,
     /// nothing on disk does. Refused while the project has running sessions,
     /// with the sentence saying so where the row is.
     DeleteProject,
+    /// Create a new Git worktree under this project (Koru Code).
+    CodeNewWorktree,
+    /// Configure `koru.worktreeFolder`, `koru.setup`, and `koru.branchPrefix`.
+    CodeProjectSettings,
+    /// Start or resume a worktree's agent chat.
+    CodeStartAgent,
+    /// Open the Remove worktree safety check and confirmation dialog.
+    CodeRemoveWorktree,
+    /// Start a new session inside a worktree (Frame 6 context menu).
+    CodeNewSession,
+    /// Open a terminal directly in a worktree folder (Frame 6 context menu).
+    CodeOpenTerminalHere,
+    /// Reveal a worktree folder in the OS file explorer (Frame 6 context menu).
+    CodeShowInFolder,
+    /// Copy a worktree's local path to the clipboard (Frame 6 context menu).
+    CodeCopyPath,
+    /// Open a project's GitHub repository (or a worktree's branch) in the browser.
+    CodeViewInGitHub,
+    /// Switch a Koru Code terminal tab to its Chat UI.
+    SwitchToChatUi,
+    /// Switch a Koru Code chat tab to its Terminal UI.
+    SwitchToTerminalUi,
     /// **Delete a run** (P7a): into the workspace's Trash, from where it
     /// comes back whole. What the Trash's own empty does to it afterwards
     /// is the Trash's question, and it is asked there.
@@ -1059,8 +1088,8 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
-            // A project is a row of the Agents view's tree.
-            Self::DeleteProject => f::agent_views(),
+            // A project is a row of the Code view's tree.
+            Self::SetProjectFolder | Self::DeleteProject => f::agents(),
             Self::TerminalProfile(index) => {
                 f::agents()
                     || built_in_profiles()
@@ -1253,12 +1282,47 @@ impl MenuAction {
             }
             // The i18n rows Koru Terminal's tree menu already owns; nothing
             // new lands in i18n.
+            MenuAction::SetProjectFolder => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::TerminalSetFolder,
+                ));
+            }
             MenuAction::DeleteProject => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::TerminalDeleteProject,
                 ));
             }
+            MenuAction::CodeNewWorktree => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::NewWorktree,
+                ));
+            }
+            MenuAction::CodeProjectSettings => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::ProjectSettings,
+                ));
+            }
+            MenuAction::CodeStartAgent => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::StartAgent,
+                ));
+            }
+            MenuAction::CodeRemoveWorktree => {
+                return Cow::Borrowed(koru_i18n::code::t(
+                    crate::format::lang(),
+                    koru_i18n::code::Key::RemoveWorktree,
+                ));
+            }
+            MenuAction::CodeNewSession => return Cow::Borrowed("New session"),
+            MenuAction::CodeOpenTerminalHere => return Cow::Borrowed("Open terminal here"),
+            MenuAction::CodeShowInFolder => return Cow::Borrowed("Show in folder"),
+            MenuAction::CodeCopyPath => return Cow::Borrowed("Copy path"),
+            MenuAction::CodeViewInGitHub => return Cow::Borrowed("View in GitHub"),
             MenuAction::RenameAiChat => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1372,6 +1436,8 @@ impl MenuAction {
             MenuAction::UnpinTab => "Unpin",
             MenuAction::ShowTabTitle => "Show title",
             MenuAction::HideTabTitle => "Hide title",
+            MenuAction::SwitchToChatUi => "Switch to chat UI",
+            MenuAction::SwitchToTerminalUi => "Switch to terminal UI",
             MenuAction::RevealInExplore => "Reveal in Explore View",
             MenuAction::Open => "Open",
             MenuAction::OpenInNewWindow => "Open in New Window",
@@ -1635,6 +1701,7 @@ impl MenuAction {
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
             MenuAction::Close => ShortcutId::CloseTab,
+            MenuAction::SessionTerminate => ShortcutId::TerminateSession,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
             MenuAction::MoveTo | MenuAction::MoveNodesTo(_) => ShortcutId::MoveDocument,
@@ -1711,12 +1778,22 @@ impl MenuAction {
             MenuAction::HeaderSupport => Some(koru_draw::icons::HEADSET),
             // Destinations shared with the help popover.
             MenuAction::HelpSendFeedback => Some(koru_draw::icons::CHAT_CIRCLE),
-            MenuAction::HelpStarOnGitHub => Some(koru_draw::icons::GITHUB),
+            MenuAction::HelpStarOnGitHub | MenuAction::CodeViewInGitHub => {
+                Some(koru_draw::icons::GITHUB)
+            }
             MenuAction::HelpSocial(social) => Some(social.glyph()),
             MenuAction::PopOut | MenuAction::SessionMoveToNewWindow => {
                 Some(koru_draw::icons::POP_OUT)
             }
             MenuAction::PinTab | MenuAction::UnpinTab => Some(koru_draw::icons::PUSH_PIN),
+            MenuAction::SwitchToChatUi => Some(koru_draw::icons::CHAT_CIRCLE),
+            MenuAction::SwitchToTerminalUi | MenuAction::CodeOpenTerminalHere => {
+                Some(koru_draw::icons::TERMINAL)
+            }
+            MenuAction::CodeNewSession => Some(koru_draw::icons::PLUS),
+            MenuAction::CodeShowInFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::CodeCopyPath => Some(koru_draw::icons::COPY),
+            MenuAction::CodeRemoveWorktree => Some(koru_draw::icons::TRASH),
             MenuAction::MoveToTrash
             | MenuAction::MoveNodesToTrash(_)
             | MenuAction::MoveFilesToTrash(_)
@@ -1816,6 +1893,7 @@ impl MenuAction {
             self,
             MenuAction::Delete
                 | MenuAction::DeleteProject
+                | MenuAction::CodeRemoveWorktree
                 | MenuAction::DeleteRun
                 | MenuAction::DeleteAiChat
                 | MenuAction::DeletePermanently
@@ -2047,7 +2125,7 @@ pub fn tab_items(
     pinned: bool,
     show_title: bool,
 ) -> Vec<MenuAction> {
-    tab_items_for(document, pinnable, pinned, show_title, None, false)
+    tab_items_for(document, pinnable, pinned, show_title, None, false, None)
 }
 
 /// [`tab_items`], with *Install Koru MCP* above the window verb when the tab
@@ -2061,6 +2139,7 @@ pub fn tab_items_for(
     show_title: bool,
     mcp: Option<bool>,
     terminal_look: bool,
+    code_switch: Option<MenuAction>,
 ) -> Vec<MenuAction> {
     let mut items = Vec::new();
     if pinnable && !pinned {
@@ -2074,6 +2153,10 @@ pub fn tab_items_for(
         } else {
             MenuAction::ShowTabTitle
         });
+        items.push(MenuAction::Divider);
+    }
+    if let Some(switch_action) = code_switch {
+        items.push(switch_action);
         items.push(MenuAction::Divider);
     }
     items.extend_from_slice(&TAB_ITEMS);
@@ -2520,13 +2603,53 @@ fn profile_items_of_kind(kind: ProfileKind) -> Vec<MenuAction> {
 /// A project row adds Rename… and Delete project; the bucket and empty space
 /// offer only the launches — the bucket cannot be renamed or deleted
 /// (ADR-264), and a menu should not list what cannot be chosen there.
-pub fn agent_tree_items(project: bool) -> Vec<MenuAction> {
+pub fn agent_tree_items(project: bool, has_github: bool) -> Vec<MenuAction> {
     let mut items = vec![MenuAction::NewShell, MenuAction::NewAgent];
     if project {
         items.push(MenuAction::Divider);
+        items.push(MenuAction::CodeNewWorktree);
+        items.push(MenuAction::CodeProjectSettings);
+        if has_github {
+            items.push(MenuAction::CodeViewInGitHub);
+        }
+        items.push(MenuAction::Divider);
+        items.push(MenuAction::SetProjectFolder);
         items.push(MenuAction::Rename);
         items.push(MenuAction::Divider);
         items.push(MenuAction::DeleteProject);
+    }
+    items
+}
+
+/// Context menu items for a Koru Code worktree row (Frame 6 of
+/// `koru-code-experience.pen`).
+pub fn worktree_items(
+    can_open: bool,
+    can_rename: bool,
+    can_remove: bool,
+    has_github: bool,
+) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    if can_open {
+        items.push(MenuAction::CodeNewSession);
+        items.push(MenuAction::CodeOpenTerminalHere);
+        items.push(MenuAction::Divider);
+        items.push(MenuAction::CodeShowInFolder);
+        items.push(MenuAction::CodeCopyPath);
+    } else {
+        items.push(MenuAction::CodeCopyPath);
+    }
+    if has_github {
+        items.push(MenuAction::CodeViewInGitHub);
+    }
+    if can_rename {
+        items.push(MenuAction::Rename);
+    }
+    if can_remove {
+        if !items.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        items.push(MenuAction::CodeRemoveWorktree);
     }
     items
 }
@@ -2597,6 +2720,7 @@ pub fn agent_schedule_items(states: &[koru_delegate_schedule::ScheduleState]) ->
 pub fn session_items() -> Vec<MenuAction> {
     vec![
         MenuAction::SessionOpenInNewTab,
+        MenuAction::Rename,
         MenuAction::SessionMoveToNewWindow,
         MenuAction::SessionMoveToProject,
         MenuAction::SessionTerminate,
@@ -3215,6 +3339,7 @@ impl ContextMenu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn for_tab(
         engine: &mut TextEngine,
         tab: usize,
@@ -3224,13 +3349,22 @@ impl ContextMenu {
         show_title: bool,
         mcp: Option<bool>,
         terminal_look: bool,
+        code_switch: Option<MenuAction>,
         anchor: (f32, f32),
     ) -> Self {
         Self::new(
             engine,
             MenuSubject::Tab(tab),
             anchor,
-            tab_items_for(document, pinnable, pinned, show_title, mcp, terminal_look),
+            tab_items_for(
+                document,
+                pinnable,
+                pinned,
+                show_title,
+                mcp,
+                terminal_look,
+                code_switch,
+            ),
         )
     }
 

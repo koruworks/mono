@@ -56,6 +56,12 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
+    /// Koru Code home (*What do you want to build?* / *Set up project*).
+    CodeHome(crate::code::home::CodeHomeView),
+    /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
+    CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
+    /// Lightweight read-only file preview opened from the Koru Code Files pane.
+    CodeFile(crate::code::file_view::CodeFileView),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
     /// A fifth arm rather than a flag on `Welcome`, which is what it was until
@@ -162,10 +168,13 @@ impl TabView {
             | Self::Home(_)
             | Self::Reminders(_)
             | Self::Trash(_)
-            | Self::AiChat(_)
-            | Self::Session(_)
             | Self::Run(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
+            Self::AiChat(a) => a.is_resizing_files_pane(),
+            Self::Session(s) => s.is_resizing_files_pane(),
             // A result opens as a document, and a selection drawn in one
             // follows the pointer out of the band exactly as it does in the
             // library's own pages (ADR-372).
@@ -239,7 +248,12 @@ impl TabView {
             // nothing under it can have changed.
             Self::Reminders(_) => {}
             // Settings names no document, so nothing under it can have changed.
-            Self::Settings(_) | Self::Feedback(_) | Self::Home(_) => {}
+            Self::Settings(_)
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
+            | Self::Home(_) => {}
             // A diff is over two retained snapshots; the live document
             // changing does not change what was compared.
             Self::Diff(_) => {}
@@ -305,7 +319,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // A canvas reads its document again when its version has moved —
             // one comparison when nothing has.
             Self::Canvas(c) => c.catch_up(ws),
@@ -345,6 +362,9 @@ impl TabView {
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Home(h) => koru_workspace_host::View::reseat(h, ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
+            Self::CodeHome(c) => koru_workspace_host::View::reseat(c, ws),
+            Self::CodeWorktree(c) => koru_workspace_host::View::reseat(c, ws),
+            Self::CodeFile(c) => koru_workspace_host::View::reseat(c, ws),
             Self::Diff(d) => koru_workspace_host::View::reseat(d, ws),
             Self::AiChat(a) => koru_workspace_host::View::reseat(a, ws),
             Self::Socials(a) => koru_workspace_host::View::reseat(a, ws),
@@ -369,6 +389,9 @@ impl TabView {
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
+            Self::CodeHome(_) => Some(koru_draw::icons::CODE),
+            Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
+            Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),
             // A chat tab wears its agent once the chat has started (D22),
             // the way a session tab wears its program: a vector brand mark
@@ -444,7 +467,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => None,
             Self::Canvas(c) => Some(c.root()),
             Self::Leaf(l) => View::document_root(l),
         }
@@ -473,7 +499,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal(id),
@@ -497,7 +526,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_centered(id),
@@ -522,7 +554,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_search_match(id, match_text),
@@ -549,7 +584,10 @@ impl TabView {
             | Self::Result(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             Self::Leaf(l) => l.start_image_rename(ws, id),
         }
     }
@@ -572,7 +610,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // The canvas answers with the same name prompt, writing its root's
             // text — so F2, the tab's Rename… and Explore's all rename it.
             Self::Canvas(c) => c.start_rename(ws),
@@ -604,7 +645,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             // The name prompt, the text dialog or the agent menu.
             Self::Canvas(c) => c.is_prompting(),
             Self::Leaf(l) => l.view().overlay.is_open(),
@@ -641,7 +685,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             Self::Canvas(c) => c.is_renaming(),
             Self::Leaf(l) => l.view().overlay.trigger().is_some_and(|trigger| {
                 matches!(trigger.anchor, Anchor::Rename(_) | Anchor::RenameImage(_))
@@ -674,7 +721,10 @@ impl TabView {
             | Self::Result(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => None,
             Self::Leaf(l) => l.editing_title().then(|| View::document_root(l)).flatten(),
         }
     }
@@ -704,7 +754,10 @@ impl TabView {
             | Self::Result(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => false,
             Self::Leaf(l) => l
                 .view()
                 .overlay
@@ -740,7 +793,10 @@ impl TabView {
             | Self::Result(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => None,
             Self::Leaf(l) => l.take_wants_open_where(),
         }
     }
@@ -763,7 +819,10 @@ impl TabView {
             | Self::Result(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => 0.0,
+            | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_) => 0.0,
             Self::Leaf(l) => l.view().scroll,
         }
     }
@@ -805,6 +864,9 @@ impl TabView {
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Feedback(_)
+            | Self::CodeHome(_)
+            | Self::CodeWorktree(_)
+            | Self::CodeFile(_)
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
@@ -848,6 +910,9 @@ impl TabView {
             // session tab, which is what keeps a hidden one costing no wake.
             Self::Session(s) => View::maintenance_deadline(s),
             Self::Feedback(f) => View::maintenance_deadline(f),
+            Self::CodeHome(c) => View::maintenance_deadline(c),
+            Self::CodeWorktree(c) => View::maintenance_deadline(c),
+            Self::CodeFile(c) => View::maintenance_deadline(c),
             Self::Canvas(c) => View::maintenance_deadline(c),
             Self::Leaf(l) => View::maintenance_deadline(l),
         }
@@ -874,6 +939,9 @@ impl TabView {
             Self::Socials(a) => View::maintain(a, ws, now),
             Self::Session(s) => View::maintain(s, ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
+            Self::CodeHome(c) => View::maintain(c, ws, now),
+            Self::CodeWorktree(c) => View::maintain(c, ws, now),
+            Self::CodeFile(c) => View::maintain(c, ws, now),
             Self::Canvas(c) => View::maintain(c, ws, now),
             Self::Leaf(l) => View::maintain(l, ws, now),
         }
@@ -1115,6 +1183,35 @@ impl Tab {
         tab
     }
 
+    pub fn code_home(agents: Vec<crate::code::dialog::AgentOption>) -> Self {
+        let mut tab = Self::welcome();
+        tab.view = TabView::CodeHome(crate::code::home::CodeHomeView::new(agents));
+        tab.label = "New project".to_string();
+        tab
+    }
+
+    pub fn code_worktree(data: crate::code::worktree_view::WorktreeOverviewData) -> Self {
+        let label = data.worktree_name.clone();
+        let mut tab = Self::welcome();
+        tab.view = TabView::CodeWorktree(crate::code::worktree_view::WorktreeOverviewView::new(
+            data,
+        ));
+        tab.label = label;
+        tab
+    }
+
+    pub fn code_file(
+        path: std::path::PathBuf,
+        wake: Option<winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>>,
+    ) -> Self {
+        let view = crate::code::file_view::CodeFileView::open(path, wake);
+        let label = view.title().to_owned();
+        let mut tab = Self::welcome();
+        tab.view = TabView::CodeFile(view);
+        tab.label = label;
+        tab
+    }
+
     /// The Trash tab. Its glyph comes from [`TabView::icon`], not from a
     /// leading emoji — it is a place, and places have no title to take one from.
     pub fn trash() -> Self {
@@ -1277,6 +1374,20 @@ impl Tab {
         block: Option<koru_ai_ui::MessageBlockId>,
     ) -> Self {
         Self::ai_chat_view(AiChatView::existing(id, block))
+    }
+
+    /// A stand-in Koru Code chat tab pre-seeded with its folder, agent, model
+    /// and title, persisted to `ai.db` only when the first message is sent.
+    pub fn ai_chat_seeded(
+        seed: koru_ai_ui::UnmadeChatSeed,
+    ) -> (Self, koru_ai_ui::ChatId) {
+        let initial_title = seed.title.clone();
+        let (view, id) = AiChatView::new_seeded(seed);
+        let mut tab = Self::ai_chat_view(view);
+        if let Some(title) = initial_title.filter(|t| !t.trim().is_empty()) {
+            tab.label = ai_chat_label(crate::format::lang(), Some(&title));
+        }
+        (tab, id)
     }
 
     fn ai_chat_view(mut view: AiChatView) -> Self {
@@ -1834,6 +1945,9 @@ impl Tab {
             TabView::Result(r) => View::set_viewport(r, w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
+            TabView::CodeHome(v) => View::set_viewport(v, w, h),
+            TabView::CodeWorktree(v) => View::set_viewport(v, w, h),
+            TabView::CodeFile(v) => View::set_viewport(v, w, h),
             TabView::Canvas(c) => View::set_viewport(c, w, h),
             TabView::Leaf(l) => Leaf::set_viewport(l, w, h),
         }

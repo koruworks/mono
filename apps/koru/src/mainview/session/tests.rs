@@ -806,6 +806,25 @@ fn creating_a_project_sends_the_create_verb_with_a_minted_id() {
     let scope = create.2.expect("scoped to the window's workspace");
     assert_eq!(scope.profile.as_uuid(), profile.as_uuid());
     assert_eq!(scope.workspace.as_uuid(), workspace_id.as_uuid());
+
+    // Choosing a folder right after creation (or via Set folder…) sends
+    // `SetProjectRoot` for that project.
+    assert!(koru_workspace_host::View::project_folder_chosen(
+        &mut v,
+        std::path::PathBuf::from("C:/repos/alpha"),
+    ));
+    let root_set = drain(&commands)
+        .into_iter()
+        .find_map(|c| match c {
+            BackendCommand::SetProjectRoot {
+                project_id,
+                root_directory,
+            } => Some((project_id, root_directory)),
+            _ => None,
+        })
+        .expect("SetProjectRoot left on the wire");
+    assert_eq!(root_set.0, create.0);
+    assert_eq!(root_set.1.as_deref(), Some("C:/repos/alpha"));
 }
 
 /// An empty name is not a project name: Enter keeps the prompt open and no
@@ -946,7 +965,7 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
         &mut v.engine,
         MenuSubject::AgentTree { project: Some(id) },
         (100.0, 100.0),
-        crate::mainview::context_menu::agent_tree_items(true),
+        crate::mainview::context_menu::agent_tree_items(true, false),
     );
     let delete = menu
         .items()

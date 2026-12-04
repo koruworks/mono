@@ -33,6 +33,7 @@ mod app_menu;
 mod build_stamp;
 mod canvas_view;
 mod chat_diagrams;
+pub(crate) mod code;
 mod console;
 mod diff;
 mod feedback;

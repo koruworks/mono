@@ -796,6 +796,12 @@ pub trait View {
         false
     }
 
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// Called only on a real choice; `true` when the view wants redrawing.
+    fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
+        false
+    }
+
     /// The answer to a Composer This computer file or folder picker.
     fn ai_computer_path_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -3065,6 +3071,13 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
+    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// `SetProjectRoot`). A choice returns through
+    /// [`View::project_folder_chosen`]; cancelling answers nothing.
+    ChooseProjectFolder {
+        title: String,
+        start: Option<std::path::PathBuf>,
+    },
     /// A Composer This computer choice; the view remembers the requesting
     /// chat surface and whether it requested a file or a folder.
     ChooseAiComputer {
@@ -3341,6 +3354,7 @@ impl PaneRequest {
             Self::ChooseDelegateFolder { .. } => "request.choose_delegate_folder",
             Self::ChooseRecordingPath { .. } => "request.choose_recording_path",
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
+            Self::ChooseProjectFolder { .. } => "request.choose_project_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",

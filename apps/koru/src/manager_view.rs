@@ -2640,6 +2640,7 @@ impl View for ManagerView {
         fn on_workspace_switched(&mut self, ws: &Workspace, settings: &Settings);
         fn recording_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
+        fn project_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_workspace_file_imported(
             &mut self,

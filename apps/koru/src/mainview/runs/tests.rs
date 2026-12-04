@@ -399,7 +399,7 @@ fn ctrl_shift_e_on_a_run_tab_reveals_the_run_in_the_agents_navigator() {
     assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
     assert_eq!(
         v.explore.navigator_mode(),
-        NavigatorMode::Agents,
+        NavigatorMode::Code,
         "the column switched to the view a run lives in"
     );
     assert!(v.sidebar.is_open(), "and it is open");
@@ -531,7 +531,7 @@ fn a_run_tab_keeps_its_row_carded_across_a_refresh() {
     v.open_run_tab(run);
 
     v.refresh_explore(&w.ws, true);
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Agents);
+    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Code);
     assert_eq!(
         v.explore.selected(),
         Some(koru_core::NodeId::from_uuid(run.as_uuid())),

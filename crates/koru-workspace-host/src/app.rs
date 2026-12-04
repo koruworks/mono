@@ -10567,6 +10567,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            PaneRequest::ChooseProjectFolder { title, start } => {
+                // Unparented for the same reason as `ChooseAiComputer`: rfd has
+                // silently failed on Windows from this event-loop phase when
+                // parented.
+                if let Some(folder) = crate::dialogs::pick_folder(&title, start.as_deref(), None)
+                    && let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.project_folder_chosen(folder)
+                {
+                    pane.window.request_redraw();
+                }
+            }
             PaneRequest::ChooseAiComputer { title, folder } => {
                 // The file picker is unparented here: rfd has silently failed
                 // from this event-loop phase on Windows when parented.

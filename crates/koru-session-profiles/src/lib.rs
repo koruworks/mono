@@ -635,6 +635,36 @@ pub fn resume_arguments(label: ProfileLabel) -> Option<&'static [&'static str]> 
     }
 }
 
+/// Validate an external CLI session/conversation identifier before passing it
+/// to an agent's resume command. Accepts non-empty ASCII identifiers without
+/// leading dashes or whitespace so it cannot inject extra flags.
+pub fn is_valid_resume_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && !session_id.starts_with('-')
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// CLI arguments to resume a specific external session/conversation id in the
+/// session's working directory.
+pub fn resume_session_arguments(label: ProfileLabel, session_id: &str) -> Option<Vec<String>> {
+    if !is_valid_resume_session_id(session_id) {
+        return None;
+    }
+    match label {
+        ProfileLabel::Claude | ProfileLabel::Antigravity => {
+            Some(vec!["--resume".to_owned(), session_id.to_owned()])
+        }
+        ProfileLabel::CodexEmbedded | ProfileLabel::CodexCli => {
+            Some(vec!["resume".to_owned(), session_id.to_owned()])
+        }
+        ProfileLabel::OpenCode => Some(vec!["--session".to_owned(), session_id.to_owned()]),
+        _ => None,
+    }
+}
+
 /// Resolve an authored profile argv to the concrete invocation the host will
 /// spawn. Presence probing and process launch therefore cannot disagree about
 /// which Windows shim was selected.

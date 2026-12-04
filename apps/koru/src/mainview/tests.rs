@@ -11432,6 +11432,144 @@ fn revealing_a_document_tab_from_the_tasks_rail_shows_the_documents_view() {
     );
 }
 
+/// **`Ctrl+Shift+E` inside a session connected to a project switches the
+/// sidebar to Code and selects that session in the Code tree**, expanding
+/// collapsed project and worktree ancestors. A standalone session with no
+/// project keeps the current sidebar view.
+#[test]
+fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
+    use koru_session_protocol::{
+        AttentionState, BuiltInProfileKey, CapabilitySet, ControllerState, ProcessState, ProjectId,
+        ProjectSummary, SessionId, SessionMode, SessionProfileKey, SessionSummary, WorktreeHead,
+        WorktreeListOutcome, WorktreeSummary,
+    };
+
+    use crate::panes::explore::NavigatorMode;
+
+    let (mut v, w) = on_tasks();
+    let project_id = ProjectId::mint();
+    let session_id = SessionId::mint();
+    let wt_path = "D:/projects/koru-mono/drive".to_owned();
+
+    v.explore.set_agent_projects(vec![ProjectSummary {
+        id: project_id,
+        name: "Koru".into(),
+        root_directory: Some("D:/projects/koru-mono/main".into()),
+        workspace_scope: None,
+        created_at_ms: 1,
+    }]);
+    let mut worktrees = std::collections::HashMap::new();
+    worktrees.insert(
+        project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![
+                WorktreeSummary {
+                    path: "D:/projects/koru-mono/main".into(),
+                    name: "main".into(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".into(),
+                    },
+                    koru: None,
+                },
+                WorktreeSummary {
+                    path: wt_path.clone(),
+                    name: "sliechti/drive".into(),
+                    home: false,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "sliechti/drive".into(),
+                    },
+                    koru: None,
+                },
+            ],
+            branches: vec!["main".into(), "sliechti/drive".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    v.code.worktrees = worktrees.clone();
+    v.explore.set_code_projection_inputs(
+        worktrees,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    v.explore.set_agent_sessions(vec![SessionSummary {
+        id: session_id,
+        parent_session_id: None,
+        profile: SessionProfileKey::BuiltIn("bash".parse::<BuiltInProfileKey>().unwrap()),
+        display_name: "Codex CLI".into(),
+        working_directory: Some(wt_path.clone()),
+        mode: SessionMode::RawPty,
+        process: ProcessState::Running,
+        controller: ControllerState::Detached,
+        managed: None,
+        active_turn_id: None,
+        attention: AttentionState::default(),
+        pending_attachment_count: 0,
+        capabilities: CapabilitySet::default(),
+        project_id: Some(project_id),
+        handover: Default::default(),
+        model: None,
+        created_at_ms: 10,
+        origin: Default::default(),
+    }]);
+
+    // Collapse the project row in Code mode before switching away to Documents.
+    v.explore.show_agents();
+    let project_node = koru_core::NodeId::from_uuid(project_id.as_uuid());
+    let session_node = koru_core::NodeId::from_uuid(session_id.as_uuid());
+    v.explore.collapse_code_node(project_node);
+    v.explore.show_documents();
+    if v.sidebar.is_open() {
+        v.toggle_sidebar();
+    }
+    assert!(!v.sidebar.is_open());
+
+    // Active tab is the project-connected session.
+    let (sender, _commands) = koru_session_backend::channel();
+    let mut sess_view = crate::session_tab::SessionView::new(
+        &crate::session_tab::SessionSender(sender.clone()),
+        None,
+    );
+    sess_view.session = Some(session_id);
+    sess_view.code_project = Some((project_id, wt_path));
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(sess_view, "Codex CLI"));
+
+    assert!(v.focus_or_toggle_sidebar(&w.ws), "Ctrl+Shift+E is handled");
+    assert!(v.sidebar.is_open(), "sidebar opens");
+    assert_eq!(
+        v.explore.navigator_mode(),
+        NavigatorMode::Code,
+        "sidebar switches to Code"
+    );
+    assert_eq!(
+        v.explore.focused(),
+        Some(session_node),
+        "Code tree focuses and selects the project session"
+    );
+
+    // A standalone session not connected to any project stays on Documents.
+    v.explore.show_documents();
+    v.explore.clear_focus();
+    let standalone_view =
+        crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
+    v.tabs_mut().push(crate::mainview::tab::Tab::session(
+        standalone_view,
+        "Shell",
+    ));
+    assert!(v.focus_or_toggle_sidebar(&w.ws));
+    assert_eq!(
+        v.explore.navigator_mode(),
+        NavigatorMode::Documents,
+        "standalone session does not switch to Code"
+    );
+}
+
 /// **Every task the Tasks page queues leaves through `ManagerView`.**
 ///
 /// This is the test that was missing, and its absence is acceptance findings 1,

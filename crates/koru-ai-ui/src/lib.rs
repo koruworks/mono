@@ -331,6 +331,17 @@ pub struct WorkingFolderRequest {
     pub start: Option<std::path::PathBuf>,
 }
 
+/// Initial settings for a stand-in (unmade) chat that stays in memory until
+/// the person sends the first message.
+#[derive(Clone, Debug)]
+pub struct UnmadeChatSeed {
+    pub title: Option<String>,
+    pub model: ModelSelection,
+    pub working_folder: Option<String>,
+    pub agent_mode: Option<String>,
+    pub agent_fast: Option<bool>,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SetupProvider {
     Koru,
@@ -1254,6 +1265,41 @@ impl ChatSurface {
         self.create_chat()
     }
 
+    /// Start a brand-new stand-in (unmade) chat pre-populated with a model,
+    /// title, working folder, and agent settings. Nothing is written to the
+    /// database until the person sends the first message, at which point
+    /// [`make_unmade_chat`] persists it under the returned [`ChatId`].
+    pub fn start_new_chat_seeded(&mut self, seed: UnmadeChatSeed) -> ChatId {
+        self.native_apps.clear();
+        self.suppress_next_document_context = true;
+        self.pending_link_chat = None;
+        let mut chat = unmade_transcript(seed.model);
+        if let Some(title) = seed.title.filter(|t| !t.trim().is_empty()) {
+            chat.chat.title = title;
+        }
+        chat.chat.agent_working_folder = seed.working_folder;
+        chat.chat.agent_mode = seed
+            .agent_mode
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| self.default_approval_mode(&chat.chat.current_model.provider));
+        chat.chat.agent_fast = seed.agent_fast;
+        self.approval_mode_open = false;
+        let id = chat.chat.id;
+        self.fresh_chat_wanted = false;
+        self.forget_input_walk();
+        self.usage_report = None;
+        self.question_navigation = None;
+        self.question_navigation_anchor = None;
+        self.pending_question_anchor = None;
+        self.scroll_to_pending_question = false;
+        self.scroll_loaded_chat_to_bottom = false;
+        self.transcript = Some(chat);
+        self.prime_skill_list();
+        self.unmade_chat = Some(id);
+        self.messages_dirty = true;
+        id
+    }
+
     /// Open a durable chat link. Calling this before activation makes the
     /// first read target the link directly; calling it later queues a read.
     pub fn open_link(&mut self, chat: ChatId, block: Option<MessageBlockId>) -> bool {
@@ -1363,7 +1409,7 @@ impl ChatSurface {
 
     /// The chat on screen, a stand-in not made yet included, or the one a
     /// link is opening.
-    fn shown_chat_id(&self) -> Option<ChatId> {
+    pub fn shown_chat_id(&self) -> Option<ChatId> {
         self.transcript
             .as_ref()
             .map(|t| t.chat.id)
@@ -3453,7 +3499,11 @@ impl ChatSurface {
                 // current chat from the boot either — the last one used —
                 // the same rule `HistoryChanged` keeps below. The chat it
                 // asked for is created once the provider validates.
-                let transcript = if self.fresh_chat_wanted {
+                let transcript = if self.chat_unmade() {
+                    // A seeded stand-in chat opened before boot finishes stays
+                    // on screen and is not replaced by the service's last chat.
+                    self.transcript.clone()
+                } else if self.fresh_chat_wanted {
                     None
                 } else {
                     transcript
@@ -3514,6 +3564,12 @@ impl ChatSurface {
                     transcript.chat.private = stand_in.chat.private;
                     transcript.chat.agent_working_folder =
                         stand_in.chat.agent_working_folder.clone();
+                    if transcript.chat.agent_mode.is_none() {
+                        transcript.chat.agent_mode = stand_in.chat.agent_mode.clone();
+                    }
+                    if transcript.chat.agent_fast.is_none() {
+                        transcript.chat.agent_fast = stand_in.chat.agent_fast;
+                    }
                     transcript.tool_policy = stand_in.tool_policy.clone();
                     if transcript.reasoning_control.is_none() {
                         transcript.reasoning_control = stand_in.reasoning_control.clone();
@@ -6004,6 +6060,11 @@ impl ChatSurface {
         );
         self.composer.place(text, panels);
         rect
+    }
+
+    /// The composer's last laid-out bounding box in surface coordinates.
+    pub fn composer_box(&self) -> Rect {
+        self.composer_hit_rect
     }
 
     /// The composer's text box, padding included: everything above the

@@ -187,6 +187,9 @@ impl MainView {
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
                 TabView::Feedback(_) => "feedback",
+                TabView::CodeHome(_) => "code-home",
+                TabView::CodeWorktree(_) => "code-worktree",
+                TabView::CodeFile(_) => "code-file",
                 TabView::Diff(_) => "diff",
                 TabView::AiChat(_) => "ai-chat",
                 TabView::Socials(_) => "socials",
@@ -306,6 +309,9 @@ impl MainView {
             | TabView::Reminders(_)
             | TabView::Diff(_)
             | TabView::Feedback(_)
+            | TabView::CodeHome(_)
+            | TabView::CodeWorktree(_)
+            | TabView::CodeFile(_)
             | TabView::AiChat(_)
             | TabView::Socials(_)
             | TabView::Session(_)
