@@ -72,6 +72,8 @@ Chords are shown as this platform writes them.
 | `F6` | Focus window controls |
 | `Ctrl+Shift+R` | Reminders |
 | `Ctrl+S` | Save or rename a snapshot |
+| `Ctrl+Shift+-` | Collapse all |
+| `Ctrl+Shift++` | Expand all |
 | `Ctrl+M` | Move to… |
 | `Ctrl+Enter` | Delegate the work |
 

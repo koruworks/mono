@@ -4697,7 +4697,36 @@ impl ExploreView {
                 self.pending_fold = Some(fold::Fold::Expand);
                 Outcome::Consumed
             }
+            actions::Action::OcrSettings => {
+                self.close_popover();
+                Outcome::OcrSettings
+            }
+            actions::Action::ManageWorkspace => {
+                self.close_popover();
+                self.current
+                    .map_or(Outcome::ManageWorkspaces, Outcome::ManageWorkspace)
+            }
         }
+    }
+
+    /// Whether this mode's `…` offers *Collapse all* and *Expand all*.
+    pub fn has_folds(&self) -> bool {
+        actions::available(self.mode).contains(&actions::Action::CollapseAll)
+    }
+
+    /// **Ctrl+Shift+− / Ctrl+Shift++** while the column holds the keyboard:
+    /// the `…` menu's *Collapse all* / *Expand all*, in the modes that offer
+    /// them. `false` where the mode has no folds, so the keys go on.
+    pub fn fold_all(&mut self, expand: bool) -> bool {
+        if !self.has_folds() {
+            return false;
+        }
+        self.pending_fold = Some(if expand {
+            fold::Fold::Expand
+        } else {
+            fold::Fold::Collapse
+        });
+        true
     }
 
     /// The keys an open popover answers to.
@@ -8797,12 +8826,28 @@ impl ExploreView {
                     Rect::new(icon_x, r.y, 16.0, r.h),
                     p.text_dim,
                 );
+                let mut right = r.x + r.w - theme::NAV_PAD;
+                if let Some(id) = actions::shortcut(action) {
+                    let hint = koru_keys::label(&koru_keys::registry::get(id).chord);
+                    let l = engine.simple_layout(&hint, theme::role::hint());
+                    let w = l.width();
+                    let line_h = l.lines().next().map_or(0.0, |x| x.metrics().line_height);
+                    scene::draw_layout_first_line(
+                        scene,
+                        root,
+                        &l,
+                        right - w,
+                        r.y + (r.h - line_h) * 0.5,
+                        Some(p.placeholder),
+                    );
+                    right -= w + 8.0;
+                }
                 draw_middle(
                     scene,
                     root,
                     engine,
                     actions::label(action, self.mode),
-                    Rect::new(text_x, r.y, (r.x + r.w - text_x - 8.0).max(1.0), r.h),
+                    Rect::new(text_x, r.y, (right - text_x).max(1.0), r.h),
                     theme::role::row(),
                     p.text_dim,
                 );
@@ -9175,7 +9220,7 @@ const POPOVER_W: f32 = theme::PANEL_W;
 /// The library's actions menu: a menu's width, hung under its `…` with its
 /// right edge at the button's (the review's note: it grew with the pane and
 /// read as a sheet rather than a menu).
-const ACTIONS_POPOVER_W: f32 = 200.0;
+const ACTIONS_POPOVER_W: f32 = 240.0;
 const POPOVER_PAD: f32 = theme::PANEL_PAD;
 const POPOVER_RADIUS: f32 = 8.0;
 /// How far below the header the panel sits, and how close to the window's edge

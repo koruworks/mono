@@ -364,7 +364,7 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
         submenu(MenuAction::Chats),
         Some(vec![MenuAction::NewAiChat])
     );
-    assert_eq!(MenuAction::ImportAs.label(), "Import\u{2026}");
+    assert_eq!(MenuAction::ImportAs.label(), "Import", "no ellipsis");
     // Files first, a rule, then the formats — the one Import list.
     assert_eq!(submenu(MenuAction::ImportAs), Some(import_menu_items()));
     assert_eq!(

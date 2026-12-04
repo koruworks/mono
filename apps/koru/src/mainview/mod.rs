@@ -4905,7 +4905,6 @@ impl MainView {
                         | MenuAction::ClearRecents
                         | MenuAction::ImportAs
                         | MenuAction::ImportFiles
-                        | MenuAction::OcrSettings(_)
                         | MenuAction::RescanAllFiles
                 ),
             },
@@ -5372,7 +5371,6 @@ impl MainView {
                 MenuAction::ImportFiles => self.ask_pane(PaneRequest::ImportFiles(
                     koru_workspace_host::ImportSourceSelection::Picker,
                 )),
-                MenuAction::OcrSettings(_) => self.open_reader_settings(),
                 MenuAction::RescanAllFiles => self.current_workspace().is_some_and(|workspace| {
                     self.ask_pane(PaneRequest::RescanWorkspaceFiles(workspace))
                 }),
@@ -8659,9 +8657,9 @@ impl MainView {
 
     /// What the library background's context menu lists: in the Library,
     /// the `+` menu's rows (the user's 2026-12-03 note: "right click on the
-    /// pane should have the same options"), then the reader's settings and
-    /// a rescan the Files view's heading used to hold (Library PLAN.final
-    /// §5.2). Asked again when the reader's state arrives, so the rows the
+    /// pane should have the same options"), then *Rescan all files* while the
+    /// reader is on. The reader's settings are the column `…`'s (the user,
+    /// 2026-12-03). Asked again when the reader's state arrives, so the rows the
     /// menu opened with are the rows it keeps.
     pub(super) fn library_menu_items(&self) -> Vec<MenuAction> {
         let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
@@ -8676,6 +8674,15 @@ impl MainView {
                 .filter(|action| *action != MenuAction::ImportAs),
         );
         items
+    }
+
+    /// Whether Ctrl+Shift+− / Ctrl+Shift++ fold the column: it is showing,
+    /// holds the keyboard, its mode has folds, and no prompt owns the keys.
+    fn library_folds_here(&self) -> bool {
+        (self.sidebar.is_open() || self.explore_preview)
+            && self.explore.has_focus()
+            && self.explore.has_folds()
+            && !self.tabs().active_tab().view.is_prompting()
     }
 
     /// The library background's context menu. It deliberately keeps the
@@ -8977,6 +8984,7 @@ impl MainView {
                 )))
             }
             Outcome::ImportContent => self.open_import_menu(),
+            Outcome::OcrSettings => self.open_reader_settings(),
             Outcome::ManageWorkspace(id) => {
                 let owner = self
                     .workspace_facts(id)
@@ -18280,6 +18288,10 @@ impl MainView {
             // through to the tab, exactly as an unbound key would.
             !matches!(chord, Chord::ShowRailSlot(slot)
                 if self.explore.rail_mode_at(*slot).is_none())
+                // The folds are the column's only while it holds the
+                // keyboard; anywhere else the keys are the text's Subscript
+                // and Superscript, and fall through to it.
+                && !(matches!(chord, Chord::LibraryFold(_)) && !self.library_folds_here())
         }) {
             if self.profile_wait_visible() && matches!(chord, Chord::Rename | Chord::SaveSnapshot) {
                 return true;
@@ -18290,6 +18302,11 @@ impl MainView {
                 Chord::New => self.open_launcher(),
                 Chord::CloseTab => self.close_requested(self.tabs().active()),
                 Chord::ReopenClosedTab => self.reopen_closed_tab(),
+                Chord::LibraryFold(expand) => {
+                    self.explore.fold_all(expand);
+                    self.explore_stale = true;
+                    true
+                }
                 Chord::CloseAllTabs => self.close_all(),
                 Chord::Search => self.open_search(),
                 Chord::SelectWorkspace(i) => self

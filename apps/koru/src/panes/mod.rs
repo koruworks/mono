@@ -349,6 +349,8 @@ pub enum Outcome {
     SubscribeCloud,
     /// Import documents into the open workspace.
     ImportContent,
+    /// The Library `…`'s *OCR settings*: the reader's page in Settings.
+    OcrSettings,
     /// The gear on a workspace row: the Manage tab on the open Profile's
     /// page, scrolled to its Workspaces.
     ManageWorkspace(WorkspaceId),

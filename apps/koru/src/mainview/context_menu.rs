@@ -338,7 +338,8 @@ pub enum MenuAction {
     /// *Import files…* — the file picker, files kept as files. The first
     /// row of the New… launcher's Import list, above the content formats.
     ImportFiles,
-    OcrSettings(Option<bool>),
+    /// Read every file of the workspace again. The reader's settings are
+    /// the Library `…`'s *OCR settings* row.
     RescanAllFiles,
     /// **One of a run's results**, by its position in the snapshot the menu
     /// opened with. Picking it opens that version as a tab — the same
@@ -1413,16 +1414,11 @@ impl MenuAction {
                 ));
             }
             MenuAction::ClearRecents => "Clear recents",
-            MenuAction::ImportAs => "Import\u{2026}",
+            // No ellipsis after the word (the user, 2026-12-03).
+            MenuAction::ImportAs => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::LauncherImport)
+            }
             MenuAction::ImportFiles => "Import files\u{2026}",
-            MenuAction::OcrSettings(enabled) => koru_i18n::t(
-                crate::format::lang(),
-                match enabled {
-                    Some(true) => koru_i18n::Key::FilesOcrSettingsOn,
-                    Some(false) => koru_i18n::Key::FilesOcrSettingsOff,
-                    None => koru_i18n::Key::FilesOcrSettings,
-                },
-            ),
             MenuAction::RescanAllFiles => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::FilesRescanAll)
             }

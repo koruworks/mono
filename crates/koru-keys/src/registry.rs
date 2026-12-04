@@ -259,6 +259,16 @@ pub enum ShortcutId {
     SaveDirectoryFile,
     DirectoryRootMenu,
     DirectoryRootMenuKey,
+    /// Fold every row of the Library column, while it holds the keyboard.
+    ///
+    /// **The editor's Subscript is the same keys.** Only one of them has the
+    /// keyboard: the column's folds while focus is in the column, the
+    /// editor's mark while it is in the text.
+    LibraryCollapseAll,
+    /// Open every row of the Library column, while it holds the keyboard:
+    /// `Ctrl+Shift++`, the key the editor's Superscript is on, for the same
+    /// reason as [`LibraryCollapseAll`](Self::LibraryCollapseAll).
+    LibraryExpandAll,
     /// Open the **Move to…** picker. Resolved from the **physical** `KeyM` in
     /// the shell: on Windows Ctrl+M is the same ASCII byte as Enter (`0x0D`),
     /// so a logical-key binding would steal Ctrl+Enter.
@@ -885,6 +895,24 @@ pub const REGISTRY: &[Shortcut] = &[
         Layer::View,
         "Local file or folder context menu",
         Chord::new(named(NamedKey::ContextMenu), NONE),
+    ),
+    Shortcut {
+        // The Library column and the text never hold the keyboard at once.
+        shares_chord_with: Some(ShortcutId::Subscript),
+        ..s(
+            ShortcutId::LibraryCollapseAll,
+            Layer::Container,
+            "Collapse all",
+            Chord::new(On::Letter('-'), PRIMARY_SHIFT),
+        )
+    },
+    // `+` as Shift turns `=` into it — how a person names the chord. The
+    // physical key is Superscript's `=`; see `LibraryExpandAll`.
+    s(
+        ShortcutId::LibraryExpandAll,
+        Layer::Container,
+        "Expand all",
+        Chord::new(On::Letter('+'), PRIMARY_SHIFT),
     ),
     s(
         ShortcutId::MoveDocument,

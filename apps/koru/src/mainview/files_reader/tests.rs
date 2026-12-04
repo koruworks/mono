@@ -4,78 +4,29 @@ use super::*;
 use koru_store_wire::reader::InstalledReader;
 use koru_workspace_host::View;
 
+/// **The reader's settings left the right-click menu** for the column `…`
+/// (the user, 2026-12-03): the menu is the `+` menu's rows, and the reader's
+/// answer keeps them — adding only *Rescan all files* while it is on.
 #[test]
-fn files_ocr_menu_follows_enablement_and_routes_to_settings() {
+fn the_library_background_menu_keeps_its_rows_when_the_reader_answers() {
     let (mut view, _) = crate::mainview::harness::container();
     view.explore.show_library();
     view.open_library_menu((100.0, 100.0));
-    assert!(
-        view.menu
-            .as_ref()
-            .unwrap()
-            .items()
-            .contains(&MenuAction::OcrSettings(None))
-    );
-    assert!(view.set_files_reader_state(ReaderState::default()));
-    let menu = view.menu.as_ref().unwrap();
-    assert!(menu.items().contains(&MenuAction::OcrSettings(Some(false))));
-    // The reader's answer keeps the rows the menu opened with — the `+`
-    // menu's, which it once dropped for Import alone.
-    assert!(menu.items().contains(&MenuAction::LibraryAddDocument));
-    assert!(menu.items().contains(&MenuAction::LibraryAddFolder));
-    assert!(
-        menu.items()
-            .iter()
-            .zip(view.enabled_items(menu))
-            .all(|(action, enabled)| enabled || *action == MenuAction::Divider)
-    );
+    let opened = view.menu.as_ref().unwrap().items().to_vec();
+    assert!(opened.contains(&MenuAction::LibraryAddDocument));
+    view.set_files_reader_state(ReaderState::default());
+    assert_eq!(view.menu.as_ref().unwrap().items(), opened.as_slice());
+    view.menu = None;
+    assert!(!view.set_files_reader_state(ReaderState::default()));
+    assert!(view.menu.is_none(), "a dismissed menu is not reopened");
+}
 
-    let mut state = ReaderState {
-        installed: Some(InstalledReader {
-            model: "test".into(),
-            version: "1".into(),
-            download_bytes: 1,
-            licence: "test".into(),
-            attribution: "test".into(),
-        }),
-        recognizing: false,
-        ..ReaderState::default()
-    };
-    assert!(view.set_files_reader_state(state.clone()));
-    assert!(
-        view.menu
-            .as_ref()
-            .unwrap()
-            .items()
-            .contains(&MenuAction::OcrSettings(Some(true)))
-    );
-    state.turned_off = true;
-    assert!(view.set_files_reader_state(state.clone()));
-    assert!(
-        view.menu
-            .as_ref()
-            .unwrap()
-            .items()
-            .contains(&MenuAction::OcrSettings(Some(false)))
-    );
-    assert!(
-        !view
-            .files_reader
-            .menu_items(false)
-            .iter()
-            .any(|action| matches!(action, MenuAction::OcrSettings(_)))
-    );
-
-    // An installed but unusable reader is off, even if its preference is on.
-    state.turned_off = false;
-    state.unavailable = Some(koru_store_wire::reader::ReaderUnavailable::WorkerMissing);
-    view.set_files_reader_state(state);
-    let items = view.menu.as_ref().unwrap().items();
-    assert!(items.contains(&MenuAction::OcrSettings(Some(false))));
-    assert!(!items.contains(&MenuAction::RescanAllFiles));
-
+/// The column `…`'s *OCR settings* opens the reader's page.
+#[test]
+fn the_column_ocr_settings_row_opens_the_readers_page() {
+    let (mut view, workspace) = crate::mainview::harness::container();
     while View::take_pane_request(&mut view).is_some() {}
-    view.run_menu_action(MenuSubject::NewTab, MenuAction::OcrSettings(Some(false)));
+    assert!(view.apply(&workspace.ws, crate::panes::Outcome::OcrSettings));
     let TabView::Settings(settings) = &view.tabs().active_tab().view else {
         panic!("settings");
     };
@@ -83,24 +34,6 @@ fn files_ocr_menu_follows_enablement_and_routes_to_settings() {
     assert!(
         View::take_pane_request(&mut view).is_none(),
         "navigation never installs"
-    );
-}
-
-#[test]
-fn files_ocr_menu_reply_does_not_reopen_a_dismissed_menu() {
-    let (mut view, _) = crate::mainview::harness::container();
-    view.explore.show_library();
-    view.open_library_menu((100.0, 100.0));
-    view.menu = None;
-    assert!(!view.set_files_reader_state(ReaderState::default()));
-    assert!(view.menu.is_none());
-    view.open_library_menu((100.0, 100.0));
-    assert!(
-        view.menu
-            .as_ref()
-            .unwrap()
-            .items()
-            .contains(&MenuAction::OcrSettings(Some(false)))
     );
 }
 

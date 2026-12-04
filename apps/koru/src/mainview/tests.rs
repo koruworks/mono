@@ -511,14 +511,12 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
 }
 
 /// The Library's empty space: what its `+` lists — the one Import list as a
-/// submenu among them — then the file reader's settings the Files view's
-/// heading used to hold (Library PLAN.final §5.2).
+/// submenu among them. The reader's settings are the column `…`'s.
 #[test]
 fn the_library_background_opens_import_as_a_submenu() {
     let (mut v, _workspace) = on_document();
     assert!(v.open_library_menu((120.0, 300.0)));
-    let mut expected = context_menu::library_add_items(v.explore.directory_tree.available);
-    expected.push(MenuAction::OcrSettings(None));
+    let expected = context_menu::library_add_items(v.explore.directory_tree.available);
     assert_eq!(v.menu.as_ref().unwrap().items(), expected.as_slice());
     let import = expected
         .iter()
@@ -1676,6 +1674,25 @@ fn escape_cancels_a_child_draft() {
         NONE,
     ));
     assert_eq!(v.tabs().len(), tabs, "Escape closes the draft");
+}
+
+/// **The folds are the column's only while it has the keyboard**: with the
+/// text focused, Ctrl+Shift+− stays the editor's Subscript.
+#[test]
+fn ctrl_shift_minus_folds_the_library_only_while_it_has_the_keyboard() {
+    let (mut v, mut workspace) = on_document();
+    View::adopt(&mut v, &workspace.ws);
+    v.refresh_explore(&workspace.ws, true);
+    v.explore.show_library();
+    if !v.sidebar.is_open() {
+        assert!(v.toggle_sidebar());
+    }
+    v.explore.clear_focus();
+    assert!(!v.library_folds_here(), "the text has the keyboard");
+    assert!(v.explore.focus_tree(v.regions.sidebar));
+    assert!(v.library_folds_here());
+    assert!(v.key(&mut workspace.ws, &ch("_"), Some("_"), PRIMARY_SHIFT));
+    assert!(v.key(&mut workspace.ws, &ch("+"), Some("+"), PRIMARY_SHIFT));
 }
 
 /// Pressing `+` was a sidebar press, which took the keyboard; the new draft is

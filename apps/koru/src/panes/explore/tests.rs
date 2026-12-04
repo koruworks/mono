@@ -263,6 +263,8 @@ fn documents_actions_menu_opens_and_routes_every_action() {
             PopoverRow::LibraryAction(actions::Action::Import),
             PopoverRow::LibraryAction(actions::Action::CollapseAll),
             PopoverRow::LibraryAction(actions::Action::ExpandAll),
+            PopoverRow::LibraryAction(actions::Action::OcrSettings),
+            PopoverRow::LibraryAction(actions::Action::ManageWorkspace),
         ]
     );
     let folder = v.popover_rects(a, VIEW)[0].1.centre();
@@ -285,6 +287,20 @@ fn documents_actions_menu_opens_and_routes_every_action() {
         Outcome::Consumed
     );
     assert_eq!(v.pending_fold, Some(fold::Fold::Collapse));
+
+    // The reader's settings and the workspace's page (the user, 2026-12-03).
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let ocr = v.popover_rects(a, VIEW)[4].1.centre();
+    assert_eq!(
+        v.mouse_down(a, VIEW, ocr.0, ocr.1, false),
+        Outcome::OcrSettings
+    );
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let manage = v.popover_rects(a, VIEW)[5].1.centre();
+    assert!(matches!(
+        v.mouse_down(a, VIEW, manage.0, manage.1, false),
+        Outcome::ManageWorkspace(_) | Outcome::ManageWorkspaces
+    ));
 }
 
 /// **The Library's heading opens its own actions** — *New folder*, *Import…*
