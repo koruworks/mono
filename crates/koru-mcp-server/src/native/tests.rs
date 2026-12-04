@@ -445,7 +445,40 @@ fn native_preparation_rejects_secondary_effects_and_normalizes_revision_semantic
 #[test]
 fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
     let catalog = native_tool_catalog();
-    assert_eq!(catalog.len(), 4);
+    assert_eq!(
+        catalog.len(),
+        NATIVE_READ_TOOLS.len() + NATIVE_WRITE_TOOLS.len()
+    );
+    let names: std::collections::BTreeSet<_> =
+        catalog.iter().map(|tool| tool.name.as_str()).collect();
+    for expected in NATIVE_READ_TOOLS.iter().chain(NATIVE_WRITE_TOOLS.iter()) {
+        assert!(names.contains(expected), "missing native tool {expected}");
+    }
+    for excluded in [
+        "update_task",
+        "ensure_file_note",
+        "save_document_version",
+        "list_document_versions",
+        "compare_document_versions",
+        "restore_document_version",
+        "create_image_upload",
+        "add_image",
+        "replace_image",
+        "extract_to_document",
+        "show_document",
+        "read_image",
+        "watch_document",
+        "claim_document",
+        "release_document",
+        "create_task_document_app",
+        "find_task_app_lists",
+        "update_task_document_app",
+    ] {
+        assert!(
+            !names.contains(excluded),
+            "unsupported tool {excluded} leaked into native_tool_catalog"
+        );
+    }
     let create = catalog
         .iter()
         .find(|tool| tool.name == "create_document")

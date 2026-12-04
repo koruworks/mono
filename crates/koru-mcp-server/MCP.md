@@ -648,6 +648,20 @@ scope, which is already included in the default desktop session. If the gateway
 or AI worker is unavailable, the chat tool returns a structured error while the
 MCP bridge remains available for its other tools.
 
+Native Koru Bots use the same shared tool semantics through their workspace
+boundary (`bots_workspace.rs`), exposing fifteen workspace/chat tools alongside
+their seventeen engine tools (thirty-two total, within the 128-tool session
+launch bound): `get_documentation`, `list_workspaces`, `list_documents`,
+`search_documents`, `read_document`, `list_tasks`, `list_files`,
+`search_files`, `get_file`, `read_file`, `list_chats`, `search_chats`,
+`read_chat`, plus the narrowed native page writers `create_document` and
+`edit_document`. Workspace, document, task and file reads are scoped strictly
+to the Bot's home workspace with per-call authority and projection pre/post
+checks; chat reads are scoped to the live Profile containing the Bot's home
+workspace, excluding private chats, other Profiles and removed Profiles before
+pagination. Version history, mini apps, views, hosted claims and other write
+tools remain unavailable to Bots.
+
 ## Access after a workspace moves
 
 A person organizes workspaces under Profiles, and moves them; a hosted app

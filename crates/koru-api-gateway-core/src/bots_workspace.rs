@@ -56,18 +56,57 @@ impl Resolver for Engine {
         }
     }
 }
+trait ChatReader: Send + Sync {
+    fn invoke_for_profile(
+        &self,
+        profile: koru_store_core::ProfileId,
+        removed_profiles: &[koru_store_core::ProfileId],
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, koru_ai_core::AiError>;
+}
+
+impl ChatReader for koru_ai_server::ChatToolAdapter {
+    fn invoke_for_profile(
+        &self,
+        profile: koru_store_core::ProfileId,
+        removed_profiles: &[koru_store_core::ProfileId],
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, koru_ai_core::AiError> {
+        koru_ai_server::ChatToolAdapter::invoke_for_profile(
+            self,
+            profile,
+            removed_profiles,
+            tool,
+            arguments,
+        )
+    }
+}
+
 pub struct Boundary {
     attachments: Option<std::sync::Arc<crate::bots_engine::Gateway>>,
     engine: Engine,
     store: StoreWorkerClient,
+    chats: Option<std::sync::Arc<dyn ChatReader>>,
     incarnation: Uuid,
 }
 impl GatewayState {
     pub fn bots_workspace(&self, engine: Engine) -> Boundary {
+        let chats = self.ai.as_ref().and_then(|ai| {
+            ai.worker.lock().ok().and_then(|guard| {
+                guard.as_ref().map(|handle| {
+                    std::sync::Arc::new(koru_ai_server::ChatToolAdapter::new(
+                        handle.root().to_path_buf(),
+                    )) as std::sync::Arc<dyn ChatReader>
+                })
+            })
+        });
         Boundary {
             attachments: self.bots_engine.get().cloned(),
             engine,
             store: self.store.client(),
+            chats,
             incarnation: Uuid::new_v4(),
         }
     }
@@ -147,6 +186,9 @@ impl Boundary {
         .unwrap_or_else(workspace::Reply::Refused)
     }
     fn read(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
+        if koru_mcp_server::native::NATIVE_CHAT_READ_TOOLS.contains(&call.tool()) {
+            return self.read_chat(identity, call);
+        }
         let workspace = identity.workspace;
         let backend = self.backend(identity)?;
         let context = koru_mcp_server::RequestContext::selected(
@@ -158,6 +200,26 @@ impl Boundary {
         koru_mcp_server::WorkspaceToolExecutor::new(backend)
             .invoke(&context, call.tool(), call.arguments().clone())
             .map_err(native_error)
+    }
+    fn read_chat(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
+        let pre = self.store_authority(identity)?;
+        let chats = self.chats.as_ref().ok_or(Error::StorageUnavailable)?;
+        let result = chats
+            .invoke_for_profile(
+                pre.expected_profile,
+                &[],
+                call.tool(),
+                call.arguments().clone(),
+            )
+            .map_err(chat_error)?;
+        // Recheck live owner, workspace placement and live Profile after the
+        // read: if placement changed or the Profile was removed mid-call,
+        // discard the result and refuse.
+        let post = self.store_authority(identity)?;
+        if post.expected_profile != pre.expected_profile {
+            return Err(Error::NotAllowed);
+        }
+        Ok(result)
     }
     fn store_authority(
         &self,
@@ -178,10 +240,13 @@ impl Boundary {
                 {
                     return Err(Error::NotAllowed);
                 }
-                store
+                let profile = store
                     .current_placement_profile(workspace)
                     .map_err(|_| Error::StorageUnavailable)?
-                    .ok_or(Error::NotAllowed)
+                    .ok_or(Error::NotAllowed)?;
+                store.workspace(workspace).map_err(|_| Error::NotAllowed)?;
+                store.profile(profile).map_err(|_| Error::NotAllowed)?;
+                Ok(profile)
             })
             .map_err(|_| Error::StorageUnavailable)??;
         Ok(koru_ai_server::NativeStoreAuthority {
@@ -202,8 +267,34 @@ impl Boundary {
 }
 fn native_error(error: koru_mcp_server::ToolError) -> Error {
     match error.code.as_str() {
-        "permission_denied" => Error::NotAllowed,
-        "invalid_request" => Error::InvalidRequest,
+        "permission_denied"
+        | "forbidden"
+        | "not_allowed"
+        | "tool_not_available"
+        | "native_operation_unsupported" => Error::NotAllowed,
+        "unauthorized" => Error::Unauthenticated,
+        "not_found"
+        | "document_not_found"
+        | "workspace_not_found"
+        | "blob_not_found"
+        | "chat_not_found"
+        | "node_not_found" => Error::NotFound,
+        "invalid_request" | "invalid_id" | "invalid_params" | "invalid_cursor"
+        | "invalid_query" | "unknown_tool" | "unknown_section" => Error::InvalidRequest,
+        "revision_conflict" => Error::RevisionConflict,
+        "conflict" | "precondition_failed" | "stale_node" => Error::Conflict,
+        _ => Error::StorageUnavailable,
+    }
+}
+fn chat_error(error: koru_ai_core::AiError) -> Error {
+    if error.public_message == "Chat not found." {
+        return Error::NotFound;
+    }
+    match error.class {
+        koru_ai_core::AiErrorClass::Authentication => Error::NotAllowed,
+        koru_ai_core::AiErrorClass::Configuration | koru_ai_core::AiErrorClass::Provider => {
+            Error::InvalidRequest
+        }
         _ => Error::StorageUnavailable,
     }
 }
@@ -275,8 +366,9 @@ fn execute(
 ) -> Result<Value, Error> {
     let call = request.call()?;
     let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
-    if !matches!(call.tool(), "read_document" | "search_documents") {
-        // Native mutations are installed with the lease/fence composition.
+    if !koru_mcp_server::native::NATIVE_READ_TOOLS.contains(&call.tool()) {
+        // Native mutations are installed with the lease/fence composition;
+        // unsupported writes, versions, views and mini apps are refused.
         return Err(Error::NotAllowed);
     }
     let identity = read_authority(resolved)?;

@@ -21,7 +21,11 @@ impl Resolver for ResolverFixture {
 fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
     let (resolver, secret, _, _) = fixture();
     let tools = catalog(&resolver, &secret).unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 4);
+    assert_eq!(
+        tools.as_array().unwrap().len(),
+        koru_mcp_server::native::NATIVE_READ_TOOLS.len()
+            + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
+    );
     for tool in tools.as_array().unwrap() {
         let write = matches!(
             tool["name"].as_str(),
@@ -124,6 +128,13 @@ fn no_mutation_or_unsupported_tool_can_use_the_read_adapter() {
     for tool in [
         "create_document",
         "edit_document",
+        "update_task",
+        "ensure_file_note",
+        "save_document_version",
+        "list_document_versions",
+        "create_task_document_app",
+        "show_document",
+        "claim_document",
         "remember_memory",
         "unknown",
     ] {
@@ -132,7 +143,7 @@ fn no_mutation_or_unsupported_tool_can_use_the_read_adapter() {
         let request = workspace::Request::new(secret, binding, &call).unwrap();
         assert_eq!(
             execute(&resolver, request, |_, _| panic!(
-                "mutation reached read adapter"
+                "mutation or unsupported tool reached read adapter: {tool}"
             )),
             Err(Error::NotAllowed)
         );
@@ -188,4 +199,334 @@ fn context_requires_engine_authority_and_reads_only_configured_current_pages() {
         load_context(sources, |_, _| Ok(Value::String("x".repeat(1024 * 1024)))).err(),
         Some(Error::InputTooSmall)
     );
+}
+
+#[test]
+fn generated_bot_catalog_passes_door_and_session_launch_codec() {
+    use koru_bots_engine::door::{Door, Port};
+    use koru_session_protocol::{DelegationLaunch, McpToolAllowlist, McpToolName};
+
+    let (resolver, secret, _, _) = fixture();
+    let mut combined = catalog(&resolver, &secret)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    combined.extend(koru_bots_engine::own_tools::catalog());
+    assert_eq!(combined.len(), 32);
+
+    struct StaticDoorPort(Vec<Value>);
+    impl Port for StaticDoorPort {
+        fn catalog(&self, _: &Secret) -> Result<Vec<Value>, Error> {
+            Ok(self.0.clone())
+        }
+        fn bind(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Binding, Error> {
+            Err(Error::NoTurn)
+        }
+        fn execute(&self, _: &Secret, _: Binding, _: &Call) -> Result<Value, Error> {
+            Err(Error::NotAllowed)
+        }
+        fn journal(&self, _: Binding, _: &str) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    let door = Door::open(
+        secret.clone(),
+        std::sync::Arc::new(StaticDoorPort(combined)),
+    )
+    .expect("door accepts the combined 32-tool Bot catalog");
+    let listed = door.catalog().unwrap();
+    assert_eq!(listed.len(), 32);
+
+    let names: Vec<McpToolName> = listed
+        .iter()
+        .map(|tool| {
+            tool["name"]
+                .as_str()
+                .expect("tool name")
+                .parse::<McpToolName>()
+                .expect("valid MCP tool name")
+        })
+        .collect();
+    let allowlist = McpToolAllowlist::new(names).expect("32 tools pass MAX_MCP_TOOLS");
+    assert_eq!(allowlist.len(), 32);
+
+    let launch = DelegationLaunch {
+        model: None,
+        mcp_endpoint: "http://127.0.0.1:4200/mcp".parse().unwrap(),
+        credential: None,
+        tools: allowlist.clone(),
+        resume: None,
+        children_allowed: true,
+    };
+    let wire = serde_json::to_vec(&launch).unwrap();
+    let decoded: DelegationLaunch = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(decoded.tools, allowlist);
+}
+
+#[test]
+fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals() {
+    use koru_ai_core::{AiError, AiErrorClass, ProfileId};
+    use koru_store_core::model::Timestamp;
+    use koru_store_server::memory::MemoryStore;
+    use std::sync::{Arc, Mutex};
+
+    let memory = MemoryStore::open("bots-workspace-m1").unwrap();
+    let (owner, profile_a, profile_b, workspace, sibling) = memory
+        .with_store(|store| {
+            let at = Timestamp::now();
+            let profile_a = store
+                .create_profile("Home", None, None, koru_store_core::Locale::default(), at)
+                .unwrap()
+                .id;
+            let profile_b = store
+                .create_profile("Other", None, None, koru_store_core::Locale::default(), at)
+                .unwrap()
+                .id;
+            let workspace = store
+                .create_workspace(profile_a, "Bot Home", at)
+                .unwrap()
+                .id;
+            let sibling = store.create_workspace(profile_a, "Sibling", at).unwrap().id;
+            (
+                store.local_user_scope().unwrap(),
+                profile_a,
+                profile_b,
+                workspace,
+                sibling,
+            )
+        })
+        .unwrap();
+
+    // Add a real task in the Bot's home workspace and another in a sibling workspace.
+    for (ws, title, task_text) in [
+        (workspace, "Daily", "Review today's roadmap"),
+        (sibling, "Other", "Sibling workspace task"),
+    ] {
+        let (doc_id, _) = memory
+            .with_store(move |store| {
+                store
+                    .create_document(ws, title, "page", None, None, Timestamp::now())
+                    .unwrap()
+            })
+            .unwrap();
+        let mut doc =
+            koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::from_uuid(ws.as_uuid()), title)
+                .unwrap();
+        let root = doc
+            .insert(
+                koru_core::Parent::Root,
+                koru_core::Node::document(title).unwrap(),
+            )
+            .unwrap();
+        let task = doc
+            .insert(
+                koru_core::Parent::Node(root),
+                koru_core::Node::task(task_text).unwrap(),
+            )
+            .unwrap();
+        doc.set_attr(
+            task,
+            &koru_core::Attr::new(
+                koru_core::attributes::KEY_TASK,
+                koru_core::AttrValue::Text("explicit".into()),
+            ),
+        )
+        .unwrap();
+        memory
+            .client()
+            .apply_document_update(ws, doc_id, doc.export_snapshot().unwrap(), Timestamp::now())
+            .unwrap()
+            .unwrap();
+        let ticket = memory.request_sweep(ws).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !memory.swept(ws, ticket) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    struct FakeChatReader {
+        seen_profiles: Mutex<Vec<ProfileId>>,
+        on_call: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl ChatReader for FakeChatReader {
+        fn invoke_for_profile(
+            &self,
+            profile: ProfileId,
+            _removed_profiles: &[ProfileId],
+            tool: &str,
+            arguments: Value,
+        ) -> Result<Value, AiError> {
+            self.seen_profiles.lock().unwrap().push(profile);
+            if let Some(hook) = self.on_call.lock().unwrap().take() {
+                hook();
+            }
+            match tool {
+                "list_chats" => Ok(serde_json::json!({
+                    "chats": [{ "chat_id": Uuid::new_v4().to_string(), "title": "Profile A chat" }],
+                    "next_cursor": null
+                })),
+                "search_chats" => {
+                    if arguments.get("cursor").and_then(Value::as_str) == Some("bad") {
+                        return Err(AiError::new(
+                            AiErrorClass::Configuration,
+                            "The chat tool cursor is invalid.",
+                            false,
+                        ));
+                    }
+                    Ok(serde_json::json!({ "hits": [], "next_cursor": null }))
+                }
+                "read_chat" => Err(AiError::new(
+                    AiErrorClass::Storage,
+                    "Chat not found.",
+                    false,
+                )),
+                _ => Err(AiError::new(AiErrorClass::Provider, "unknown", false)),
+            }
+        }
+    }
+
+    let chat_reader = Arc::new(FakeChatReader {
+        seen_profiles: Mutex::new(Vec::new()),
+        on_call: Mutex::new(None),
+    });
+    let boundary = Boundary {
+        attachments: None,
+        engine: Engine {
+            endpoint: koru_ipc::Endpoint::for_service_channel_root(
+                "bots-test-unused",
+                "internal-debug",
+                &std::path::PathBuf::from("unused"),
+            )
+            .unwrap(),
+            authority: Secret::parse("ab".repeat(32)).unwrap(),
+        },
+        store: memory.client(),
+        chats: Some(chat_reader.clone()),
+        incarnation: Uuid::new_v4(),
+    };
+
+    let grant = serde_json::to_value(CapturedBotPolicy {
+        workspace,
+        destination: workspace,
+        access: koru_delegate_core::BotAccess::Default,
+        selected_pages: Default::default(),
+        connections: Default::default(),
+    })
+    .unwrap();
+    let binding = Binding {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            generation: 1,
+            worker: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+        },
+    };
+    let resolved = Resolution {
+        scope: owner.to_storage(),
+        bot: Uuid::new_v4(),
+        thread: Uuid::new_v4(),
+        binding,
+        captured_grant: grant.clone(),
+        current_grant: grant,
+    };
+    let resolver = ResolverFixture(RefCell::new(Ok(resolved)), RefCell::new(0));
+    let secret = Secret::parse("cd".repeat(32)).unwrap();
+
+    let run_tool = |tool: &str, args: Value| {
+        let call = Call::parse(
+            Uuid::new_v4(),
+            tool.into(),
+            &serde_json::to_vec(&args).unwrap(),
+        )
+        .unwrap();
+        let req = workspace::Request::new(secret.clone(), binding.id, &call).unwrap();
+        execute(&resolver, req, |identity, call| {
+            boundary.read(identity, call)
+        })
+    };
+
+    // Tasks read with empty workspace_ids narrows to home workspace only.
+    let tasks = run_tool("list_tasks", serde_json::json!({})).unwrap();
+    let rows = tasks["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "Review today's roadmap");
+
+    // Workspaces, docs, documentation and files all succeed through the boundary.
+    let listed_ws = run_tool("list_workspaces", serde_json::json!({})).unwrap();
+    assert_eq!(listed_ws["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(listed_ws["workspaces"][0]["id"], workspace.to_storage());
+
+    let listed_docs = run_tool(
+        "list_documents",
+        serde_json::json!({ "workspace_id": workspace.to_storage() }),
+    )
+    .unwrap();
+    assert_eq!(listed_docs["documents"].as_array().unwrap().len(), 1);
+
+    let docs_help = run_tool("get_documentation", serde_json::json!({})).unwrap();
+    assert!(docs_help.is_object());
+
+    let listed_files = run_tool(
+        "list_files",
+        serde_json::json!({ "workspace_id": workspace.to_storage() }),
+    )
+    .unwrap();
+    assert!(listed_files["files"].as_array().unwrap().is_empty());
+
+    // Foreign workspace on list_files refuses with NotAllowed, not StorageUnavailable.
+    assert_eq!(
+        run_tool(
+            "list_files",
+            serde_json::json!({ "workspace_id": sibling.to_storage() }),
+        )
+        .unwrap_err(),
+        Error::NotAllowed
+    );
+
+    // Chat reads pass the Bot's home-workspace placement Profile and preserve refusals.
+    let chats = run_tool("list_chats", serde_json::json!({})).unwrap();
+    assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(*chat_reader.seen_profiles.lock().unwrap(), vec![profile_a]);
+    assert_eq!(
+        run_tool(
+            "search_chats",
+            serde_json::json!({ "query": "brief", "cursor": "bad" }),
+        )
+        .unwrap_err(),
+        Error::InvalidRequest
+    );
+    assert_eq!(
+        run_tool(
+            "read_chat",
+            serde_json::json!({ "chat_id": Uuid::new_v4().to_string() }),
+        )
+        .unwrap_err(),
+        Error::NotFound
+    );
+
+    // Mid-read placement change during a chat read discards the result and refuses.
+    let store_client = memory.client();
+    *chat_reader.on_call.lock().unwrap() = Some(Box::new(move || {
+        store_client
+            .with_store(move |store| store.move_workspace(workspace, profile_b).unwrap())
+            .unwrap();
+    }));
+    assert_eq!(
+        run_tool("list_chats", serde_json::json!({})).unwrap_err(),
+        Error::NotAllowed
+    );
+
+    // Revocation refuses before touching any adapter.
+    *resolver.0.borrow_mut() = Err(Error::CredentialRevoked);
+    assert_eq!(
+        run_tool("list_tasks", serde_json::json!({})).unwrap_err(),
+        Error::CredentialRevoked
+    );
+
+    drop(boundary);
+    memory.close();
 }
