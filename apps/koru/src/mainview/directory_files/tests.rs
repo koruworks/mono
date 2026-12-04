@@ -301,25 +301,20 @@ fn a_files_actions_are_its_menu_at_the_top_right() {
         .filter(|a| !matches!(a, MenuAction::Divider))
         .copied()
         .collect();
-    assert_eq!(rows, Action::ALL.map(MenuAction::File));
-    let enabled = view.enabled_items(view.menu.as_ref().unwrap());
-    assert!(!enabled[0], "nothing to save in an unchanged file");
-    assert!(enabled[1], "reload");
+    assert_eq!(rows, Action::ALL.map(MenuAction::File), "no Save row");
+    let labels: Vec<_> = rows.iter().map(|row| row.label()).collect();
+    assert_eq!(labels[..3], ["Save a copy…", "Rename…", "Reload from disk"]);
+    assert_eq!(labels[4..], ["Open in default app", "Copy path"]);
     view.menu = None;
 
+    // **Edits save themselves**: a second after the last keystroke the
+    // write goes out, with nothing pressed.
     View::paste_text(&mut view, &mut workspace.ws, "more");
-    assert!(view.open_document_menu(button));
-    let enabled = view.enabled_items(view.menu.as_ref().unwrap());
-    assert!(enabled[0], "a changed file can be saved");
-    view.menu = None;
-    assert!(view.run_menu_action_for_test(
-        MenuSubject::File { tab: id },
-        MenuAction::File(Action::Save)
-    ));
-    assert!(
-        view.file_view_mut(id).unwrap().is_saving(),
-        "the save went out"
-    );
+    let file = view.file_view_mut(id).unwrap();
+    assert!(!file.is_saving(), "not on every keystroke");
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    file.tick(later);
+    assert!(file.is_saving(), "the autosave went out");
 }
 
 /// **A click on a text file opens it in the tab in front** (the user's note

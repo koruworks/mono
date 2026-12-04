@@ -13,15 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
-use koru_draw::{geometry::Rect, scene, theme};
-use koru_ui::button::{ActionButton, ActionStyle};
-use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use super::{Action, NotepadView, label};
-
-/// The banner's height: one compact button and its air.
-pub(super) const BANNER_H: f32 = 40.0;
+use super::{Action, NotepadView};
 
 pub(super) struct Preview {
     pub(super) path: PathBuf,
@@ -29,8 +23,6 @@ pub(super) struct Preview {
     pub(super) convert: bool,
     /// Whether the workspace in front has an attached folder to add it to.
     pub(super) folders: bool,
-    /// Where each banner button was last drawn.
-    buttons: Vec<(Rect, Action)>,
 }
 
 /// What a preview offers, in the banner's order.
@@ -60,14 +52,6 @@ pub(super) fn reads_only(key: &Key, mods: ModifiersState) -> bool {
     }
 }
 
-fn action_label(action: Action) -> &'static str {
-    label(match action {
-        Action::Convert => koru_i18n::Key::FilePreviewConvert,
-        Action::AddToFolder => koru_i18n::Key::FilePreviewAddToFolder,
-        _ => koru_i18n::Key::FilePreviewImportFile,
-    })
-}
-
 impl NotepadView {
     /// A read-only preview of the file at `path`, which no attached folder
     /// holds. `convert` says whether an importer makes it a Koru document.
@@ -85,7 +69,6 @@ impl NotepadView {
             path,
             convert,
             folders: false,
-            buttons: Vec::new(),
         });
         Some(view)
     }
@@ -131,85 +114,6 @@ impl NotepadView {
             Action::AddToFolder => preview.folders && self.buffer.is_some(),
             Action::ImportFile => true,
             _ => false,
-        }
-    }
-
-    /// The banner's height when this is a preview, else nothing.
-    pub(super) fn banner_h(&self) -> f32 {
-        if self.preview.is_some() {
-            BANNER_H
-        } else {
-            0.0
-        }
-    }
-
-    /// The banner's button under `(x, y)`, if any.
-    pub(super) fn banner_hit(&self, x: f32, y: f32) -> Option<Action> {
-        self.preview.as_ref().and_then(|preview| {
-            preview
-                .buttons
-                .iter()
-                .find(|(rect, _)| rect.contains(x, y))
-                .map(|(_, action)| *action)
-        })
-    }
-
-    /// The band across the top: what this is, and what it can become —
-    /// centred as a group, the way the preview's own content is.
-    pub(super) fn draw_banner(&mut self, canvas: &mut Scene, root: Affine) {
-        if self.preview.is_none() {
-            return;
-        }
-        let w = self.viewport.w;
-        scene::fill(
-            canvas,
-            root,
-            theme::p().status_bg,
-            &scene::rect(0.0, 0.0, w, BANNER_H),
-        );
-        scene::fill(
-            canvas,
-            root,
-            theme::p().panel_border,
-            &scene::rect(0.0, BANNER_H - 1.0, w, 1.0),
-        );
-        let text = koru_i18n::fill(label(koru_i18n::Key::FilePreviewBanner), &[&self.name]);
-        let layout = self.engine.simple_layout(&text, theme::role::hint());
-        let actions = self.preview_actions();
-        let widths: Vec<f32> = actions
-            .iter()
-            .map(|action| {
-                ActionButton::new(action_label(*action), ActionStyle::Secondary, None)
-                    .width(&mut self.engine)
-            })
-            .collect();
-        let total = layout.width()
-            + widths
-                .iter()
-                .map(|width| width + ActionButton::GAP + 6.0)
-                .sum::<f32>()
-            + 6.0;
-        let mut x = ((w - total) * 0.5).max(12.0);
-        let text_y = (BANNER_H - layout.height()) * 0.5;
-        scene::draw_layout(canvas, root, &layout, x, text_y, Some(theme::p().row_hint));
-        x += layout.width() + 12.0;
-        let button_y = (BANNER_H - ActionButton::H) * 0.5;
-        let pointer = self.pointer;
-        let mut buttons = Vec::with_capacity(actions.len());
-        for (action, width) in actions.into_iter().zip(widths) {
-            let rect = Rect::new(x, button_y, width, ActionButton::H);
-            ActionButton::new(action_label(action), ActionStyle::Secondary, None).draw(
-                canvas,
-                root,
-                &mut self.engine,
-                rect,
-                rect.contains(pointer.0, pointer.1),
-            );
-            buttons.push((rect, action));
-            x += width + ActionButton::GAP + 6.0;
-        }
-        if let Some(preview) = &mut self.preview {
-            preview.buttons = buttons;
         }
     }
 }

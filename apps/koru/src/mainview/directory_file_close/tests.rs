@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use crate::notepad_view::{NotepadRequest, NotepadView};
+use crate::notepad_view::{FileFailure, NotepadRequest, NotepadView, Problem};
 use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
 
 fn dirty_file(view: &mut MainView) -> u64 {
@@ -24,12 +24,41 @@ fn dirty_file(view: &mut MainView) -> u64 {
     id
 }
 
+/// The one write a tab asked for, by id.
+fn save_request(file: &mut NotepadView) -> u64 {
+    file.take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            NotepadRequest::Save { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .expect("a save was asked for")
+}
+
+/// **A tab whose edits cannot be saved**: its write failed, and failed
+/// again. Only such a tab makes a close ask; a healthy one saves itself.
+fn blocked_file(view: &mut MainView) -> u64 {
+    let id = dirty_file(view);
+    let file = view.file_view_mut(id).unwrap();
+    for _ in 0..2 {
+        file.request_save();
+        let request = save_request(file);
+        assert!(file.apply_save_error(
+            request,
+            FileFailure::Other("Access is denied. (os error 5)".into()),
+            vec![]
+        ));
+    }
+    assert!(matches!(file.problem(), Some(Problem::SaveFailed(_))));
+    id
+}
+
 #[test]
 fn root_removal_reuses_each_windows_guard_and_ignores_unrelated_dirty_files() {
     let (mut first, _) = super::super::harness::container();
     let (mut second, _) = super::super::harness::container();
-    let affected = dirty_file(&mut first);
-    let unrelated = dirty_file(&mut second);
+    let affected = blocked_file(&mut first);
+    let unrelated = blocked_file(&mut second);
     let root = first.file_view_mut(affected).unwrap().target().root;
     let transition = RuntimeTransition::RemoveDirectoryRoot {
         operation: 18,
@@ -50,7 +79,7 @@ fn root_removal_reuses_each_windows_guard_and_ignores_unrelated_dirty_files() {
 #[test]
 fn tab_cancel_keeps_every_buffer_and_discard_cannot_accept_a_later_revision() {
     let (mut view, _) = super::super::harness::container();
-    let id = dirty_file(&mut view);
+    let id = blocked_file(&mut view);
     assert!(view.file_close_tabs_veto(|_| true, false));
     view.file_view_mut(id).unwrap().paste_text("late input");
     view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
@@ -70,8 +99,8 @@ fn tab_cancel_keeps_every_buffer_and_discard_cannot_accept_a_later_revision() {
 #[test]
 fn bulk_close_does_not_drop_the_first_file_until_every_file_is_approved() {
     let (mut view, _) = super::super::harness::container();
-    let first = dirty_file(&mut view);
-    let second = dirty_file(&mut view);
+    let first = blocked_file(&mut view);
+    let second = blocked_file(&mut view);
     assert!(view.file_close_tabs_veto(|_| true, false));
     view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
     assert!(view.file_view_mut(first).is_some());
@@ -81,28 +110,59 @@ fn bulk_close_does_not_drop_the_first_file_until_every_file_is_approved() {
     assert!(view.file_view_mut(second).unwrap().is_dirty());
 }
 
+/// **Autosave's close** (the koru-file-status design): a tab whose edits
+/// can reach its file writes them and closes without a question — waiting
+/// for the exact write, and writing again what was typed while it ran.
 #[test]
-fn save_before_close_waits_for_the_exact_ack_and_later_typing_reprompts() {
+fn closing_a_tab_that_can_save_writes_it_and_closes_without_asking() {
     let (mut view, _) = super::super::harness::container();
     let id = dirty_file(&mut view);
     assert!(view.file_window_close_veto());
-    view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(0));
     let file = view.file_view_mut(id).unwrap();
-    let request = file
-        .take_requests()
-        .into_iter()
-        .find_map(|r| match r {
-            NotepadRequest::Save { request_id, .. } => Some(request_id),
-            _ => None,
-        })
-        .unwrap();
+    let first = save_request(file);
     file.paste_text("after submission");
-    assert!(file.apply_saved(request, "saved".into(), vec![]));
+    assert!(file.apply_saved(first, "saved".into(), vec![]));
     view.maintain_directory_file_close();
     assert!(
-        matches!(view.directory_file_close.flow.as_ref().unwrap().shown, Some((Next::Prompt(found), _, _)) if found == id)
+        matches!(view.directory_file_close.flow.as_ref().unwrap().shown, Some((Next::Wait(found), _, _)) if found == id),
+        "the later typing is written too, never asked about"
     );
-    assert!(view.file_view_mut(id).unwrap().is_dirty());
+    let file = view.file_view_mut(id).unwrap();
+    let second = save_request(file);
+    assert!(file.apply_saved(second, "saved again".into(), vec![]));
+    view.maintain_directory_file_close();
+    assert!(view.directory_file_close.flow.is_none(), "closed");
+    assert!(!view.file_view_mut(id).unwrap().is_dirty());
+}
+
+/// Edits that cannot be saved ask, in the design's words, and offer a copy.
+#[test]
+fn a_tab_that_cannot_save_asks_before_its_edits_are_lost() {
+    let (mut view, _) = super::super::harness::container();
+    let id = blocked_file(&mut view);
+    assert!(view.file_close_tabs_veto(|_| true, false));
+    let choice = view
+        .directory_file_close
+        .flow
+        .as_ref()
+        .and_then(|flow| flow.choice.as_ref())
+        .expect("a question");
+    assert_eq!(choice.title(), "Close note.txt without saving?");
+    assert!(
+        choice.body().contains("Access is denied."),
+        "{}",
+        choice.body()
+    );
+    assert_eq!(choice.labels(), ["Save a copy…", "Discard edits", "Cancel"]);
+    view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(0));
+    assert!(!view.file_close_open(), "the copy is the answer for now");
+    assert!(
+        view.file_view_mut(id)
+            .unwrap()
+            .take_requests()
+            .iter()
+            .any(|r| matches!(r, NotepadRequest::SaveCopy { .. }))
+    );
 }
 
 #[test]
@@ -124,7 +184,7 @@ fn reload_confirmation_cannot_discard_text_added_after_the_prompt() {
 #[test]
 fn workspace_approval_is_bound_to_target_and_revision_and_cancel_revokes_it() {
     let (mut view, _) = super::super::harness::container();
-    let id = dirty_file(&mut view);
+    let id = blocked_file(&mut view);
     let destination = RuntimeTransition::Workspace(koru_core::WorkspaceId::new());
     assert!(view.file_runtime_transition_veto(destination));
     view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
@@ -185,7 +245,7 @@ fn f6_returns_from_chrome_to_file_editor() {
 #[test]
 fn quit_and_relaunch_consent_are_distinct_and_keep_buffers_until_host_exit() {
     let (mut view, _) = super::super::harness::container();
-    let id = dirty_file(&mut view);
+    let id = blocked_file(&mut view);
     assert!(view.file_runtime_transition_veto(RuntimeTransition::Quit));
     view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
     assert!(view.file_view_mut(id).unwrap().is_dirty());
@@ -198,7 +258,7 @@ fn quit_and_relaunch_consent_are_distinct_and_keep_buffers_until_host_exit() {
 #[test]
 fn pending_copy_keeps_original_buffer_until_ack_then_still_requires_a_choice() {
     let (mut view, _) = super::super::harness::container();
-    let id = dirty_file(&mut view);
+    let id = blocked_file(&mut view);
     let file = view.file_view_mut(id).unwrap();
     file.request_save_copy();
     let request = file
@@ -234,7 +294,7 @@ fn archive_and_delete_resume_the_exact_operation_after_discard() {
         RuntimeTransition::DeleteWorkspace(workspace),
     ] {
         let (mut view, _) = super::super::harness::container();
-        let id = dirty_file(&mut view);
+        let id = blocked_file(&mut view);
         assert!(view.file_runtime_transition_veto(target));
         view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
         assert!(!view.file_runtime_transition_veto(target));
@@ -261,17 +321,8 @@ fn a_new_transition_replaces_the_dialog_without_dropping_its_pending_save() {
     let new = RuntimeTransition::NativeNavigation(2);
     assert!(view.file_runtime_transition_veto(old));
     let old_instance = view.directory_file_close.flow.as_ref().unwrap().instance;
-    view.file_close_answer(koru_ui::ChoiceOutcome::Chosen(0));
-    let request = view
-        .file_view_mut(id)
-        .unwrap()
-        .take_requests()
-        .into_iter()
-        .find_map(|r| match r {
-            NotepadRequest::Save { request_id, .. } => Some(request_id),
-            _ => None,
-        })
-        .unwrap();
+    // The close saved the tab itself; nothing was asked.
+    let request = save_request(view.file_view_mut(id).unwrap());
     assert!(view.file_runtime_transition_veto(new));
     assert_ne!(
         view.directory_file_close.flow.as_ref().unwrap().instance,

@@ -47,6 +47,7 @@ impl MainView {
             self.directory_ui.refresh_requested.set(true);
             return;
         };
+        let folder = self.directory_root_name(root);
         self.directory_removal.removed.insert(root);
         self.directory_files.recents.remove_root(root);
         self.recents_stale = true;
@@ -70,7 +71,7 @@ impl MainView {
                 }) {
                     close.push(index);
                 } else {
-                    file.root_removed();
+                    file.folder_removed(folder.clone());
                 }
             }
             let changed = !close.is_empty();

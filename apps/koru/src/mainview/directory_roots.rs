@@ -586,6 +586,38 @@ impl MainView {
             .unwrap_or_default()
     }
 
+    /// The file at `target` on disk, while its attached folder is known.
+    pub(super) fn directory_file_path(&self, target: &DirectoryTarget) -> Option<PathBuf> {
+        let snapshot = self.directory_ui.snapshot.as_ref()?;
+        let binding = snapshot
+            .roots
+            .iter()
+            .find(|state| state.root.id == target.root)?;
+        let root = binding.root.path.to_path_buf().ok()?;
+        let relative = target.relative.to_path_buf().ok()?;
+        Some(shown_path(&root.join(relative)))
+    }
+
+    /// The name of attached folder `root`, as its tree shows it.
+    pub(super) fn directory_root_name(&self, root: DirectoryRootId) -> Option<String> {
+        let snapshot = self.directory_ui.snapshot.as_ref()?;
+        let binding = snapshot.roots.iter().find(|state| state.root.id == root)?;
+        let path = binding.root.path.to_path_buf().ok()?;
+        Some(
+            path.file_name()
+                .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+                .into_owned(),
+        )
+    }
+
+    /// Show `path` in the system's file manager, off the window thread.
+    pub(super) fn reveal_on_disk(&mut self, path: PathBuf) {
+        self.directory_ui.work(RequestKind::External, move |_| {
+            koru_workspace_host::reveal::reveal(&path).map_err(|e| e.to_string())?;
+            Ok(Answer::Opened)
+        });
+    }
+
     fn cancel_directory_launch(&mut self) {
         self.directory_ui.cancel_launch();
     }

@@ -736,6 +736,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/notepad_view/preview.rs"),
     ),
     (
+        "apps/koru/src/notepad_view/status.rs",
+        include_str!("../../../../../../../apps/koru/src/notepad_view/status.rs"),
+    ),
+    (
         "apps/koru/src/notepad_view/rename.rs",
         include_str!("../../../../../../../apps/koru/src/notepad_view/rename.rs"),
     ),
@@ -2050,6 +2054,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "state",
                 Module::Excluded("data: retained file editor and save state"),
             ),
+            ("status", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "text_access",
                 Module::Excluded(

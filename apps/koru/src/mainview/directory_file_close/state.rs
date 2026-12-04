@@ -31,6 +31,9 @@ impl Guard {
             approvals: Vec::new(),
         }
     }
+    pub fn targets(&self) -> Vec<u64> {
+        self.targets.clone()
+    }
     pub fn discard(&mut self, tab: u64, revision: u64) {
         if !self.targets.contains(&tab) {
             return;

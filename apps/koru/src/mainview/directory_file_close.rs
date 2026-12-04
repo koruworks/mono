@@ -57,6 +57,26 @@ impl MainView {
             .collect()
     }
 
+    /// **Autosave's half of closing**: a tab whose edits can still reach its
+    /// file writes them now, and the close waits for that rather than asking.
+    /// Only edits that cannot be saved are a question.
+    fn flush_file_tabs(&mut self, ids: &[u64]) {
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if !ids.contains(&tab.id) {
+                    continue;
+                }
+                if let Some(file) = tab.notepad_view_mut()
+                    && file.is_dirty()
+                    && !file.is_saving()
+                    && file.can_flush()
+                {
+                    file.request_save();
+                }
+            }
+        }
+    }
+
     fn focus_file_tab(&mut self, id: u64) {
         let found = self.panes.iter_groups().find_map(|(path, group)| {
             group
@@ -163,6 +183,7 @@ impl MainView {
         {
             return true;
         }
+        self.flush_file_tabs(&ids);
         let guard = Guard::new(ids);
         if guard.next(&self.file_snapshots()) == Next::Ready {
             return false;
@@ -210,6 +231,7 @@ impl MainView {
             self.directory_file_close.flow = Some(flow);
             return false;
         }
+        self.flush_file_tabs(&flow.guard.targets());
         let next = flow.guard.next(&self.file_snapshots());
         if next == Next::Ready {
             self.finish_file_close(flow);
@@ -223,14 +245,14 @@ impl MainView {
             self.directory_file_close.flow = Some(flow);
             return false;
         };
+        let name = file.name().to_owned();
         let body = if matches!(next, Next::Wait(_)) {
             label(koru_i18n::Key::DirectorySavingBody).to_owned()
         } else {
-            let mut body =
-                label(koru_i18n::Key::DirectoryUnsavedBody).replace("{file}", file.name());
-            if let Some(notice) = file.notice() {
+            let mut body = label(koru_i18n::Key::FileCloseBlockedBody).to_owned();
+            if let Some(reason) = file.problem_reason() {
                 body.push_str("\n\n");
-                body.push_str(notice);
+                body.push_str(&reason);
             }
             body
         };
@@ -242,11 +264,16 @@ impl MainView {
                     .answer(label(koru_i18n::Key::DirectoryCancel))
                     .defaulting_to(0)
             } else {
-                koru_ui::Choice::new(label(koru_i18n::Key::DirectoryUnsavedTitle), &body)
-                    .answer(label(koru_i18n::Key::DirectorySave))
-                    .answer(label(koru_i18n::Key::DirectoryDiscard))
-                    .answer(label(koru_i18n::Key::DirectoryCancel))
-                    .defaulting_to(0)
+                // The design's *Close While Blocked*: the edits could not be
+                // saved, so the way to keep them is a copy elsewhere.
+                koru_ui::Choice::new(
+                    koru_i18n::fill(label(koru_i18n::Key::FileCloseBlockedTitle), &[&name]),
+                    &body,
+                )
+                .answer(label(koru_i18n::Key::DirectorySaveCopy))
+                .answer(label(koru_i18n::Key::FileDiscardEdits))
+                .answer(label(koru_i18n::Key::DirectoryCancel))
+                .defaulting_to(0)
             };
             flow.choice = Some(choice);
             flow.shown = Some((next, body, revision));
@@ -328,21 +355,16 @@ impl MainView {
                 self.maintain_directory_file_close();
                 return;
             }
+            // *Save a copy…*: the close stops here. A tab that cannot save
+            // to its own file edits the copy once it is written, and closes
+            // without a question after that.
             if outcome == ChoiceOutcome::Chosen(0) {
                 if let Some(file) = self.file_view_mut(tab) {
-                    file.request_save();
-                    // A conflict/unavailable file offers Reload/Save a copy in
-                    // its pane. Leave it there; a refused Save never closes it.
-                    if !file.is_saving() {
-                        if let Intent::Replacement(target) = flow.intent {
-                            self.ask_pane(PaneRequest::CancelRuntimeTransition(target));
-                        }
-                        return;
-                    }
+                    file.request_save_copy();
                 }
-                flow.shown = None;
-                self.directory_file_close.flow = Some(flow);
-                self.maintain_directory_file_close();
+                if let Intent::Replacement(target) = flow.intent {
+                    self.ask_pane(PaneRequest::CancelRuntimeTransition(target));
+                }
                 return;
             }
             if outcome == ChoiceOutcome::Chosen(1) {

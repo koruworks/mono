@@ -11,7 +11,11 @@ pub struct ReadBaseline {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadIntent {
     Check,
-    Reload { discard_changes: bool },
+    Reload {
+        discard_changes: bool,
+    },
+    /// *Keep mine*: learn what is on disk now, to write over it.
+    Adopt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

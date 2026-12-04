@@ -14,7 +14,6 @@ pub enum RenameOutcome {
 pub(super) struct Pending {
     operation: u64,
     status: FileStatus,
-    notice: Option<String>,
     read_intent: Option<ReadIntent>,
     pub(super) queued_save: Option<NotepadRequest>,
 }
@@ -46,11 +45,9 @@ impl NotepadView {
         self.rename = Some(Pending {
             operation,
             status: self.status,
-            notice: self.notice.take(),
             read_intent,
             queued_save: None,
         });
-        self.notice = Some(label(koru_i18n::Key::DirectoryRenaming).into());
         true
     }
 
@@ -71,16 +68,12 @@ impl NotepadView {
                     path.file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                 }) else {
-                    self.fail_rename(
-                        pending.queued_save,
-                        koru_i18n::Key::DirectoryRenameUnconfirmed,
-                    );
+                    self.fail_rename(pending.queued_save, Disconnect::RenameUnconfirmed);
                     return true;
                 };
                 self.target = target;
                 self.name = name;
                 self.status = pending.status;
-                self.notice = pending.notice;
                 if let Some(NotepadRequest::Save { target, .. }) = &mut pending.queued_save {
                     *target = self.target.clone();
                 }
@@ -88,17 +81,14 @@ impl NotepadView {
             }
             RenameOutcome::Unchanged => {
                 self.status = pending.status;
-                self.notice = pending.notice;
                 self.release_rename_save(pending.queued_save, pending.read_intent);
             }
-            RenameOutcome::Unconfirmed => self.fail_rename(
-                pending.queued_save,
-                koru_i18n::Key::DirectoryRenameUnconfirmed,
-            ),
-            RenameOutcome::Detached => self.fail_rename(
-                pending.queued_save,
-                koru_i18n::Key::DirectoryRenamedElsewhere,
-            ),
+            RenameOutcome::Unconfirmed => {
+                self.fail_rename(pending.queued_save, Disconnect::RenameUnconfirmed)
+            }
+            RenameOutcome::Detached => {
+                self.fail_rename(pending.queued_save, Disconnect::RenamedWhileOpening)
+            }
         }
         true
     }
@@ -123,11 +113,11 @@ impl NotepadView {
         }
     }
 
-    fn fail_rename(&mut self, queued: Option<NotepadRequest>, message: koru_i18n::Key) {
+    fn fail_rename(&mut self, queued: Option<NotepadRequest>, reason: Disconnect) {
         self.cancel_queued_save(queued);
         self.target_unconfirmed = true;
         self.status = FileStatus::Unavailable;
-        self.notice = Some(label(message).into());
+        self.problem = Some(Problem::Disconnected(reason));
     }
 
     pub(super) fn abandon_rename(&mut self) {

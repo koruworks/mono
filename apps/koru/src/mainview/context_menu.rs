@@ -1313,23 +1313,8 @@ impl MenuAction {
             MenuAction::OpenInChat => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocumentOpenInChat)
             }
-            MenuAction::File(action) => {
-                use crate::notepad_view::Action;
-                koru_i18n::t(
-                    crate::format::lang(),
-                    match action {
-                        Action::Save => koru_i18n::Key::DirectorySave,
-                        Action::Reload => koru_i18n::Key::DirectoryReload,
-                        Action::SaveCopy => koru_i18n::Key::DirectorySaveCopy,
-                        Action::OpenInApp => koru_i18n::Key::DirectoryOpenInApp,
-                        Action::ShowPlain => koru_i18n::Key::DirectoryOpenPlainText,
-                        Action::ShowFormatted => koru_i18n::Key::DirectoryOpenFormatted,
-                        Action::Convert => koru_i18n::Key::FilePreviewConvert,
-                        Action::AddToFolder => koru_i18n::Key::FilePreviewAddToFolder,
-                        Action::ImportFile => koru_i18n::Key::FilePreviewImportFile,
-                    },
-                )
-            }
+            // The same words the file's banner buttons say.
+            MenuAction::File(action) => crate::notepad_view::action_label(action),
             MenuAction::NewSocialPost => {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::NewPost)
             }
@@ -1723,7 +1708,6 @@ impl MenuAction {
             MenuAction::Close => ShortcutId::CloseTab,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
-            MenuAction::File(crate::notepad_view::Action::Save) => ShortcutId::SaveDirectoryFile,
             MenuAction::MoveTo | MenuAction::MoveNodesTo(_) => ShortcutId::MoveDocument,
             MenuAction::WindowAlwaysOnTop | MenuAction::WindowUnpinTop => ShortcutId::PinWindow,
             MenuAction::HeaderSettings => ShortcutId::Settings,
@@ -1771,7 +1755,6 @@ impl MenuAction {
             // Koru AI's mark, the one the ✦ button this menu replaced wore.
             MenuAction::OpenInChat => Some(koru_draw::icons::SPARKLE),
             MenuAction::File(action) => Some(match action {
-                crate::notepad_view::Action::Save => koru_draw::icons::FLOPPY_DISK,
                 crate::notepad_view::Action::Reload => koru_draw::icons::ARROWS_CLOCKWISE,
                 crate::notepad_view::Action::SaveCopy => koru_draw::icons::COPY,
                 crate::notepad_view::Action::OpenInApp => koru_draw::icons::POP_OUT,
@@ -1780,6 +1763,13 @@ impl MenuAction {
                 crate::notepad_view::Action::Convert => koru_draw::icons::NOTE_PENCIL,
                 crate::notepad_view::Action::AddToFolder => koru_draw::icons::FOLDER,
                 crate::notepad_view::Action::ImportFile => koru_draw::icons::IMPORT,
+                crate::notepad_view::Action::Rename => koru_draw::icons::PENCIL,
+                crate::notepad_view::Action::ShowInFolder => koru_draw::icons::FOLDER,
+                crate::notepad_view::Action::CopyPath => koru_draw::icons::LINK,
+                crate::notepad_view::Action::KeepMine
+                | crate::notepad_view::Action::TryAgain
+                | crate::notepad_view::Action::Reopen => koru_draw::icons::ARROWS_CLOCKWISE,
+                crate::notepad_view::Action::CopyDetails => koru_draw::icons::COPY,
             }),
             MenuAction::Socials | MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::OpenWelcome => Some(koru_draw::icons::HOUSE),
@@ -2792,28 +2782,29 @@ pub fn document_items() -> Vec<MenuAction> {
     vec![MenuAction::OpenInChat]
 }
 
-/// A file's `…`: save, reload, a copy elsewhere, the system's app — and for
-/// a Markdown file, the other way to show it (`view`).
+/// A file's `…` (the koru-file-status design): a copy elsewhere, a new
+/// name, the disk's version; then where the file lives — in the file
+/// manager, in its own app, as a path. A Markdown file also offers the other
+/// way to show it (`view`). There is no Save: edits save themselves.
 ///
 /// A preview offers what its file can become first — the banner's buttons,
 /// reachable from the keyboard and a screen reader here — and keeps only
-/// the rows that read it: nothing in a preview can be saved.
+/// the rows that read it: nothing in a preview can be saved or renamed.
 pub fn open_file_items(
     view: Option<crate::notepad_view::Action>,
     preview: &[crate::notepad_view::Action],
 ) -> Vec<MenuAction> {
-    let [save, reload, copy, open] = crate::notepad_view::Action::ALL.map(MenuAction::File);
-    if !preview.is_empty() {
+    let [copy, rename, reload, reveal, open, path] =
+        crate::notepad_view::Action::ALL.map(MenuAction::File);
+    let mut items: Vec<_> = if preview.is_empty() {
+        vec![copy, rename, reload]
+    } else {
         let mut items: Vec<_> = preview.iter().copied().map(MenuAction::File).collect();
-        items.push(MenuAction::Divider);
-        items.push(reload);
-        items.extend(view.map(MenuAction::File));
-        items.push(open);
-        return items;
-    }
-    let mut items = vec![save, reload, MenuAction::Divider];
+        items.extend([MenuAction::Divider, reload]);
+        items
+    };
     items.extend(view.map(MenuAction::File));
-    items.extend([copy, open]);
+    items.extend([MenuAction::Divider, reveal, open, path]);
     items
 }
 

@@ -8,10 +8,12 @@ mod formatted;
 mod preview;
 mod rename;
 mod state;
+mod status;
 mod text_access;
 pub use rename::RenameOutcome;
 use state::{ReadDecision, SaveState};
 pub use state::{ReadIntent, ReadTicket};
+pub use status::{Disconnect, Problem, action_label};
 
 use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
 use koru_core::schema::WorkspaceDoc;
@@ -66,9 +68,12 @@ pub enum NotepadRequest {
         base: String,
         snapshot: Vec<u8>,
     },
-    /// A preview's banner or menu chose what the file becomes: the
-    /// container converts, copies or imports it.
-    Preview(Action),
+    /// An action only the container can carry out: what a preview becomes,
+    /// a rename, showing or copying the file's path, copying a problem's
+    /// details.
+    Run(Action),
+    /// An edit was refused; the container says so in a toast.
+    EditRejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +112,16 @@ pub struct NotepadView {
     pending_read: Option<ReadTicket>,
     pending_copy: Option<u64>,
     requests: Vec<NotepadRequest>,
-    notice: Option<String>,
+    /// Why autosave has stopped, if it has: the banner.
+    problem: Option<Problem>,
+    /// The autosave, retry and label clocks.
+    timers: status::Timers,
+    /// The server's reason a file cannot be shown, for its empty state.
+    unsupported: Option<String>,
+    /// Where the banner's or empty state's buttons were last drawn.
+    surface_buttons: Vec<(Rect, Action)>,
+    /// Where the banner ended when last drawn; the status row starts there.
+    banner_bottom: f32,
     recovery_paths: Vec<DirectoryPath>,
     viewport: Rect,
     content_top: f32,
@@ -127,7 +141,6 @@ pub struct NotepadView {
 /// menu a page's `…` opens — and asks the view which rows can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Save,
     Reload,
     SaveCopy,
     OpenInApp,
@@ -141,15 +154,32 @@ pub enum Action {
     AddToFolder,
     /// A preview's file, imported as a file of the workspace.
     ImportFile,
+    /// The file changed outside Koru: write these edits over it.
+    KeepMine,
+    /// Write again, or reach the file again.
+    TryAgain,
+    /// Reach the file again after it moved while opening.
+    Reopen,
+    /// Put a problem's raw message on the clipboard.
+    CopyDetails,
+    /// Rename the file, as the folder tree's menu does.
+    Rename,
+    /// Show the file in the system's file manager.
+    ShowInFolder,
+    /// Put the file's full path on the clipboard.
+    CopyPath,
 }
 
 impl Action {
-    /// The menu's rows, in order.
-    pub const ALL: [Action; 4] = [
-        Action::Save,
-        Action::Reload,
+    /// The menu's rows, in order. Saving is not one: edits save themselves,
+    /// and Ctrl+S still writes at once.
+    pub const ALL: [Action; 6] = [
         Action::SaveCopy,
+        Action::Rename,
+        Action::Reload,
+        Action::ShowInFolder,
         Action::OpenInApp,
+        Action::CopyPath,
     ];
 }
 
@@ -196,7 +226,11 @@ impl NotepadView {
             pending_read: None,
             pending_copy: None,
             requests: Vec::new(),
-            notice: None,
+            problem: None,
+            timers: status::Timers::default(),
+            unsupported: None,
+            surface_buttons: Vec::new(),
+            banner_bottom: 0.0,
             recovery_paths: Vec::new(),
             viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             content_top: 76.0,
@@ -280,8 +314,10 @@ impl NotepadView {
     pub fn recovery_paths(&self) -> &[DirectoryPath] {
         &self.recovery_paths
     }
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+    /// What the banner says is wrong, for a dialog that has to say it too.
+    pub fn problem_reason(&self) -> Option<String> {
+        self.problem.as_ref()?;
+        self.banner().and_then(|banner| banner.reason)
     }
 
     fn record_recovery(&mut self, paths: Vec<DirectoryPath>) {
@@ -321,7 +357,7 @@ impl NotepadView {
         let (left, width) = self.chrome_column();
         Rect::new(
             (left + width - side).max(0.0),
-            self.banner_h() + 8.0,
+            self.banner_bottom + 8.0,
             side,
             side,
         )
@@ -345,13 +381,38 @@ impl NotepadView {
             return false;
         }
         match action {
-            Action::Save => {
+            Action::Reload => !self.root_removed && !self.is_saving(),
+            Action::KeepMine => {
+                self.problem == Some(Problem::Conflict)
+                    && self.buffer.is_some()
+                    && !self.is_saving()
+                    && self.pending_read.is_none()
+            }
+            Action::TryAgain => match &self.problem {
+                Some(Problem::SaveFailed(_)) => !self.is_saving(),
+                Some(Problem::Disconnected(
+                    Disconnect::Unavailable(_) | Disconnect::RenameUnconfirmed,
+                )) => !self.root_removed && self.pending_read.is_none(),
+                _ => false,
+            },
+            Action::Reopen => {
+                self.problem == Some(Problem::Disconnected(Disconnect::RenamedWhileOpening))
+                    && self.pending_read.is_none()
+            }
+            Action::CopyDetails => self
+                .problem
+                .as_ref()
+                .and_then(Problem::details)
+                .is_some_and(|details| !details.is_empty()),
+            Action::Rename => {
                 self.preview.is_none()
-                    && self.status == FileStatus::Ready
-                    && self.is_dirty()
+                    && !self.root_removed
+                    && !self.target_unconfirmed
                     && !self.is_saving()
             }
-            Action::Reload => !self.root_removed && !self.is_saving(),
+            Action::ShowInFolder | Action::CopyPath => {
+                !self.root_removed && !self.target_unconfirmed
+            }
             Action::SaveCopy => {
                 self.preview.is_none() && self.buffer.is_some() && self.pending_copy.is_none()
             }
@@ -418,13 +479,11 @@ impl NotepadView {
                 };
                 if let Some(rename) = &mut self.rename {
                     rename.queued_save = Some(request);
-                    self.notice = Some(label(koru_i18n::Key::DirectoryRenaming).into());
                 } else {
-                    self.notice = None;
                     self.requests.push(request);
                 }
             }
-            Err(_) => self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into()),
+            Err(_) => self.requests.push(NotepadRequest::EditRejected),
         }
     }
 
@@ -453,7 +512,7 @@ impl NotepadView {
                     bytes,
                 });
             }
-            Err(_) => self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into()),
+            Err(_) => self.requests.push(NotepadRequest::EditRejected),
         }
     }
 
@@ -473,13 +532,8 @@ impl NotepadView {
             return true;
         };
         self.record_recovery(recovery_paths);
-        self.notice = match result {
-            Ok(()) => Some(label(koru_i18n::Key::DirectoryCopySaved).into()),
-            Err(message) => Some(format!(
-                "{} {message}",
-                label(koru_i18n::Key::DirectorySaveFailed)
-            )),
-        };
+        // Saying so is the container's: a toast, which can open the copy.
+        let _ = result;
         true
     }
 
@@ -496,11 +550,19 @@ impl NotepadView {
             return false;
         }
         self.record_recovery(recovery_paths);
+        self.timers.retry = None;
+        self.timers.retried = false;
         if self.root_removed {
             self.root_removed();
         } else {
             self.status = FileStatus::Ready;
-            self.notice = None;
+            if matches!(self.problem, Some(Problem::SaveFailed(_))) {
+                self.problem = None;
+            }
+            // Typing went on while it was written: the rest follows.
+            if self.is_dirty() {
+                self.timers.autosave = Some(std::time::Instant::now());
+            }
         }
         true
     }
@@ -518,7 +580,28 @@ impl NotepadView {
             return false;
         }
         self.record_recovery(recovery_paths);
-        self.failure(failure);
+        match failure {
+            FileFailure::ChangedOnDisk => {
+                self.status = FileStatus::ChangedOnDisk;
+                self.problem = Some(Problem::Conflict);
+            }
+            FileFailure::Unavailable(message) => {
+                self.status = FileStatus::Unavailable;
+                self.problem = Some(Problem::Disconnected(Disconnect::Unavailable(message)));
+            }
+            FileFailure::Unsupported(message) => self.problem = Some(Problem::Broken(message)),
+            // **Once more, quietly**, before it is a banner: most failed
+            // writes are a file held open for a moment by something else.
+            FileFailure::Other(message) => {
+                if self.timers.retried {
+                    self.timers.retried = false;
+                    self.problem = Some(Problem::SaveFailed(message));
+                } else {
+                    self.timers.retried = true;
+                    self.timers.retry = Some(std::time::Instant::now() + status::RETRY_AFTER);
+                }
+            }
+        }
         if self.root_removed {
             self.root_removed();
         }
@@ -549,9 +632,23 @@ impl NotepadView {
         self.read(ReadIntent::Reload { discard_changes });
     }
 
+    /// The attached folder holding this file, named `folder`, was removed.
+    pub fn folder_removed(&mut self, folder: Option<String>) {
+        self.problem = Some(Problem::Disconnected(Disconnect::FolderRemoved(folder)));
+        self.root_removed();
+    }
+
     pub fn root_removed(&mut self) {
         self.abandon_rename();
         self.root_removed = true;
+        self.timers.autosave = None;
+        self.timers.retry = None;
+        if !matches!(
+            self.problem,
+            Some(Problem::Disconnected(Disconnect::FolderRemoved(_)))
+        ) {
+            self.problem = Some(Problem::Disconnected(Disconnect::FolderRemoved(None)));
+        }
         self.pending_read = None;
         self.requests.retain(|request| {
             !matches!(
@@ -560,7 +657,24 @@ impl NotepadView {
             )
         });
         self.status = FileStatus::Unavailable;
-        self.notice = Some(label(koru_i18n::Key::DirectoryRootRemoved).into());
+    }
+
+    /// Reach the file again where the tab thinks it is: after it was
+    /// unavailable, or a rename could not be confirmed. A read never writes,
+    /// so this is safe whatever is there now; edits meet it as a conflict.
+    fn reconnect(&mut self) {
+        if self.root_removed || self.pending_read.is_some() {
+            return;
+        }
+        self.target_unconfirmed = false;
+        let intent = if self.buffer.is_some() {
+            ReadIntent::Check
+        } else {
+            ReadIntent::Reload {
+                discard_changes: false,
+            }
+        };
+        self.read(intent);
     }
 
     fn read(&mut self, intent: ReadIntent) {
@@ -581,6 +695,21 @@ impl NotepadView {
             return false;
         }
         self.pending_read = None;
+        // *Keep mine*: what is on disk now becomes the baseline these edits
+        // replace, and they are written over it at once.
+        if ticket.intent == ReadIntent::Adopt {
+            let Some(b) = &mut self.buffer else {
+                return false;
+            };
+            if ticket.baseline != Some(b.saved.baseline()) || b.saved.pending.is_some() {
+                return false;
+            }
+            b.saved.fingerprint = file.fingerprint;
+            self.status = FileStatus::Ready;
+            self.problem = None;
+            self.request_save();
+            return true;
+        }
         let mut decision = match &self.buffer {
             Some(b) => b
                 .saved
@@ -609,28 +738,43 @@ impl NotepadView {
             ReadDecision::Stale => return false,
             ReadDecision::Same => {
                 self.status = FileStatus::Ready;
-                self.notice = None;
+                // The file is reachable and as this tab left it. Only a write
+                // that keeps failing is still a problem.
+                if !matches!(self.problem, Some(Problem::SaveFailed(_))) {
+                    self.problem = None;
+                }
+                if self.is_dirty() {
+                    self.timers.autosave = Some(std::time::Instant::now());
+                }
                 return true;
             }
             ReadDecision::Changed => {
                 if FileText::decode(&file.bytes).is_err() {
                     self.status = FileStatus::Unsupported;
-                    self.notice = Some(label(koru_i18n::Key::DirectoryUnsupported).into());
+                    self.problem = Some(Problem::Broken(
+                        label(koru_i18n::Key::FileNotEditableReason).to_owned(),
+                    ));
                 } else {
                     self.status = FileStatus::ChangedOnDisk;
-                    self.notice = Some(label(koru_i18n::Key::DirectoryExternalChanged).into());
+                    self.problem = Some(Problem::Conflict);
                 }
             }
             ReadDecision::Replace => match FileText::decode(&file.bytes) {
                 Ok(source) => {
                     let was_loaded = self.buffer.is_some();
                     self.install(source, file.fingerprint);
-                    self.notice =
-                        was_loaded.then(|| label(koru_i18n::Key::DirectoryReloaded).into());
+                    if was_loaded {
+                        self.timers.updated_until =
+                            Some(std::time::Instant::now() + status::UPDATED_FOR);
+                    }
                 }
                 Err(_) => {
                     self.status = FileStatus::Unsupported;
-                    self.notice = Some(label(koru_i18n::Key::DirectoryUnsupported).into());
+                    if self.buffer.is_some() {
+                        self.problem = Some(Problem::Broken(
+                            label(koru_i18n::Key::FileNotEditableReason).to_owned(),
+                        ));
+                    }
                 }
             },
         }
@@ -657,31 +801,30 @@ impl NotepadView {
         true
     }
 
+    /// A read that failed: what the tab can say about its file now.
     fn failure(&mut self, failure: FileFailure) {
         match failure {
             FileFailure::Unsupported(message) => {
                 self.status = FileStatus::Unsupported;
-                self.notice = Some(format!(
-                    "{} {message}",
-                    label(koru_i18n::Key::DirectoryUnsupported)
-                ));
+                if self.buffer.is_some() {
+                    self.problem = Some(Problem::Broken(message));
+                } else {
+                    self.unsupported = Some(message);
+                }
             }
             FileFailure::ChangedOnDisk => {
                 self.status = FileStatus::ChangedOnDisk;
-                self.notice = Some(label(koru_i18n::Key::DirectoryExternalChanged).into());
+                self.problem = Some(Problem::Conflict);
             }
             FileFailure::Unavailable(message) => {
                 self.status = FileStatus::Unavailable;
-                self.notice = Some(format!(
-                    "{} {message}",
-                    label(koru_i18n::Key::DirectoryFileUnavailable)
-                ));
+                self.problem = Some(Problem::Disconnected(Disconnect::Unavailable(message)));
             }
             FileFailure::Other(message) => {
                 if self.buffer.is_none() {
                     self.status = FileStatus::Unavailable;
                 }
-                self.notice = Some(message);
+                self.problem = Some(Problem::Broken(message));
             }
         }
     }
@@ -707,7 +850,9 @@ impl NotepadView {
             });
         }
         self.status = FileStatus::Ready;
-        self.notice = None;
+        // Fresh text from the file answers every question about it.
+        self.problem = None;
+        self.unsupported = None;
         // The page is rebuilt from the text that was just read.
         if self.formatted.is_some() {
             self.build_page();
@@ -813,15 +958,20 @@ impl NotepadView {
     }
 
     fn changed(&mut self) {
+        let mut edited = false;
         if let Some(b) = &mut self.buffer {
             let before = b.saved.revision;
             b.saved.observe(b.editor.raw_text());
             if b.saved.revision != before {
                 self.layout_revision = self.layout_revision.wrapping_add(1);
+                edited = true;
             }
             if b.editor.take_edit_rejected() {
-                self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into());
+                self.requests.push(NotepadRequest::EditRejected);
             }
+        }
+        if edited {
+            self.schedule_autosave(std::time::Instant::now());
         }
     }
     fn text_rect(&self) -> Rect {
@@ -838,8 +988,17 @@ impl NotepadView {
             return;
         }
         match action {
-            Action::Save => self.request_save(),
             Action::Reload => self.request_reload(false),
+            Action::KeepMine => self.read(ReadIntent::Adopt),
+            Action::TryAgain if matches!(self.problem, Some(Problem::SaveFailed(_))) => {
+                self.problem = None;
+                self.timers.retried = false;
+                self.request_save();
+            }
+            Action::TryAgain | Action::Reopen => self.reconnect(),
+            Action::CopyDetails | Action::Rename | Action::ShowInFolder | Action::CopyPath => {
+                self.requests.push(NotepadRequest::Run(action));
+            }
             Action::SaveCopy => self.request_save_copy(),
             Action::OpenInApp => self.requests.push(NotepadRequest::OpenInApp {
                 target: self.target.clone(),
@@ -850,7 +1009,7 @@ impl NotepadView {
             // container then opens in this tab as the file it now is.
             Action::AddToFolder => self.copy_buffer(),
             Action::Convert | Action::ImportFile => {
-                self.requests.push(NotepadRequest::Preview(action));
+                self.requests.push(NotepadRequest::Run(action));
             }
         }
     }
@@ -877,7 +1036,12 @@ impl View for NotepadView {
             .chord
             .matches(key, text, mods)
         {
-            self.request_save();
+            // Ctrl+S after a write failed is *Try again*.
+            if matches!(self.problem, Some(Problem::SaveFailed(_))) {
+                self.action(Action::TryAgain);
+            } else {
+                self.request_save();
+            }
             return true;
         }
         // A preview is read: keys that would change it do nothing.
@@ -899,7 +1063,7 @@ impl View for NotepadView {
         handled
     }
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
-        if let Some(action) = self.banner_hit(x, y) {
+        if let Some(action) = self.surface_hit(x, y) {
             self.action(action);
             return true;
         }
@@ -1029,28 +1193,18 @@ impl View for NotepadView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
-        // Save, Reload, Save a copy and Open in app are the `…` menu's, at
-        // the top right (`menu_rect`); the status line keeps the row.
+        // The banner first, across the top; the status row under it, with
+        // the `…` (the container's) at its right.
         self.draw_banner(canvas, root);
-        let status = self.notice.as_deref().unwrap_or_else(|| {
-            // A preview has nothing to save, so a ready one says nothing:
-            // its banner says what it is.
-            if self.preview.is_some() && self.status == FileStatus::Ready {
-                return "";
-            }
-            label(match self.status {
-                FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
-                FileStatus::ChangedOnDisk => koru_i18n::Key::DirectoryExternalChanged,
-                FileStatus::Unavailable => koru_i18n::Key::DirectoryFileUnavailable,
-                FileStatus::Unsupported => koru_i18n::Key::DirectoryUnsupported,
-                FileStatus::Ready if self.is_saving() => koru_i18n::Key::DirectorySaving,
-                FileStatus::Ready if self.is_dirty() => koru_i18n::Key::DirectoryUnsaved,
-                FileStatus::Ready => koru_i18n::Key::DirectorySaved,
-            })
-        });
-        let mut status = status.to_owned();
+        self.banner_bottom = self.banner_h();
+        let (shown, warning) = self
+            .status_label(std::time::Instant::now())
+            .unwrap_or(("", false));
+        let mut status = shown.to_owned();
         if let Some(recovery) = self.recovery_label() {
-            status.push('\n');
+            if !status.is_empty() {
+                status.push('\n');
+            }
             status.push_str(&recovery);
         }
         let menu = self.menu_rect();
@@ -1061,8 +1215,13 @@ impl View for NotepadView {
             (menu.x - left - 8.0).max(1.0),
         );
         let status_y = menu.y + ((menu.h - layout.height()) * 0.5).max(0.0);
-        scene::draw_layout(canvas, root, &layout, left, status_y, None);
+        let ink = warning.then(|| theme::p().notice_fg);
+        scene::draw_layout(canvas, root, &layout, left, status_y, ink);
         self.content_top = (status_y + layout.height()).max(menu.y + menu.h) + 12.0;
+        if self.not_editable() {
+            self.draw_not_editable(canvas, root, self.content_top);
+            return;
+        }
         if self.formatted.is_some() {
             self.draw_page(canvas, images, root, caret_on, pointer);
             return;

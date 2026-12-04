@@ -83,21 +83,23 @@ impl NotepadView {
             }
             children.push(editor);
         }
-        let key = match self.status {
-            FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
-            FileStatus::Ready if self.is_saving() => koru_i18n::Key::DirectorySaving,
-            FileStatus::Ready if self.is_dirty() => koru_i18n::Key::DirectoryUnsaved,
-            FileStatus::Ready => koru_i18n::Key::DirectorySaved,
-            FileStatus::ChangedOnDisk => koru_i18n::Key::DirectoryExternalChanged,
-            FileStatus::Unavailable => koru_i18n::Key::DirectoryFileUnavailable,
-            FileStatus::Unsupported => koru_i18n::Key::DirectoryUnsupported,
-        };
-        children
-            .push(SemanticNode::new(cx.occurrence("status"), Role::Label).with_label(label(key)));
-        if let Some(notice) = &self.notice {
+        // The words the status row shows, never a blank: a reader asking
+        // what state the file is in gets an answer.
+        let status = self
+            .status_label(std::time::Instant::now())
+            .map(|(text, _)| text)
+            .unwrap_or_else(|| {
+                label(match self.status {
+                    FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
+                    FileStatus::Unsupported => koru_i18n::Key::FileNotEditableTitle,
+                    _ => koru_i18n::Key::DirectorySaved,
+                })
+            });
+        children.push(SemanticNode::new(cx.occurrence("status"), Role::Label).with_label(status));
+        if let Some(text) = self.banner_text() {
             children.push(
                 SemanticNode::new(cx.occurrence("notice"), Role::Alert)
-                    .with_label(notice)
+                    .with_label(text)
                     .announcing(accesskit::Live::Polite),
             );
         }
@@ -134,7 +136,7 @@ impl NotepadView {
             .f32(self.viewport.h)
             .f32(self.content_top)
             .bool(self.focused)
-            .str(self.notice.as_deref().unwrap_or(""))
+            .str(self.banner_text().as_deref().unwrap_or(""))
             .bool(self.is_dirty())
             .bool(self.is_saving())
             .u64(self.status as u64);

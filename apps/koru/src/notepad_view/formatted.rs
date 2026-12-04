@@ -21,7 +21,7 @@
 //! out, and the snapshot that comes back is opened. Until it does, the pane
 //! says *Loading*.
 
-use super::{Action, NotepadRequest, NotepadView, label};
+use super::{Action, NotepadRequest, NotepadView, Problem};
 use crate::result_document::ResultDocument;
 
 /// What the pane does once the page's text is back in the buffer.
@@ -160,7 +160,7 @@ impl NotepadView {
             return;
         };
         let Some(snapshot) = page.snapshot() else {
-            self.notice = Some(label(koru_i18n::Key::DirectorySaveFailed).into());
+            self.problem = Some(Problem::Broken(String::new()));
             return;
         };
         formatted.writing = Some(Writing {
@@ -168,7 +168,6 @@ impl NotepadView {
             from: page.version(),
             then,
         });
-        self.notice = None;
         self.requests.push(NotepadRequest::WritePage {
             request_id,
             base,
@@ -192,7 +191,8 @@ impl NotepadView {
         }
         let writing = formatted.writing.take().expect("checked");
         let Some(text) = text else {
-            self.notice = Some(label(koru_i18n::Key::DirectorySaveFailed).into());
+            // The page would not become text: the edits stay, and say so.
+            self.problem = Some(Problem::Broken(String::new()));
             return true;
         };
         if let Some(page) = &mut formatted.page {
@@ -267,6 +267,7 @@ impl NotepadView {
                 b.saved.touch();
             }
             self.layout_revision = self.layout_revision.wrapping_add(1);
+            self.schedule_autosave(std::time::Instant::now());
         }
     }
 

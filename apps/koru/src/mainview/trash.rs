@@ -574,6 +574,9 @@ impl MainView {
                     super::ToastPayload::ReopenFeedback => {
                         koru_workspace_host::View::open_feedback_tab(self);
                     }
+                    super::ToastPayload::OpenDirectoryFile(target) => {
+                        self.open_directory_file(target);
+                    }
                     super::ToastPayload::TaskAdded {
                         document,
                         node,

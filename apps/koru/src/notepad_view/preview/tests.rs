@@ -4,7 +4,6 @@
 //! offered as what it can become.
 
 use super::super::*;
-use super::BANNER_H;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 const FILE: &str = "# Notes\n\nA line.\n";
@@ -65,7 +64,6 @@ fn a_preview_reads_but_never_changes_or_saves() {
         None,
         ModifiersState::empty()
     ));
-    assert!(!view.enabled(Action::Save));
     assert!(!view.enabled(Action::SaveCopy));
     assert!(view.enabled(Action::OpenInApp));
 }
@@ -98,12 +96,9 @@ fn its_actions_ask_the_container_and_add_to_folder_copies_the_bytes() {
     let requests = view.take_requests();
     assert!(matches!(
         requests[0],
-        NotepadRequest::Preview(Action::ImportFile)
+        NotepadRequest::Run(Action::ImportFile)
     ));
-    assert!(matches!(
-        requests[1],
-        NotepadRequest::Preview(Action::Convert)
-    ));
+    assert!(matches!(requests[1], NotepadRequest::Run(Action::Convert)));
     assert!(
         matches!(&requests[2], NotepadRequest::SaveCopy { bytes, .. } if bytes == FILE.as_bytes())
     );
@@ -125,10 +120,12 @@ fn a_press_on_a_banner_button_runs_it() {
         false,
         (0.0, 0.0),
     );
-    let (rect, action) = view.preview.as_ref().unwrap().buttons[0];
+    let (rect, action) = view.surface_buttons[0];
     assert_eq!(action, Action::ImportFile);
-    assert!(rect.y + rect.h <= BANNER_H, "inside the banner");
-    assert!(view.menu_rect().y >= BANNER_H, "the … sits below it");
+    assert!(
+        view.menu_rect().y >= rect.y + rect.h,
+        "the … sits below the banner"
+    );
     let mut window =
         WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").expect("a workspace");
     assert!(View::mouse_down(
@@ -140,6 +137,6 @@ fn a_press_on_a_banner_button_runs_it() {
     ));
     assert!(matches!(
         view.take_requests()[..],
-        [NotepadRequest::Preview(Action::ImportFile)]
+        [NotepadRequest::Run(Action::ImportFile)]
     ));
 }

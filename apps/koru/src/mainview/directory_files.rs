@@ -20,10 +20,20 @@ pub(super) struct DirectoryFiles {
     pub(super) recents: RecentFiles,
     jobs: Vec<Job>,
     copies: Vec<(u64, u64, Vec<u8>)>,
+    /// Copies a tab becomes once written, `(tab, request, revision)`: a
+    /// preview's *Add to folder*, or a tab that cannot save to its own file.
+    /// Only while the tab is still at that revision — typing during the
+    /// picker keeps the tab where it is.
+    adopting: Vec<(u64, u64, u64)>,
     restored: Vec<u64>,
     explicit_loads: std::collections::HashSet<u64>,
     pub(super) reactivated: Cell<bool>,
     focused: Option<u64>,
+    /// Copies that failed this pass, said in a toast once the views are done.
+    failed_copies: Vec<String>,
+    /// What the last *Copy path* or *Copy details* put on the clipboard.
+    #[cfg(test)]
+    pub(super) clipboard: Option<String>,
 }
 struct Job {
     tab: u64,
@@ -86,16 +96,42 @@ impl Failure {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalReadOnly),
                 f.message
             )),
+            // The file or its folder cannot be reached: the tab is
+            // disconnected from it.
+            PublicError::Failure(f)
+                if matches!(
+                    f.code.as_str(),
+                    "not_found" | "directory_unavailable" | "directory_root_unavailable"
+                ) =>
+            {
+                FileFailure::Unavailable(f.message.clone())
+            }
+            // It was reached and refused — access denied, a disk error: the
+            // write failed, and says why.
+            PublicError::Failure(f) => FileFailure::Other(f.message.clone()),
             _ => FileFailure::Unavailable(error.to_string()),
         };
         Self { failure, recovery }
     }
 }
+fn label_of(key: koru_i18n::Key) -> &'static str {
+    koru_i18n::t(crate::format::lang(), key)
+}
+
 impl DirectoryFiles {
+    /// The next instant a file tab's clock has something to do.
+    pub(super) fn tabs_deadline<'a>(
+        tabs: impl Iterator<Item = &'a crate::notepad_view::NotepadView>,
+    ) -> Option<Instant> {
+        tabs.filter_map(crate::notepad_view::NotepadView::wake_at)
+            .min()
+    }
+
     /// Drop everything in flight for tab `id`, whose file was replaced.
     fn forget_tab(&mut self, id: u64) {
         self.jobs.retain(|job| job.tab != id);
         self.copies.retain(|(tab, _, _)| *tab != id);
+        self.adopting.retain(|(tab, _, _)| *tab != id);
         self.restored.retain(|tab| *tab != id);
         self.explicit_loads.remove(&id);
     }
@@ -362,9 +398,96 @@ impl MainView {
         }
     }
 
-    /// The preview in tab `id` was added to an attached folder as `target`:
-    /// the tab is that file now, editable, read through the Store.
-    fn replace_preview(&mut self, id: u64, target: DirectoryTarget) -> bool {
+    /// A toast about a file: an event that is already over.
+    fn file_toast(
+        &mut self,
+        message: String,
+        action: Option<&'static str>,
+        payload: super::ToastPayload,
+    ) {
+        self.toast = Some((
+            koru_ui::Toast::new(message, action, Instant::now()),
+            payload,
+        ));
+    }
+
+    /// The file tab `tab` on disk: a preview's own path, or its attached
+    /// folder's path joined with where the file sits in it.
+    fn file_tab_path(&mut self, tab: u64) -> Option<PathBuf> {
+        let view = self.file_view_mut(tab)?;
+        if let Some(path) = view.preview_path() {
+            return Some(path.to_path_buf());
+        }
+        let target = view.target().clone();
+        self.directory_file_path(&target)
+    }
+
+    /// What a file tab asked the window to do: the things only the window can.
+    fn run_file_action(&mut self, tab: u64, action: crate::notepad_view::Action) {
+        use crate::notepad_view::Action;
+        match action {
+            Action::Convert | Action::ImportFile => {
+                if let Some(path) = self
+                    .file_view_mut(tab)
+                    .and_then(|view| view.preview_path().map(std::path::Path::to_path_buf))
+                {
+                    self.import_preview(action, path);
+                }
+            }
+            Action::Rename => {
+                if let Some(target) = self.file_view_mut(tab).map(|view| view.target().clone()) {
+                    self.start_directory_entry_prompt(
+                        target,
+                        super::directory_mutations::EntryAction::Rename,
+                    );
+                }
+            }
+            Action::ShowInFolder => {
+                if let Some(path) = self.file_tab_path(tab) {
+                    self.reveal_on_disk(path);
+                }
+            }
+            Action::CopyPath => {
+                if let Some(path) = self.file_tab_path(tab) {
+                    self.put_file_text(path.to_string_lossy().into_owned());
+                    self.file_toast(
+                        label_of(koru_i18n::Key::FilePathCopied).to_owned(),
+                        None,
+                        super::ToastPayload::None,
+                    );
+                }
+            }
+            Action::CopyDetails => {
+                let details = self
+                    .file_view_mut(tab)
+                    .and_then(|view| view.problem().and_then(|p| p.details()).map(str::to_owned));
+                if let Some(details) = details {
+                    self.put_file_text(details);
+                    self.file_toast(
+                        label_of(koru_i18n::Key::FileDetailsCopied).to_owned(),
+                        None,
+                        super::ToastPayload::None,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Text onto the system clipboard; a test reads it back instead.
+    fn put_file_text(&mut self, text: String) {
+        #[cfg(not(test))]
+        koru_editor::clipboard::put_system_text(&text);
+        #[cfg(test)]
+        {
+            self.directory_files.clipboard = Some(text);
+        }
+    }
+
+    /// The tab `id` becomes the file at `target`: a preview added to a
+    /// folder, or a tab that saved a copy because it could not save to its own
+    /// file. Editable, read through the Store.
+    fn adopt_copy(&mut self, id: u64, target: DirectoryTarget) -> bool {
         if let Some(file) = FileTabRef::new(target.root, target.relative.clone()) {
             self.directory_files.recents.record(file);
         }
@@ -528,8 +651,19 @@ impl MainView {
                 view.request_check();
             }
         }
+        // The autosave, retry and label clocks, for every file tab — a tab
+        // behind another still saves what was typed in it.
+        let now = Instant::now();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let Some(view) = tab.notepad_view_mut() {
+                    changed |= view.tick(now);
+                }
+            }
+        }
         let mut replies = Vec::new();
         let mut opened = Vec::new();
+        let mut toasts = Vec::new();
         self.directory_files
             .jobs
             .retain(|job| match job.receiver.try_recv() {
@@ -572,12 +706,32 @@ impl MainView {
                     changed = true;
                 }
                 Reply::Copy(id, result) => {
-                    // **A preview added to a folder is that file now**: the
-                    // tab opens the copy, editable, where it was written.
-                    if view.is_preview()
-                        && let Ok((target, _)) = &result
-                    {
-                        opened.push((tab, target.clone()));
+                    // **A copy the tab becomes** — a preview added to a
+                    // folder, or a tab that could not save to its own file:
+                    // the tab opens the copy, editable, where it was written.
+                    let now_revision = view.revision().unwrap_or(0);
+                    let adopt = self
+                        .directory_files
+                        .adopting
+                        .iter()
+                        .position(|(t, request, _)| *t == tab && *request == id)
+                        .map(|index| self.directory_files.adopting.remove(index))
+                        .is_some_and(|(_, _, revision)| revision == now_revision);
+                    match &result {
+                        Ok((target, _)) if adopt => {
+                            opened.push((tab, target.clone()));
+                            toasts.push((
+                                koru_i18n::Key::FileCopyAdopted,
+                                None,
+                                super::ToastPayload::None,
+                            ));
+                        }
+                        Ok((target, _)) => toasts.push((
+                            koru_i18n::Key::DirectoryCopySaved,
+                            Some(koru_i18n::Key::FileOpenCopy),
+                            super::ToastPayload::OpenDirectoryFile(target.clone()),
+                        )),
+                        Err(_) => {}
                     }
                     let (answer, recovery) = match result {
                         Ok((_, result)) => (Ok(()), result.recovery_paths),
@@ -595,6 +749,12 @@ impl MainView {
                             (Err(message), error.recovery)
                         }
                     };
+                    if let Err(message) = &answer {
+                        self.directory_files.failed_copies.push(message.clone());
+                    }
+                    let Some(view) = self.file_view_mut(tab) else {
+                        continue;
+                    };
                     view.apply_copy_result(id, Some(answer), recovery);
                     changed = true;
                 }
@@ -603,7 +763,20 @@ impl MainView {
             }
         }
         for (tab, target) in opened {
-            changed |= self.replace_preview(tab, target);
+            changed |= self.adopt_copy(tab, target);
+        }
+        for (message, action, payload) in toasts {
+            self.file_toast(label_of(message).to_owned(), action.map(label_of), payload);
+        }
+        for message in std::mem::take(&mut self.directory_files.failed_copies) {
+            self.file_toast(
+                format!(
+                    "{} {message}",
+                    label_of(koru_i18n::Key::DirectorySaveFailed)
+                ),
+                None,
+                super::ToastPayload::None,
+            );
         }
         // Whether *Add to folder* has anywhere to go, for every preview.
         let folders = !self.attached_folder_paths().is_empty();
@@ -713,6 +886,15 @@ impl MainView {
                         continue;
                     };
                     let name = view.name().to_owned();
+                    if view.is_preview() || view.problem().is_some() {
+                        let revision = view.revision().unwrap_or(0);
+                        self.directory_files
+                            .adopting
+                            .push((tab, request_id, revision));
+                    }
+                    let Some(view) = self.file_view_mut(tab) else {
+                        continue;
+                    };
                     // A preview's copy is *Add to folder*: the dialog opens in
                     // the workspace's first attached folder and says so.
                     let adding = view.is_preview();
@@ -761,15 +943,12 @@ impl MainView {
                         }
                     }
                 }
-                NotepadRequest::Preview(action) => {
-                    let Some(path) = self
-                        .file_view_mut(tab)
-                        .and_then(|view| view.preview_path().map(std::path::Path::to_path_buf))
-                    else {
-                        continue;
-                    };
-                    self.import_preview(action, path);
-                }
+                NotepadRequest::Run(action) => self.run_file_action(tab, action),
+                NotepadRequest::EditRejected => self.file_toast(
+                    label_of(koru_i18n::Key::FileEditRejected).to_owned(),
+                    None,
+                    super::ToastPayload::None,
+                ),
                 // Pressed by a screen reader: the menu a click on the `…`
                 // opens, under the same button — only for the tab in front,
                 // which is the only one that shows it.

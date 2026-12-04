@@ -615,6 +615,8 @@ pub(crate) enum ToastPayload {
     /// the form, which the restored draft has already refilled, so the person
     /// can look at what they wrote before pressing Send again.
     ReopenFeedback,
+    /// A copy of a file was saved: *Open copy* opens it in a tab.
+    OpenDirectoryFile(koru_api_client::directory_roots::DirectoryTarget),
     /// A task captured on a page it will not show on. *View task* opens the
     /// queue or list it went to with the row selected; *Undo* takes it back.
     TaskAdded {
@@ -17202,6 +17204,12 @@ impl View for MainView {
                 .then(|| Instant::now() + Duration::from_millis(30)),
             self.directory_ui.deadline(),
             self.directory_files.deadline(),
+            directory_files::DirectoryFiles::tabs_deadline(
+                self.panes
+                    .iter_groups()
+                    .flat_map(|(_, group)| group.tabs().iter())
+                    .filter_map(|tab| tab.notepad_view()),
+            ),
             self.directory_mutations.deadline(),
             self.files_reader
                 .pending
