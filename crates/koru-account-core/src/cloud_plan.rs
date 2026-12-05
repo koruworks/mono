@@ -11,7 +11,9 @@ use crate::subscription::{
 use serde::{Deserialize, Serialize};
 
 pub const FREE_BYTES: u64 = 1_000_000_000;
+pub const PRO_BYTES: u64 = 5_000_000_000;
 pub const PLUS_BYTES: u64 = 100_000_000_000;
+pub const MAX_TB_BYTES: u64 = 1_000_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,10 +193,17 @@ impl CloudPlanPolicy {
         result.valid_until_millis = grant.into_iter().chain(paid).min();
         result.access_until_millis = grant.into_iter().chain(paid).max();
         if result.access_until_millis.is_some() {
+            let paid_bytes = subscription
+                .as_ref()
+                .filter(|s| s.cloud_access)
+                .map(|s| s.storage_allowance_bytes)
+                .unwrap_or(0);
+            let grant_bytes = if grant.is_some() { PLUS_BYTES } else { 0 };
+            let allowance_bytes = paid_bytes.max(grant_bytes);
             result.tier = CloudTier::Plus;
             result.allowance = CloudAllowance::Finite {
-                base_bytes: PLUS_BYTES,
-                effective_bytes: PLUS_BYTES,
+                base_bytes: allowance_bytes,
+                effective_bytes: allowance_bytes,
             };
             result.access = CloudAccessState::ReadWrite;
             result.reason = if grant.is_some() && grant > paid {

@@ -15,6 +15,7 @@ fn row(status: SubscriptionStatus, paid: bool, price: &str) -> SubscriptionSnaps
         cancel_at_period_end: false,
         cancel_at_millis: None,
         canceled_at_millis: None,
+        storage_allowance_bytes: PLUS_BYTES,
     }
 }
 fn input(rows: &[SubscriptionSnapshot], grant: Option<i64>, now: i64) -> CloudPlanInput {
@@ -259,4 +260,31 @@ fn an_unbilled_deployment_ignores_places() {
     let policy = CloudPlanPolicy::evaluate(&input, 100);
     assert_eq!(policy.tier, CloudTier::Unbilled);
     assert_eq!(policy.allowance, CloudAllowance::Unbounded);
+}
+
+#[test]
+fn paid_subscription_uses_its_recorded_storage_allowance() {
+    let mut pro = row(SubscriptionStatus::Active, true, "month");
+    pro.storage_allowance_bytes = PRO_BYTES;
+    let pro_policy = CloudPlanPolicy::evaluate(&input(&[pro], None, 100), 100);
+    assert_eq!(pro_policy.tier, CloudTier::Plus);
+    assert_eq!(
+        pro_policy.allowance,
+        CloudAllowance::Finite {
+            base_bytes: PRO_BYTES,
+            effective_bytes: PRO_BYTES,
+        }
+    );
+
+    let mut max_3tb = row(SubscriptionStatus::Active, true, "year");
+    max_3tb.storage_allowance_bytes = MAX_TB_BYTES * 3;
+    let max_policy = CloudPlanPolicy::evaluate(&input(&[max_3tb], None, 100), 100);
+    assert_eq!(max_policy.tier, CloudTier::Plus);
+    assert_eq!(
+        max_policy.allowance,
+        CloudAllowance::Finite {
+            base_bytes: MAX_TB_BYTES * 3,
+            effective_bytes: MAX_TB_BYTES * 3,
+        }
+    );
 }
