@@ -446,7 +446,7 @@ impl ChatSurface {
         for message in state
             .messages
             .values()
-            .filter(|m| m.kind == "words" && m.sender != host)
+            .filter(|m| crate::managed::is_visible_message(m) && m.sender != host)
         {
             if let Some(bot) = state
                 .snapshot
@@ -478,20 +478,29 @@ impl ChatSurface {
                 *revision = (*revision).max(card.sequence);
             }
         }
+        // When older history has not been loaded yet (`state.before.is_some()`),
+        // omit cards that predate the loaded message window so ancient thread
+        // links and output tiles do not pile up out of place before the user
+        // scrolls up — matching `exchange::rows`'s unloaded-origin guard.
+        let oldest_loaded = state
+            .before
+            .and_then(|_| state.messages.keys().next().copied());
+        let next_visible_after = |sequence: u64| {
+            state
+                .messages
+                .values()
+                .find(|m| m.sequence > sequence && crate::managed::is_visible_message(m))
+                .map(|m| MessageId::from_uuid(m.id))
+        };
         let mut tiles = Vec::new();
         for card in &state.navigation.items {
             if !card.dispatches.is_empty() || card.routine.is_some() {
                 continue;
             }
-            let before = if card.sequence == 0 {
-                None
-            } else {
-                state
-                    .messages
-                    .values()
-                    .find(|m| m.sequence > card.sequence && m.kind == "words")
-                    .map(|m| MessageId::from_uuid(m.id))
-            };
+            if oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
+                continue;
+            }
+            let before = next_visible_after(card.sequence);
             if let (Some(bot), Some(thread)) = (card.bot, card.thread) {
                 let body = koru_i18n::fill(
                     t(lang, Words::BotsEngineThreadSummary),
@@ -557,11 +566,7 @@ impl ChatSurface {
             else {
                 continue;
             };
-            let before = state
-                .messages
-                .values()
-                .find(|m| m.sequence > message.sequence && m.kind == "words")
-                .map(|m| MessageId::from_uuid(m.id));
+            let before = next_visible_after(message.sequence);
             rows.push(Row {
                 id: message.id,
                 heading: card.heading.clone(),
@@ -589,11 +594,10 @@ impl ChatSurface {
                 && state.snapshot.conversation.label.purpose
                     != koru_ai_core::bots::BotChatPurpose::Main
         }) {
-            let before = state
-                .messages
-                .values()
-                .find(|message| message.sequence > card.sequence && message.kind == "words")
-                .map(|message| MessageId::from_uuid(message.id));
+            if oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
+                continue;
+            }
+            let before = next_visible_after(card.sequence);
             if let Some(row) = routine::row(card, before, lang) {
                 rows.push(row);
             }

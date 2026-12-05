@@ -1111,3 +1111,192 @@ fn a_handoff_is_a_card_with_both_agents_and_its_file() {
     surface.rebuild_managed_notices(420.0);
     assert!(surface.notice_layouts.is_empty(), "no line of text besides");
 }
+
+#[test]
+fn cards_skip_hidden_approval_and_stopped_messages_and_move_above_new_messages() {
+    let (mut surface, _, _) = surface();
+    let bot = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .bot_id
+        .as_uuid();
+    let doc = DocumentId::new();
+    let mut thread_card = side();
+    thread_card.sequence = 2;
+    let output = output_card(doc, 2);
+    let mut later_card = side();
+    later_card.sequence = 6;
+
+    // Hidden approval answer at seq 3 (`body == ""`, `references` has `answer`)
+    // and hidden `turn_stopped` marker at seq 4, followed by a visible user
+    // message at seq 5.
+    let mut approval = crate::managed::tests::message(3, Uuid::new_v4());
+    approval.sender = "person:owner".into();
+    approval.content.body.clear();
+    approval.content.references = vec![serde_json::json!({
+        "question": Uuid::new_v4(),
+        "answer": {"kind": "approval", "decision": "approve"}
+    })];
+    let mut stopped = crate::managed::tests::message(4, Uuid::new_v4());
+    stopped.sender = bot.to_string();
+    stopped.content.body.clear();
+    stopped.content.references = vec![serde_json::json!({
+        "notice": "turn_stopped",
+        "turn": Uuid::new_v4()
+    })];
+    let mut user_msg = crate::managed::tests::message(5, Uuid::new_v4());
+    user_msg.sender = "person:owner".into();
+    user_msg.content.body = "Do you see outrank as an option for mcp services?".into();
+    let user_msg_id = MessageId::from_uuid(user_msg.id);
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(approval);
+        state.ingest(stopped);
+        state.ingest(user_msg);
+        state.navigation.ingest(Page {
+            items: vec![thread_card.clone(), output.clone(), later_card.clone()],
+            ..Default::default()
+        });
+    }
+    let transcript = surface.managed.as_ref().unwrap().transcript();
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let msg_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(user_msg_id))
+        .expect("visible user message layout")
+        .top;
+    let rows = &surface.managed.as_ref().unwrap().navigation.rows;
+    let thread_row = rows.iter().find(|r| r.id == thread_card.id).unwrap();
+    let output_row = rows.iter().find(|r| r.id == output.id).unwrap();
+    let later_row = rows.iter().find(|r| r.id == later_card.id).unwrap();
+
+    // Cards at seq 2 must skip hidden seq 3 and seq 4, anchor before visible
+    // seq 5, and sit ABOVE it — never stuck at the bottom!
+    assert_eq!(thread_row.before, Some(user_msg_id));
+    assert_eq!(output_row.before, Some(user_msg_id));
+    assert!(
+        thread_row.top < msg_top && output_row.top < msg_top,
+        "cards before hidden messages must sit above seq 5 ({msg_top}), got thread={} output={}",
+        thread_row.top,
+        output_row.top
+    );
+    // Card at seq 6 happened after seq 5, so it sits below seq 5 for now.
+    assert_eq!(later_row.before, None);
+    assert!(later_row.top > msg_top);
+
+    // Once a newer visible message arrives at seq 7, the seq 6 card moves UP above it.
+    let mut newer_msg = crate::managed::tests::message(7, Uuid::new_v4());
+    newer_msg.sender = "person:owner".into();
+    newer_msg.content.body = "Follow-up".into();
+    let newer_id = MessageId::from_uuid(newer_msg.id);
+    surface.managed.as_mut().unwrap().ingest(newer_msg);
+    let transcript = surface.managed.as_ref().unwrap().transcript();
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let newer_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(newer_id))
+        .unwrap()
+        .top;
+    let later_row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == later_card.id)
+        .unwrap();
+    assert_eq!(later_row.before, Some(newer_id));
+    assert!(
+        later_row.top < newer_top,
+        "seq 6 card must move above newer seq 7 message"
+    );
+}
+
+#[test]
+fn cards_older_than_loaded_history_wait_until_their_history_is_loaded() {
+    let (mut surface, _, _) = surface();
+    let mut old_card = side();
+    old_card.sequence = 78;
+    let early_output = output_card(DocumentId::new(), 0);
+    let mut recent_card = side();
+    recent_card.sequence = 320;
+
+    let mut hidden_first = crate::managed::tests::message(313, Uuid::new_v4());
+    hidden_first.sender = "person:owner".into();
+    hidden_first.content.body.clear();
+    hidden_first.content.references = vec![serde_json::json!({
+        "question": Uuid::new_v4(),
+        "answer": {"kind": "approval", "decision": "approve"}
+    })];
+    let mut visible_recent = crate::managed::tests::message(325, Uuid::new_v4());
+    visible_recent.sender = "person:owner".into();
+    visible_recent.content.body = "Recent question".into();
+    let visible_recent_id = MessageId::from_uuid(visible_recent.id);
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.before = Some(313);
+        state.ingest(hidden_first);
+        state.ingest(visible_recent);
+        state.navigation.ingest(Page {
+            items: vec![old_card.clone(), early_output.clone(), recent_card.clone()],
+            ..Default::default()
+        });
+    }
+    let transcript = surface.managed.as_ref().unwrap().transcript();
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let rows = &surface.managed.as_ref().unwrap().navigation.rows;
+    assert!(
+        !rows.iter().any(|r| r.id == old_card.id),
+        "unloaded seq 78 card must not appear while before=Some(313)"
+    );
+    assert!(
+        !rows.iter().any(|r| r.id == early_output.id),
+        "unloaded seq 0 output must not appear while before=Some(313)"
+    );
+    let recent_row = rows.iter().find(|r| r.id == recent_card.id).unwrap();
+    assert_eq!(recent_row.before, Some(visible_recent_id));
+
+    // Once older history is loaded (`before = None`), old cards appear in place.
+    let mut old_msg = crate::managed::tests::message(79, Uuid::new_v4());
+    old_msg.sender = "person:owner".into();
+    old_msg.content.body = "Old question".into();
+    let old_msg_id = MessageId::from_uuid(old_msg.id);
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.before = None;
+        state.ingest(old_msg);
+    }
+    let transcript = surface.managed.as_ref().unwrap().transcript();
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let rows = &surface.managed.as_ref().unwrap().navigation.rows;
+    assert_eq!(
+        rows.iter().find(|r| r.id == old_card.id).unwrap().before,
+        Some(old_msg_id)
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.id == early_output.id)
+            .unwrap()
+            .before,
+        Some(old_msg_id)
+    );
+}

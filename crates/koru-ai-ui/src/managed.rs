@@ -427,17 +427,7 @@ impl State {
         let messages = self
             .messages
             .values()
-            .filter(|m| {
-                m.kind == "words"
-                    && m.sender != "engine"
-                    && !(m.content.body.is_empty()
-                        && m.content.references.iter().any(|r| {
-                            r.get("answer").is_some()
-                                || (!m.sender.starts_with("person:")
-                                    && r.get("notice").and_then(|v| v.as_str())
-                                        == Some("turn_stopped"))
-                        }))
-            })
+            .filter(|m| is_visible_message(m))
             .enumerate()
             .map(|(index, m)| Message {
                 id: MessageId::from_uuid(m.id),
@@ -507,6 +497,24 @@ impl State {
         self.requests_dirty = true;
         true
     }
+}
+
+/// Whether `message` is rendered in [`State::transcript`] (and therefore present
+/// in `ChatSurface::message_layouts`).
+///
+/// Both transcript projection and navigation-card anchoring share this single
+/// predicate so a card or handoff can never anchor `before` a hidden message
+/// (such as an empty approval answer, a `turn_stopped` marker, or an `engine`
+/// message) and fall through to the tail of the conversation.
+pub(crate) fn is_visible_message(m: &wire::Message) -> bool {
+    m.kind == "words"
+        && m.sender != "engine"
+        && !(m.content.body.is_empty()
+            && m.content.references.iter().any(|r| {
+                r.get("answer").is_some()
+                    || (!m.sender.starts_with("person:")
+                        && r.get("notice").and_then(|v| v.as_str()) == Some("turn_stopped"))
+            }))
 }
 
 fn render_blocks(message: &wire::Message) -> Vec<koru_ai_core::MessageBlock> {
