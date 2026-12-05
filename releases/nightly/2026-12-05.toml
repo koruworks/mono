@@ -1,0 +1,94 @@
+title = "Imports that survive one bad note, Bots, and a new Android home"
+
+summary = [
+  "A large Evernote export no longer fails because of one note: a note Koru cannot import is left out and named, and the rest arrive. Notes that use named characters such as a non-breaking space, or that wrap their text across lines, now import.",
+  "Another app's export chosen through a Files picker is imported instead of being stored as one file, so it is no longer held to the 2 GiB limit of a stored file.",
+  "This nightly also carries everything in Koru 0.1.11: Bots with Routines, several Claude and Codex accounts, document URLs you can copy, and sharper text.",
+  "Koru for Android opens on one workspace behind four tabs (Today, Docs, Tasks and Chat), with tasks you can tick and email sign-in.",
+]
+
+body = """
+## Importing
+
+- **One note no longer decides the whole import.** A note Koru cannot import
+  is left out on its own, and the import's **FAILED** page names it by number
+  and title. Every other note in the export is still imported. Before, one
+  such note in an export of thousands stopped or refused all of it.
+- Evernote notes that use named characters such as `&nbsp;`, `&copy;` or
+  `&mdash;` now import. An export that contained one was refused as unsafe.
+- A line break inside a note's text or title is read as a space. It used to
+  stop the import with "a text node holds one line".
+- An export from another app (Evernote, OneNote, TextBundle, Google Docs or
+  Notion) that you add through a Files picker or paste is now imported. It
+  used to be stored as a single file, and a large one was refused for being
+  over 2 GiB. That limit now applies only to one stored file, never to an
+  export being read. Markdown files and other zip archives are still kept as
+  files, and an attached file is always kept as a file.
+- On macOS and Linux, a large import could stay at "Inspecting 100%" forever
+  after Koru ran out of open files. Koru now raises that limit when it starts
+  and opens far fewer connections, and an import that stops unexpectedly says
+  so instead of leaving its progress on screen. This has not yet been
+  confirmed on a Mac.
+- Koru's log now records each stage of an import and the reason for every
+  failure and skipped note, so a log sent to support says what went wrong.
+
+## Since Koru 0.1.11
+
+- Chat replies set headings, dividers, links, tables, lists and code blocks
+  more cleanly, with bordered, highlighted code blocks.
+- A Bot's thread, output and Routine cards no longer stick below newer
+  messages.
+- Messages sent to a Bot from an outside MCP client are marked as external in
+  the Bot's chat. **Pause bot** and **Resume bot** are in the Bots sidebar
+  menu, and a Bot whose Memory page is in the Trash offers **Restore** or
+  **Choose another** in its chat.
+- Koru's read-only MCP tools no longer ask for approval, and a deleted or
+  trashed document, file or Memory page answers with a clear error.
+- An image uploaded through Koru's MCP server on desktop is answered instead
+  of having its connection dropped.
+
+## From Koru 0.1.11
+
+This is the first nightly since 0.1.11, so it also has that release's changes:
+
+- **Bots**: local agents with their own folder, Role page and face, scheduled
+  **Routines** with a review page, handoffs between agents, and reply and
+  forward between Bots.
+- Several **Claude** and **Codex** accounts, added in **Settings** or the
+  model picker, with each chat or Bot kept on its own account.
+- **Copy URL** for documents in the sidebar, tab menu and Tasks pages; Koru's
+  MCP server accepts those `koru://doc/...` links.
+- Pure black text in the light theme, whole-pixel app text sizes, scrollbars
+  that fade in and out, and smooth wheel scrolling.
+- Sync headers stay small in heavily edited workspaces, so they are no longer
+  held from syncing to Koru Cloud. A file Koru Cloud has never held keeps its
+  retry wait.
+- On Windows, detaching a tab into its own window no longer crashes. A click
+  in a terminal no longer takes over **Ctrl+C**.
+
+## Android: a new home
+
+- Koru for Android now opens on one workspace behind four tabs: **Today**,
+  **Docs**, **Tasks** and **Chat**. It replaces the Profiles, then Workspaces,
+  then Documents lists. The Chat tab is a placeholder in this build.
+- Tap the workspace name to switch Profile or workspace from a bottom sheet.
+  The same sheet opens **Sync & devices** and **Settings**.
+- A first launch asks one question: sign in, or link a computer.
+- You can sign in with email, as well as with Google and Apple.
+- A sync that finished under a minute ago now reads *Just now*.
+
+## Android: tasks
+
+- The **Tasks** tab lists Today, Next, Upcoming, Later and Completed and your
+  task lists, each with its count. **Today** shows what is due.
+- Tick or untick a task on the phone. The change is written to the page the
+  task lives in and syncs to your other devices.
+- The **…** beside a queue's or a list's name chooses its order (Due date,
+  Priority, Modified or Manual) and whether recently completed tasks stay on
+  the page. The phone keeps that choice until the app is closed.
+- Tapping a task opens the page it is written in. A task added straight to a
+  list has no page, and tapping it does nothing.
+- Adding a task from the phone is not in this build.
+
+The iOS build on TestFlight has none of the Android screens above.
+"""
