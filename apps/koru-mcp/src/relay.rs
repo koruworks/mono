@@ -70,6 +70,8 @@ pub struct RelayConfig {
     pub explicit_root: Option<PathBuf>,
     pub toolsets: Option<Vec<String>>,
     pub tool_pages: Option<bool>,
+    pub client_label: Option<String>,
+    pub internal: bool,
     pub init_wait: Duration,
     pub retry_interval: Duration,
 }
@@ -82,6 +84,8 @@ impl RelayConfig {
             client_version: self.client_version.clone(),
             toolsets: self.toolsets.clone(),
             tool_pages: self.tool_pages,
+            client_label: self.client_label.clone(),
+            internal: self.internal,
         }
     }
 

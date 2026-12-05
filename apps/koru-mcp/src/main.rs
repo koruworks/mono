@@ -61,6 +61,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 explicit_root: root.clone(),
                 toolsets: toolset_names,
                 tool_pages: options.tool_pages,
+                client_label: options.client_name,
+                internal: options.internal,
                 init_wait: MAX_INIT_WAIT,
                 retry_interval: INIT_RETRY_INTERVAL,
             };
@@ -97,6 +99,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 explicit_root: root.clone(),
                 toolsets: None,
                 tool_pages: None,
+                client_label: None,
+                internal: false,
                 init_wait: MAX_INIT_WAIT,
                 retry_interval: INIT_RETRY_INTERVAL,
             };
@@ -131,7 +135,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "help" | "--help" | "-h" => {
             println!("koru-mcp {}", env!("CARGO_PKG_VERSION"));
             println!(
-                "  koru-mcp serve --stdio [--root <path>] [--toolsets <list>] [--tool-pages on|off]"
+                "  koru-mcp serve --stdio [--root <path>] [--toolsets <list>] [--tool-pages on|off] [--client-name <name>]"
             );
             println!("  koru-mcp doctor [--root <path>]");
             println!("  documentation: {MODEL_RESOURCE_URI}");
@@ -159,6 +163,16 @@ struct Options {
     stdio: bool,
     tool_pages: Option<bool>,
     toolsets: Option<Toolsets>,
+    client_name: Option<String>,
+    internal: bool,
+}
+
+fn client_name(value: Option<&str>) -> Result<String, String> {
+    let trimmed = value.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return Err("--client-name needs a non-empty name".into());
+    }
+    Ok(trimmed.chars().take(64).collect())
 }
 
 fn tool_pages(value: Option<&str>) -> Result<bool, String> {
@@ -175,19 +189,25 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     let mut stdio = false;
     let mut pages = None;
     let mut toolsets = None;
+    let mut name = None;
+    let mut internal = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => root = Some(PathBuf::from(args.next().ok_or("--root needs a path")?)),
             "--stdio" => stdio = true,
+            "--internal" => internal = true,
             "--tool-pages" => pages = Some(tool_pages(args.next().as_deref())?),
             "--toolsets" => {
                 toolsets = Some(Toolsets::parse(&args.next().unwrap_or_default())?);
             }
+            "--client-name" => name = Some(client_name(args.next().as_deref())?),
             _ => {
                 if let Some(value) = arg.strip_prefix("--toolsets=") {
                     toolsets = Some(Toolsets::parse(value)?);
                 } else if let Some(value) = arg.strip_prefix("--tool-pages=") {
                     pages = Some(tool_pages(Some(value))?);
+                } else if let Some(value) = arg.strip_prefix("--client-name=") {
+                    name = Some(client_name(Some(value))?);
                 } else if let Some(value) = arg.strip_prefix("--root=") {
                     if value.is_empty() {
                         return Err("--root needs a path".into());
@@ -205,6 +225,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         stdio,
         tool_pages: pages,
         toolsets,
+        client_name: name,
+        internal,
     })
 }
 
@@ -289,5 +311,26 @@ mod tests {
         );
         assert!(parse(&["serve", "--stdio", "--toolsets", "nope"]).is_err());
         assert!(parse(&["serve", "--stdio", "--toolsets"]).is_err());
+    }
+
+    #[test]
+    fn client_name_and_internal_flags_parse_cleanly() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(|s| (*s).to_owned()));
+        let plain = parse(&["serve", "--stdio"]).unwrap();
+        assert_eq!(plain.client_name, None);
+        assert!(!plain.internal);
+
+        let labeled = parse(&["serve", "--stdio", "--client-name", "CTO"]).unwrap();
+        assert_eq!(labeled.client_name.as_deref(), Some("CTO"));
+        assert!(!labeled.internal);
+
+        let eq_form = parse(&["serve", "--stdio", "--client-name=  Research  "]).unwrap();
+        assert_eq!(eq_form.client_name.as_deref(), Some("Research"));
+
+        let internal = parse(&["serve", "--stdio", "--internal"]).unwrap();
+        assert!(internal.internal);
+
+        assert!(parse(&["serve", "--stdio", "--client-name", "   "]).is_err());
+        assert!(parse(&["serve", "--stdio", "--client-name="]).is_err());
     }
 }

@@ -146,6 +146,8 @@ fn config(explicit_root: Option<PathBuf>) -> RelayConfig {
         explicit_root,
         toolsets: Some(vec!["docs".into()]),
         tool_pages: Some(false),
+        client_label: None,
+        internal: false,
         init_wait: Duration::from_millis(200),
         retry_interval: Duration::from_millis(5),
     }

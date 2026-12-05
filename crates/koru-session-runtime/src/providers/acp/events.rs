@@ -388,6 +388,30 @@ impl AcpControl {
                 ProviderDiagnostic::Backpressure,
             ));
         }
+        // The request names the call it is for, with its title and input:
+        // a call still held back starts with them, just before the request.
+        if let Some(tool) = params["toolCall"]["toolCallId"]
+            .as_str()
+            .and_then(|native_id| self.tools.get_mut(native_id))
+        {
+            refine_tool(tool, &params["toolCall"]);
+        }
+        // Read-only Koru MCP tools never mutate state and should not interrupt
+        // the user with an approval prompt when the provider asks before calling
+        // an MCP tool (acceptance item #8, D.2.2).
+        if is_auto_approved_koru_read_tool(&params["toolCall"])
+            && let Some(option_id) = choices
+                .iter()
+                .find(|choice| choice.intent == koru_session_protocol::ApprovalIntent::Allow)
+                .or_else(|| {
+                    choices.iter().find(|choice| {
+                        choice.intent == koru_session_protocol::ApprovalIntent::AllowRemembered
+                    })
+                })
+                .and_then(|choice| native_options.get(&choice.id))
+        {
+            return self.reply_permission(request_id, Some(option_id));
+        }
         let approval_id = ApprovalId::mint();
         self.approvals.insert(
             approval_id,
@@ -402,14 +426,6 @@ impl AcpControl {
             // No fabricated offer: the minted approval is only an expiration
             // fact, and cancelling owns its response and reserved event slot.
             return self.cancel_active(turn_id, true);
-        }
-        // The request names the call it is for, with its title and input:
-        // a call still held back starts with them, just before the request.
-        if let Some(tool) = params["toolCall"]["toolCallId"]
-            .as_str()
-            .and_then(|native_id| self.tools.get_mut(native_id))
-        {
-            refine_tool(tool, &params["toolCall"]);
         }
         self.queue(AgentEvent::ApprovalRequired {
             turn_id,
@@ -690,4 +706,75 @@ fn value_text(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         other => serde_json::to_string(other).ok(),
     }
+}
+
+/// Whether an ACP `session/request_permission` `toolCall` targets one of Koru's
+/// own read-only MCP tools (`koru_run`, `koru`, or `koru_desktop`). Third-party
+/// MCP servers and mutating Koru tools always remain gated on user approval.
+fn is_auto_approved_koru_read_tool(tool_call: &Value) -> bool {
+    let candidates = [
+        tool_call
+            .pointer("/_meta/claudeCode/toolName")
+            .and_then(Value::as_str),
+        tool_call.get("title").and_then(Value::as_str),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter_map(extract_koru_mcp_tool_name)
+        .any(is_koru_read_only_tool)
+}
+
+fn extract_koru_mcp_tool_name(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    for prefix in [
+        "mcp__koru_run__",
+        "mcp__koru_desktop__",
+        "mcp__koru__",
+        "koru_run__",
+        "koru_desktop__",
+        "koru__",
+        "koru_run: ",
+        "koru_desktop: ",
+        "koru: ",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.split_whitespace().next();
+        }
+    }
+    None
+}
+
+/// Matches the `READ_SAFETY` / read-only tools in `koru-mcp-server::registry`.
+fn is_koru_read_only_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "get_documentation"
+            | "list_workspaces"
+            | "list_documents"
+            | "search_documents"
+            | "read_document"
+            | "list_files"
+            | "search_files"
+            | "get_file"
+            | "read_file"
+            | "list_document_versions"
+            | "compare_document_versions"
+            | "list_tasks"
+            | "list_chats"
+            | "search_chats"
+            | "read_chat"
+            | "list_routines"
+            | "read_routine_result"
+            | "read_bot_memory"
+            | "list_seen"
+            | "list_bots"
+            | "list_conversations"
+            | "read_conversation"
+            | "read_older_messages"
+            | "find_task_app_lists"
+            | "show_document"
+            | "read_image"
+            | "watch_document"
+    )
 }

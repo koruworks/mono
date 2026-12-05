@@ -77,7 +77,9 @@ impl ChatSurface {
         // A turn that could not start comes first: its line carries the
         // only way on (Retry, Start new, Stop), and a turn that never
         // started has no live reply for the gap line to speak of.
-        let key = if self.failed_start().is_some() {
+        let key = if self.memory_in_trash_start().is_some() {
+            koru_i18n::Key::BotsEngineMemoryInTrash
+        } else if self.failed_start().is_some() {
             koru_i18n::Key::BotsEngineCouldNotStart
         } else if self.unsupported_start().is_some() {
             koru_i18n::Key::BotsEngineAgentUnsupported
@@ -803,6 +805,7 @@ impl ChatSurface {
                     display: live.text.clone(),
                     links: vec![],
                     wrap_width: bot_presentation::wrap_width(ChatRole::Assistant, width, true),
+                    external_sender_text: None,
                     usage_text: None,
                     sources: vec![],
                     blocks,

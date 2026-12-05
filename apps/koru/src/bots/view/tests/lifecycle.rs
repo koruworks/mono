@@ -1373,3 +1373,69 @@ fn routine_control_restore_reports_routines_needing_access_and_still_on() {
     let restored = f.view.routines.controls_data().restored.expect("held");
     assert!(!restored.needs_a_look());
 }
+
+#[test]
+fn archived_bot_hides_conversations_button_and_keeps_unarchive() {
+    let mut f = listed(&[]);
+
+    f.view.begin_lifecycle(Ask::Archive);
+    let (request, _) = f.wrote();
+    let bot = f.bot.clone();
+    f.reply(
+        request,
+        progress(
+            &bot,
+            request,
+            BotLifecycleKind::Archive,
+            BotLifecycleStage::Completed,
+        ),
+    );
+    f.view.shown_pass(None);
+    let seq = f.asked();
+    let mut archived = f.bot.clone();
+    archived.lifecycle = BotLifecycle::Archived;
+    archived.revision += 2;
+    f.answer(seq, archived.id, Ok(archived));
+
+    let keys = f.keys();
+    assert!(
+        !keys.contains(&list::CONVERSATIONS_BUTTON),
+        "archived Bot must hide the Conversations button"
+    );
+    assert!(
+        keys.contains(&actions::UNARCHIVE),
+        "archived Bot keeps its Unarchive button"
+    );
+}
+
+#[test]
+fn set_paused_pauses_and_resumes_a_single_bot_and_skips_no_ops() {
+    let mut f = listed(&[]);
+    assert!(
+        !f.view.set_paused(false),
+        "resuming an already active Bot is a no-op"
+    );
+    assert!(f.view.set_paused(true), "pausing an active Bot writes");
+    let (pause_req, cmd) = f.wrote();
+    assert!(matches!(cmd, BotCommand::Pause { .. }));
+    let mut paused_bot = f.bot.clone();
+    paused_bot.paused = true;
+    paused_bot.revision += 1;
+    f.reply(
+        pause_req,
+        Ok(pending(
+            pause_req,
+            &paused_bot,
+            BotOperationKind::Pause,
+            BotOperationStatus::Accepted,
+        )),
+    );
+    f.view.know_bot_for_test(paused_bot.clone());
+    assert!(
+        !f.view.set_paused(true),
+        "pausing an already paused Bot is a no-op"
+    );
+    assert!(f.view.set_paused(false), "resuming a paused Bot writes");
+    let (_, resume_cmd) = f.wrote();
+    assert!(matches!(resume_cmd, BotCommand::Resume { .. }));
+}

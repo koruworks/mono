@@ -67,6 +67,8 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+pub use managed_failure::MemoryTrashAction;
+
 /// One line of the composer's text: the app's text line at the current
 /// density ([`theme::DocMetrics::chat`]), as the messages above it are.
 pub(crate) fn chat_line_height() -> f32 {
@@ -998,6 +1000,7 @@ pub struct ChatSurface {
     stored_open_link: Option<Rect>,
     /// The failed-start line's actions, where they were last drawn.
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
+    pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
@@ -1539,6 +1542,7 @@ impl ChatSurface {
             handoff_choice: None,
             stored_open_link: None,
             failure_links: Vec::new(),
+            pending_memory_trash_action: None,
             footer: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
@@ -2805,6 +2809,18 @@ impl ChatSurface {
         if self.stored_open_document().is_some() {
             return vec![FooterLink::Open];
         }
+        if self.memory_in_trash_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineMemoryInTrash,
+                ))
+        {
+            return managed_failure::FailureAction::MEMORY_IN_TRASH
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
         let failed = self.failed_start().is_some()
             && self.footer_line()
                 == Some(koru_i18n::t(
@@ -2882,11 +2898,18 @@ impl ChatSurface {
 
     /// The failed-start action under `(x, y)`, as last drawn.
     fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
-        self.failed_start()?;
+        self.memory_in_trash_start()
+            .or_else(|| self.failed_start())
+            .or_else(|| self.unsupported_start())?;
         self.failure_links
             .iter()
             .find(|(_, rect)| rect.contains(x, y))
             .map(|(action, _)| *action)
+    }
+
+    /// Action requested from the trashed-Memory failure bar, taken once.
+    pub fn take_memory_trash_action(&mut self) -> Option<managed_failure::MemoryTrashAction> {
+        self.pending_memory_trash_action.take()
     }
 
     /// *Open* pressed (D78): the stored document opens as a tab, the way a
@@ -3497,7 +3520,7 @@ impl ChatSurface {
                     }
                 }
                 ChatRole::User if !message.links.is_empty() => {
-                    let origin = (card.x + message.padding(), card.y + message.padding());
+                    let origin = (card.x + message.padding(), message.text_top(card.y));
                     if let Some(hit) = koru_markdown::link_at(
                         &message.display,
                         &message.layout,
@@ -3570,7 +3593,7 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            let origin = (card.x + message.padding(), card.y + message.padding());
+            let origin = (card.x + message.padding(), message.text_top(card.y));
             let Some(index) = layout_cache::byte_at(&message.layout, x - origin.0, y - origin.1)
             else {
                 continue;
@@ -9023,6 +9046,9 @@ impl ChatSurface {
                         display,
                         links,
                         wrap_width,
+                        external_sender_text: self.managed.as_ref().and_then(|session| {
+                            session.external_sender(message.id).map(str::to_owned)
+                        }),
                         usage_text,
                         sources: transcript
                             .sources
@@ -9261,6 +9287,8 @@ impl ChatSurface {
                 links: Vec::new(),
                 wrap_width: (width - PAD * 2.0).max(1.0),
                 layout: chat_text_layout(&mut self.engine, &markdown, (width - PAD * 2.0).max(1.0)),
+                external_sender_text: None,
+                external_sender: None,
                 usage_text: None,
                 usage: None,
                 sources: None,
@@ -9314,6 +9342,7 @@ impl ChatSurface {
                         display: display.clone(),
                         links: Vec::new(),
                         wrap_width: assistant_width,
+                        external_sender_text: None,
                         usage_text: usage_text.clone(),
                         sources: self.live_sources.clone(),
                         blocks,
@@ -9342,6 +9371,8 @@ impl ChatSurface {
                 wrap_width: assistant_width,
                 layout: chat_text_layout(&mut self.engine, &display, assistant_width),
                 display,
+                external_sender_text: None,
+                external_sender: None,
                 usage: usage_text.as_ref().map(|line| {
                     self.engine
                         .simple_layout_wrapped(line, role::hint(), assistant_width)
@@ -9474,6 +9505,8 @@ impl ChatSurface {
             display,
             links,
             wrap_width: user_width,
+            external_sender_text: None,
+            external_sender: None,
             usage_text: None,
             usage: None,
             sources: None,
@@ -9759,21 +9792,33 @@ impl ChatSurface {
                     bot_presentation::draw_bubble(canvas, root, card, message);
                 }
                 if message.role == ChatRole::User {
-                    scene::fill(
-                        canvas,
-                        root,
-                        theme::chat_user_colors().0,
-                        &scene::rrect(card.x, card.y, card.w, card.h, 8.0),
-                    );
+                    let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
+                    if message.is_external_sender() {
+                        // Outside MCP clients render as a left-aligned neutral
+                        // bordered card with a quiet sender label, distinct
+                        // from both the user's dark bubble and Bot replies.
+                        scene::fill(canvas, root, p.panel_bg, &bubble);
+                        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
+                        if let Some(header) = &message.external_sender {
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                header,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                Some(p.text_dim),
+                            );
+                        }
+                    } else {
+                        scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
+                    }
                     // Its attachment pills under its words, drawn once the cards are.
                     if !message.attachments.is_empty() {
+                        let text_y = message.text_top(card.y);
                         let top = if message.display.trim().is_empty() {
-                            card.y + message.padding()
+                            text_y
                         } else {
-                            card.y
-                                + message.padding()
-                                + message.layout.height()
-                                + attachments::TILE_GAP
+                            text_y + message.layout.height() + attachments::TILE_GAP
                         };
                         let (rects, _) =
                             attachments::card_tiles(&message.attachments, message.wrap_width);
@@ -9839,13 +9884,14 @@ impl ChatSurface {
                             );
                         }
                     } else {
+                        let text_y = message.text_top(card.y);
                         self.draw_response_selection(
                             canvas,
                             root,
                             message_index,
                             None,
                             card.x + message.padding(),
-                            card.y + message.padding(),
+                            text_y,
                         );
                         self.draw_find_matches(
                             canvas,
@@ -9853,7 +9899,7 @@ impl ChatSurface {
                             message_index,
                             None,
                             card.x + message.padding(),
-                            card.y + message.padding(),
+                            text_y,
                         );
                         if message.role == ChatRole::User {
                             draw_user_bot_chip_outlines(
@@ -9861,12 +9907,12 @@ impl ChatSurface {
                                 root,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 &self.bot_faces,
                                 self.pointer,
                             );
                         }
-                        if message.role == ChatRole::User {
+                        if message.role == ChatRole::User && !message.is_external_sender() {
                             // The card's own ink, white on black: a quote in
                             // it faded, its hidden `│` markers not at all, and
                             // one bar down each quoted passage instead.
@@ -9879,7 +9925,7 @@ impl ChatSurface {
                                 &message.display,
                                 &message.layout,
                                 card.x,
-                                card.y + message.padding(),
+                                text_y,
                                 words.with_alpha(QUOTE_BAR_ALPHA),
                             );
                             scene::draw_layout_inked(
@@ -9887,7 +9933,7 @@ impl ChatSurface {
                                 root,
                                 &message.layout,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 |ink| {
                                     if ink.components[3] == 0.0 {
                                         ink
@@ -9903,8 +9949,35 @@ impl ChatSurface {
                                 root,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 words.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else if message.role == ChatRole::User {
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                text_y,
+                                p.text_dim.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                text_y,
+                                None,
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                text_y,
+                                p.accent.with_alpha(QUOTE_INK_ALPHA),
                                 self.pointer,
                             );
                         } else {
@@ -9913,7 +9986,7 @@ impl ChatSurface {
                                 root,
                                 &message.layout,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 None,
                             );
                         }
@@ -9924,7 +9997,7 @@ impl ChatSurface {
                                 &mut self.engine,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 &self.bot_faces,
                             );
                         }
@@ -10642,7 +10715,7 @@ impl ChatSurface {
         match block_index {
             None => Some((
                 &message.layout,
-                (card.x + message.padding(), card.y + message.padding()),
+                (card.x + message.padding(), message.text_top(card.y)),
             )),
             Some(index) => {
                 let block = message.blocks.get(index)?;
@@ -11978,7 +12051,11 @@ fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
 }
 
 fn message_content_width(message: &MessageLayout) -> f32 {
-    if !message.attachments.is_empty() {
+    let header = message
+        .external_sender
+        .as_ref()
+        .map_or(0.0, |layout| layout.width());
+    let body = if !message.attachments.is_empty() {
         let (rects, _) = attachments::card_tiles(&message.attachments, message.wrap_width);
         let tiles = rects.iter().map(|rect| rect.x + rect.w).fold(0.0, f32::max);
         let text = if message.display.trim().is_empty() {
@@ -11986,9 +12063,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         } else {
             message.layout.width()
         };
-        return tiles.max(text);
-    }
-    if message.blocks.is_empty() {
+        tiles.max(text)
+    } else if message.blocks.is_empty() {
         message.layout.width()
     } else {
         message
@@ -11996,7 +12072,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
             .iter()
             .map(BlockLayout::width)
             .fold(0.0, f32::max)
-    }
+    };
+    body.max(header)
 }
 
 fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
@@ -12011,7 +12088,7 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
             )
             .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
         let width = (content + message.padding() * 2.0).clamp(1.0, max_width);
-        let x = if message.role == ChatRole::User {
+        let x = if message.role == ChatRole::User && !message.is_external_sender() {
             area.x + area.w - width
         } else {
             area.x
@@ -12024,7 +12101,12 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
     let width = (message_content_width(message) + message.padding() * 2.0)
         .clamp(72.0_f32.min(max_width), max_width);
-    Rect::new(area.x + area.w - width, y, width, h)
+    let x = if message.is_external_sender() {
+        area.x
+    } else {
+        area.x + area.w - width
+    };
+    Rect::new(x, y, width, h)
 }
 
 /// Draw a full-width, half-thickness horizontal divider in a chat reply.
@@ -19723,6 +19805,93 @@ mod tests {
         assert_eq!(
             surface.work_tick_deadline(),
             Some(now + Duration::from_secs(1))
+        );
+    }
+
+    /// Messages an outside MCP client sends to a Bot keep their external sender
+    /// header, render left-aligned (not as the person's right-aligned bubble),
+    /// and place their hover actions to the right of the card.
+    #[test]
+    fn external_agent_message_renders_left_aligned_with_sender_label() {
+        let mut surface = ChatSurface::new();
+        let area = Rect::new(20.0, 0.0, 560.0, 400.0);
+        let inputs = vec![
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: Some("External · Claude Code · CTO".into()),
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: None,
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+        ];
+        let (mut layouts, _) =
+            layout_cache::reconcile(&mut surface.engine, Vec::new(), inputs, render_chat_block);
+        for layout in &mut layouts {
+            layout.bot_prose = true;
+        }
+        let external = &layouts[0];
+        let own = &layouts[1];
+
+        assert!(external.is_external_sender());
+        assert_eq!(
+            external.external_sender_text.as_deref(),
+            Some("External · Claude Code · CTO")
+        );
+        assert!(external.external_sender.is_some());
+        assert!(!own.is_external_sender());
+
+        let ext_h = usage::message_height(external);
+        let own_h = usage::message_height(own);
+        assert!(
+            ext_h > own_h,
+            "external header should reserve space above body ({ext_h} vs {own_h})"
+        );
+
+        let ext_card = message_card(area, 0.0, ext_h, external);
+        let own_card = message_card(area, ext_h + 12.0, own_h, own);
+        assert!(
+            (ext_card.x - area.x).abs() < 0.5,
+            "external message must be left-aligned: ext_x={} area_x={}",
+            ext_card.x,
+            area.x
+        );
+        assert!(
+            own_card.x > area.x + 10.0,
+            "user's own message must remain right-aligned: own_x={} area_x={}",
+            own_card.x,
+            area.x
+        );
+
+        let ext_action = surface.reply_action_rect(external, ext_card, 0);
+        assert!(
+            ext_action.x >= ext_card.x + ext_card.w,
+            "left-aligned external card puts hover actions to its right"
+        );
+        let own_action = surface.reply_action_rect(own, own_card, 0);
+        assert!(
+            own_action.x + own_action.w <= own_card.x,
+            "right-aligned user card keeps hover actions to its left"
         );
     }
 }

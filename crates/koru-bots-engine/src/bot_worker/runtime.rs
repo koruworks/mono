@@ -151,6 +151,7 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
+        sessions::Failure::Engine(Error::MemoryInTrash) => SetupFailure::MemoryInTrash,
         sessions::Failure::Engine(_) => SetupFailure::Context,
     }
 }

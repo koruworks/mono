@@ -55,6 +55,7 @@ pub fn status(paths: &Paths) -> Result<(), String> {
             owns_the_machine,
             sync,
             reminders,
+            workers,
         } => {
             println!("running, version {agent_version}");
             println!("  device:    {device_id}");
@@ -109,9 +110,25 @@ pub fn status(paths: &Paths) -> Result<(), String> {
                     .map_or_else(|| "none".into(), |value| value.to_string()),
                 reminders.failure_category.as_deref().unwrap_or("none")
             );
-            println!("{}", gateway_status(paths));
-            println!("{}", delegate_status(paths));
-            println!("{}", crate::mcp_host::status_line(paths));
+            println!(
+                "{}",
+                append_worker_reason(gateway_status(paths), &workers, "gateway")
+            );
+            println!(
+                "{}",
+                append_worker_reason(delegate_status(paths), &workers, "delegate")
+            );
+            println!(
+                "{}",
+                append_worker_reason(crate::mcp_host::status_line(paths), &workers, "mcp")
+            );
+            for worker in &workers {
+                if !matches!(worker.role.as_str(), "gateway" | "delegate" | "mcp")
+                    && (worker.last_error.is_some() || worker.state == "exhausted")
+                {
+                    println!("{}", extra_worker_status_line(worker));
+                }
+            }
             println!("{}", routing_log_status(paths));
             Ok(())
         }
@@ -190,6 +207,38 @@ fn delegate_status(paths: &Paths) -> String {
         Ok(_) => "  delegate:  not serving".into(),
         Err(error) => format!("  delegate:  unreachable ({error})"),
     }
+}
+
+fn append_worker_reason(
+    mut line: String,
+    workers: &[koru_agent_wire::WorkerDiagnostic],
+    role: &str,
+) -> String {
+    if line.contains("serving") && !line.contains("not serving") {
+        return line;
+    }
+    let Some(worker) = workers.iter().find(|worker| worker.role == role) else {
+        return line;
+    };
+    let detail = match (&worker.state[..], worker.last_error.as_deref()) {
+        ("exhausted", Some(err)) => format!("exhausted: {err}"),
+        ("exhausted", None) => "restart budget exhausted".to_owned(),
+        (_, Some(err)) => err.to_owned(),
+        _ => return line,
+    };
+    line.push_str(&format!(" ({detail})"));
+    line
+}
+
+fn extra_worker_status_line(worker: &koru_agent_wire::WorkerDiagnostic) -> String {
+    let label = format!("{}:", worker.role);
+    let detail = match (&worker.state[..], worker.last_error.as_deref()) {
+        ("exhausted", Some(err)) => format!("exhausted ({err})"),
+        ("exhausted", None) => "exhausted (restart budget exhausted)".to_owned(),
+        (state, Some(err)) => format!("{state} ({err})"),
+        (state, None) => state.to_owned(),
+    };
+    format!("  {label:<10} {detail}")
 }
 
 /// Ask the running Agent to put a Koru workspace window in front.

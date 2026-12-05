@@ -10452,6 +10452,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.push_entries();
                 self.invalidate_everywhere();
             }
+            PaneRequest::RestoreDocumentIn {
+                workspace,
+                document,
+            } => {
+                if let Err(e) = self
+                    .runtime
+                    .workspace
+                    .restore_document_in(workspace, document)
+                {
+                    crate::attach_debug!(
+                        "shell restore_document_in failed workspace={} id={} err={e}",
+                        workspace.to_storage(),
+                        document.to_storage()
+                    );
+                    self.report(
+                        ErrorReport::new("Couldn't restore that", "Nothing was changed.")
+                            .with_details(e),
+                    );
+                }
+                self.push_entries();
+                self.invalidate_everywhere();
+            }
             PaneRequest::PurgeDocuments(ids) => {
                 let lang = koru_i18n::Lang::for_system(
                     koru_window::system_locale::system_locale().as_deref(),

@@ -65,7 +65,12 @@ impl BotView {
     /// **Opened from the header**: the list takes
     /// the conversation's place, which takes no keys or presses meanwhile.
     pub(super) fn list_covers(&self) -> bool {
-        self.list_open && !self.settings_open
+        self.list_open
+            && !self.settings_open
+            && self
+                .facts
+                .as_ref()
+                .is_none_or(|f| !f.trashed && !f.archived)
     }
 
     /// The header's *Conversations*: the list in the conversation's place,

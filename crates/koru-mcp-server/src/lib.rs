@@ -564,6 +564,10 @@ pub struct RequestContext {
     /// ([`access`]): asked before each tool that needs a content scope. Empty
     /// on every local host, whose access is `All` and never moves.
     pub access_resolver: AccessResolverSeam,
+    /// Display-only label identifying the external MCP client that invoked a
+    /// Person Bot tool (for example `"External · Claude Code"`). `None` for
+    /// Koru's own in-app chat and non-relay callers.
+    pub external_sender: Option<String>,
 }
 
 /// Optional hosted claim check. `Debug` does not print the gate.
@@ -645,6 +649,7 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
     }
 
@@ -677,6 +682,7 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
     }
 
@@ -790,6 +796,15 @@ pub trait EmbeddedStore: Send + Sync {
 
     fn workspaces(&self) -> Result<Vec<Workspace>, ToolError>;
     fn documents(&self, workspace: StoreWorkspaceId) -> Result<Vec<DocumentEntry>, ToolError>;
+    /// Whether `document` exists in `workspace`'s Trash (directly or via a
+    /// trashed ancestor), used when [`Self::documents`] only returns live rows.
+    fn is_trashed(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        Ok(false)
+    }
     fn search(
         &self,
         request: SearchRequest,
@@ -1149,6 +1164,22 @@ impl ToolError {
     fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_request".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            code: "not_found".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn in_trash(message: impl Into<String>) -> Self {
+        Self {
+            code: "in_trash".into(),
             message: message.into(),
             details: None,
         }
@@ -1646,6 +1677,17 @@ impl LocalBackend {
         match &self.embedded {
             Some(store) => store.documents(workspace),
             None => self.store(|client| client.documents(workspace)),
+        }
+    }
+
+    fn is_trashed(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        match &self.embedded {
+            Some(store) => store.is_trashed(workspace, document),
+            None => Ok(false),
         }
     }
 
@@ -2215,16 +2257,49 @@ impl LocalBackend {
         document: StoreDocumentId,
         field: &str,
     ) -> Result<(), ToolError> {
-        if self
-            .documents(workspace)?
-            .into_iter()
-            .any(|entry| entry.id == document && readable_kind(&entry.kind))
-        {
-            return Ok(());
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == document) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+            }
+            if readable_kind(&entry.kind) {
+                return Ok(());
+            }
+            return Err(ToolError::invalid(format!(
+                "{field} is not a page or a note in this workspace; use get_file for files"
+            )));
         }
-        Err(ToolError::invalid(format!(
-            "{field} is not a page or a note in this workspace; use get_file for files"
+        if self.is_trashed(workspace, document)? {
+            return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+        }
+        Err(ToolError::not_found(format!(
+            "{field} was not found in this workspace"
         )))
+    }
+
+    fn ensure_file(
+        &self,
+        workspace: StoreWorkspaceId,
+        file: StoreDocumentId,
+    ) -> Result<DocumentEntry, ToolError> {
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == file) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash("file_id is in the Trash"));
+            }
+            if entry.kind == koru_core::explore::KIND_FILE {
+                return Ok(entry.clone());
+            }
+            return Err(ToolError::invalid(
+                "file_id is not a file in this workspace",
+            ));
+        }
+        if self.is_trashed(workspace, file)? {
+            return Err(ToolError::in_trash("file_id is in the Trash"));
+        }
+        Err(ToolError::not_found(
+            "file_id was not found in this workspace",
+        ))
     }
 
     fn inline_context(&self, workspace: StoreWorkspaceId) -> Result<InlineContext, ToolError> {
@@ -3287,6 +3362,28 @@ fn readable_kind(kind: &str) -> bool {
     kind == koru_core::explore::KIND_DOCUMENT || kind == koru_core::explore::KIND_NOTE
 }
 
+fn is_entry_trashed(entry: &DocumentEntry, entries: &[DocumentEntry]) -> bool {
+    if entry.trashed_at.is_some() {
+        return true;
+    }
+    let mut current = entry.parent;
+    let mut steps = 0usize;
+    while let Some(parent_id) = current {
+        if steps > entries.len() {
+            return false;
+        }
+        steps += 1;
+        let Some(parent) = entries.iter().find(|candidate| candidate.id == parent_id) else {
+            return false;
+        };
+        if parent.trashed_at.is_some() {
+            return true;
+        }
+        current = parent.parent;
+    }
+    false
+}
+
 fn stamp_image_fields(
     answer: &mut Value,
     node_id: &str,
@@ -3472,11 +3569,7 @@ impl Backend for LocalBackend {
                 let a: FileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 self.file_json(ws, entry)
             }
             "read_file" => {
@@ -3484,11 +3577,7 @@ impl Backend for LocalBackend {
                 let a: ReadFileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 let metadata = self.file_json(ws, entry)?;
                 let hash = metadata
                     .get("hash")
@@ -6718,6 +6807,112 @@ pub fn workspace_tool_catalog() -> Vec<WorkspaceTool> {
         .collect()
 }
 
+/// Maximum display length (in Unicode scalar values) of an external MCP
+/// client attribution label stored on a message sent to a Bot.
+pub const MAX_EXTERNAL_SENDER_CHARS: usize = 80;
+
+/// Format the display label shown on messages an outside MCP client sends to a
+/// Bot. Combines the MCP `client_info.name` from the initialize handshake with
+/// any explicit `--client-name` configured on `koru-mcp serve`.
+pub fn format_external_sender(
+    peer_client_name: Option<&str>,
+    client_label: Option<&str>,
+) -> String {
+    let client = peer_client_name.and_then(pretty_mcp_client_name);
+    let label = client_label.and_then(clean_sender_segment);
+    let raw = match (client, label) {
+        (Some(client), Some(label)) if !client.eq_ignore_ascii_case(&label) => {
+            format!("External · {client} · {label}")
+        }
+        (Some(client), _) => format!("External · {client}"),
+        (None, Some(label)) => format!("External · {label}"),
+        (None, None) => "External agent".to_owned(),
+    };
+    truncate_sender_label(&raw, MAX_EXTERNAL_SENDER_CHARS)
+}
+
+fn clean_sender_segment(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn pretty_mcp_client_name(raw: &str) -> Option<String> {
+    let cleaned = clean_sender_segment(raw)?;
+    let lower = cleaned.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "claude-code" | "claude code" | "claudecode" => Some("Claude Code"),
+        "claude-desktop" | "claude desktop" | "claude-ai" | "claude" => Some("Claude"),
+        "codex" | "codex-cli" | "openai-codex" | "codex-mcp-client" => Some("Codex"),
+        "cursor" | "cursor-vscode" => Some("Cursor"),
+        "windsurf" => Some("Windsurf"),
+        "antigravity" | "antigravity-cli" => Some("Antigravity"),
+        "chatgpt" | "chatgpt-desktop" => Some("ChatGPT"),
+        "opencode" | "open-code" => Some("OpenCode"),
+        "cline" => Some("Cline"),
+        "zed" => Some("Zed"),
+        "vscode" | "visual-studio-code" => Some("VS Code"),
+        "gemini-cli" | "gemini" => Some("Gemini CLI"),
+        _ => None,
+    };
+    if let Some(name) = canonical {
+        return Some(name.to_owned());
+    }
+    // Leave mixed-case brand names (e.g. "Devin", "MyAgent") intact; only
+    // title-case kebab/snake/all-lowercase identifiers.
+    let has_upper = cleaned.chars().any(|c| c.is_ascii_uppercase());
+    if has_upper && !cleaned.contains(['-', '_']) {
+        return Some(cleaned);
+    }
+    let words: Vec<String> = cleaned
+        .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) if !word.chars().any(|c| c.is_ascii_uppercase()) => {
+                    let mut titled = first.to_uppercase().to_string();
+                    titled.push_str(chars.as_str());
+                    titled
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" "))
+    }
+}
+
+fn truncate_sender_label(label: &str, max_chars: usize) -> String {
+    if label.chars().count() <= max_chars {
+        return label.to_owned();
+    }
+    let mut out: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+    let trimmed = out.trim_end().to_owned();
+    out = trimmed;
+    out.push('…');
+    out
+}
+
 #[derive(Clone)]
 pub struct KoruMcp {
     executor: WorkspaceToolExecutor,
@@ -6735,6 +6930,11 @@ pub struct KoruMcp {
     families: HandlerFamilies,
     // Optional transport-free Bot-domain port for Person Bot tools (M3).
     bot_tools: Option<Arc<dyn bot_tools::BotTools>>,
+    // True when this server is running for Koru's own in-app chat or a direct
+    // in-process host rather than an outside MCP client relay session.
+    internal_session: bool,
+    // Optional human-readable label configured via `koru-mcp --client-name`.
+    client_label: Option<String>,
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
@@ -6765,7 +6965,18 @@ impl KoruMcp {
             toolsets: Toolsets::all(),
             families: HandlerFamilies::local_mcp_m2(),
             bot_tools: None,
+            internal_session: true,
+            client_label: None,
         }
+    }
+
+    /// Configure whether this MCP session belongs to Koru's own in-app chat
+    /// (`internal == true`) or an outside MCP client, along with any optional
+    /// `--client-name` label.
+    pub fn with_session_origin(mut self, internal: bool, client_label: Option<String>) -> Self {
+        self.internal_session = internal;
+        self.client_label = client_label;
+        self
     }
 
     /// Select which handler families this MCP server exposes.
@@ -7310,11 +7521,21 @@ impl ServerHandler for KoruMcp {
             let tool_name = request.name.to_string();
             let group = Toolset::of(&tool_name).map(Toolset::name).unwrap_or("bots");
             let arguments = Value::Object(request.arguments.unwrap_or_default());
-            let context = self.context.clone();
+            let mut tool_context = self.context.clone();
+            if !self.internal_session {
+                let peer_info = context.peer.peer_info();
+                let peer_name = peer_info
+                    .as_ref()
+                    .map(|info| info.client_info.name.as_str());
+                tool_context.external_sender = Some(format_external_sender(
+                    peer_name,
+                    self.client_label.as_deref(),
+                ));
+            }
             let started = Instant::now();
             tracing::debug!(tool = %tool_name, group, caller = "person", "bot tool started");
             let outcome = tokio::task::spawn_blocking(move || {
-                bot_tools.invoke(&context, &tool_name, arguments)
+                bot_tools.invoke(&tool_context, &tool_name, arguments)
             })
             .await
             .unwrap_or_else(|_| {
@@ -13521,6 +13742,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.code, "invalid_request");
         assert!(refused.message.contains("get_file"), "{refused}");
+    }
+
+    #[test]
+    fn trashed_and_missing_documents_and_files_return_resource_errors() {
+        let store = MemoryStore::new();
+        let page = store.add_page("Trashed page");
+        let file = store.add_file("trashed.png", "image/png");
+        let live_page = store.add_page("Live page");
+        {
+            let mut entries = store.entries.lock().unwrap();
+            for entry in entries.iter_mut() {
+                if entry.id == page || entry.id == file {
+                    entry.trashed_at = Some(koru_store_core::model::Timestamp::from_millis(42));
+                }
+            }
+        }
+        let backend = store.backend();
+        let context = RequestContext::local();
+        let workspace_id = store.workspace.to_storage();
+        let missing_id = StoreDocumentId::new().to_storage();
+
+        let trashed_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": page.to_storage()}),
+            )
+            .unwrap_err();
+        assert_eq!(trashed_doc.code, "in_trash", "{trashed_doc}");
+        assert!(trashed_doc.message.contains("Trash"), "{trashed_doc}");
+
+        let missing_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": missing_id}),
+            )
+            .unwrap_err();
+        assert_eq!(missing_doc.code, "not_found", "{missing_doc}");
+
+        for tool in ["get_file", "read_file"] {
+            let trashed_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": file.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(trashed_file.code, "in_trash", "{tool}: {trashed_file}");
+
+            let missing_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": missing_id}),
+                )
+                .unwrap_err();
+            assert_eq!(missing_file.code, "not_found", "{tool}: {missing_file}");
+
+            let wrong_kind = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": live_page.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(wrong_kind.code, "invalid_request", "{tool}: {wrong_kind}");
+        }
     }
 
     /// Search admits note hits beside page hits; file hits stay out, and a

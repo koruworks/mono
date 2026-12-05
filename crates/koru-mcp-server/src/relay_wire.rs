@@ -107,6 +107,14 @@ pub enum ClientHello {
         /// Optional override for `tools/list` pagination (`--tool-pages`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_pages: Option<bool>,
+        /// Optional human-readable client label from `--client-name` (display
+        /// metadata only; never carries authority).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_label: Option<String>,
+        /// True only when spawned internally by Koru's own in-app chat bridge
+        /// (`--internal`), so in-app messages are not attributed as external.
+        #[serde(default)]
+        internal: bool,
     },
     /// Probe the worker's own boundary for `koru-mcp doctor` and `koru-agent status`.
     Doctor {
@@ -136,6 +144,8 @@ impl fmt::Debug for ClientHello {
                 client_version,
                 toolsets,
                 tool_pages,
+                client_label,
+                internal,
             } => f
                 .debug_struct("OpenSession")
                 .field("protocol_version", protocol_version)
@@ -143,6 +153,8 @@ impl fmt::Debug for ClientHello {
                 .field("client_version", client_version)
                 .field("toolsets", toolsets)
                 .field("tool_pages", tool_pages)
+                .field("client_label", client_label)
+                .field("internal", internal)
                 .finish(),
             Self::Doctor {
                 protocol_version,

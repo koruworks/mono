@@ -115,3 +115,36 @@ fn bootstrap_and_control_debug_redact_all_secrets() {
     };
     assert!(!format!("{control:?}").contains("super-secret-control-token"));
 }
+
+#[test]
+fn open_session_roundtrips_display_client_label_and_internal_flag() {
+    let hello = ClientHello::OpenSession {
+        protocol_version: PROTOCOL_VERSION,
+        segment: "nightly".into(),
+        client_version: "0.1.0".into(),
+        toolsets: None,
+        tool_pages: Some(true),
+        client_label: Some("CTO".into()),
+        internal: false,
+    };
+    let encoded = serde_json::to_value(&hello).expect("serialize");
+    let decoded: ClientHello = serde_json::from_value(encoded).expect("deserialize");
+    assert_eq!(decoded, hello);
+
+    // Backwards-compatible default when optional display fields are omitted.
+    let minimal: ClientHello = serde_json::from_value(json!({
+        "kind": "open_session",
+        "protocol_version": PROTOCOL_VERSION,
+        "segment": "nightly",
+        "client_version": "0.1.0"
+    }))
+    .expect("minimal OpenSession");
+    assert!(matches!(
+        minimal,
+        ClientHello::OpenSession {
+            client_label: None,
+            internal: false,
+            ..
+        }
+    ));
+}

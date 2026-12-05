@@ -37,17 +37,17 @@ pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
     if message.folded_empty_answer() {
         return 0.0;
     }
-    if !message.attachments.is_empty() {
+    let header = message.external_header_height();
+    let body = if !message.attachments.is_empty() {
         // The person's own words, then their attachment pills; a message
         // of attachments only is its pill row alone.
         let (_, tiles) = crate::attachments::card_tiles(&message.attachments, message.wrap_width);
-        return if message.display.trim().is_empty() {
+        if message.display.trim().is_empty() {
             tiles
         } else {
             message.layout.height() + crate::attachments::TILE_GAP + tiles
-        };
-    }
-    if message.blocks.is_empty() {
+        }
+    } else if message.blocks.is_empty() {
         if message.state == koru_ai_core::MessageState::Pending && message.markdown.is_empty() {
             role::ui().metrics.line_height
         } else {
@@ -63,7 +63,8 @@ pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
                 block.height() + if index < last { block.gap_after() } else { 0.0 }
             })
             .sum::<f32>()
-    }
+    };
+    header + body
 }
 
 /// Format the quiet, per-response usage line shown below an assistant reply.

@@ -45,6 +45,11 @@ pub fn bots_service_authority() -> String {
     BOTS_SERVICE_AUTHORITY.get_or_init(generate_secret).clone()
 }
 
+/// Snapshot the supervised MCP worker's latest state and error, if started.
+pub fn status() -> Option<koru_agent_worker::supervisor::StatusReport> {
+    MCP.get().map(WorkerHandle::status)
+}
+
 pub fn start(paths: &Paths) -> Result<(), String> {
     let root = paths.root().to_path_buf();
     let root_isolated = paths.explicit_root().is_some();

@@ -869,6 +869,7 @@ impl BotsRoster {
     pub(crate) fn owe_lifecycle_refresh(&mut self) {
         self.fresh = false;
         self.archived_fresh = false;
+        self.team.owe_refresh();
     }
 
     fn ask_archived(&mut self) -> bool {

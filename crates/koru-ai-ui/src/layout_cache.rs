@@ -13,6 +13,10 @@ use super::{
     sources::{self, SourcesLayout},
 };
 
+/// Vertical spacing between an external-agent sender header and the message
+/// body inside an external-agent card.
+pub(crate) const EXTERNAL_HEADER_GAP: f32 = 4.0;
+
 pub(crate) struct MessageLayout {
     pub bot_prose: bool,
     pub id: Option<MessageId>,
@@ -26,6 +30,11 @@ pub(crate) struct MessageLayout {
     pub links: Vec<koru_markdown::LinkSpan>,
     pub wrap_width: f32,
     pub layout: Layout<Brush>,
+    /// Display label for messages sent to a Bot by an outside MCP client
+    /// (for example `"External · Claude Code"`). `None` for the user's own
+    /// messages and Bot replies.
+    pub external_sender_text: Option<String>,
+    pub external_sender: Option<Layout<Brush>>,
     pub usage_text: Option<String>,
     pub usage: Option<Layout<Brush>>,
     pub sources: Option<SourcesLayout>,
@@ -36,6 +45,20 @@ pub(crate) struct MessageLayout {
 }
 
 impl MessageLayout {
+    pub(crate) fn is_external_sender(&self) -> bool {
+        self.external_sender_text.is_some()
+    }
+
+    pub(crate) fn external_header_height(&self) -> f32 {
+        self.external_sender
+            .as_ref()
+            .map_or(0.0, |header| header.height() + EXTERNAL_HEADER_GAP)
+    }
+
+    pub(crate) fn text_top(&self, card_y: f32) -> f32 {
+        card_y + self.padding() + self.external_header_height()
+    }
+
     pub(crate) fn padding(&self) -> f32 {
         if self.folded_empty_answer() {
             0.0
@@ -162,6 +185,7 @@ pub(crate) struct MessageInput {
     pub display: String,
     pub links: Vec<koru_markdown::LinkSpan>,
     pub wrap_width: f32,
+    pub external_sender_text: Option<String>,
     pub usage_text: Option<String>,
     pub sources: Vec<SourceLink>,
     pub blocks: Vec<(MessageBlockId, String)>,
@@ -242,6 +266,10 @@ pub(crate) fn reconcile_with_faces(
             }
         }
         stats.messages_laid_out += 1;
+        let external_sender = input
+            .external_sender_text
+            .as_ref()
+            .map(|text| engine.simple_layout_wrapped(text, theme::role::meta(), input.wrap_width));
         let usage = input
             .usage_text
             .as_ref()
@@ -271,6 +299,8 @@ pub(crate) fn reconcile_with_faces(
             layout,
             links: input.links,
             wrap_width: input.wrap_width,
+            external_sender_text: input.external_sender_text,
+            external_sender,
             usage_text: input.usage_text,
             usage,
             sources,
@@ -360,6 +390,7 @@ fn reusable(message: &MessageLayout, input: &MessageInput) -> bool {
         && message.markdown == input.markdown
         && message.display == input.display
         && (message.wrap_width - input.wrap_width).abs() <= 0.5
+        && message.external_sender_text == input.external_sender_text
         && message.usage_text == input.usage_text
         && message
             .sources

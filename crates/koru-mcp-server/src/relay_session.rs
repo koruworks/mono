@@ -22,6 +22,15 @@ use crate::{
     relay_wire::{MAX_LINE_BYTES, RelayFrame},
 };
 
+/// Display-only origin metadata for one relayed MCP session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionOrigin {
+    /// True only when spawned internally by Koru's own in-app chat bridge.
+    pub internal: bool,
+    /// Optional `--client-name` label configured by the user.
+    pub client_label: Option<String>,
+}
+
 /// Shared worker state used to spawn isolated per-client [`KoruMcp`] sessions.
 #[derive(Clone)]
 pub struct SessionServer {
@@ -55,6 +64,7 @@ impl SessionServer {
         session_id: Uuid,
         toolsets: Toolsets,
         tool_pages: bool,
+        origin: SessionOrigin,
         mut read_frame: ReadF,
         mut write_frame: WriteF,
     ) -> Result<(), String>
@@ -70,7 +80,8 @@ impl SessionServer {
         )
         .with_toolsets(toolsets)
         .with_paged_tools(tool_pages)
-        .with_families(self.families);
+        .with_families(self.families)
+        .with_session_origin(origin.internal, origin.client_label);
         if let Some(bot_tools) = &self.bot_tools {
             mcp = mcp.with_bot_tools(bot_tools.clone());
         }

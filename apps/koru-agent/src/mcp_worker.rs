@@ -20,7 +20,7 @@ use koru_mcp_server::{
         ServiceReply, ServiceRequest,
     },
     bot_tools::BotTools,
-    relay_session::SessionServer,
+    relay_session::{SessionOrigin, SessionServer},
     relay_wire::{
         ClientHello, FRAME_VERSION, HANDSHAKE_TIMEOUT, MAX_SESSIONS, PROTOCOL_VERSION, RelayFrame,
         WorkerBootstrap, WorkerDoctorReport, WorkerGreeting, validate_control,
@@ -97,11 +97,17 @@ impl IpcBotTools {
 impl BotTools for IpcBotTools {
     fn invoke(
         &self,
-        _context: &koru_mcp_server::RequestContext,
+        context: &koru_mcp_server::RequestContext,
         tool: &str,
         arguments: Value,
     ) -> Result<Value, ToolError> {
-        let operation = bot_service_wire::parse_person_tool_call(tool, arguments)?;
+        let mut operation = bot_service_wire::parse_person_tool_call(tool, arguments)?;
+        if let BotServiceOperation::MessageBot {
+            external_sender, ..
+        } = &mut operation
+        {
+            *external_sender = context.external_sender.clone();
+        }
         let reply = self
             .request(operation, BOTS_REQUEST_TIMEOUT)
             .map_err(|message| ToolError {
@@ -504,6 +510,8 @@ async fn handle_connection(
             segment,
             toolsets,
             tool_pages,
+            client_label,
+            internal,
             ..
         } => {
             let resolved_toolsets = match validate_open_session(
@@ -544,6 +552,10 @@ async fn handle_connection(
                     session_id,
                     resolved_toolsets,
                     paged,
+                    SessionOrigin {
+                        internal,
+                        client_label,
+                    },
                     move || {
                         let recv = recv_half.clone();
                         async move {

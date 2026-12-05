@@ -29,7 +29,7 @@
 //! — visibly, never by routing A's order to B.
 
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -692,6 +692,7 @@ enum Msg {
     Exited {
         generation: u64,
         code: Option<i32>,
+        stderr_tail: Option<String>,
     },
     /// The child's job reported its memory limit. Sent by the memory watch
     /// **before** it lets the waiter report the exit, so it always arrives
@@ -929,6 +930,7 @@ impl<P: Send + Sync + 'static> Control<P> {
             let Ok(msg) = self.rx.recv() else { break };
             let action = match msg {
                 Msg::Ready { generation } if generation == self.generation => {
+                    self.clear_error();
                     self.notify(WorkerEventKind::Ready);
                     tracing::info!(
                         target: "koru::worker",
@@ -948,8 +950,12 @@ impl<P: Send + Sync + 'static> Control<P> {
                     self.notify(WorkerEventKind::HealthFailed { error });
                     self.machine.on(Event::Unhealthy, Instant::now())
                 }
-                Msg::Exited { generation, code } if generation == self.generation => {
-                    self.reap(code);
+                Msg::Exited {
+                    generation,
+                    code,
+                    stderr_tail,
+                } if generation == self.generation => {
+                    self.reap(code, stderr_tail);
                     self.machine.on(Event::Exited, Instant::now())
                 }
                 Msg::MemoryLimit { generation } if generation == self.generation => {
@@ -1188,6 +1194,7 @@ impl<P: Send + Sync + 'static> Control<P> {
                 let _ = self.tx.send(Msg::Exited {
                     generation: self.generation,
                     code: None,
+                    stderr_tail: None,
                 });
             }
         }
@@ -1208,7 +1215,10 @@ impl<P: Send + Sync + 'static> Control<P> {
             ));
         }
         let mut command = Command::new(program);
-        command.args(argv).stdin(Stdio::piped());
+        command
+            .args(argv)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped());
         // The worker leads a process group of its own, so its tree can be
         // killed as one — and it is told it may do the same on parent loss.
         #[cfg(unix)]
@@ -1298,12 +1308,18 @@ impl<P: Send + Sync + 'static> Control<P> {
             (releaser, on_flushed)
         });
 
+        let stderr_rx = child.stderr.take().map(spawn_stderr_tail_reader);
         // The waiter owns the Child; its message is the only death report.
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name("koru-worker waiter".into())
             .spawn(move || {
                 let code = child.wait().ok().and_then(|status| status.code());
+                let stderr_tail = stderr_rx.and_then(|rx| {
+                    rx.recv_timeout(STDERR_FLUSH_TIMEOUT)
+                        .ok()
+                        .filter(|tail| !tail.is_empty())
+                });
                 #[cfg(windows)]
                 if let Some((releaser, on_flushed)) = flush {
                     releaser.release();
@@ -1314,6 +1330,7 @@ impl<P: Send + Sync + 'static> Control<P> {
                 let _ = tx.send(Msg::Exited {
                     generation: raw_generation,
                     code,
+                    stderr_tail,
                 });
             })
             .expect("spawn worker waiter");
@@ -1465,9 +1482,32 @@ impl<P: Send + Sync + 'static> Control<P> {
             .expect("spawn graceful stop");
     }
 
-    fn reap(&mut self, code: Option<i32>) {
+    fn reap(&mut self, code: Option<i32>, stderr_tail: Option<String>) {
         self.live = None;
         let generation = Generation(self.generation);
+        let unexpected = self.stopping.is_none() || code.is_some_and(|c| c != 0);
+        if unexpected {
+            let exit_label = code.map_or_else(|| "signal".to_owned(), |c| format!("exit {c}"));
+            if let Some(tail) = stderr_tail.as_deref() {
+                tracing::warn!(
+                    target: "koru::worker",
+                    role = self.spec.role,
+                    generation = self.generation,
+                    code = ?code,
+                    stderr = %tail,
+                    "worker exited with stderr"
+                );
+                let summary = summarize_stderr_tail(tail);
+                if !summary.is_empty() {
+                    self.record_error(&format!("{exit_label}: {summary}"));
+                }
+            } else {
+                let mut snapshot = self.shared.snapshot.lock().expect("worker status");
+                if snapshot.last_error.is_none() {
+                    snapshot.last_error = Some(exit_label);
+                }
+            }
+        }
         {
             let mut snapshot = self.shared.snapshot.lock().expect("worker status");
             snapshot.current = None;
@@ -1475,6 +1515,11 @@ impl<P: Send + Sync + 'static> Control<P> {
         }
         self.shared.current_generation.store(0, Ordering::Release);
         self.notify(WorkerEventKind::Exited { code });
+    }
+
+    fn clear_error(&self) {
+        let mut snapshot = self.shared.snapshot.lock().expect("worker status");
+        snapshot.last_error = None;
     }
 
     fn record_error(&self, error: &str) {
@@ -1500,3 +1545,65 @@ impl<P: Send + Sync + 'static> Control<P> {
 
 #[cfg(test)]
 mod tests;
+
+const STDERR_TAIL_BYTES: usize = 4096;
+const STDERR_SUMMARY_CHARS: usize = 400;
+const STDERR_FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Continuously drain a child's stderr pipe into a bounded ring buffer so the
+/// child can never block on a full pipe, and hand back the trimmed tail on EOF.
+fn spawn_stderr_tail_reader(mut stderr: std::process::ChildStderr) -> Receiver<String> {
+    let (tx, rx) = sync_channel::<String>(1);
+    std::thread::Builder::new()
+        .name("koru-worker stderr".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let mut ring: std::collections::VecDeque<u8> =
+                std::collections::VecDeque::with_capacity(STDERR_TAIL_BYTES);
+            let mut buf = [0u8; 512];
+            loop {
+                match stderr.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for &byte in &buf[..n] {
+                            if ring.len() >= STDERR_TAIL_BYTES {
+                                ring.pop_front();
+                            }
+                            ring.push_back(byte);
+                        }
+                    }
+                }
+            }
+            let bytes: Vec<u8> = ring.into_iter().collect();
+            let tail = String::from_utf8_lossy(&bytes).trim().to_owned();
+            let _ = tx.send(tail);
+        })
+        .expect("spawn worker stderr reader");
+    rx
+}
+
+/// Condense a child's stderr tail into a single bounded diagnostic line for
+/// `StatusReport::last_error`.
+fn summarize_stderr_tail(tail: &str) -> String {
+    let lines: Vec<&str> = tail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let start = lines.len().saturating_sub(3);
+    let joined = lines[start..].join(" | ");
+    let clean: String = joined
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= STDERR_SUMMARY_CHARS {
+        clean
+    } else {
+        let mut out: String = clean.chars().take(STDERR_SUMMARY_CHARS - 1).collect();
+        out.push('…');
+        out
+    }
+}

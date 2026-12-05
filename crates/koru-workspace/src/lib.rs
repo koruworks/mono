@@ -2174,6 +2174,63 @@ impl Workspace {
         Ok(())
     }
 
+    /// Restore a trashed document in `workspace` (which may differ from the
+    /// window's currently open workspace) and wait until the Store confirms
+    /// the manifest write on disk.
+    pub fn restore_document_in(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        id: koru_core::DocumentId,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        if self.current == Some(workspace) {
+            if self.is_document_purged(id) {
+                return Err(koru_store_core::errors::Error::bare(
+                    koru_store_core::errors::Code::InvalidRequest,
+                ));
+            }
+            let manifest = self.manifest.as_mut().ok_or_else(|| {
+                koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::InvalidRequest,
+                    "this workspace is not open on a store",
+                )
+            })?;
+            manifest.restore_document(explore::store_document(id))?;
+            if let Some(session) = &mut self.manifest_session
+                && let Some(batch) = session.publish(manifest)?
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                    session.drain(manifest)?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            self.recover_on_restore(id);
+            return Ok(());
+        }
+        let (segment, root) = self.store.as_ref().ok_or_else(|| {
+            koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::InvalidRequest,
+                "this workspace is not open on a store",
+            )
+        })?;
+        let (mut session, snapshot) = store::StoreSession::join_manifest(
+            segment,
+            root.as_deref(),
+            explore::store_workspace(workspace),
+        )?;
+        let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        manifest.restore_document(explore::store_document(id))?;
+        if let Some(batch) = session.publish(&manifest)? {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                session.drain(&mut manifest)?;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        session.leave();
+        Ok(())
+    }
+
     /// **Destroy every trashed document.** The one irreversible operation in the
     /// product, and the only caller of `Manifest::remove_document`.
     ///

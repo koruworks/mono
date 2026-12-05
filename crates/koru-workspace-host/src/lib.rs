@@ -2984,6 +2984,12 @@ pub enum PaneRequest {
     /// stays out of sight, which is what a file manager does and must not read
     /// as a failure.
     RestoreDocuments(Vec<koru_core::DocumentId>),
+    /// Restore a trashed document in a specific workspace (which may differ
+    /// from the window's active workspace, e.g., a Bot's home workspace).
+    RestoreDocumentIn {
+        workspace: koru_core::WorkspaceId,
+        document: koru_core::DocumentId,
+    },
     /// **Destroy every trashed document.** The one irreversible action in the
     /// product; the confirm is the view's, and this is what it confirms.
     EmptyDocumentTrash,
@@ -3331,6 +3337,7 @@ impl PaneRequest {
             Self::ListWorkspaceDocuments(..) => "request.list_workspace_documents",
             Self::TrashDocuments(..) => "request.trash_documents",
             Self::RestoreDocuments(..) => "request.restore_documents",
+            Self::RestoreDocumentIn { .. } => "request.restore_document_in",
             Self::EmptyDocumentTrash => "request.empty_trash",
             Self::PurgeDocuments(..) => "request.purge_documents",
             Self::SwitchProfile(..) => "request.switch_profile",

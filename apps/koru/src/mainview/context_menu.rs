@@ -394,6 +394,8 @@ pub enum MenuAction {
     /// picker opens; another agent's model hands the conversation over.
     SwitchBotModel,
     BotSettings,
+    PauseBot,
+    ResumeBot,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
     BotArchived(bool),
@@ -1411,6 +1413,18 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsSettings,
+                ));
+            }
+            MenuAction::PauseBot => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsPause,
+                ));
+            }
+            MenuAction::ResumeBot => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsResume,
                 ));
             }
             MenuAction::BotNewConversation => {

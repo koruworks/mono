@@ -325,6 +325,7 @@ fn native_error(error: koru_mcp_server::ToolError) -> Error {
         | "blob_not_found"
         | "chat_not_found"
         | "node_not_found" => Error::NotFound,
+        "in_trash" => Error::InTrash,
         "invalid_request" | "invalid_id" | "invalid_params" | "invalid_cursor"
         | "invalid_query" | "unknown_tool" | "unknown_section" => Error::InvalidRequest,
         "revision_conflict" => Error::RevisionConflict,
@@ -394,7 +395,15 @@ fn load_context(
             .into_iter()
             .map(&mut page)
             .collect::<Result<_, _>>()?,
-        memory: sources.memory.map(page).transpose()?,
+        memory: sources
+            .memory
+            .map(|id| {
+                page(id).map_err(|error| match error {
+                    Error::InTrash => Error::MemoryInTrash,
+                    other => other,
+                })
+            })
+            .transpose()?,
     };
     if serde_json::to_vec(&context)
         .map_err(|_| Error::InvalidRequest)?

@@ -488,6 +488,16 @@ pub(crate) struct BotView {
     /// are.
     mentions: Box<crate::bots::mentions::Mentions>,
     here: Option<koru_ai_core::bots::DeviceId>,
+    /// Recovery state when the Bot stopped because its Memory page is in Trash.
+    memory_recovery: Option<Box<MemoryRecovery>>,
+}
+
+#[derive(Default)]
+struct MemoryRecovery {
+    restore_pending_library: bool,
+    choose_pending_library: bool,
+    restore_request: Option<(koru_core::WorkspaceId, koru_core::DocumentId)>,
+    retry_after_restore: bool,
 }
 
 pub(crate) struct ConversationTarget {
@@ -599,6 +609,7 @@ impl BotView {
             card: Box::default(),
             mentions: Box::default(),
             here: None,
+            memory_recovery: None,
         }
     }
 
@@ -1422,6 +1433,7 @@ impl BotView {
                         if self.library.known_revision() > bot.revision {
                             self.asked = false;
                         }
+                        changed |= self.complete_memory_recovery_after_library();
                     }
                 }
                 // Why a write was refused for its agent: noted before its
@@ -1510,8 +1522,12 @@ impl BotView {
         now: std::time::Instant,
     ) -> bool {
         if self.library.owns(request) {
+            let ok = result.is_ok();
             self.library.answer_save(request, result);
             self.asked = false;
+            if ok && let Some(chat) = self.conversation.as_mut() {
+                chat.retry_memory_in_trash();
+            }
             return true;
         }
         // A lifecycle operation's answer is the lifecycle's (S14).
@@ -1812,7 +1828,12 @@ impl BotView {
                     .wrap(),
             );
         }
-        if self.create.is_none() && self.facts.as_ref().is_some_and(|f| !f.trashed) {
+        if self.create.is_none()
+            && self
+                .facts
+                .as_ref()
+                .is_some_and(|f| !f.trashed && !f.archived)
+        {
             header = header.child(self.button(
                 engine,
                 "Bot conversations button",
@@ -2635,7 +2656,118 @@ impl View for BotView {
         let chat = self
             .conversation_mut()
             .is_some_and(|conversation| View::maintain(conversation, ws, now));
-        folded || chat
+        let recovery = !self.stale && self.memory_recovery_pass();
+        folded || chat || recovery
+    }
+}
+
+impl BotView {
+    pub(super) fn memory_recovery_needs_library(&self) -> bool {
+        self.memory_recovery
+            .as_deref()
+            .is_some_and(|r| r.restore_pending_library || r.choose_pending_library)
+    }
+
+    pub(crate) fn take_restore_memory_request(
+        &mut self,
+    ) -> Option<(koru_core::WorkspaceId, koru_core::DocumentId)> {
+        self.memory_recovery
+            .as_deref_mut()
+            .and_then(|r| r.restore_request.take())
+    }
+
+    fn memory_recovery_pass(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(recovery) = self.memory_recovery.as_deref_mut()
+            && recovery.retry_after_restore
+            && recovery.restore_request.is_none()
+        {
+            recovery.retry_after_restore = false;
+            if let Some(chat) = self.conversation.as_mut() {
+                changed |= chat.retry_memory_in_trash();
+            }
+        }
+        let action = self
+            .conversation
+            .as_mut()
+            .and_then(|chat| chat.take_memory_trash_action());
+        let Some(action) = action else {
+            if self.memory_recovery.as_deref().is_some_and(|r| {
+                !r.restore_pending_library
+                    && !r.choose_pending_library
+                    && r.restore_request.is_none()
+                    && !r.retry_after_restore
+            }) {
+                self.memory_recovery = None;
+            }
+            return changed;
+        };
+        match action {
+            koru_ai_ui::MemoryTrashAction::Restore => {
+                if let Some(page) = self.library.held().and_then(|h| h.memory.as_ref()) {
+                    let ws = koru_core::WorkspaceId::from_uuid(page.workspace.as_uuid());
+                    let doc = koru_core::DocumentId::from_uuid(page.document.as_uuid());
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.restore_request = Some((ws, doc));
+                    recovery.retry_after_restore = true;
+                } else {
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.restore_pending_library = true;
+                }
+                changed = true;
+            }
+            koru_ai_ui::MemoryTrashAction::ChooseAnother => {
+                self.set_settings_open(true);
+                let editable = self
+                    .settings
+                    .bot()
+                    .is_some_and(|bot| self.library.can_edit(bot))
+                    && !self.settings.delivering();
+                if self.library.held().is_some() && editable {
+                    self.open_memory_picker();
+                } else {
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.choose_pending_library = true;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn complete_memory_recovery_after_library(&mut self) -> bool {
+        let Some(recovery) = self.memory_recovery.as_deref_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if recovery.restore_pending_library {
+            recovery.restore_pending_library = false;
+            if let Some(page) = self.library.held().and_then(|h| h.memory.as_ref()) {
+                let ws = koru_core::WorkspaceId::from_uuid(page.workspace.as_uuid());
+                let doc = koru_core::DocumentId::from_uuid(page.document.as_uuid());
+                recovery.restore_request = Some((ws, doc));
+                recovery.retry_after_restore = true;
+                changed = true;
+            }
+        }
+        let open_picker = if recovery.choose_pending_library {
+            recovery.choose_pending_library = false;
+            true
+        } else {
+            false
+        };
+        if open_picker
+            && self.settings_open
+            && !self.settings.delivering()
+            && self
+                .settings
+                .bot()
+                .is_some_and(|bot| self.library.can_edit(bot))
+        {
+            self.open_memory_picker();
+            changed = true;
+        }
+        changed
     }
 }
 

@@ -217,6 +217,34 @@ impl EmbeddedStore for NativeStore {
                 .map_err(ToolError::from)
         })
     }
+    fn is_trashed(&self, workspace: WorkspaceId, document: DocumentId) -> Result<bool, ToolError> {
+        self.read(workspace, move |store| {
+            let entries = store.documents(workspace).map_err(ToolError::from)?;
+            let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
+                .iter()
+                .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
+                .collect();
+            if !by_id.contains_key(&document) {
+                return Ok(false);
+            }
+            let mut current = Some(document);
+            let mut steps = 0usize;
+            while let Some(id) = current {
+                if steps > by_id.len() {
+                    return Ok(false);
+                }
+                steps += 1;
+                let Some(&(parent, trashed)) = by_id.get(&id) else {
+                    return Ok(false);
+                };
+                if trashed {
+                    return Ok(true);
+                }
+                current = parent;
+            }
+            Ok(false)
+        })
+    }
     fn document_entry(
         &self,
         workspace: WorkspaceId,

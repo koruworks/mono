@@ -228,6 +228,7 @@ fn person_reads_cover_bots_memory_routines_seen_and_conversations_with_strict_is
     ) else {
         panic!("expected Ok from list_bots");
     };
+    assert_eq!(listed["team_paused"], false);
     let items = listed["items"].as_array().unwrap();
     assert_eq!(
         items.len(),
@@ -505,6 +506,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Morning check-in".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: Some("External · Claude Code · CTO".into()),
         },
     ) else {
         panic!("expected durable acceptance on active Bot");
@@ -521,6 +523,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Morning check-in".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: Some("External · Claude Code · CTO".into()),
         },
     ) else {
         panic!("expected idempotent replay");
@@ -540,6 +543,41 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
         panic!("expected Ok from read_conversation");
     };
     assert_eq!(read["messages"][0]["content"]["body"], "Morning check-in");
+    assert_eq!(
+        read["messages"][0]["content"]["references"],
+        json!([{"kind": "external_sender", "label": "External · Claude Code · CTO"}])
+    );
+
+    // An internal call (external_sender = None) leaves references empty.
+    let internal_id = Uuid::new_v4();
+    let ServiceReply::Ok { .. } = handle_operation(
+        &port,
+        BotServiceOperation::MessageBot {
+            id: internal_id,
+            to: active.id,
+            body: "From Koru".into(),
+            thread: None,
+            deadline_ms: None,
+            external_sender: None,
+        },
+    ) else {
+        panic!("expected durable acceptance for internal send");
+    };
+    let ServiceReply::Ok { value: read_after } = handle_operation(
+        &port,
+        BotServiceOperation::ReadConversation {
+            bot_id: active.id,
+            conversation: active.main_thread,
+            after: 0,
+        },
+    ) else {
+        panic!("expected Ok from read_conversation");
+    };
+    assert_eq!(read_after["messages"][1]["content"]["body"], "From Koru");
+    assert_eq!(
+        read_after["messages"][1]["content"]["references"],
+        json!([])
+    );
 
     // 2. Paused Bot accepts & queues without silently unpausing.
     let ServiceReply::Ok { value: paused_sent } = handle_operation(
@@ -550,6 +588,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Queued while paused".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: None,
         },
     ) else {
         panic!("paused Bot must accept & queue");
@@ -567,6 +606,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Hi".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: None,
         },
     );
     assert!(matches!(
@@ -583,6 +623,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Hi".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: None,
         },
     );
     assert!(matches!(
@@ -599,6 +640,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Hi".into(),
             thread: None,
             deadline_ms: None,
+            external_sender: None,
         },
     );
     assert!(matches!(
@@ -615,6 +657,7 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
             body: "Hi".into(),
             thread: Some(paused.main_thread),
             deadline_ms: None,
+            external_sender: None,
         },
     );
     assert!(matches!(
@@ -622,5 +665,99 @@ fn message_bot_resolves_main_thread_accepts_paused_and_refuses_retired_and_forei
         ServiceReply::Err { ref code, .. } if code == "not_allowed"
     ));
 
+    port.store.close();
+}
+
+#[test]
+fn read_bot_memory_reports_in_trash_and_not_found_explicitly() {
+    let (port, ws_a, _) = InMemoryPort::new();
+    let trashed_doc = port
+        .store
+        .with_store(|s| {
+            let at = Timestamp::now();
+            let (id, _) = s
+                .create_document(
+                    ws_a,
+                    "Scout Memory",
+                    koru_core::explore::KIND_DOCUMENT,
+                    None,
+                    None,
+                    at,
+                )
+                .unwrap();
+            s.trash_document_entry(ws_a, id, at, None).unwrap();
+            id
+        })
+        .unwrap();
+    let bot_with_trashed = port.create_bot(ws_a, "TrashedMem", Some(trashed_doc.as_uuid()));
+    let bot_with_missing = port.create_bot(ws_a, "MissingMem", Some(Uuid::new_v4()));
+
+    let trashed_reply = handle_operation(
+        &port,
+        BotServiceOperation::ReadBotMemory {
+            bot_id: bot_with_trashed.id,
+        },
+    );
+    assert!(
+        matches!(
+            trashed_reply,
+            ServiceReply::Err { ref code, ref message, .. }
+                if code == "in_trash" && message.contains("Trash")
+        ),
+        "expected in_trash reply, got {trashed_reply:?}"
+    );
+
+    let missing_reply = handle_operation(
+        &port,
+        BotServiceOperation::ReadBotMemory {
+            bot_id: bot_with_missing.id,
+        },
+    );
+    assert!(
+        matches!(
+            missing_reply,
+            ServiceReply::Err { ref code, .. } if code == "not_found"
+        ),
+        "expected not_found reply, got {missing_reply:?}"
+    );
+
+    port.store.close();
+}
+
+#[test]
+fn list_bots_reports_team_paused_state() {
+    let (port, ws_a, _) = InMemoryPort::new();
+    let _bot = port.create_bot(ws_a, "Scout", None);
+
+    let ServiceReply::Ok { value: before } = handle_operation(
+        &port,
+        BotServiceOperation::ListBots {
+            workspace_id: ws_a.as_uuid(),
+            after: None,
+        },
+    ) else {
+        panic!("expected Ok");
+    };
+    assert_eq!(before["team_paused"], false);
+
+    port.execute_person(Command::Change {
+        id: Uuid::new_v4(),
+        action: Change::Team {
+            revision: 0,
+            paused: true,
+        },
+    })
+    .unwrap();
+
+    let ServiceReply::Ok { value: paused } = handle_operation(
+        &port,
+        BotServiceOperation::ListBots {
+            workspace_id: ws_a.as_uuid(),
+            after: None,
+        },
+    ) else {
+        panic!("expected Ok");
+    };
+    assert_eq!(paused["team_paused"], true);
     port.store.close();
 }

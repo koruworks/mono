@@ -680,3 +680,53 @@ fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
         Some(Error::NotAllowed)
     );
 }
+
+#[test]
+fn load_context_maps_trashed_memory_page_to_memory_in_trash() {
+    let ws = WorkspaceId::new();
+    let owner = Uuid::new_v4();
+    let role_id = Uuid::new_v4();
+    let memory_id = Uuid::new_v4();
+    let grant = serde_json::to_value(CapturedBotPolicy {
+        workspace: ws,
+        destination: ws,
+        access: koru_delegate_core::BotAccess::Default,
+        selected_pages: Default::default(),
+        connections: Default::default(),
+    })
+    .unwrap();
+    let sources = workspace::Sources {
+        scope: owner.to_string(),
+        grant: grant.clone(),
+        role: Some(role_id),
+        knowledge: vec![],
+        memory: Some(memory_id),
+    };
+    let err = load_context(sources, |_, id| {
+        if id == memory_id {
+            Err(Error::InTrash)
+        } else {
+            Ok(serde_json::json!({"title": "Role"}))
+        }
+    })
+    .err();
+    assert_eq!(err, Some(Error::MemoryInTrash));
+
+    // A trashed Role page stays InTrash, not MemoryInTrash.
+    let role_trashed = workspace::Sources {
+        scope: owner.to_string(),
+        grant,
+        role: Some(role_id),
+        knowledge: vec![],
+        memory: Some(memory_id),
+    };
+    let err = load_context(role_trashed, |_, id| {
+        if id == role_id {
+            Err(Error::InTrash)
+        } else {
+            Ok(serde_json::json!({"title": "Memory"}))
+        }
+    })
+    .err();
+    assert_eq!(err, Some(Error::InTrash));
+}

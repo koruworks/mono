@@ -5085,6 +5085,8 @@ impl MainView {
                 (
                     Some(bot),
                     MenuAction::ArchiveBot
+                    | MenuAction::PauseBot
+                    | MenuAction::ResumeBot
                     | MenuAction::EditBotIdentity
                     | MenuAction::EditBotRole
                     | MenuAction::MoveBotFolder
@@ -14716,6 +14718,9 @@ impl View for MainView {
             // A chat link held while Koru AI is off whose read went
             // unanswered is asked about again (Bots P1.8, `bots.rs`).
             self.ask_held_chats_again();
+            if self.explore.showing_bots() {
+                self.explore.bots_mut().owe_lifecycle_refresh();
+            }
         }
     }
     fn take_wants_stay_focused(&mut self) -> bool {
@@ -15620,6 +15625,7 @@ impl View for MainView {
         if self.entries.as_ref() == Some(&entries) && self.active_document == active {
             return false;
         }
+        let catalog_changed = self.entries.as_ref().is_some_and(|was| was != &entries);
         self.active_document = active;
         // A document the shell said was nobody's note is asked about again
         // when the library moves: the answer is read off the page records,
@@ -15687,6 +15693,11 @@ impl View for MainView {
         // The ids were already present, but could not be resolved to titles;
         // waiting for a tab switch to call this made Recent appear late.
         self.sync_welcome_lists();
+        // External Bot creation seeds the Bot's Role page in this workspace;
+        // refresh an open Bots roster when the document catalog changes.
+        if catalog_changed && self.explore.showing_bots() {
+            self.explore.bots_mut().owe_lifecycle_refresh();
+        }
         true
     }
 

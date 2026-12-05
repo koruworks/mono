@@ -1329,6 +1329,14 @@ impl BotView {
         }
     }
 
+    /// Pause or resume this Bot when it is not already in that state.
+    pub(crate) fn set_paused(&mut self, paused: bool) -> bool {
+        if self.settings.bot().is_none_or(|bot| bot.paused == paused) {
+            return false;
+        }
+        self.perform(Act::TogglePause)
+    }
+
     /// Open settings from the Bot's navigator menu, reading its configuration
     /// if necessary. Back and Escape close the region and return to chat.
     pub(crate) fn set_settings_open(&mut self, open: bool) {

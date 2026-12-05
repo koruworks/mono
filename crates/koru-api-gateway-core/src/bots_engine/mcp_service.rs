@@ -210,7 +210,8 @@ pub(crate) fn handle_operation(
             body,
             thread,
             deadline_ms,
-        } => handle_message_bot(port, id, to, body, thread, deadline_ms),
+            external_sender,
+        } => handle_message_bot(port, id, to, body, thread, deadline_ms, external_sender),
         BotServiceOperation::CreateBot {
             workspace_id,
             name,
@@ -240,6 +241,10 @@ fn handle_list_bots(
         Ok(value) => value,
         Err(error) => return map_engine_error(error),
     };
+    let team_paused = match port.execute_person(Command::Read { query: Query::Team }) {
+        Ok(team) => team["paused"].as_bool().unwrap_or(false),
+        Err(error) => return map_engine_error(error),
+    };
     let items: Vec<Value> = raw["items"]
         .as_array()
         .cloned()
@@ -257,6 +262,7 @@ fn handle_list_bots(
         .collect();
     ServiceReply::Ok {
         value: json!({
+            "team_paused": team_paused,
             "items": items,
             "next": raw["next"],
         }),
@@ -305,6 +311,12 @@ fn handle_read_bot_memory(port: &dyn McpBotPort, bot_id: Uuid) -> ServiceReply {
         None => Value::Null,
         Some(doc_id) => match port.read_live_page(bot.definition.access.workspace, doc_id) {
             Ok(page) => page,
+            Err(ServiceReply::Err { code, .. }) if code == "in_trash" => {
+                return ServiceReply::err("in_trash", "the Bot's Memory page is in the Trash");
+            }
+            Err(ServiceReply::Err { code, .. }) if code == "not_found" => {
+                return ServiceReply::err("not_found", "the Bot's Memory page could not be found");
+            }
             Err(refusal) => return refusal,
         },
     };
@@ -475,6 +487,7 @@ fn handle_message_bot(
     body: String,
     thread: Option<Uuid>,
     deadline_ms: Option<i64>,
+    external_sender: Option<String>,
 ) -> ServiceReply {
     if id.is_nil() || body.trim().is_empty() {
         return ServiceReply::err(
@@ -524,6 +537,21 @@ fn handle_message_bot(
         }
     };
     // 4. Dispatch durable send (accepts & queues cleanly even if Bot or team is paused).
+    let mut references = Vec::new();
+    if let Some(label) = external_sender
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let bounded: String = label
+            .chars()
+            .take(koru_mcp_server::MAX_EXTERNAL_SENDER_CHARS)
+            .collect();
+        references.push(json!({
+            "kind": "external_sender",
+            "label": bounded,
+        }));
+    }
     let envelope = Envelope {
         id,
         to,
@@ -531,7 +559,7 @@ fn handle_message_bot(
         in_reply_to: None,
         body,
         attachments: Vec::new(),
-        references: Vec::new(),
+        references,
         deadline_ms,
         reply_to: ReplyTo::Thread,
     };
@@ -550,6 +578,8 @@ pub(crate) fn map_engine_error(error: Error) -> ServiceReply {
         ),
         Error::Unauthenticated => ("unauthorized", "caller is not authenticated"),
         Error::NotFound => ("not_found", "requested Bot or resource was not found"),
+        Error::InTrash => ("in_trash", "requested resource is in the Trash"),
+        Error::MemoryInTrash => ("in_trash", "the Bot's Memory page is in the Trash"),
         Error::InvalidRequest | Error::InvalidSchedule | Error::InvalidCard => {
             ("invalid_request", "invalid request arguments")
         }

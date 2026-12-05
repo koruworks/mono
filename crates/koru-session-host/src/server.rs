@@ -1945,7 +1945,7 @@ fn create_profile_session(
                         koru_session_protocol::SessionOrigin::Chat { .. } => state
                             .bridge
                             .iter()
-                            .map(|bridge| bridge_for(bridge, provider.as_str()))
+                            .map(|bridge| chat_bridge_for(bridge, provider.as_str()))
                             .collect(),
                         _ => Vec::new(),
                     },
@@ -2310,6 +2310,18 @@ fn bridge_for(
     bridge
 }
 
+/// The bridge as Koru AI's in-app chat starts it: same paging rule as
+/// `bridge_for`, plus `--internal` so messages sent to Bots from Koru's own
+/// chat are not attributed as an external agent.
+fn chat_bridge_for(
+    bridge: &koru_session_runtime::providers::McpServerLaunch,
+    program: &str,
+) -> koru_session_runtime::providers::McpServerLaunch {
+    let mut bridge = bridge_for(bridge, program);
+    bridge.args.push("--internal".into());
+    bridge
+}
+
 /// What a raw tab of `label` adds for the bridge, when this host has the
 /// bridge, could write the files, and the label's CLI has a per-process form.
 fn tab_bridge_for(state: &HostState, label: ProfileLabel) -> Option<tab_bridge::TabBridge> {
@@ -2462,6 +2474,11 @@ mod bridge_pages_tests {
         assert_eq!(
             bridge.args,
             ["serve", "--stdio", "--root", "/data"].map(std::ffi::OsString::from)
+        );
+        let chat = chat_bridge_for(&bridge, "codex");
+        assert_eq!(
+            chat.args,
+            ["serve", "--stdio", "--root", "/data", "--internal"].map(std::ffi::OsString::from)
         );
     }
 }

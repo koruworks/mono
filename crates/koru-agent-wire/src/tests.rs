@@ -615,6 +615,7 @@ fn status_carries_only_content_free_reminder_diagnostics() {
             }],
             failure_category: Some("ledger".into()),
         },
+        workers: Vec::new(),
     };
     let encoded = json(&status);
     assert_eq!(serde_json::from_str::<Response>(&encoded).unwrap(), status);

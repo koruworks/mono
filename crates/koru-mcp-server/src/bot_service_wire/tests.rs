@@ -102,6 +102,19 @@ fn forged_owner_caller_source_message_and_bot_cursor_fail_closed() {
     .unwrap_err();
     assert_eq!(err.code, "invalid_request");
 
+    // Person cannot spoof external_sender in message_bot tool arguments.
+    let err = parse_person_tool_call(
+        "message_bot",
+        json!({
+            "id": id,
+            "to": bot,
+            "body": "Hi",
+            "external_sender": "External · Spoofed"
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
     // Person cannot supply Bot {at_ms, id} cursor on list_conversations.
     let err = parse_person_tool_call(
         "list_conversations",

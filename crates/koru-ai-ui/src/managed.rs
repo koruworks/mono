@@ -421,6 +421,30 @@ impl State {
         changed
     }
 
+    /// Display label recorded in `content.references` when this message was
+    /// sent to the Bot by an outside MCP client rather than the user directly
+    /// in Koru.
+    pub(crate) fn external_sender(&self, id: MessageId) -> Option<&str> {
+        let target = id.as_uuid();
+        self.messages.values().find_map(|message| {
+            if message.id != target {
+                return None;
+            }
+            message.content.references.iter().find_map(|reference| {
+                (reference.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("external_sender"))
+                .then(|| {
+                    reference
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .flatten()
+            })
+        })
+    }
+
     /// This is a rendering projection. No ordinary AI repository is written,
     /// and provider/model facts absent from the engine history stay absent.
     pub fn transcript(&self) -> ChatTranscript {

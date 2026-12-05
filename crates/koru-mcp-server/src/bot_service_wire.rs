@@ -92,6 +92,10 @@ pub enum BotServiceOperation {
         thread: Option<Uuid>,
         #[serde(default)]
         deadline_ms: Option<i64>,
+        /// Display-only attribution set by the supervised MCP worker when the
+        /// caller is an external MCP client (never accepted from tool args).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_sender: Option<String>,
     },
     ListConversations {
         bot_id: Uuid,
@@ -214,6 +218,9 @@ pub fn parse_person_tool_call(
     };
     if object.contains_key("op") {
         return Err(ToolError::invalid("unexpected field \"op\""));
+    }
+    if object.contains_key("external_sender") {
+        return Err(ToolError::invalid("unexpected field \"external_sender\""));
     }
     let op_name = match tool {
         "list_bots" | "create_bot" | "read_bot_memory" | "list_routines" | "list_seen"

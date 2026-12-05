@@ -317,6 +317,15 @@ pub struct SyncStatus {
     pub authorization_generation: u64,
 }
 
+/// Content-free diagnostic summary of one supervised background worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerDiagnostic {
+    pub role: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 /// Content-free current scheduler facts suitable for support output.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReminderDiagnostics {
@@ -867,6 +876,8 @@ pub enum Response {
         owns_the_machine: bool,
         sync: SyncStatus,
         reminders: ReminderDiagnostics,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workers: Vec<WorkerDiagnostic>,
     },
     Pairing {
         view: Box<PairingView>,

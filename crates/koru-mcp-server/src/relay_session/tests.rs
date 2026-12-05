@@ -28,6 +28,7 @@ impl ClientHandle {
                     session_id,
                     toolsets,
                     tool_pages,
+                    SessionOrigin::default(),
                     move || {
                         let rx = in_rx.clone();
                         async move { Ok(rx.lock().await.recv().await) }
@@ -470,4 +471,173 @@ async fn supervised_m3_session_routes_all_person_bot_tools_and_enforces_toolset_
 
     full.close().await;
     docs_only.close().await;
+}
+
+#[test]
+fn format_external_sender_formats_known_clients_and_optional_labels() {
+    assert_eq!(
+        crate::format_external_sender(Some("claude-code"), None),
+        "External · Claude Code"
+    );
+    assert_eq!(
+        crate::format_external_sender(Some("codex-cli"), Some("CTO")),
+        "External · Codex · CTO"
+    );
+    assert_eq!(
+        crate::format_external_sender(Some("claude-code"), Some("Claude Code")),
+        "External · Claude Code"
+    );
+    assert_eq!(
+        crate::format_external_sender(None, Some("Research")),
+        "External · Research"
+    );
+    assert_eq!(crate::format_external_sender(None, None), "External agent");
+    assert_eq!(
+        crate::format_external_sender(Some("my_custom_agent"), None),
+        "External · My Custom Agent"
+    );
+    let long_label = "x".repeat(120);
+    let formatted = crate::format_external_sender(Some("claude-code"), Some(&long_label));
+    assert_eq!(formatted.chars().count(), crate::MAX_EXTERNAL_SENDER_CHARS);
+    assert!(formatted.ends_with('…'));
+}
+
+#[tokio::test]
+async fn relay_session_attributes_external_clients_but_not_internal_chat() {
+    struct CapturingBotTools {
+        senders: std::sync::Mutex<Vec<Option<String>>>,
+    }
+    impl crate::bot_tools::BotTools for CapturingBotTools {
+        fn invoke(
+            &self,
+            context: &crate::RequestContext,
+            _tool: &str,
+            _arguments: Value,
+        ) -> Result<Value, crate::ToolError> {
+            self.senders
+                .lock()
+                .unwrap()
+                .push(context.external_sender.clone());
+            Ok(json!({"status": "accepted"}))
+        }
+    }
+
+    let store = MemoryStore::new();
+    let bot_tools = Arc::new(CapturingBotTools {
+        senders: std::sync::Mutex::new(Vec::new()),
+    });
+    let server = SessionServer::new(
+        Arc::new(store.backend()),
+        HandlerFamilies::local_mcp_with_bots(),
+    )
+    .with_bot_tools(bot_tools.clone());
+
+    let open_with_origin = |origin: SessionOrigin| {
+        let (in_tx, in_rx) = mpsc::channel::<RelayFrame>(32);
+        let (out_tx, out_rx) = mpsc::channel::<RelayFrame>(32);
+        let in_rx = Arc::new(tokio::sync::Mutex::new(in_rx));
+        let server = server.clone();
+        let task = tokio::spawn(async move {
+            server
+                .serve_session(
+                    Uuid::new_v4(),
+                    Toolsets::all(),
+                    false,
+                    origin,
+                    move || {
+                        let rx = in_rx.clone();
+                        async move { Ok(rx.lock().await.recv().await) }
+                    },
+                    move |frame| {
+                        let tx = out_tx.clone();
+                        async move { tx.send(frame).await.map_err(|e| e.to_string()) }
+                    },
+                )
+                .await
+        });
+        ClientHandle {
+            tx: in_tx,
+            rx: out_rx,
+            task,
+        }
+    };
+
+    // 1. Outside MCP client ("claude-code" + `--client-name CTO`).
+    let mut external = open_with_origin(SessionOrigin {
+        internal: false,
+        client_label: Some("CTO".into()),
+    });
+    external
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "claude-code", "version": "1.0.0"}
+            }
+        }))
+        .await;
+    let _ = external.recv_response().await;
+    external
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+    external
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "message_bot",
+                "arguments": {"id": Uuid::new_v4(), "to": Uuid::new_v4(), "body": "Hi from outside"}
+            }
+        }))
+        .await;
+    let reply = external.recv_response().await;
+    assert_eq!(reply["result"]["isError"], false);
+
+    // 2. Internal Koru AI chat bridge (`--internal`) must NOT be marked external.
+    let mut internal = open_with_origin(SessionOrigin {
+        internal: true,
+        client_label: None,
+    });
+    internal
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "claude-code", "version": "1.0.0"}
+            }
+        }))
+        .await;
+    let _ = internal.recv_response().await;
+    internal
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await;
+    internal
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "message_bot",
+                "arguments": {"id": Uuid::new_v4(), "to": Uuid::new_v4(), "body": "Hi from Koru"}
+            }
+        }))
+        .await;
+    let reply = internal.recv_response().await;
+    assert_eq!(reply["result"]["isError"], false);
+
+    let senders = bot_tools.senders.lock().unwrap().clone();
+    assert_eq!(
+        senders,
+        vec![Some("External · Claude Code · CTO".to_owned()), None]
+    );
+
+    external.close().await;
+    internal.close().await;
 }
