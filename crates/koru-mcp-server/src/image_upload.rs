@@ -683,7 +683,13 @@ async fn serve_one(
                 // it off the transport runtime for the same reason.
                 let id = id.to_owned();
                 tokio::task::spawn_blocking(move || {
-                    uploads.complete(&id, &token, &body, Timestamp::now().millis(), store.as_ref())
+                    uploads.complete(
+                        &id,
+                        &token,
+                        &body,
+                        Timestamp::now().millis(),
+                        store.as_ref(),
+                    )
                 })
                 .await
                 .unwrap_or_else(|_| {
