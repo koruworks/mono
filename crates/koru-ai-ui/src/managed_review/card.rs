@@ -39,14 +39,10 @@ impl WordsLayout {
     fn new(engine: &mut TextEngine, source: &str, width: f32) -> Self {
         let mut text = String::new();
         let mut top = 0.0;
-        let mut blocks = Vec::new();
-        for (index, block) in
-            koru_ai_core::finalize_markdown(MessageId::from_uuid(Uuid::nil()), source)
-                .into_iter()
-                .enumerate()
-        {
-            if index > 0 {
-                top += crate::BLOCK_GAP;
+        let mut blocks: Vec<CardBlock> = Vec::new();
+        for block in koru_ai_core::finalize_markdown(MessageId::from_uuid(Uuid::nil()), source) {
+            if let Some(previous) = blocks.last() {
+                top += previous.block.gap_after();
             }
             let block = crate::render_chat_block(engine, block.id, &block.markdown, width);
             let card = CardBlock {
@@ -136,10 +132,15 @@ impl ChatSurface {
         }
         let words = self.review.words.as_ref()?;
         let block = words.block_at(y - at.y, nearest)?;
-        let local = Selection::from_point(&block.block.layout, x - at.x, y - at.y - block.top)
-            .focus()
-            .index()
-            .min(block.block.text.len());
+        let (dx, dy) = block.block.text_offset();
+        let local = Selection::from_point(
+            &block.block.layout,
+            x - at.x - dx,
+            y - at.y - block.top - dy,
+        )
+        .focus()
+        .index()
+        .min(block.block.text.len());
         Some(block.start + local)
     }
 
@@ -184,7 +185,8 @@ impl ChatSurface {
         let local = (range.start - block.start).min(block.block.text.len());
         let caret = Cursor::from_byte_index(&block.block.layout, local, Affinity::Downstream)
             .geometry(&block.block.layout, 1.0);
-        let at = Rect::new(at.x, at.y + block.top, at.w, at.h);
+        let (dx, dy) = block.block.text_offset();
+        let at = Rect::new(at.x + dx, at.y + block.top + dy, at.w, at.h);
         let top = at.y + caret.y0 as f32;
         // A first line scrolled out of the card's body offers nothing.
         if !self

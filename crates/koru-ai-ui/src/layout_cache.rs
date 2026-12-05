@@ -68,6 +68,13 @@ pub(crate) struct BlockLayout {
     /// A quote: set in and dim, with its bar drawn beside it — one bar down
     /// a run of quote blocks, through the gaps between them.
     pub quote: bool,
+    /// A heading block: given 30% more margin before the next block.
+    pub heading: bool,
+    /// A fenced or indented code block, drawn inside a bordered `code_bg` panel
+    /// with syntax colors.
+    pub code: bool,
+    /// A horizontal divider (`---`), drawn as a full-width thin rule.
+    pub rule: bool,
 }
 
 /// How tall a reply's picture box is; the picture is fitted inside it. A
@@ -79,6 +86,23 @@ impl BlockLayout {
         self.diagram.as_ref().is_some_and(|d| d.prepared.is_some())
     }
 
+    pub fn gap_after(&self) -> f32 {
+        if self.heading {
+            crate::HEADING_BLOCK_GAP
+        } else {
+            crate::BLOCK_GAP
+        }
+    }
+
+    /// Inner offset from the block's top-left to its text layout's top-left.
+    pub fn text_offset(&self) -> (f32, f32) {
+        if self.code && !self.diagram_drawn() {
+            (crate::CODE_BLOCK_PAD_X, crate::CODE_BLOCK_PAD_Y)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     pub fn height(&self) -> f32 {
         if let Some((_, height)) = self.diagram.as_ref().and_then(|d| d.size(self.wrap_width)) {
             return height;
@@ -86,9 +110,16 @@ impl BlockLayout {
         if self.image.is_some() {
             return IMAGE_BOX_H;
         }
-        self.table
-            .as_ref()
-            .map_or_else(|| self.layout.height(), |table| table.height)
+        if self.rule {
+            return crate::CHAT_RULE_HEIGHT;
+        }
+        if let Some(table) = &self.table {
+            return table.height;
+        }
+        if self.code {
+            return self.layout.height() + crate::CODE_BLOCK_PAD_Y * 2.0;
+        }
+        self.layout.height()
     }
 
     pub fn width(&self) -> f32 {
@@ -97,6 +128,9 @@ impl BlockLayout {
         }
         if self.image.is_some() {
             return 420.0;
+        }
+        if self.rule || self.code {
+            return self.wrap_width;
         }
         self.table
             .as_ref()
@@ -107,7 +141,7 @@ impl BlockLayout {
     /// text, or in one of its table's cells (koru-ai D95). Both answer
     /// through `koru_markdown`, so no kind of block finds links its own way.
     pub fn link_at(&self, x: f32, y: f32) -> Option<koru_markdown::LinkHit<'_>> {
-        if self.image.is_some() || self.diagram_drawn() {
+        if self.image.is_some() || self.diagram_drawn() || self.rule || self.code {
             return None;
         }
         match &self.table {

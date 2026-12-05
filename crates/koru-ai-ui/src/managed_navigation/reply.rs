@@ -161,7 +161,22 @@ impl Leaf for Paragraph {
         _: ElState,
     ) {
         if let Some(table) = &self.0.table {
-            koru_markdown::table::draw_grid(canvas, root, table, at.x, at.y, 0.0, None);
+            koru_markdown::table::draw_grid_styled(
+                canvas,
+                root,
+                table,
+                at.x,
+                at.y,
+                0.0,
+                None,
+                koru_markdown::table::TableStyle::HorizontalRules,
+            );
+        } else if self.0.rule {
+            crate::draw_chat_rule(canvas, root, at.x, at.y, self.0.wrap_width, self.0.height());
+        } else if self.0.code {
+            crate::draw_code_panel(canvas, root, at.x, at.y, self.0.wrap_width, self.0.height());
+            let (dx, dy) = self.0.text_offset();
+            scene::draw_layout(canvas, root, &self.0.layout, at.x + dx, at.y + dy, None);
         } else {
             scene::draw_layout(
                 canvas,
@@ -169,7 +184,11 @@ impl Leaf for Paragraph {
                 &self.0.layout,
                 at.x,
                 at.y,
-                Some(theme::p().text),
+                Some(if self.0.quote {
+                    theme::p().text_dim
+                } else {
+                    theme::p().text
+                }),
             );
         }
     }

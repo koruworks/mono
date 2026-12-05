@@ -425,6 +425,7 @@ impl MarkdownView {
                     layout,
                     links: _,
                     quote,
+                    ..
                 } => {
                     self.work.layouts += 1;
                     let h = layout.height().max(LINE_H);

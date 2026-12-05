@@ -4,7 +4,7 @@ use koru_ai_core::{AiSurface, AiUsage, AttemptStatus, UsageReport, UsageTotals};
 use koru_draw::theme::role;
 use koru_i18n::{Key, Lang};
 
-use crate::{ACTION_H, BLOCK_GAP, MessageLayout, USAGE_GAP};
+use crate::{ACTION_H, MessageLayout, USAGE_GAP};
 
 pub(crate) fn message_height(message: &MessageLayout) -> f32 {
     // A tool-only response has folded all its words into the work header.
@@ -54,12 +54,15 @@ pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
             message.layout.height()
         }
     } else {
+        let last = message.blocks.len().saturating_sub(1);
         message
             .blocks
             .iter()
-            .map(|block| block.height())
+            .enumerate()
+            .map(|(index, block)| {
+                block.height() + if index < last { block.gap_after() } else { 0.0 }
+            })
             .sum::<f32>()
-            + BLOCK_GAP * message.blocks.len().saturating_sub(1) as f32
     }
 }
 

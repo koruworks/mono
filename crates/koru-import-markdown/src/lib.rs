@@ -437,6 +437,9 @@ pub struct TextBlock {
     pub kind: TextKind,
     pub runs: Vec<TextRun>,
     pub links: Vec<TextLink>,
+    /// Byte ranges inside [`text`](Self::text) that came from inline footnote
+    /// references (`[^label]`), rendered as `[label]`.
+    pub footnote_refs: Vec<std::ops::Range<usize>>,
     pub task: Option<bool>,
     /// Where the line sits in a callout box — between its
     /// [`Block::CalloutStart`] and [`Block::CalloutEnd`] — or `None` outside
@@ -571,6 +574,9 @@ struct Adapter {
     marks: MarkDepth,
     open_links: Vec<(usize, String)>,
     image: Option<ImageBlock>,
+    /// A footnote definition (`[^label]: ...`) opened and its first block has
+    /// not yet been started; that block leads with `[label] `.
+    footnote_pending: Option<String>,
 }
 
 impl Adapter {
@@ -588,11 +594,12 @@ impl Adapter {
             marks: MarkDepth::default(),
             open_links: Vec::new(),
             image: None,
+            footnote_pending: None,
         }
     }
     fn begin(&mut self, heading: Option<Heading>, kind: TextKind) {
         self.flush();
-        self.current = Some(TextBlock {
+        let mut block = TextBlock {
             list: (self.item_depth > 0 && !matches!(kind, TextKind::Code { .. })).then(|| {
                 ListSpec {
                     style: self.lists.last().copied().unwrap_or(ListStyle::Bullet),
@@ -607,7 +614,13 @@ impl Adapter {
             },
             kind,
             ..Default::default()
-        });
+        };
+        if let Some(label) = self.footnote_pending.take() {
+            block.text.push('[');
+            block.text.push_str(&label);
+            block.text.push_str("] ");
+        }
+        self.current = Some(block);
     }
     fn ensure(&mut self) {
         if self.current.is_none() {
@@ -852,6 +865,9 @@ fn strip_front(block: &mut TextBlock, cut: usize) {
     block
         .links
         .retain_mut(|link| shift_span(&mut link.start, &mut link.end, cut));
+    block
+        .footnote_refs
+        .retain_mut(|span| shift_span(&mut span.start, &mut span.end, cut));
 }
 
 /// Move a `start..end` byte span left by `cut`, the first `cut` bytes of its
@@ -958,6 +974,9 @@ pub fn parse(text: &str) -> Vec<Block> {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_TABLES);
+    // Old footnotes enables both `[^label]: ...` definitions and standalone
+    // `[^label]` references — required when chat renders each block on its own.
+    options.insert(Options::ENABLE_OLD_FOOTNOTES);
     let mut out = Adapter::new();
     let mut in_table = false;
     let mut table_references = std::collections::HashSet::new();
@@ -1064,10 +1083,18 @@ pub fn parse(text: &str) -> Vec<Block> {
                         destination: dest_url.into_string(),
                     });
                 }
+                Tag::FootnoteDefinition(label) => {
+                    out.flush();
+                    out.footnote_pending = Some(label.into_string());
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => out.flush(),
+                TagEnd::FootnoteDefinition => {
+                    out.flush();
+                    out.footnote_pending = None;
+                }
                 TagEnd::HtmlBlock => out.flush_raw(),
                 TagEnd::BlockQuote(_) => {
                     if out
@@ -1111,7 +1138,17 @@ pub fn parse(text: &str) -> Vec<Block> {
                 out.flush();
             }
             Event::Html(value) | Event::InlineHtml(value) => out.html(&value),
-            Event::FootnoteReference(label) => out.append(&format!("[{label}]"), None),
+            Event::FootnoteReference(label) => {
+                out.ensure();
+                let start = out.current.as_ref().map_or(0, |block| block.text.len());
+                out.append(&format!("[{label}]"), None);
+                if let Some(block) = out.current.as_mut() {
+                    let end = block.text.len();
+                    if start < end {
+                        block.footnote_refs.push(start..end);
+                    }
+                }
+            }
             Event::SoftBreak | Event::HardBreak => {
                 let separator = if out
                     .current
@@ -2597,5 +2634,42 @@ mod tests {
                 "an importer is a faithful restore, so `{name}` is not on its path"
             );
         }
+    }
+
+    #[test]
+    fn footnotes_parse_together_and_as_independent_chat_blocks() {
+        let combined = parse("Footnote-style reference[^1].\n\n[^1]: This is the footnote text.");
+        assert_eq!(combined.len(), 2);
+        let Block::Text(ref_block) = &combined[0] else {
+            panic!("ref paragraph")
+        };
+        assert_eq!(ref_block.text, "Footnote-style reference[1].");
+        assert_eq!(ref_block.footnote_refs.len(), 1);
+        assert_eq!(&ref_block.text[ref_block.footnote_refs[0].clone()], "[1]");
+        let Block::Text(def_block) = &combined[1] else {
+            panic!("def paragraph")
+        };
+        assert_eq!(def_block.text, "[1] This is the footnote text.");
+
+        // Independent single-block parsing (how chat renders MessageBlocks).
+        let solo_ref = parse("Footnote-style reference[^1].");
+        assert_eq!(solo_ref.len(), 1);
+        let Block::Text(solo_ref) = &solo_ref[0] else {
+            panic!("solo ref")
+        };
+        assert_eq!(solo_ref.text, "Footnote-style reference[1].");
+        assert_eq!(solo_ref.footnote_refs.len(), 1);
+
+        let solo_def = parse("[^1]: This is the **footnote** text.");
+        assert_eq!(solo_def.len(), 1);
+        let Block::Text(solo_def) = &solo_def[0] else {
+            panic!("solo def")
+        };
+        assert_eq!(solo_def.text, "[1] This is the footnote text.");
+        assert_eq!(solo_def.runs.len(), 1);
+        assert_eq!(
+            &solo_def.text[solo_def.runs[0].start..solo_def.runs[0].end],
+            "footnote"
+        );
     }
 }
