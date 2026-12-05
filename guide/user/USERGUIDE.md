@@ -5522,7 +5522,21 @@ workspace you have open. The format choices are available in three places:
 You can also drag one or several supported files or packages from File Explorer
 or Finder anywhere into the Koru window. A `.zip` is sniffed: OneNote packages
 first, then Notion exports (filenames ending in a 32-character id), otherwise
-TextPack. Imported notes become ordinary Koru documents in the current
+TextPack.
+
+Adding a file through a file picker (**Choose files…** on the Welcome tab,
+**Add files** or **Import files…** in Files) or pasting copied files does the
+same for another app's
+export: an Evernote `.enex`, a OneNote file or package, a TextBundle or
+TextPack, or a `.zip` that is a OneNote or Notion export is imported, not
+stored as a file. A Markdown file and any other `.zip` added this way are kept
+as files, because adding a file means keeping it. A file attached to a document
+or a task is always kept as the file it is.
+
+A single stored file, including each attachment inside an import, can be up to
+2 GiB. The export being imported has no size limit of its own.
+
+Imported notes become ordinary Koru documents in the current
 workspace. For Markdown, the first H1 is used as the page title and is not
 repeated in the body; without an H1, the filename is the title. Headings,
 paragraphs, quotes, lists, tasks, code blocks, tables, dividers, links and
@@ -5603,6 +5617,11 @@ visible text but do not become Koru tasks. Their completion status, due date,
 reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
+
+A note Koru cannot import is left out on its own, and **FAILED** names it by
+its number and title; every other note in the export is still imported. An
+export is refused as a whole only when the file around the notes is itself
+unsafe to read.
 
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the

@@ -43,6 +43,7 @@ pub mod export;
 pub mod formats;
 mod image_import;
 pub mod images;
+mod import_log;
 mod inspector;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
 /// handed window events and answering with what the host should do, with its

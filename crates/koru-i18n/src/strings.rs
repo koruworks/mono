@@ -1337,6 +1337,7 @@ pub enum Key {
     ImportWarningEvernoteMimeMismatch,
     ImportWarningEvernoteUnknownElement,
     ImportWarningEvernoteMergedTableCells,
+    ImportWarningEvernoteNoteOmitted,
 
     // ------------------------------------------------------------ spelling
     SpellingIgnore,
@@ -5973,7 +5974,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4316] = [
+    pub const ALL: [Key; 4317] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6907,6 +6908,7 @@ impl Key {
         Key::ImportWarningEvernoteMimeMismatch,
         Key::ImportWarningEvernoteUnknownElement,
         Key::ImportWarningEvernoteMergedTableCells,
+        Key::ImportWarningEvernoteNoteOmitted,
         Key::SpellingIgnore,
         Key::SpellingNoSuggestions,
         Key::SpellingNoSuggestionsYet,
@@ -15931,6 +15933,17 @@ pub const ROWS: &[Row] = &[
     },
     // The spelling context-menu rows. Suggestion words themselves are
     // dictionary content, not UI strings — only the furniture is translated.
+    Row {
+        key: Key::ImportWarningEvernoteNoteOmitted,
+        en: "Evernote note {} (“{}”) could not be imported and was left out. The other notes were imported.",
+        es: "No se pudo importar la nota {} de Evernote («{}») y se omitió. Las demás notas se importaron.",
+        pt_br: "Não foi possível importar a nota {} do Evernote (“{}”), e ela foi deixada de fora. As outras notas foram importadas.",
+        de: "Die Evernote-Notiz {} („{}“) konnte nicht importiert werden und wurde ausgelassen. Die anderen Notizen wurden importiert.",
+        fr: "La note Evernote {} (« {} ») n’a pas pu être importée et a été ignorée. Les autres notes ont été importées.",
+        ar: "تعذّر استيراد ملاحظة Evernote رقم {} («{}») فتم تجاوزها. تم استيراد الملاحظات الأخرى.",
+        zh_hans: "无法导入 Evernote 笔记 {}（“{}”），已将其跳过。其他笔记已导入。",
+        ja: "Evernote ノート {}（「{}」）はインポートできなかったため、スキップしました。ほかのノートはインポートされました。",
+    },
     Row {
         key: Key::SpellingIgnore,
         en: "Ignore",

@@ -173,7 +173,11 @@ fn main() {
             let (parent_pid, parent) = koru_agent::launched_by();
             tracing::info!(
                 target: "koru::startup",
-                version = env!("CARGO_PKG_VERSION"),
+                // The release this build was stamped as. The Cargo package version
+                // is the same in every build and names nothing a report can use.
+                version = koru_channel::build_info().version,
+                build = koru_channel::build_info().build_number,
+                channel = koru_channel::build_info().channel,
                 pid = std::process::id(),
                 parent_pid,
                 parent = %parent,
@@ -418,7 +422,11 @@ fn serve(paths: koru_agent::Paths, console: bool) -> Result<(), String> {
     let (parent_pid, parent) = koru_agent::launched_by();
     tracing::info!(
         target: "koru::startup",
-        version = env!("CARGO_PKG_VERSION"),
+        // The release this build was stamped as. The Cargo package version
+        // is the same in every build and names nothing a report can use.
+        version = koru_channel::build_info().version,
+        build = koru_channel::build_info().build_number,
+        channel = koru_channel::build_info().channel,
         pid = std::process::id(),
         parent_pid,
         parent = %parent,

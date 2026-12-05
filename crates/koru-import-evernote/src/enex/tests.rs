@@ -63,6 +63,30 @@ fn parse_outcome(bytes: &[u8]) -> SourceOutcome {
     .outcome
 }
 
+/// A row that holds a title refuses a newline, and a refused title used to end
+/// the whole import.
+#[test]
+fn a_title_wrapped_across_lines_is_one_line_and_any_other_title_is_untouched() {
+    let export = b"<en-export>
+        <note><title>first half\n   second half</title><content>&lt;en-note/&gt;</content></note>
+        <note><title>  kept as  written </title><content>&lt;en-note/&gt;</content></note>
+    </en-export>";
+
+    let parsed = parse_enex(
+        Cursor::new(export),
+        Path::new("titles.enex"),
+        &NoExternalEntityFetcher,
+    )
+    .unwrap();
+
+    let titles: Vec<&str> = parsed
+        .notes
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(titles, ["first half second half", "  kept as  written "]);
+}
+
 #[test]
 fn malformed_outer_xml_exercises_the_parser_failure_diagnostic() {
     let malformed = br#"<en-export>

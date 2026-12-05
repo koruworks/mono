@@ -264,7 +264,11 @@ pub async fn serve(
     );
     tracing::info!(
         target: "koru::startup",
-        version = env!("CARGO_PKG_VERSION"),
+        // The release this build was stamped as. The Cargo package version
+        // is the same in every build and names nothing a report can use.
+        version = koru_channel::build_info().version,
+        build = koru_channel::build_info().build_number,
+        channel = koru_channel::build_info().channel,
         pid = std::process::id(),
         root = %bootstrap.root.display(),
         "session host started"
