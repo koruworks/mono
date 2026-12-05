@@ -885,6 +885,9 @@ struct Control<P> {
     /// thread. Kept beside `stopping` because the answer is needed after it
     /// has been taken.
     final_stop: bool,
+    /// Generation whose `last_error` was already set by a memory-limit breach,
+    /// so its subsequent exit/OOM stderr does not overwrite that diagnosis.
+    memory_limit_generation: Option<u64>,
 }
 
 impl<P: Send + Sync + 'static> Control<P> {
@@ -921,6 +924,7 @@ impl<P: Send + Sync + 'static> Control<P> {
             live: None,
             stopping: None,
             final_stop: false,
+            memory_limit_generation: None,
         }
     }
 
@@ -930,7 +934,6 @@ impl<P: Send + Sync + 'static> Control<P> {
             let Ok(msg) = self.rx.recv() else { break };
             let action = match msg {
                 Msg::Ready { generation } if generation == self.generation => {
-                    self.clear_error();
                     self.notify(WorkerEventKind::Ready);
                     tracing::info!(
                         target: "koru::worker",
@@ -966,6 +969,7 @@ impl<P: Send + Sync + 'static> Control<P> {
                     // kill is an ordinary crash to the machine — the event
                     // is what tells it apart.
                     let limit_bytes = self.spec.memory_limit.unwrap_or(0);
+                    self.memory_limit_generation = Some(generation);
                     self.record_error(&format!(
                         "child {generation} reached its memory limit of {limit_bytes} bytes and was ended"
                     ));
@@ -1486,6 +1490,7 @@ impl<P: Send + Sync + 'static> Control<P> {
         self.live = None;
         let generation = Generation(self.generation);
         let unexpected = self.stopping.is_none() || code.is_some_and(|c| c != 0);
+        let already_memory_limited = self.memory_limit_generation == Some(self.generation);
         if unexpected {
             let exit_label = code.map_or_else(|| "signal".to_owned(), |c| format!("exit {c}"));
             if let Some(tail) = stderr_tail.as_deref() {
@@ -1497,11 +1502,13 @@ impl<P: Send + Sync + 'static> Control<P> {
                     stderr = %tail,
                     "worker exited with stderr"
                 );
-                let summary = summarize_stderr_tail(tail);
-                if !summary.is_empty() {
-                    self.record_error(&format!("{exit_label}: {summary}"));
+                if !already_memory_limited {
+                    let summary = summarize_stderr_tail(tail);
+                    if !summary.is_empty() {
+                        self.record_error(&format!("{exit_label}: {summary}"));
+                    }
                 }
-            } else {
+            } else if !already_memory_limited {
                 let mut snapshot = self.shared.snapshot.lock().expect("worker status");
                 if snapshot.last_error.is_none() {
                     snapshot.last_error = Some(exit_label);
@@ -1515,11 +1522,6 @@ impl<P: Send + Sync + 'static> Control<P> {
         }
         self.shared.current_generation.store(0, Ordering::Release);
         self.notify(WorkerEventKind::Exited { code });
-    }
-
-    fn clear_error(&self) {
-        let mut snapshot = self.shared.snapshot.lock().expect("worker status");
-        snapshot.last_error = None;
     }
 
     fn record_error(&self, error: &str) {
