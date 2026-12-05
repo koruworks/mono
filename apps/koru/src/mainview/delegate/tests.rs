@@ -1579,7 +1579,7 @@ fn a_folder_chosen_in_the_picker_reaches_the_container_through_the_shells_view()
 
     let (mut view, _workspace) = crate::mainview::harness::container();
     assert!(view.begin_delegation(super::DelegationOrigin::Blank));
-    let mut pane = crate::manager_view::ManagerView::Container(view);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(view));
 
     let chosen = std::path::PathBuf::from("D:/work/koru-runs");
     assert!(

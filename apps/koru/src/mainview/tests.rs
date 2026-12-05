@@ -171,7 +171,7 @@ fn ocr_text_host_routes_export_and_does_not_reopen_a_closed_tab() {
         View::take_pane_request(&mut view),
         Some(PaneRequest::InspectFileReading(file))
     );
-    let mut hosted = crate::manager_view::ManagerView::Container(view);
+    let mut hosted = crate::manager_view::ManagerView::Container(Box::new(view));
     assert!(View::show_file_reading(
         &mut hosted,
         file,
@@ -181,9 +181,10 @@ fn ocr_text_host_routes_export_and_does_not_reopen_a_closed_tab() {
             koru_i18n::Lang::En
         ))
     ));
-    let crate::manager_view::ManagerView::Container(mut view) = hosted else {
+    let crate::manager_view::ManagerView::Container(view) = hosted else {
         panic!("container")
     };
+    let mut view = *view;
     assert!(view.file_preview.is_none());
     let TabView::Ocr(ocr) = &mut view.tabs_mut().active_mut().view else {
         panic!("OCR tab");
@@ -311,7 +312,7 @@ fn manager_wrapper_focus_refreshes_only_the_visible_cloud_card() {
             });
         }
     }
-    let mut wrapper = crate::manager_view::ManagerView::Container(main);
+    let mut wrapper = crate::manager_view::ManagerView::Container(Box::new(main));
     View::set_window_focused(&mut wrapper, false);
     assert!(View::take_pane_request(&mut wrapper).is_none());
     View::set_window_focused(&mut wrapper, true);
@@ -11109,7 +11110,7 @@ fn a_checkbox_completion_reaches_the_task_wrapper_through_the_container() {
     assert!(v.take_task_activity().is_empty());
     let before = koru_workspace_host::tasks::counters();
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed"
@@ -11246,7 +11247,7 @@ fn a_task_changed_in_a_document_refreshes_the_tasks_page_at_once() {
     let x = view.x + geometry::checkbox_x(row.depth) + theme::CHECKBOX_SIZE / 2.0;
     let y = view.y + row.y + theme::ROW_H / 2.0;
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         koru_workspace_host::View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed on the checkbox"
@@ -11489,7 +11490,7 @@ fn every_task_command_leaves_through_the_pane_the_shell_holds() {
     ]);
 
     // And the whole question: does the view the shell holds hand them over?
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let queued = View::take_wants_task_commands(&mut pane);
     assert_eq!(
         queued.len(),
@@ -12665,7 +12666,7 @@ fn a_capture_that_lands_elsewhere_raises_a_toast_with_a_way_there_and_back() {
             if message == "Added to Upcoming" && *target == RailTarget::Bucket(Bucket::Upcoming)
     ));
     let (document, node) = (koru_core::DocumentId::new(), NodeId::new());
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let _ = View::take_wants_task_commands(&mut pane);
     View::task_command_landed(&mut pane, &a_receipt(&w, document, true));
     {
@@ -12768,7 +12769,7 @@ fn create_document_on_a_page_made_task_opens_the_home_when_it_lands() {
         "the page is the task"
     );
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     let commands = View::take_wants_task_commands(&mut pane);
     assert_eq!(commands, vec![TaskCommand::CreateHome { document, node }]);
 
@@ -14209,7 +14210,7 @@ fn a_landed_command_is_what_the_surfaces_wait_for() {
         completed: true,
     }]);
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert_eq!(View::take_wants_task_commands(&mut pane).len(), 1);
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
         panic!("container")
@@ -14251,7 +14252,7 @@ fn a_landed_command_is_what_the_surfaces_wait_for() {
 fn an_unpublished_receipt_invalidates_without_a_requirement() {
     let (mut v, w, document, _) = on_a_task_row(Vec::new());
     v.context_tasks_stale = false;
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     View::task_command_landed(&mut pane, &a_receipt(&w, document, false));
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {
         panic!("container")
@@ -14323,7 +14324,7 @@ fn a_checkbox_in_a_document_becomes_a_requirement_at_least_the_write() {
     let x = view.x + geometry::checkbox_x(row.depth) + theme::CHECKBOX_SIZE / 2.0;
     let y = view.y + row.y + theme::ROW_H / 2.0;
 
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert!(
         koru_workspace_host::View::mouse_down(&mut pane, &mut workspace.ws, x, y, false),
         "the click landed on the checkbox"
@@ -14548,7 +14549,7 @@ fn view_in_tasks_from_an_open_document_lands_on_its_own_dispatch() {
     if let TabView::Leaf(leaf) = &mut v.tabs_mut().active_mut().view {
         Editing::parts(leaf).1.wants_task_view = Some(task);
     }
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     koru_workspace_host::View::key(
         &mut pane,
         &mut w.ws,
@@ -14630,7 +14631,7 @@ fn a_tick_moves_the_rails_number_when_its_receipt_lands() {
         MenuSubject::Task { document, node },
         MenuAction::TaskComplete
     ));
-    let mut pane = crate::manager_view::ManagerView::Container(v);
+    let mut pane = crate::manager_view::ManagerView::Container(Box::new(v));
     assert_eq!(View::take_wants_task_commands(&mut pane).len(), 1);
     View::task_command_landed(&mut pane, &a_receipt(&w, document, true));
     let crate::manager_view::ManagerView::Container(v) = &mut pane else {

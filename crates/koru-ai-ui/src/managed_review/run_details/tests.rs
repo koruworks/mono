@@ -297,7 +297,7 @@ fn every_call_is_one_line_and_its_columns_line_up() {
         ),
         tool("mcp__treg__call", "mcp_tool", 41_200, true),
         tool(
-            &format!("F=\"D:/projects/{}/agent\"", "deep/".repeat(40)),
+            &format!("F=\"D:/work/{}/agent\"", "deep/".repeat(40)),
             "command_execution",
             1_600,
             true,

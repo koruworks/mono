@@ -789,7 +789,9 @@ pub struct MainView {
     /// section of the context column: chat has independent width, focus and
     /// lifetime.
     ai_panel: Panel,
-    ai_chat: ChatSurface,
+    /// **Boxed.** Same reason as `AiChatView`: `ChatSurface` is ~41 KB, and
+    /// keeping it inline bloated every `MainView` constructor's stack frame.
+    ai_chat: Box<ChatSurface>,
     /// *Link previews* moved under a chat outside a press — another window's
     /// choice arriving through the authority — and the next maintenance pass
     /// owes the window a frame for it.
@@ -2087,7 +2089,9 @@ impl MainView {
             ai_import_asks: std::collections::HashMap::new(),
             ai_diagrams: Default::default(),
             ai_chat: {
-                let mut chat = ChatSurface::new_at(koru_workspace_host::cli::root_from_args());
+                let mut chat = Box::new(ChatSurface::new_at(
+                    koru_workspace_host::cli::root_from_args(),
+                ));
                 chat.offer_mini_apps(true);
                 // Koru has a Settings tab: the picker's + opens *Agent
                 // providers*.

@@ -468,17 +468,16 @@ mod tests {
     /// span keeps its code look and links to the file.
     #[test]
     fn a_code_span_that_is_a_path_links_to_the_file() {
-        let source =
-            r"Saved to `D:\projects\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png`";
+        let source = r"Saved to `D:\work\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png`";
         let shown = project(source, false);
         assert!(
-            shown.starts_with(r"Saved to [`D:\projects\koru-agents"),
+            shown.starts_with(r"Saved to [`D:\work\koru-agents"),
             "{shown}"
         );
         assert_eq!(
             link_of(&shown),
             Some(PathBuf::from(
-                r"D:\projects\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png"
+                r"D:\work\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png"
             ))
         );
         // Parsed, it is one link whose words are the path in code.
@@ -488,7 +487,7 @@ mod tests {
         };
         assert_eq!(
             block.text,
-            r"Saved to D:\projects\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png"
+            r"Saved to D:\work\koru-agents\scout\linkedin\2026-11-25-desktop-apps.png"
         );
         assert_eq!(block.links.len(), 1);
         assert!(block.runs.iter().any(|run| run.marks.code));

@@ -339,9 +339,15 @@ impl Gpu {
             height as f32 / scale,
         );
         frame_scenes.scene.reset();
+        let run_offset = frame_scenes.scene.encoding().resources.glyph_runs.len();
         frame_scenes
             .scene
             .append(&frame_scenes.content, Some(Affine::scale(scale as f64)));
+        koru_draw::text_rendering::transfer_surface_themes(
+            &frame_scenes.content,
+            &frame_scenes.scene,
+            run_offset,
+        );
         // The hairline is a **device**-pixel line along the window's own edges,
         // so it is drawn after the append and in physical coordinates: scaling
         // it would make it 1.5px wide and blurry.

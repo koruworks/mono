@@ -7,9 +7,14 @@ license.workspace = true
 publish = false
 description = "Public Koru API gateway-owned wire types and catalogs."
 
+[features]
+default = ["ai"]
+# Settings and workspace-list hosts do not need the AI wire/model graph.
+ai = ["dep:koru-ai-core", "dep:koru-ai-wire"]
+
 [dependencies]
-koru-ai-wire = { path = "../koru-ai-wire" }
-koru-ai-core = { path = "../koru-ai-core", features = ["schema"] }
+koru-ai-wire = { path = "../koru-ai-wire", optional = true }
+koru-ai-core = { path = "../koru-ai-core", features = ["schema"], optional = true }
 koru-store-wire = { path = "../koru-store-wire" }
 schemars.workspace = true
 serde.workspace = true

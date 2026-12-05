@@ -123,7 +123,7 @@ fn document_pane_and_manager_view_forward_the_paste_hooks() {
     // The `ManagerView::Document` arm forwards too.
     pane.doc.editor.view.wants_paste_image = Some((anchor, Vec::new()));
     pane.doc.editor.view.wants_paste_rich = Some((anchor, Vec::new(), "hello".into()));
-    let mut mv = ManagerView::Document(pane);
+    let mut mv = ManagerView::Document(Box::new(pane));
     assert_eq!(
         View::take_wants_paste_image(&mut mv),
         Some(PasteTarget {
@@ -193,7 +193,7 @@ fn manager_view_forwards_navigate_history_to_the_container() {
     container.open_node(&ws, a);
     container.open_node(&ws, b);
 
-    let mut mv = ManagerView::Container(container);
+    let mut mv = ManagerView::Container(Box::new(container));
     assert_eq!(View::document_root(&mv), Some(b));
     assert!(
         View::navigate_history(&mut mv, &ws, -1),
@@ -208,7 +208,7 @@ fn manager_view_forwards_navigate_history_to_the_container() {
 /// implements it. Notices use the same shell-to-container boundary.
 #[test]
 fn manager_view_forwards_import_previews_and_notices_to_the_container() {
-    let mut mv = ManagerView::Container(crate::mainview::MainView::new());
+    let mut mv = ManagerView::Container(Box::new(crate::mainview::MainView::new()));
     let preview = ImportPreview {
         workspace_name: "Older workspace".into(),
         document_count: 1,
@@ -240,7 +240,7 @@ fn manager_view_forwards_native_reminder_surfaces_to_the_container() {
         )
         .unwrap(),
     };
-    let mut view = ManagerView::Container(crate::mainview::MainView::new());
+    let mut view = ManagerView::Container(Box::new(crate::mainview::MainView::new()));
 
     assert!(View::reminder_snooze(&mut view, intent));
     assert!(View::open_all_reminders(&mut view));
@@ -252,7 +252,11 @@ fn manager_view_forwards_native_reminder_surfaces_to_the_container() {
 fn a_popped_out_document_has_no_history_to_walk() {
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
     let doc = koru_workspace::document(&mut ws, "A").unwrap();
-    let mut mv = ManagerView::Document(DocumentPane::open(&ws, doc, PopoutClose::default()));
+    let mut mv = ManagerView::Document(Box::new(DocumentPane::open(
+        &ws,
+        doc,
+        PopoutClose::default(),
+    )));
     assert!(!View::navigate_history(&mut mv, &ws, -1));
     assert!(!View::navigate_history(&mut mv, &ws, 1));
 }
@@ -267,7 +271,11 @@ fn ctrl_w_closes_a_standalone_document_window() {
 
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
     let doc = koru_workspace::document(&mut ws, "A").unwrap();
-    let mut mv = ManagerView::Document(DocumentPane::open(&ws, doc, PopoutClose::default()));
+    let mut mv = ManagerView::Document(Box::new(DocumentPane::open(
+        &ws,
+        doc,
+        PopoutClose::default(),
+    )));
 
     // Ctrl+W arrives as the ASCII control code on Windows; `ctrl_letter`
     // normalises both forms, so the test drives the awkward one.
@@ -292,7 +300,11 @@ fn ctrl_shift_w_does_not_close_a_standalone_document_window() {
 
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
     let doc = koru_workspace::document(&mut ws, "A").unwrap();
-    let mut mv = ManagerView::Document(DocumentPane::open(&ws, doc, PopoutClose::default()));
+    let mut mv = ManagerView::Document(Box::new(DocumentPane::open(
+        &ws,
+        doc,
+        PopoutClose::default(),
+    )));
 
     View::key(
         &mut mv,
@@ -375,7 +387,7 @@ fn purged_popout_closes_by_document_identity_after_source_is_forgotten() {
     let mut pane = DocumentPane::open(&ws, root, PopoutClose::default());
     pane.close = Some(CloseDialog::new());
     pane.wants_restore_tab = true;
-    let mut view = ManagerView::Document(pane);
+    let mut view = ManagerView::Document(Box::new(pane));
     assert!(!view.quiesce_purged_document(koru_core::DocumentId::new(), None));
     assert!(view.quiesce_purged_document(document, None));
     let ManagerView::Document(pane) = &mut view else {
@@ -391,4 +403,19 @@ fn purged_popout_closes_by_document_identity_after_source_is_forgotten() {
         view.take_window_request(),
         Some(WindowRequest::Close)
     ));
+}
+
+/// **Keep `ManagerView` pointer-sized.** `koru-workspace-host` moves `Host::V`
+/// by value across `about_to_wait`, `open_document`, `open_pane` and
+/// `HashMap::insert`; when `MainView` sat inline (~131 KB), detaching a tab
+/// stacked four copies and overflowed Windows' 1 MB main-thread stack
+/// (`0xc00000fd`) in both debug and release builds.
+#[test]
+fn manager_view_stays_small_on_the_stack() {
+    let size = std::mem::size_of::<ManagerView>();
+    assert!(
+        size <= 64,
+        "ManagerView grew to {size} bytes; keep both arms boxed so opening or \
+         detaching a window cannot overflow the Windows 1 MB main-thread stack"
+    );
 }

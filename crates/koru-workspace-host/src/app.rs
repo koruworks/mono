@@ -2634,7 +2634,12 @@ struct App<H: Host> {
     renderers: HashMap<usize, Renderer>,
     /// Every open window. Keyed by id because that is what winit hands back
     /// with each event.
-    panes: HashMap<WindowId, Pane<H::V>>,
+    ///
+    /// **Boxed.** Inserting and removing panes runs on the main thread inside
+    /// `about_to_wait` / `open_pane` / `close_pane`; keeping `Pane` behind a
+    /// `Box` ensures `HashMap::insert` and `HashMap::remove` move one pointer
+    /// instead of a full `Pane<H::V>` on the 1 MB Windows stack.
+    panes: HashMap<WindowId, Box<Pane<H::V>>>,
     /// The window currently previewing a tab dragged out of **another**
     /// window's strip, so the preview is cleared when the drag moves on. The
     /// pointer keeps its capture with the source for the whole gesture, so
@@ -8471,14 +8476,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             timing::record("gpu pipeline ready", process_started().elapsed());
         }
 
-        let mut view = view;
         view.attach_surface_host(crate::native_surface::SurfaceHost::new(
             window.clone(),
             self.wake_proxy.clone(),
         ));
         self.panes.insert(
             id,
-            Pane {
+            Box::new(Pane {
                 inspector: None,
                 inspector_window: None,
                 inspector_geometry: None,
@@ -8512,7 +8516,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 focused: false,
                 quarantine: Default::default(),
                 access,
-            },
+            }),
         );
         // Everything a new window inherits from the app is applied here.
         self.sync_pinned(id);
