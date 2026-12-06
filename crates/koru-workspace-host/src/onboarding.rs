@@ -1048,24 +1048,27 @@ impl OnboardingView {
         self.error = None;
     }
 
-    /// **The account settled signed out while this showed *Finishing…***
-    /// (2026-11-11). On a new device the Agent starts by looking for a saved
+    /// **The account settled signed out while this showed *Finishing…* or *Unavailable***
+    /// (2026-11-11, 2026-12-05). On a new device the Agent starts by looking for a saved
     /// sign-in — `Restoring`, which this page shows as *Finishing…* — and,
-    /// finding none, says `SignedOut`. That answer was never handed here, so
-    /// the first run stayed on *Finishing…* for good whenever the window
-    /// opened during the look. It goes back to where the first run starts,
-    /// as a cancelled sign-in does; any other page is left alone. Answers
-    /// whether it moved.
+    /// finding none, says `SignedOut`. Similarly, a `Retry` after a timed-out
+    /// or failed sign-in settles to `SignedOut`. Returning to where the first
+    /// run starts ensures neither page traps the person; any other page is
+    /// left alone. Answers whether it moved.
     pub fn account_settled_signed_out(&mut self) -> bool {
-        let finishing = self.screen == Screen::AccountStatus
-            && self
-                .account_surface
-                .as_ref()
-                .is_some_and(|surface| surface.kind == crate::account_ui::SurfaceKind::Finishing);
-        if !finishing {
+        let recoverable = self.screen == Screen::AccountStatus
+            && self.account_surface.as_ref().is_some_and(|surface| {
+                matches!(
+                    surface.kind,
+                    crate::account_ui::SurfaceKind::Finishing
+                        | crate::account_ui::SurfaceKind::Unavailable
+                )
+            });
+        if !recoverable {
             return false;
         }
         self.account_surface = None;
+        self.browser_signin = None;
         self.creation_submission = None;
         self.creation_waiting = false;
         self.screen = Screen::first();
@@ -2824,6 +2827,13 @@ impl OnboardingView {
                     if let Some(surface) = &mut self.account_surface {
                         surface.actions.clear();
                     }
+                } else if self.account_surface.as_ref().is_some_and(|surface| {
+                    surface.kind == crate::account_ui::SurfaceKind::Unavailable
+                }) && self.browser_signin.is_some()
+                {
+                    let provider = self.browser_provider;
+                    self.begin_browser_signin(provider);
+                    return;
                 }
                 self.pending = Some(Action::RetryAccount);
             }
@@ -5010,5 +5020,39 @@ mod tests {
             !view.account_settled_signed_out(),
             "the start page is not moved"
         );
+    }
+
+    #[test]
+    fn retry_after_browser_timeout_restarts_browser_signin_and_signed_out_leaves_unavailable() {
+        let mut view = a_welcome_screen();
+        view.begin_browser_signin(BrowserProvider::Email);
+        let _ = view.take_action();
+        view.show_account_state(&AccountState {
+            stage: koru_agent_wire::AccountStage::Failed,
+            capability: true,
+            failure_code: Some("callback_timeout".into()),
+            ..AccountState::default()
+        });
+        assert_eq!(
+            view.account_surface.as_ref().map(|surface| surface.kind),
+            Some(crate::account_ui::SurfaceKind::Unavailable)
+        );
+        view.activate_account_action(0);
+        assert_eq!(view.screen, Screen::Browser);
+        assert_eq!(view.take_action(), Some(Action::StartEmailBrowser));
+
+        // Without an active browser sign-in provider, settling to SignedOut
+        // still leaves the Unavailable screen instead of trapping the person.
+        let mut view = a_welcome_screen();
+        let start = view.screen;
+        view.show_account_state(&AccountState {
+            stage: koru_agent_wire::AccountStage::Failed,
+            capability: true,
+            failure_code: Some("callback_timeout".into()),
+            ..AccountState::default()
+        });
+        assert!(view.account_settled_signed_out());
+        assert_eq!(view.screen, start);
+        assert!(view.account_surface.is_none());
     }
 }
