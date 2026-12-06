@@ -11,7 +11,7 @@ fn unicode_hard_breaks_cannot_bypass_the_line_limit() {
             Err(TextError::TooManyLines { .. })
         ));
     }
-    assert_eq!(logical_lines("a\u{2028}b\u{2029}c\r\nd"), 4);
+    assert_eq!(logical_lines_in(&["a\u{2028}b\u{2029}c\r\nd"]), 4);
 }
 
 #[test]
@@ -113,9 +113,9 @@ fn byte_limit_includes_the_bom_and_utf8_bytes() {
 
 #[test]
 fn line_limit_counts_crlf_once_and_empty_last_lines() {
-    assert_eq!(logical_lines(""), 1);
-    assert_eq!(logical_lines("a\r\nb\rc\nd"), 4);
-    assert_eq!(logical_lines("\r\n"), 2);
+    assert_eq!(logical_lines_in(&[""]), 1);
+    assert_eq!(logical_lines_in(&["a\r\nb\rc\nd"]), 4);
+    assert_eq!(logical_lines_in(&["\r\n"]), 2);
     let file = FileText::decode(b"").unwrap();
     for separator in ["\r\n", "\r", "\n"] {
         let allowed = separator.repeat(MAX_EDIT_LINES - 1);
@@ -180,4 +180,24 @@ fn validation_uses_current_text_not_the_original_buffer() {
         Err(TextError::TooManyBytes { .. })
     ));
     assert_eq!(file.text(), "original");
+}
+
+/// **Lines are counted across an edit's pieces** as across the text they
+/// make: a CR and an LF either side of the splice are one separator.
+#[test]
+fn lines_are_counted_across_the_splice() {
+    assert_eq!(logical_lines_in(&["a\r", "\nb"]), 2);
+    assert_eq!(logical_lines_in(&["a\r", "", "\nb"]), 2);
+    assert_eq!(logical_lines_in(&["a\n", "\rb"]), 3);
+    assert_eq!(
+        logical_lines_in(&["\u{0085}", "\u{2028}", "\u{2029}\u{000b}\u{000c}"]),
+        6
+    );
+    let file = FileText::decode(b"a\rb").unwrap();
+    // Deleting the "b" between them leaves "a\r" + "\n": still two lines.
+    assert!(file.validate_edit("a\rb\nc", 2..3, "").is_ok());
+    assert!(matches!(
+        file.validate_edit("a", 1..1, "\0"),
+        Err(TextError::NulByte)
+    ));
 }

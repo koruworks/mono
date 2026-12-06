@@ -12,6 +12,17 @@ pub const CAPABILITY: &str = "directory-roots";
 pub const SEARCH_CAPABILITY: &str = "directory-search";
 pub const MUTATION_CAPABILITY: &str = "directory-mutations";
 
+/// **The largest text file Koru opens for editing**: its bytes, and its lines
+/// (CR, LF and CRLF each one separator). One limit for both sides: the
+/// gateway reads and saves nothing past it, and the editor refuses an edit
+/// that would cross it. Chosen by measuring typing in a file at the limit
+/// (`cargo run --release -p koru-ui --example notepad_probe -- --large`).
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
+pub const MAX_TEXT_LINES: usize = 20_000;
+/// The most a save or copy request may carry: the file's bytes travel as a
+/// JSON array of numbers, at most four characters each, beside its target.
+pub const MAX_WRITE_BODY_BYTES: usize = MAX_TEXT_BYTES * 4 + 64 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AttachDirectory {
     pub workspace: WorkspaceId,

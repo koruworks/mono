@@ -9,8 +9,8 @@
 use std::fmt;
 use std::ops::Range;
 
-pub const MAX_EDIT_BYTES: usize = 64 * 1024;
-pub const MAX_EDIT_LINES: usize = 2_000;
+pub const MAX_EDIT_BYTES: usize = koru_api_client::directory_roots::MAX_TEXT_BYTES;
+pub const MAX_EDIT_LINES: usize = koru_api_client::directory_roots::MAX_TEXT_LINES;
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,14 +128,20 @@ impl FileText {
             .saturating_add(replacement.len())
             .saturating_add(self.bom_len());
         check_byte_count(bytes)?;
-        // After the byte preflight this allocation is bounded by the edit limit.
+        // The current text already passed; only the replacement can bring a NUL.
+        if replacement.as_bytes().contains(&0) {
+            return Err(TextError::NulByte);
+        }
+        // Counted across the splice rather than over a copy of the result:
+        // this runs on every keystroke, in files up to the edit limit.
         // Counting the replacement alone would mishandle a CR/LF pair created
         // or separated at either splice boundary.
-        let mut candidate = String::with_capacity(bytes - self.bom_len());
-        candidate.push_str(&current_text[..range.start]);
-        candidate.push_str(replacement);
-        candidate.push_str(&current_text[range.end..]);
-        check_text(&candidate)
+        let lines = logical_lines_in(&[
+            &current_text[..range.start],
+            replacement,
+            &current_text[range.end..],
+        ]);
+        check_line_count(lines)
     }
 
     fn bom_len(&self) -> usize {
@@ -157,7 +163,10 @@ fn check_text(text: &str) -> Result<(), TextError> {
     if text.as_bytes().contains(&0) {
         return Err(TextError::NulByte);
     }
-    let lines = logical_lines(text);
+    check_line_count(logical_lines_in(&[text]))
+}
+
+fn check_line_count(lines: usize) -> Result<(), TextError> {
     if lines > MAX_EDIT_LINES {
         return Err(TextError::TooManyLines {
             lines,
@@ -167,18 +176,33 @@ fn check_text(text: &str) -> Result<(), TextError> {
     Ok(())
 }
 
-fn logical_lines(text: &str) -> usize {
-    // An empty file has one editable line. A terminal separator creates an
-    // empty last line. CRLF is one separator, including at edit boundaries.
+/// The lines of `pieces` joined, without joining them.
+///
+/// An empty file has one editable line. A terminal separator creates an
+/// empty last line. CRLF is one separator, including across two pieces. The
+/// separators are CR, LF, VT, FF, NEL, LS and PS — what the editor breaks a
+/// line at. Each piece is whole characters, so a multi-byte separator is
+/// never split between two.
+fn logical_lines_in(pieces: &[&str]) -> usize {
     let mut count = 1;
     let mut previous_cr = false;
-    for character in text.chars() {
-        match character {
-            '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}' => count += 1,
-            '\n' if !previous_cr => count += 1,
-            _ => {}
+    for piece in pieces {
+        let bytes = piece.as_bytes();
+        for (i, &byte) in bytes.iter().enumerate() {
+            count += match byte {
+                b'\r' | 0x0b | 0x0c => 1,
+                b'\n' if !previous_cr => 1,
+                // NEL is C2 85; LS and PS are E2 80 A8 and E2 80 A9.
+                0xc2 if bytes.get(i + 1) == Some(&0x85) => 1,
+                0xe2 if bytes.get(i + 1) == Some(&0x80)
+                    && matches!(bytes.get(i + 2), Some(0xa8 | 0xa9)) =>
+                {
+                    1
+                }
+                _ => 0,
+            };
+            previous_cr = byte == b'\r';
         }
-        previous_cr = character == '\r';
     }
     count
 }

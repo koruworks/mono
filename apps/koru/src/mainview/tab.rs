@@ -947,9 +947,10 @@ impl TabView {
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
             | Self::Result(_)
-            | Self::Notepad(_)
             | Self::RoutineNote(_)
             | Self::Diff(_) => false,
+            // A file's text laid out a few blocks a frame, until it all is.
+            Self::Notepad(n) => View::animating(n),
             Self::AiChat(a) => View::animating(a),
             Self::Bot(b) => View::animating(b),
             Self::Socials(a) => View::animating(a),

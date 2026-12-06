@@ -7,7 +7,7 @@ use crate::{GatewayPrincipal, GatewayState, failure, store_caller};
 use axum::{
     Extension, Json, Router,
     body::Body,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{Request, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -172,8 +172,16 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
         .route("/v1/directory-roots/entries", post(entries))
         .route("/v1/directory-roots/read-file", post(read_file))
         .route("/v1/directory-roots/check-file", post(check_file))
-        .route("/v1/directory-roots/save-file", post(save_file))
-        .route("/v1/directory-roots/copy-file", post(copy_file))
+        // A file at the edit limit is more than axum's default body: its
+        // bytes are a JSON array of numbers.
+        .route(
+            "/v1/directory-roots/save-file",
+            post(save_file).layer(DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
+        .route(
+            "/v1/directory-roots/copy-file",
+            post(copy_file).layer(DefaultBodyLimit::max(MAX_WRITE_BODY_BYTES)),
+        )
         .route("/v1/directory-roots/external-path", post(external_path))
         .route("/v1/directory-roots/search", post(search::query))
         .route("/v1/directory-roots/refresh", post(search::refresh))

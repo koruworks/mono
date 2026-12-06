@@ -59,17 +59,20 @@ impl NotepadView {
                 .with_label(self.name())
                 .with_bounds(cx.bounds(self.text_rect()))
                 .with_action(AccessAction::Focus);
-            if self.painted_revision == Some(self.layout_revision)
-                && let Some((layout, text, selection)) = buffer.editor.prepared_text_layout()
-            {
+            if self.painted_revision == Some(self.layout_revision) {
                 let origin = buffer.editor.layout_origin(self.text_rect());
+                let blocks = buffer.editor.laid_blocks();
+                let (anchor, focus) = buffer.editor.selection();
+                let selection = buffer
+                    .editor
+                    .block_cursor(anchor, false)
+                    .zip(buffer.editor.block_cursor(focus, false));
                 editor = editor
                     .with_action(AccessAction::SetTextSelection)
                     .with_text(self.text_access.borrow_mut().project(
                         occurrence.node_id(),
                         self.layout_revision,
-                        text,
-                        layout,
+                        &blocks,
                         selection,
                         (cx.pane.x + origin.0, cx.pane.y + origin.1),
                         cx.bounds(self.text_rect()),
@@ -144,10 +147,11 @@ impl NotepadView {
         if let Some(buffer) = &self.buffer {
             let origin = buffer.editor.layout_origin(self.text_rect());
             rev.f32(origin.0).f32(origin.1);
-            if let Some((_, _, selection)) = buffer.editor.prepared_text_layout() {
-                rev.u64(selection.anchor().index() as u64)
-                    .u64(selection.focus().index() as u64);
-            }
+            let (anchor, focus) = buffer.editor.selection();
+            // Blocks laid out after the draw add their runs.
+            rev.u64(anchor as u64)
+                .u64(focus as u64)
+                .u64(buffer.editor.laid_out() as u64);
         }
     }
 
@@ -180,12 +184,9 @@ impl NotepadView {
                     if buffer.editor.is_composing() {
                         return false;
                     }
-                    let Some((layout, _, _)) = buffer.editor.prepared_text_layout() else {
-                        return false;
-                    };
                     let Some((anchor, focus)) = self.text_access.borrow().selection_bytes(
                         self.layout_revision,
-                        layout,
+                        &buffer.editor.laid_blocks(),
                         selection,
                     ) else {
                         return false;

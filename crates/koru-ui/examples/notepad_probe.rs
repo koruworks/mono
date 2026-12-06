@@ -2,10 +2,12 @@
 
 //! Opt-in real-font probe. Build release, then run while other probes/builds are idle.
 //! --check-only skips measurements. Clipboard retrieval and GPU submission are excluded.
+//! --large KIB LINES measures files up to KIB KiB and LINES lines instead, to
+//! choose an edit limit: typing in the largest must still fit a frame.
 //! Allocation figures count live Rust requests, not RSS or native font memory.
 
 use koru_draw::{geometry::Rect, text::TextEngine, theme};
-use koru_ui::text_field::TextArea;
+use koru_ui::text_field::BlockTextArea as TextArea;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
@@ -14,8 +16,24 @@ use std::{
 use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-const MAX_BYTES: usize = 64 * 1024;
-const MAX_LINES: usize = 2_000;
+/// The shipped edit limit, `koru_api_wire::directory_roots::MAX_TEXT_*`
+/// (this crate does not depend on the wire crate).
+const MAX_BYTES: usize = 1024 * 1024;
+const MAX_LINES: usize = 20_000;
+static LIMITS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+/// The edit limit under test: the shipped one, or `--large`'s.
+fn limits() -> (usize, usize) {
+    *LIMITS.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        match args.iter().position(|arg| arg == "--large") {
+            Some(i) => (
+                args[i + 1].parse::<usize>().expect("--large KIB") * 1024,
+                args[i + 2].parse().expect("--large KIB LINES"),
+            ),
+            None => (MAX_BYTES, MAX_LINES),
+        }
+    })
+}
 const SAMPLES: usize = 20;
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -78,19 +96,18 @@ fn lines(text: &str) -> usize {
 
 fn area(engine: &mut TextEngine) -> TextArea {
     let mut area = TextArea::new(engine, theme::role::body());
-    area.set_multiline_navigation(true);
     // Include FileText's bounded candidate allocation/line scan without creating
     // a UI -> workspace-host dependency cycle. Exact adapter tests live there.
     area.set_edit_validator(Some(Box::new(|current, range, replacement| {
         let bytes = current.len() - range.len() + replacement.len();
-        if bytes > MAX_BYTES || replacement.contains('\0') {
+        if bytes > limits().0 || replacement.contains('\0') {
             return false;
         }
         let mut candidate = String::with_capacity(bytes);
         candidate.push_str(&current[..range.start]);
         candidate.push_str(replacement);
         candidate.push_str(&current[range.end..]);
-        lines(&candidate) <= MAX_LINES
+        lines(&candidate) <= limits().1
     })));
     area
 }
@@ -226,7 +243,7 @@ fn scrolling_and_geometry(engine: &mut TextEngine) {
         run.h > 0.0 && run.w > 0.0,
         "visible composition has real bounds"
     );
-    let (_, displayed, _) = area.prepared_text_layout().unwrap();
+    let displayed = area.visible_text();
     assert!(displayed.ends_with("\u{6f22}\u{5b57}"));
     assert!(!area.raw_text().ends_with("\u{6f22}\u{5b57}"));
     area.cancel_composition(engine);
@@ -290,7 +307,7 @@ fn fixtures() -> Vec<Fixture> {
     let dense = "\u{00e9}\u{1f600}\u{6f22}\u{5b57}";
     let combining = "e\u{0301} a\u{030a} \u{0928}\u{092e}\u{0938}\u{094d}\u{0924}\u{0947} \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629} \u{65e5}\u{672c}\u{8a9e} ";
     let mut fixtures = Vec::new();
-    for kib in [16, 32, 64] {
+    for kib in [64, 256, MAX_BYTES / 1024] {
         fixtures.push(Fixture {
             name: format!("{kib}KiB ASCII lines"),
             text: ascii.repeat(kib * 1024 / ascii.len()),
@@ -312,13 +329,16 @@ fn fixtures() -> Vec<Fixture> {
     }
     fixtures.extend([
         Fixture {
-            name: "2,000 logical lines".into(),
-            text: format!("{}last", "a short line of plain text\r\n".repeat(1_999)),
+            name: format!("{MAX_LINES} logical lines"),
+            text: format!(
+                "{}last",
+                "a short line of plain text\r\n".repeat(MAX_LINES - 1)
+            ),
             a: "a",
             b: "b",
         },
         Fixture {
-            name: "64KiB unbroken line".into(),
+            name: format!("{}KiB unbroken line", MAX_BYTES / 1024),
             text: "a".repeat(MAX_BYTES),
             a: "a",
             b: "b",
@@ -354,7 +374,7 @@ fn report(label: &str, samples: &mut [f64]) {
 }
 
 fn benchmark(engine: &mut TextEngine, fixture: &Fixture) {
-    assert!(fixture.text.len() <= MAX_BYTES && lines(&fixture.text) <= MAX_LINES);
+    assert!(fixture.text.len() <= limits().0 && lines(&fixture.text) <= limits().1);
     assert_eq!(fixture.a.len(), fixture.b.len());
     assert_ne!(fixture.a, fixture.b);
     assert!(fixture.text.starts_with(fixture.a));
@@ -489,12 +509,43 @@ fn undo_memory(engine: &mut TextEngine) {
         assert_eq!(&area.raw_text()[..8], format!("{state:08x}"));
     }
     println!(
-        "Undo: verified 128 distinct 64KiB snapshots across undo+redo; expected text payload={}B; live Rust allocation increase={}B; peak increase={}B; after undo+redo increase={}B",
+        "Undo: verified 128 distinct states of a {}KiB file across undo+redo; whole-text payload they would take={}B; live Rust allocation increase={}B; peak increase={}B; after undo+redo increase={}B",
+        MAX_BYTES / 1024,
         128 * MAX_BYTES,
         retained.saturating_sub(before),
         peak.saturating_sub(before),
         LIVE_BYTES.load(Relaxed).saturating_sub(before)
     );
+}
+
+/// Files toward `--large`'s limit: prose-length lines, the shape of a long
+/// Markdown document, at a quarter, a half and all of it; and its line count
+/// in short lines.
+fn large_fixtures() -> Vec<Fixture> {
+    let (bytes, max_lines) = limits();
+    let prose = format!("{}end\n", "Koru keeps the file the truth. ".repeat(3));
+    let mut out: Vec<Fixture> = [4, 2, 1]
+        .into_iter()
+        .map(|part| {
+            let size = bytes / part;
+            let count = (size / prose.len()).min(max_lines - 1);
+            Fixture {
+                name: format!("{}KiB prose lines", count * prose.len() / 1024),
+                text: prose.repeat(count),
+                a: "K",
+                b: "k",
+            }
+        })
+        .collect();
+    let short = "a short line of plain text\n";
+    let count = (max_lines - 1).min(bytes / short.len());
+    out.push(Fixture {
+        name: format!("{} logical lines", count + 1),
+        text: format!("{}last", short.repeat(count)),
+        a: "a",
+        b: "b",
+    });
+    out
 }
 
 fn main() {
@@ -503,17 +554,28 @@ fn main() {
         shared_paint(&mut engine);
         return;
     }
-    correctness(&mut engine);
+    // The correctness checks are the shipped limit's; `--large` measures
+    // another one.
+    if !std::env::args().any(|arg| arg == "--large") {
+        correctness(&mut engine);
+    }
     if std::env::args().any(|arg| arg == "--check-only") {
         return;
     }
     println!(
         "Timings include allocation counters and bounded preflight; clipboard retrieval and GPU submission are excluded."
     );
-    for fixture in fixtures() {
+    let fixtures = if std::env::args().any(|arg| arg == "--large") {
+        large_fixtures()
+    } else {
+        fixtures()
+    };
+    for fixture in fixtures {
         benchmark(&mut engine, &fixture);
     }
-    undo_memory(&mut engine);
+    if !std::env::args().any(|arg| arg == "--large") {
+        undo_memory(&mut engine);
+    }
 }
 
 /// The same visible text through the longstanding shared painter, without any

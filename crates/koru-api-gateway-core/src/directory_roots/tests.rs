@@ -119,3 +119,64 @@ fn read_and_write_are_separate_store_grants() {
         assert!(matches!(refused, Err(response) if response.status() == StatusCode::FORBIDDEN));
     }
 }
+
+/// **A file at the edit limit can be saved**: its bytes travel as a JSON
+/// array of numbers, four times the file and more than axum's default body,
+/// so the save and copy routes carry their own limit. Past it, the body is
+/// refused before anything reads it.
+#[tokio::test]
+async fn a_save_at_the_edit_limit_is_not_refused_for_its_size() {
+    use axum::http::{Request, header};
+    use tower::ServiceExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let worker = koru_store_server::StoreWorker::new(koru_store_server::WorkerConfig::embedded(
+        root.path().to_path_buf(),
+        "internal-debug",
+    ))
+    .spawn()
+    .unwrap();
+    let state = GatewayState::new("internal-debug".into(), worker);
+    let (token, _) = state.sessions.mint_admitted(
+        "desktop",
+        &[READ_SCOPE.into(), WRITE_SCOPE.into()],
+        Admission::Vouched,
+        crate::now_millis(),
+    );
+    let save = |bytes: Vec<u8>| SaveDirectoryFile {
+        target: DirectoryTarget {
+            root: DirectoryRootId::new(),
+            relative: DirectoryPath::UnixBytes(b"notes.md".to_vec()),
+        },
+        expected_fingerprint: "f".into(),
+        bytes,
+    };
+    for (uri, size, refused) in [
+        ("/v1/directory-roots/save-file", MAX_TEXT_BYTES, false),
+        ("/v1/directory-roots/copy-file", MAX_TEXT_BYTES, false),
+        (
+            "/v1/directory-roots/save-file",
+            MAX_WRITE_BODY_BYTES / 2,
+            true,
+        ),
+    ] {
+        let body = serde_json::to_vec(&save(vec![255; size])).unwrap();
+        let response = crate::router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status() == StatusCode::PAYLOAD_TOO_LARGE,
+            refused,
+            "{uri} with {size} bytes: {}",
+            response.status()
+        );
+    }
+}

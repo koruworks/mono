@@ -436,7 +436,8 @@ fn plain_paste_fallback_edits_file_and_large_paste_is_rejected_without_native_mu
         .unwrap()
         .to_owned();
     assert!(before.contains("inserted"));
-    View::paste_text(&mut view, &mut workspace.ws, &"x".repeat(65_537));
+    let over = koru_workspace_host::directory_roots::text::MAX_EDIT_BYTES + 1;
+    View::paste_text(&mut view, &mut workspace.ws, &"x".repeat(over));
     assert_eq!(
         view.file_view_mut(id).unwrap().raw_text(),
         Some(before.as_str())

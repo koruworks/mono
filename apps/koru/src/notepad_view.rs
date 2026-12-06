@@ -18,7 +18,7 @@ pub use status::{Disconnect, Problem, action_label};
 use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::{ImageCache, geometry::Rect, scene, text::TextEngine, theme};
-use koru_ui::text_field::{TextArea, Typed};
+use koru_ui::text_field::{BlockTextArea, Typed};
 use koru_workspace::Workspace;
 #[cfg(test)]
 use koru_workspace_host::directory_roots::text::TextError;
@@ -94,7 +94,7 @@ pub enum FileFailure {
 
 struct Buffer {
     source: FileText,
-    editor: TextArea,
+    editor: BlockTextArea,
     saved: SaveState,
 }
 
@@ -842,7 +842,7 @@ impl NotepadView {
             b.saved.reloaded(source.text(), fingerprint);
             b.source = source;
         } else {
-            let mut editor = TextArea::new(&mut self.engine, theme::role::body());
+            let mut editor = BlockTextArea::new(&mut self.engine, theme::role::body());
             editor.set_text(&mut self.engine, source.text());
             configure(&mut editor, &source);
             editor.select_byte_range(&mut self.engine, 0, 0);
@@ -971,23 +971,8 @@ impl NotepadView {
 
     /// Candidate placement is available before the first native preedit too.
     pub fn ime_cursor_rect(&self) -> Option<Rect> {
-        self.composition_rect().or_else(|| {
-            let editor = &self.buffer.as_ref()?.editor;
-            let (layout, _, selection) = editor.prepared_text_layout()?;
-            let caret = selection
-                .focus()
-                .geometry(layout, koru_draw::theme::caret_w());
-            let rect = self.text_rect();
-            let (x, y) = editor.layout_origin(rect);
-            let left = (caret.x0 as f32 + x).clamp(rect.x, rect.x + rect.w);
-            let top = (caret.y0 as f32 + y).clamp(rect.y, rect.y + rect.h);
-            Some(Rect::new(
-                left,
-                top,
-                (caret.x1 - caret.x0) as f32,
-                (caret.y1 as f32 + y).clamp(top, rect.y + rect.h) - top,
-            ))
-        })
+        self.composition_rect()
+            .or_else(|| self.buffer.as_ref()?.editor.caret_rect_in(self.text_rect()))
     }
 
     fn changed(&mut self) {
@@ -1048,9 +1033,8 @@ impl NotepadView {
     }
 }
 
-fn configure(editor: &mut TextArea, source: &FileText) {
+fn configure(editor: &mut BlockTextArea, source: &FileText) {
     editor.set_newline(source.preferred_newline());
-    editor.set_multiline_navigation(true);
     let source = source.clone();
     editor.set_edit_validator(Some(Box::new(move |current, range, replacement| {
         source.validate_edit(current, range, replacement).is_ok()
@@ -1205,6 +1189,17 @@ impl View for NotepadView {
         } else if returned {
             self.request_check();
         }
+    }
+    /// **While the file's text is still being laid out**, a few blocks a
+    /// frame after the ones on screen: those frames are asked for here, and
+    /// it ends once every block is laid out.
+    fn animating(&self) -> bool {
+        self.formatted.is_none()
+            && !self.not_editable()
+            && self
+                .buffer
+                .as_ref()
+                .is_some_and(|b| b.editor.layout_pending())
     }
     fn adopt(&mut self, _ws: &WorkspaceDoc) {}
     fn reseat(&mut self, _ws: &WorkspaceDoc) {}

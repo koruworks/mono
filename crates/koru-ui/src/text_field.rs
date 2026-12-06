@@ -356,6 +356,9 @@ impl Composition {
 #[path = "text_field/ime_tests.rs"]
 mod ime_tests;
 
+mod block_area;
+pub use block_area::{BlockTextArea, LaidBlock};
+
 /// One line of editable plain text, with its own undo and its own view onto
 /// itself.
 pub struct TextField {

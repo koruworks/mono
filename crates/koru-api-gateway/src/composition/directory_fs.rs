@@ -27,8 +27,8 @@ use paths::held_path;
 pub(super) mod mutations;
 #[path = "directory_fs/writes.rs"]
 pub(super) mod writes;
-const MAX_TEXT_BYTES: u64 = 64 * 1024;
-const MAX_TEXT_LINES: usize = 2000;
+const MAX_TEXT_BYTES: u64 = koru_api_wire::directory_roots::MAX_TEXT_BYTES as u64;
+const MAX_TEXT_LINES: usize = koru_api_wire::directory_roots::MAX_TEXT_LINES;
 const MAX_IGNORE_BYTES: u64 = 1024 * 1024;
 
 fn io_error(error: std::io::Error) -> DirectoryError {
