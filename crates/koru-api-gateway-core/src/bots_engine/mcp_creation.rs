@@ -32,6 +32,7 @@ use super::{Gateway, authority_error, mcp_service::map_engine_error, window::con
 const MCP_CREATE_INTENT_DOMAIN: &[u8] = b"koru-mcp-create-bot-intent-v1\0";
 const MCP_BOT_IDENTITY_DOMAIN: &[u8] = b"koru-mcp-create-bot-identity-v1\0";
 const MCP_BOT_AVATAR_DOMAIN: &[u8] = b"koru-mcp-create-bot-avatar-v1\0";
+const MCP_BOT_OPENING_MSG_DOMAIN: &[u8] = b"koru-mcp-create-bot-opening-msg-v1\0";
 
 /// Public intent passed to [`Gateway::mcp_create_bot`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +154,22 @@ pub(crate) fn deterministic_bot_id(owner: BotOwner, idempotency_key: Uuid) -> Uu
     bytes.copy_from_slice(&hash.as_bytes()[..16]);
     // Stamp RFC 4122 version 4 and variant 1 bits so the deterministic UUID
     // satisfies `BotId`'s strict v4 deserialization contract.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Derive a deterministic opening-message UUID from `(owner, idempotency_key)`
+/// so replaying `create_bot` with the same key never sends a duplicate message.
+pub(crate) fn deterministic_opening_message_id(owner: BotOwner, idempotency_key: Uuid) -> Uuid {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MCP_BOT_OPENING_MSG_DOMAIN);
+    hasher.update(owner.user_scope.to_storage().as_bytes());
+    hasher.update(&[0]);
+    hasher.update(idempotency_key.as_bytes());
+    let hash = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash.as_bytes()[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Uuid::from_bytes(bytes)
@@ -377,6 +394,17 @@ impl Gateway {
             Ok(record) => record,
             Err(error) => return map_engine_error(error),
         };
+        if record.phase == c::Phase::Completed
+            && let Some(bot) = &record.result
+        {
+            self.send_mcp_opening_role(
+                owner,
+                bot.id,
+                bot.main_thread,
+                params.idempotency_key,
+                role_markdown,
+            );
+        }
         let projection: BotCreation = match self.creation_view(owner, record) {
             Ok(view) => view,
             Err(error) => return map_engine_error(error),
@@ -384,6 +412,49 @@ impl Gateway {
         match serde_json::to_value(projection) {
             Ok(value) => ServiceReply::Ok { value },
             Err(_) => ServiceReply::err("storage_unavailable", "failed to encode creation result"),
+        }
+    }
+
+    /// Seed the new Bot's main conversation with its Role markdown once
+    /// creation completes, using a deterministic message id so idempotent
+    /// replays never duplicate it. Opening the Bot then shows the chat itself
+    /// instead of the empty default screen.
+    fn send_mcp_opening_role(
+        &self,
+        owner: BotOwner,
+        bot_id: Uuid,
+        main_thread: Uuid,
+        idempotency_key: Uuid,
+        role_markdown: &str,
+    ) {
+        let body = role_markdown.trim();
+        if body.is_empty() {
+            return;
+        }
+        let scope = owner.user_scope.to_storage();
+        let envelope = koru_bots_engine::messages::Envelope {
+            id: deterministic_opening_message_id(owner, idempotency_key),
+            to: bot_id,
+            thread: Some(main_thread),
+            body: body.to_owned(),
+            in_reply_to: None,
+            attachments: vec![],
+            references: vec![],
+            deadline_ms: None,
+            reply_to: koru_bots_engine::messages::ReplyTo::Thread,
+        };
+        if let Err(error) = (self.call)(person::Request {
+            owner: scope.clone(),
+            sender: format!("person:{scope}"),
+            command: person::Command::Send { envelope },
+        }) {
+            tracing::warn!(
+                target: "koru::bots",
+                event = "mcp_create_bot.opening_role_send_failed",
+                bot = %bot_id,
+                thread = %main_thread,
+                ?error,
+            );
         }
     }
 }

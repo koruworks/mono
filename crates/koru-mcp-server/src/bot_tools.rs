@@ -493,7 +493,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_bot",
         "Create bot",
-        "Create a Bot in a workspace with the person's default agent, managed folder, Default access and optional Role Markdown. Reuse idempotency_key and intent to retry safely.",
+        "Create a Bot in a workspace with the default agent, managed folder, Default access and optional Role Markdown (also sent to start its main chat). Reuse idempotency_key and intent to retry safely.",
         json!({
             "type": "object",
             "properties": {
