@@ -572,3 +572,74 @@ fn back_returns_from_a_folder_to_home() {
         "Forward goes into it again"
     );
 }
+
+/// The centre of `id`'s card on the page in front, in window coordinates.
+fn card_in_window(v: &mut MainView, id: DocumentId) -> (f32, f32) {
+    let at = v.focused_view_rect();
+    let TabView::Library(page) = &mut v.tabs_mut().active_mut().view else {
+        panic!("the tab in front is not a folder page");
+    };
+    page.lay_out_for_test();
+    let label = page.card_label_rect(id).expect("the card is laid out");
+    (at.x + label.x + 4.0, at.y + label.y + label.h / 2.0)
+}
+
+/// **A card's right-click is its row's menu** (the user, 2026-12-06: "Right
+/// click should have the same context as on the pane"): a file's card offers
+/// what the file's row offers, a page's card what the page's row offers. A
+/// *Rename* chosen there edits the name on the card, not in the tree.
+#[test]
+fn a_cards_right_click_is_its_rows_menu_and_renames_on_the_card() {
+    let (mut v, mut workspace) = container();
+    let (folder_ws, _) = a_folder("Trips");
+    let trips = DocumentId::new();
+    let packing = DocumentId::new();
+    let map = DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            listed(trips, "Trips", KIND_FOLDER, None),
+            listed(
+                packing,
+                "Packing",
+                koru_core::explore::KIND_DOCUMENT,
+                Some(trips),
+            ),
+            listed(map, "map.png", KIND_FILE, Some(trips)),
+        ],
+        Some(trips),
+    );
+    assert!(View::show_active_document(&mut v, &folder_ws, Some(trips)));
+    let _ = requests(&mut v);
+
+    let (x, y) = card_in_window(&mut v, map);
+    assert!(v.context_menu(&mut workspace.ws, x, y));
+    let menu = v.menu.as_ref().expect("the file's menu");
+    let node = NodeId::from_uuid(map.as_uuid());
+    assert_eq!(&menu.subject, &MenuSubject::Files(vec![node]));
+    assert_eq!(
+        menu.items(),
+        crate::mainview::context_menu::explore_file_items(1, Some(false), None).as_slice()
+    );
+
+    assert!(v.run_menu_action(MenuSubject::Files(vec![node]), MenuAction::Rename));
+    let field = v
+        .workspace_rename_row()
+        .expect("the name field has a place");
+    let (cx, cy) = card_in_window(&mut v, map);
+    assert!(field.contains(cx, cy), "the field is on the card's name");
+
+    v.workspace_rename = None;
+    v.menu = None;
+    let (x, y) = card_in_window(&mut v, packing);
+    assert!(v.context_menu(&mut workspace.ws, x, y));
+    let menu = v.menu.as_ref().expect("the page's menu");
+    assert_eq!(
+        &menu.subject,
+        &MenuSubject::Nodes(vec![NodeId::from_uuid(packing.as_uuid())])
+    );
+    assert_eq!(
+        menu.items(),
+        crate::mainview::context_menu::node_items(1).as_slice()
+    );
+}

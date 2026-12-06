@@ -355,6 +355,14 @@ impl MainView {
             Some(Request::OpenFolder(folder)) => {
                 self.open_from_explore(ws, NodeId::from_uuid(folder.as_uuid()))
             }
+            // The row's own menu, built the way the tree builds it, so a
+            // card and its row can never offer different things.
+            Some(Request::Menu(item)) => {
+                let node = NodeId::from_uuid(item.id.as_uuid());
+                let opened = self.open_node_menu(vec![node], self.pointer, false);
+                self.card_menu = opened;
+                opened
+            }
             None => false,
         }
     }

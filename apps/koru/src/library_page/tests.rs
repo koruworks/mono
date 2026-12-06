@@ -142,15 +142,8 @@ fn a_preview_is_taken_once_per_revision() {
     assert!(!page.set_previews(|_| Some(preview.clone())));
 }
 
-/// Lay `page` out as a draw would, so a pointer can find its cards.
 fn laid_out(page: &mut LibraryPage) {
-    let tree = page.tree(&ImageCache::new());
-    page.frame = Some(tree.layout(
-        &mut page.engine,
-        &mut page.cache,
-        Rect::new(0.0, 0.0, page.viewport.0, page.viewport.1),
-        el::FrameCx::root(),
-    ));
+    page.lay_out_for_test();
 }
 
 fn card_centre(page: &LibraryPage, item: &Item) -> (f32, f32) {
@@ -220,4 +213,34 @@ fn a_preview_names_its_picture_before_the_card_is_drawn() {
     });
     assert!(page.set_previews(|_| Some(preview.clone())));
     assert_eq!(page.wanted_images(), ["fern"]);
+}
+
+/// **A right-click on a card asks for its row's menu** (the user,
+/// 2026-12-06), and makes the card the keyboard's. Space between the cards
+/// asks for nothing. Its name's place is inside the card, under the preview.
+#[test]
+fn a_right_click_on_a_card_asks_for_its_menu() {
+    let packing = item("Packing", KIND_DOCUMENT);
+    let map = item("map.png", KIND_FILE);
+    let mut page = page_with(vec![packing, map.clone()]);
+    laid_out(&mut page);
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+
+    let (x, y) = card_centre(&page, &map);
+    assert!(page.context_menu(&mut ws, x, y));
+    assert_eq!(page.focus, Some(1));
+    assert_eq!(page.take_request(), Some(Request::Menu(map.clone())));
+
+    let label = page.card_label_rect(map.id).expect("the card is on screen");
+    let card = page
+        .frame
+        .as_ref()
+        .and_then(|frame| frame.node(LibraryPage::card_key(&map)))
+        .map(|node| node.rect)
+        .unwrap();
+    assert!(label.x > card.x && label.x + label.w < card.x + card.w);
+    assert!(label.y > card.y + card.h / 2.0 && label.y + label.h <= card.y + card.h + 0.5);
+
+    assert!(!page.context_menu(&mut ws, 2.0, 590.0), "empty space");
+    assert_eq!(page.take_request(), None);
 }

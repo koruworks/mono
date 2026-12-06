@@ -1173,6 +1173,11 @@ pub struct MainView {
     /// Where the open single-file menu was opened, so a fresh answer can
     /// correct it in place: its file, the anchor and whether from the `…`.
     file_menu_opened: Option<(NodeId, (f32, f32), bool)>,
+    /// The open node menu was a Library page card's, so a *Rename* it starts
+    /// edits the name on the card rather than in the tree.
+    card_menu: bool,
+    /// The file rename in progress sits on its card ([`Self::card_menu`]).
+    rename_on_card: bool,
     /// Why this window is not reaching the store, pushed by the shell.
     ///
     /// `None` — the overwhelmingly common case — is what the chip's absence
@@ -2255,6 +2260,8 @@ impl MainView {
             entries: None,
             reading_offers: std::collections::HashMap::new(),
             file_menu_opened: None,
+            card_menu: false,
+            rename_on_card: false,
             store_trouble: None,
             trashed_documents: None,
             trash_empties: false,
@@ -3082,12 +3089,12 @@ impl MainView {
             let is_file = |node| self.is_listed_file(node);
             if let Some(node) = self.explore.row_node_at(self.explore_area(), px, py) {
                 if is_file(node) {
-                    return self.start_file_rename(node);
+                    return self.start_file_rename(node, false);
                 }
             } else {
                 let selected = self.explore.selection_nodes();
                 if selected.len() == 1 && is_file(selected[0]) {
-                    return self.start_file_rename(selected[0]);
+                    return self.start_file_rename(selected[0], false);
                 }
             }
         }
@@ -3132,7 +3139,9 @@ impl MainView {
 
     /// Rename a file in its Explore row. The listing title is the name; there
     /// is no document to open.
-    fn start_file_rename(&mut self, node: NodeId) -> bool {
+    /// Rename a file of the Library, its field over its row in the tree — or,
+    /// `on_card`, over its card on the Library page in front.
+    fn start_file_rename(&mut self, node: NodeId, on_card: bool) -> bool {
         let id = koru_core::DocumentId::from_uuid(node.as_uuid());
         let Some(name) = self.entries.as_ref().and_then(|entries| {
             entries
@@ -3143,6 +3152,7 @@ impl MainView {
             return false;
         };
         self.workspace_rename = Some(WorkspaceRename::for_file(&mut self.engine, id, &name));
+        self.rename_on_card = on_card;
         true
     }
 
@@ -5906,7 +5916,7 @@ impl MainView {
                     return self.queue_trash(files);
                 }
                 if action == MenuAction::Rename && files.len() == 1 {
-                    return self.start_file_rename(files[0]);
+                    return self.start_file_rename(files[0], self.card_menu);
                 }
                 let files: Vec<_> = files
                     .into_iter()
@@ -6559,6 +6569,7 @@ impl MainView {
     /// The `…` anchors the menu under the button; a right-click anchors it at
     /// the cursor. Same rule the workspace switcher's menu follows.
     fn open_node_menu(&mut self, nodes: Vec<NodeId>, at: (f32, f32), from_button: bool) -> bool {
+        self.card_menu = false;
         let align = if from_button {
             MenuAnchor::ButtonRight
         } else {
@@ -7726,6 +7737,14 @@ impl MainView {
                     local.w,
                     local.h,
                 ));
+            }
+            RenameTarget::File(id) if self.rename_on_card => {
+                let TabView::Library(page) = &self.tabs().active_tab().view else {
+                    return None;
+                };
+                let local = page.card_label_rect(id)?;
+                let at = self.focused_view_rect();
+                return Some(Rect::new(at.x + local.x, at.y + local.y, local.w, local.h));
             }
             RenameTarget::File(id) => {
                 return self
@@ -13481,7 +13500,7 @@ impl View for MainView {
                     // surface's; the placeholder offers none.
                     TabView::Canvas(c) => View::context_menu(c, doc, lx, ly),
                     TabView::Trash(t) => View::context_menu(t, doc, lx, ly),
-                    TabView::Library(_) => false,
+                    TabView::Library(page) => View::context_menu(page.as_mut(), doc, lx, ly),
                     TabView::Tasks(t) => View::context_menu(t, doc, lx, ly),
                     TabView::MiniApp(app) => View::context_menu(app.as_mut(), doc, lx, ly),
                     TabView::Reminders(r) => View::context_menu(r, doc, lx, ly),
@@ -13507,6 +13526,7 @@ impl View for MainView {
                 }
                 handled
                     | acted
+                    | self.drain_library_request(ws)
                     | self.drain_bot_lifecycle_asks()
                     | self.drain_run_pill_menu((x, y))
                     | self.drain_schedule_pill_menu((x, y))

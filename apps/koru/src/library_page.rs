@@ -82,6 +82,9 @@ pub enum Request {
     Open(Item),
     /// A breadcrumb was pressed: open that folder.
     OpenFolder(DocumentId),
+    /// A card was right-clicked: the menu its row in the Library tree has,
+    /// at the pointer.
+    Menu(Item),
 }
 
 /// A card: the shared [`PreviewTile`] at card size, its preview area showing
@@ -363,6 +366,26 @@ impl LibraryPage {
         &self.items
     }
 
+    /// Where `id`'s card shows its name, in this view's coordinates, while
+    /// the card is on screen: where a rename field goes.
+    pub fn card_label_rect(&self, id: DocumentId) -> Option<Rect> {
+        let item = self.items.iter().find(|item| item.id == id)?;
+        let rect = self.frame.as_ref()?.node(Self::card_key(item))?.rect;
+        Some(card_tile(&item.title, false, glyph_of(item)).label_rect(rect))
+    }
+
+    /// Lay the page out as a draw would, so a test's pointer finds its cards.
+    #[cfg(test)]
+    pub(crate) fn lay_out_for_test(&mut self) {
+        let tree = self.tree(&ImageCache::new());
+        self.frame = Some(tree.layout(
+            &mut self.engine,
+            &mut self.cache,
+            Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1),
+            el::FrameCx::root(),
+        ));
+    }
+
     pub fn take_request(&mut self) -> Option<Request> {
         self.pending.take()
     }
@@ -609,6 +632,22 @@ impl View for LibraryPage {
             }
         }
         self.press(hit)
+    }
+
+    /// **A right-click on a card** asks for the menu the item's row in the
+    /// Library tree has (the user, 2026-12-06: "Right click should have the
+    /// same context as on the pane"). The card becomes the keyboard's, as a
+    /// press makes it. Anywhere else on the page, no menu.
+    fn context_menu(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
+        let Some(hit) = self.frame.as_ref().and_then(|f| f.hit_at(x, y)) else {
+            return false;
+        };
+        let Some(i) = self.items.iter().position(|i| Self::card_key(i) == hit) else {
+            return false;
+        };
+        self.focus = Some(i);
+        self.pending = Some(Request::Menu(self.items[i].clone()));
+        true
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {

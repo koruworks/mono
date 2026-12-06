@@ -94,6 +94,17 @@ impl<'a> PreviewTile<'a> {
         Rect::new(rect.x, rect.y, rect.w, self.preview_h)
     }
 
+    /// Where this tile's name is painted, after its glyph: the place a host
+    /// puts a rename field so it sits over the name it replaces.
+    pub fn label_rect(&self, rect: Rect) -> Rect {
+        let mut x = rect.x + Self::LABEL_PAD_X;
+        if self.glyph.is_some() {
+            x += Self::GLYPH_W + 4.0;
+        }
+        let w = (rect.x + rect.w - Self::LABEL_PAD_X - x).max(0.0);
+        Rect::new(x, rect.y + self.preview_h, w, Self::LABEL_H)
+    }
+
     /// `count` equal tiles across `w`, starting at (`x`, `y`).
     pub fn row(x: f32, y: f32, w: f32, count: usize) -> Vec<Rect> {
         if count == 0 {
