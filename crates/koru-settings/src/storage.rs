@@ -99,6 +99,7 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "text_cutoff_dark",
     "heading_weight",
     "doc_text_size",
+    "app_text_size",
     "base_color_light",
     "base_color_dark",
     "accent_color_light",
@@ -120,6 +121,7 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "emoji_skin_tone",
     "favorite_models",
     "share_pointer",
+    "link_previews",
 ];
 
 /// What a read of `preferences.conf` recovered, plus what it must carry back.
@@ -168,6 +170,12 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
                 into.document_text_size = crate::DocTextSize::parse(value)
                     .map_or(crate::DocTextSizeSetting::FollowDefault, |size| {
                         crate::DocTextSizeSetting::Chosen(size)
+                    });
+            }
+            "app_text_size" => {
+                into.app_text_size = crate::AppTextSize::parse(value)
+                    .map_or(crate::AppTextSizeSetting::FollowDefault, |size| {
+                        crate::AppTextSizeSetting::Chosen(size)
                     });
             }
             // Any `#rrggbb` is a choice, not only a swatch offered today.
@@ -262,6 +270,7 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
             "emoji_skin_tone" => into.emoji_skin_tone = value.to_owned(),
             "favorite_models" => into.favorite_models = parse_favorites(value),
             "share_pointer" => into.share_pointer = value != "0" && value != "false",
+            "link_previews" => into.link_previews = value != "0" && value != "false",
             // Somebody else's. `emoji_recents`, `last_export_dir`, `opened.*`,
             // `docpref.*`, `hide_completed`, `show_archived` all land here and
             // survive every write this crate makes.
@@ -314,6 +323,9 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
     }
     if let Some(size) = settings.document_text_size.chosen() {
         line("doc_text_size", &size.px().to_string());
+    }
+    if let Some(size) = settings.app_text_size.chosen() {
+        line("app_text_size", &size.px().to_string());
     }
     // A base color is written only once chosen: following the theme is no
     // key, so a file that never chose one is byte-identical to before.
@@ -429,6 +441,10 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
         "share_pointer",
         if settings.share_pointer { "1" } else { "0" },
     );
+    line(
+        "link_previews",
+        if settings.link_previews { "1" } else { "0" },
+    );
 
     for (key, value) in &file.carried {
         line(key, value);
@@ -477,6 +493,7 @@ pub(crate) const OWNED_DESKTOP_KEYS: &[&str] = &[
     "global_dictation_enabled",
     "global_dictation_shortcut",
     "start_on_login",
+    "bots_session_capacity",
     "reminder_start_on_login_explained",
     "follow_notice_explained",
     "automatic_checks",
@@ -542,6 +559,12 @@ pub fn apply_desktop(bytes: &[u8], into: &mut GlobalSettings) -> DesktopFile {
                 if let Some(flag) = value.as_bool() {
                     into.start_on_login = flag;
                 }
+            }
+            "bots_session_capacity" => {
+                into.bots_session_capacity = value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0);
             }
             "reminder_start_on_login_explained" => {
                 if let Some(flag) = value.as_bool() {
@@ -653,6 +676,10 @@ pub fn render_desktop(settings: &GlobalSettings, file: &DesktopFile) -> Vec<u8> 
         settings.global_dictation_shortcut.as_str().into(),
     );
     object.insert("start_on_login".into(), settings.start_on_login.into());
+    object.insert(
+        "bots_session_capacity".into(),
+        settings.bots_session_capacity.into(),
+    );
     object.insert(
         "reminder_start_on_login_explained".into(),
         settings.reminder_start_on_login_explained.into(),

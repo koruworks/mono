@@ -50,6 +50,7 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.text_rendering = koru_settings::TextRenderingPreferences::from_section(section);
     into.heading_weight = section.heading_weight;
     into.doc_text_size = section.document_text_size.chosen().map(|size| size.px());
+    into.app_text_size = section.app_text_size.chosen().map(|size| size.px());
     into.base_color_light = section.base_color_light.map(RgbColor::rgb);
     into.base_color_dark = section.base_color_dark.map(RgbColor::rgb);
     into.accent_color_light = section.accent_color_light.map(RgbColor::rgb);
@@ -71,6 +72,7 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.dictation_input = crate::voice_prefs::parse_input(section.dictation_input.token());
     into.spellcheck_enabled = section.spellcheck_enabled;
     into.spellcheck_language = crate::spelling::parse_language(section.spellcheck_language.token());
+    into.link_previews = section.link_previews;
     snapshot(into) != before
 }
 
@@ -173,6 +175,12 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     if size.is_some() && size != authoritative.document_text_size.chosen() {
         patch.document_text_size = size.map(koru_settings::DocTextSizeSetting::Chosen);
     }
+    let size = settings
+        .app_text_size
+        .and_then(koru_settings::AppTextSize::new);
+    if size.is_some() && size != authoritative.app_text_size.chosen() {
+        patch.app_text_size = size.map(koru_settings::AppTextSizeSetting::Chosen);
+    }
     // **Unlike the size, a base color can be taken back**: the theme's own
     // swatch comes first in the row, so going back to the theme is a change
     // and is sent as a clear.
@@ -270,6 +278,9 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     if spellcheck != authoritative.spellcheck_language {
         patch.spellcheck_language = Some(spellcheck);
     }
+    if settings.link_previews != authoritative.link_previews {
+        patch.link_previews = Some(settings.link_previews);
+    }
     let close_behavior = close_behavior_to(settings.close_behavior);
     if close_behavior != authoritative.close_behavior {
         patch.close_behavior = Some(close_behavior);
@@ -313,7 +324,7 @@ type Preferences = (
         FontSetting,
         FontSetting,
         FontSetting,
-        Option<u8>,
+        (Option<u8>, Option<u8>),
     ),
     (Density, String, ViewMode, Option<[u8; 4]>),
     (
@@ -328,7 +339,7 @@ type Preferences = (
         koru_voice_models::ModelTier,
         koru_voice::InputChoice,
     ),
-    (bool, Option<koru_spell::SpellLang>, bool),
+    (bool, Option<koru_spell::SpellLang>, bool, bool),
     (Option<u32>, Option<u32>, u8),
     (Option<u32>, Option<u32>),
     koru_settings::TextRenderingPreferences,
@@ -351,7 +362,7 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.headings_font.clone(),
             settings.code_font.clone(),
             settings.chat_font.clone(),
-            settings.doc_text_size,
+            (settings.doc_text_size, settings.app_text_size),
         ),
         (
             settings.density,
@@ -375,6 +386,7 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.spellcheck_enabled,
             settings.spellcheck_language,
             settings.tabs_per_workspace,
+            settings.link_previews,
         ),
         (
             settings.base_color_light,

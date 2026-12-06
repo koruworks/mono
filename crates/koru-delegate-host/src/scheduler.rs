@@ -196,6 +196,7 @@ impl Drop for EventPublisher {
 }
 
 pub struct Handle {
+    stopped: Arc<AtomicBool>,
     commands: mpsc::Sender<Command>,
     wake: ScheduleWake,
     catalog: Arc<CatalogControl>,
@@ -213,6 +214,7 @@ impl Handle {
         publisher_events: Box<dyn ScheduleEvents>,
         authority_gate: Arc<ScheduleEventAuthorityGate>,
     ) -> Result<Self, String> {
+        let stopped = Arc::new(AtomicBool::new(false));
         let (commands, inbox) = mpsc::channel();
         let wake_commands = commands.clone();
         let wake = ScheduleWake::new(move || {
@@ -238,6 +240,7 @@ impl Handle {
         let publisher_wake = publisher.wake();
         let thread_wake = wake.clone();
         let thread_authority_gate = Arc::clone(&authority_gate);
+        let thread_stopped = Arc::clone(&stopped);
         let thread = match std::thread::Builder::new()
             .name("delegate-scheduler".to_owned())
             .spawn(move || {
@@ -248,6 +251,7 @@ impl Handle {
                     thread_wake,
                     publisher_wake,
                     inbox,
+                    thread_stopped,
                 )
             }) {
             Ok(thread) => thread,
@@ -259,6 +263,7 @@ impl Handle {
             }
         };
         Ok(Self {
+            stopped,
             commands,
             wake,
             catalog,
@@ -271,8 +276,10 @@ impl Handle {
 
     pub fn control(&self) -> Control {
         Control {
+            stopped: Arc::clone(&self.stopped),
             commands: self.commands.clone(),
             wake: self.wake.clone(),
+            authority_gate: Arc::clone(&self.authority_gate),
         }
     }
 
@@ -281,6 +288,7 @@ impl Handle {
     }
 
     fn shutdown(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         let publisher_deadline = Instant::now()
             + self
                 .publisher
@@ -312,8 +320,10 @@ impl Handle {
 
 #[derive(Clone)]
 pub struct Control {
+    stopped: Arc<AtomicBool>,
     commands: mpsc::Sender<Command>,
     wake: ScheduleWake,
+    authority_gate: Arc<ScheduleEventAuthorityGate>,
 }
 
 pub(crate) enum ScheduleWatchEvent {
@@ -445,6 +455,8 @@ impl Control {
     }
 
     pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.authority_gate.stop();
         let _ = self.commands.send(Command::Stop);
     }
 }
@@ -464,7 +476,12 @@ pub(crate) fn test_control(actor: mpsc::Sender<ActorCommand>) -> Control {
             }
         }
     });
-    Control { commands, wake }
+    Control {
+        commands,
+        wake,
+        stopped: Arc::new(AtomicBool::new(false)),
+        authority_gate: Arc::new(ScheduleEventAuthorityGate::new()),
+    }
 }
 
 impl Drop for Handle {
@@ -642,6 +659,7 @@ fn run(
     wake: ScheduleWake,
     publisher_wake: ScheduleWake,
     inbox: mpsc::Receiver<Command>,
+    stopped: Arc<AtomicBool>,
 ) {
     let stopped_actor = actor.clone();
     let mut effects = ActorEffects { actor };
@@ -661,6 +679,9 @@ fn run(
     let mut fixture_completions: Vec<mpsc::SyncSender<Result<(), String>>> = Vec::new();
     wake.signal();
     loop {
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
         let now = Instant::now();
         let wall_now = wall_now_ms();
         #[cfg(feature = "test-support")]

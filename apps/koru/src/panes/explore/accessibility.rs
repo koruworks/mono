@@ -76,6 +76,7 @@ pub(crate) mod parts {
     /// The heading band's title: the app's name.
     /// The library heading's `…` and magnifier.
     pub const ACTIONS: ControlPart = ControlPart::new("actions");
+    pub const BOTS_MORE: ControlPart = ControlPart::new("bots-more");
     /// The tree of rows, and what stands in its place when there are none.
     pub const TREE: ControlPart = ControlPart::new("tree");
     pub const EMPTY: ControlPart = ControlPart::new("empty");
@@ -147,24 +148,28 @@ impl ExploreView {
             );
         }
         if cx.area.w > 0.0 {
-            let inner_cx = Context {
-                area: self.content_area(cx.area),
+            children.extend(self.heading_semantics(cx));
+            // A mode's own surface is published in the band it is drawn and
+            // hit in — the column above the pinned rows — so the rows it
+            // publishes and the Trash row below them never overlap.
+            let top = self.rows_top(cx.area);
+            let band = &Context {
+                area: self.above_footer(cx.area),
                 ..*cx
             };
-            children.extend(self.heading_semantics(cx));
             if self.showing_home() {
-                children.push(self.home_nav.semantics(&inner_cx, self.rows_top(cx.area)));
+                children.push(self.home_nav.semantics(band, top));
             } else if self.showing_tasks() {
-                children.push(self.rail.queue_semantics(&inner_cx, self.rows_top(cx.area)));
-                children.push(self.rail.lists_semantics(&inner_cx, self.rows_top(cx.area)));
+                children.push(self.rail.queue_semantics(band, top));
+                children.push(self.rail.lists_semantics(band, top));
             } else if self.showing_chats() {
                 // The Chats view replaces the tree, on the rail's model: a list
                 // of rows that are chats, each with Open and Delete.
-                children.push(chats::semantics(
-                    &self.chats,
-                    &inner_cx,
-                    self.rows_top(cx.area),
-                ));
+                children.push(chats::semantics(&self.chats, band, top));
+            } else if self.showing_bots() && self.current.is_some() {
+                // The roster replaces the tree the same way, while there is a
+                // workspace it is about.
+                children.extend(bots::semantics(&self.bots, band, top));
             } else if !self.showing_socials() {
                 children.push(self.tree_semantics(cx));
             }
@@ -217,6 +222,9 @@ impl ExploreView {
         }
         if self.showing_chats() {
             chats::revise(&self.chats, rev);
+        }
+        if self.showing_bots() {
+            bots::revise(&self.bots, rev);
         }
         rev.opt_uuid(self.focused().map(|node| node.as_uuid()));
         rev.opt_uuid(self.selected().map(|node| node.as_uuid()));
@@ -326,6 +334,9 @@ impl ExploreView {
         if self.showing_chats() {
             return chats::focus_occurrence(&self.chats, cx);
         }
+        if self.showing_bots() {
+            return bots::focus_occurrence(&self.bots, cx);
+        }
         let node = self.focused()?;
         Some(cx.model(node.as_uuid(), ControlPart::ROOT))
     }
@@ -356,9 +367,10 @@ impl ExploreView {
         // Tasks replaces the document tree. A retained document-row request
         // must not fall through to hidden library content in this mode.
         if self.showing_tasks() {
-            let inner = self.content_area(area);
             let top = self.rows_top(area);
-            return self.rail.queue_action(inner, top, target, action);
+            return self
+                .rail
+                .queue_action(self.above_footer(area), top, target, action);
         }
         // Home's nav replaces the tree the same way; a press is the row's.
         if self.showing_home() {
@@ -371,9 +383,13 @@ impl ExploreView {
         // Chats replaces the tree the same way, and a request for a hidden
         // document row must not reach the library behind it either.
         if self.showing_chats() {
-            let inner = self.content_area(area);
             let top = self.rows_top(area);
-            return chats::action(&mut self.chats, inner, top, target, action);
+            let band = self.above_footer(area);
+            return chats::action(&mut self.chats, band, top, target, action);
+        }
+        if self.showing_bots() && self.current.is_some() {
+            let band = self.above_footer(area);
+            return bots::action(&mut self.bots, band, target, action);
         }
         // A row. Everything below reaches `nav_key`, so there is exactly one
         // implementation of open, fold and step.
@@ -541,6 +557,7 @@ impl ExploreView {
             _ if self.current.is_none() => {
                 (t(lang, Key::A11yEmptyWorkspace), Some(Key::CreateWorkspace))
             }
+            NavigatorMode::Bots => (t(lang, Key::BotsNoneYet), None),
             NavigatorMode::Files => (t(lang, Key::A11yEmptyFiles), Some(Key::A11yAddFiles)),
             NavigatorMode::Canvases => (t(lang, Key::CanvasesEmpty), Some(Key::CanvasNew)),
             NavigatorMode::Documents => (
@@ -955,6 +972,19 @@ impl ExploreView {
                     self.toggle_profile_popover();
                     Some(Outcome::Consumed)
                 }
+                // The Bots heading's button is *Create a bot* (S8), as a
+                // press on it is.
+                p if p == parts::BOTS_MORE && self.mode == NavigatorMode::Bots => {
+                    self.bots.request_menu(self.bots_menu_anchor(area, None));
+                    Some(Outcome::Consumed)
+                }
+                p if p == parts::ACTIONS && self.mode == NavigatorMode::Bots => {
+                    Some(if self.current.is_some() {
+                        Outcome::CreateBot
+                    } else {
+                        Outcome::Consumed
+                    })
+                }
                 p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
                 p if p == parts::TRASH => Some(Outcome::OpenTrash),
                 p if p == parts::EMPTY_ACTION => Some(self.empty_state().2),
@@ -1076,6 +1106,7 @@ fn element_node(cx: &Context, node: &koru_draw::el::SemNode) -> SemanticNode {
         el::Role::List => Role::List,
         el::Role::ListItem => Role::ListItem,
         el::Role::Image => Role::Image,
+        el::Role::TextInput => Role::TextInput,
     };
     let occurrence = match node.key {
         Some(key) => element_occurrence(cx, key),
@@ -1124,7 +1155,11 @@ fn object_of(id: uuid::Uuid) -> koru_workspace_host::accessibility::ObjectKey {
     koru_workspace_host::accessibility::ObjectKey::Model(id)
 }
 
+mod bots;
 mod chats;
+
+#[cfg(test)]
+pub(crate) use bots::roster_tree;
 
 #[cfg(test)]
 mod tests;

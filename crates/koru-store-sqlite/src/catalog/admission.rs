@@ -8,12 +8,14 @@ use koru_store_core::admission::*;
 use koru_store_core::collaboration::{Actor, BindingEvidenceId};
 use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
 
-pub(super) const MIGRATIONS: &[Migration] = &[Migration {
-    to: 14,
+/// Runs after main's catalog 14 (native effect fences), in
+/// `AFTER_ROOT_MIGRATIONS`.
+pub(super) const MIGRATION: Migration = Migration {
+    to: 15,
     name: "catalog: retained resource admission",
     columns: &[],
     sql: include_str!("../../migrations/028_catalog_admission_migration.sql"),
-}];
+};
 
 fn conflict() -> Error {
     Error::bare(Code::IdempotencyConflict)

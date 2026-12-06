@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Workspace-owned admission rows (schema 17). Every write takes `BEGIN
+//! Workspace-owned admission rows (schema 18). Every write takes `BEGIN
 //! IMMEDIATE`, rechecks the logical slot, the resource fence and the
 //! governance position, then writes. Immutability lives in SQL triggers, not
 //! only in these get-then-put sequences. No role is interpreted here.

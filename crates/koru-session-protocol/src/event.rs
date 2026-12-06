@@ -115,7 +115,7 @@ pub enum ApprovalDecision {
 /// declare in its compatibility note and normalize here; above this type
 /// there is one total per turn. A missing count is `None` — unavailable is
 /// never zero.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -130,6 +130,19 @@ pub struct AgentUsage {
     /// for: that lives on the session summary as `requested`.
     #[serde(default)]
     pub model: Option<ModelName>,
+    /// **The other counters a price is made from** (2026-11-26: "capture
+    /// what is used to calculate the cost"), each as the agent reported it
+    /// and `None` when it did not: input written to the cache, reasoning
+    /// (thinking) output, the model calls the turn made and the time those
+    /// calls took. Added without a protocol bump; an older peer omits them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_duration_ms: Option<u64>,
 }
 
 /// Provider-neutral managed-session facts. Provider IDs and native wire values
@@ -165,6 +178,13 @@ pub enum AgentEvent {
         /// from an older peer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
+        /// **The call that started the sub-agent making this one**
+        /// (2026-12-01: "Can we monitor and show sub agent threads?"), when
+        /// the provider says: Claude's Agent or Task call. `None` for the
+        /// agent's own calls, and from an older peer. Added without a
+        /// protocol bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ToolCallId>,
     },
     ToolCompleted {
         turn_id: AgentTurnId,
@@ -203,6 +223,13 @@ pub enum AgentEvent {
         summary: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<crate::ApprovalChoice>,
+        /// **What exactly is asked** (2026-12-01: "Is not clear what command
+        /// the bot wants to run"): the command line, or the agent's reason,
+        /// bounded to [`TOOL_CONTENT_CHARS`]. `None` when the
+        /// provider gave none, and from an older peer. Added without a
+        /// protocol bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     ApprovalResolved {
         turn_id: AgentTurnId,
@@ -368,6 +395,15 @@ pub struct AgentEventObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cursor: Option<StreamSequence>,
 }
+
+/// Initial managed-agent event cursor, before any event has been published.
+/// It is the [`AgentEventObservation::cursor`] of an empty stream: a baseline,
+/// never an emitted event, because publishing advances the cursor before it
+/// stamps the event. Other session/render stream families have their own
+/// cursor contracts.
+pub const AGENT_EVENT_INITIAL_CURSOR: u64 = 1;
+/// Sequence of the first emitted managed-agent event.
+pub const AGENT_EVENT_FIRST_SEQUENCE: u64 = AGENT_EVENT_INITIAL_CURSOR + 1;
 
 impl std::fmt::Debug for AgentEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

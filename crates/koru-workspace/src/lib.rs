@@ -39,6 +39,7 @@ pub mod store;
 pub mod syncstats;
 pub mod system;
 pub mod tasks;
+mod window_peer;
 
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -295,6 +296,17 @@ pub struct Workspace {
     /// the collection of its answer on a later turn.
     #[cfg(test)]
     pub(crate) probe_for_tests: Option<shared::Prober>,
+    /// The install's saved Loro peer this window writes on. See `window_peer`.
+    peer: window_peer::WindowPeer,
+}
+
+impl Drop for Workspace {
+    /// The window's saved peer goes back clean only when the Store holds
+    /// everything written on it; otherwise the next holder mints a new one.
+    fn drop(&mut self) {
+        let confirmed = self.unconfirmed().is_empty();
+        self.peer.settle(confirmed);
+    }
 }
 
 /// The start of the message a failed open answers once the store has
@@ -433,6 +445,7 @@ impl Workspace {
             system_store_for_tests: None,
             #[cfg(test)]
             probe_for_tests: None,
+            peer: window_peer::WindowPeer::default(),
         }
     }
 
@@ -491,6 +504,7 @@ impl Workspace {
             system_store_for_tests: None,
             #[cfg(test)]
             probe_for_tests: None,
+            peer: window_peer::WindowPeer::default(),
         }
     }
 
@@ -524,6 +538,12 @@ impl Workspace {
             session.set_revision_fs(factory.clone());
         }
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        if let Some(peer) = self
+            .peer
+            .first_open(root, format!("manifest:{workspace:?}"))
+        {
+            manifest.set_peer_id(peer)?;
+        }
         require_live_manifest(&manifest, workspace)?;
         // Discover and authenticate the ordinary HTTP side too before touching
         // the outgoing workspace. A failed incoming open must leave all of its
@@ -606,6 +626,12 @@ impl Workspace {
             session.set_revision_fs(factory.clone());
         }
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        if let Some(peer) = self
+            .peer
+            .first_open(root, format!("manifest:{workspace:?}"))
+        {
+            manifest.set_peer_id(peer)?;
+        }
         require_live_manifest(&manifest, workspace)?;
         let client = match root {
             Some(root) => koru_api_client::Client::open_at(segment, root),
@@ -1717,6 +1743,12 @@ impl Workspace {
                 format!("document {id:?}: {e}"),
             )
         })?;
+        let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+        window_peer::pin(
+            doc.doc(),
+            self.peer
+                .first_open(store_root.as_deref(), format!("document:{id:?}")),
+        );
         // The standing of the workspace this document belongs to — which is
         // not always the current one — decides whether its room may send. A
         // room that may not takes nothing buffered back; held before the
@@ -1934,6 +1966,12 @@ impl Workspace {
                         format!("document {id:?}: {e}"),
                     )
                 })?;
+                let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+                window_peer::pin(
+                    doc.doc(),
+                    self.peer
+                        .first_open(store_root.as_deref(), format!("document:{id:?}")),
+                );
                 let client = session.client().clone();
                 let mut deferred = false;
                 let held = match self.open_as(explore::store_workspace(workspace), &client) {
@@ -2471,6 +2509,63 @@ impl Workspace {
         // trashed note that a permanent delete elsewhere turned into a
         // tombstone comes back rather than staying deleted.
         self.recover_on_restore(id);
+        Ok(())
+    }
+
+    /// Restore a trashed document in `workspace` (which may differ from the
+    /// window's currently open workspace) and wait until the Store confirms
+    /// the manifest write on disk.
+    pub fn restore_document_in(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        id: koru_core::DocumentId,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        if self.current == Some(workspace) {
+            if self.is_document_purged(id) {
+                return Err(koru_store_core::errors::Error::bare(
+                    koru_store_core::errors::Code::InvalidRequest,
+                ));
+            }
+            let manifest = self.manifest.as_mut().ok_or_else(|| {
+                koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::InvalidRequest,
+                    "this workspace is not open on a store",
+                )
+            })?;
+            manifest.restore_document(explore::store_document(id))?;
+            if let Some(session) = &mut self.manifest_session
+                && let Some(batch) = session.publish(manifest)?
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                    session.drain(manifest)?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            self.recover_on_restore(id);
+            return Ok(());
+        }
+        let (segment, root) = self.store.as_ref().ok_or_else(|| {
+            koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::InvalidRequest,
+                "this workspace is not open on a store",
+            )
+        })?;
+        let (mut session, snapshot) = store::StoreSession::join_manifest(
+            segment,
+            root.as_deref(),
+            explore::store_workspace(workspace),
+        )?;
+        let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        manifest.restore_document(explore::store_document(id))?;
+        if let Some(batch) = session.publish(&manifest)? {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                session.drain(&mut manifest)?;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        session.leave();
         Ok(())
     }
 

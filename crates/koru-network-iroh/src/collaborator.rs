@@ -224,14 +224,11 @@ impl Default for Limits {
     }
 }
 
-/// The endpoint's ALPN list. The collaborator ALPN is in it only while a
-/// registration is held.
-pub(crate) fn endpoint_alpns(collaborators: bool) -> Vec<Vec<u8>> {
-    let mut alpns = vec![
-        REPLICATION_ALPN_V1.to_vec(),
-        PAIRING_ALPN_V1.to_vec(),
-        ENROLLMENT_ALPN_V1.to_vec(),
-    ];
+/// The endpoint's ALPN list: the configured ones
+/// ([`crate::IrohNetworkConfig::alpns`]), and the collaborator ALPN only while
+/// a registration is held.
+pub(crate) fn endpoint_alpns(configured: Vec<Vec<u8>>, collaborators: bool) -> Vec<Vec<u8>> {
+    let mut alpns = configured;
     if collaborators {
         alpns.push(COLLABORATOR_ALPN_V1.to_vec());
     }

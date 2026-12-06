@@ -27,7 +27,7 @@ internal fun CloudInventoryScreen(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.cloud_inventory_title)) },
-        navigationIcon = { TextButton(onClick = back) { Text(stringResource(R.string.back)) } }) }) { padding ->
+        navigationIcon = { BackButton(back) }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(KoruSpacing.md),
             verticalArrangement = Arrangement.spacedBy(KoruSpacing.md)) {
             if (state.selection is CloudInventorySelection.Documents) item {

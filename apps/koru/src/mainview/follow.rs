@@ -240,6 +240,9 @@ pub(super) fn wire_navigator(mode: NavigatorMode) -> Navigator {
         NavigatorMode::Files => Navigator::Files,
         NavigatorMode::Tasks => Navigator::Tasks,
         NavigatorMode::Chats => Navigator::Chats,
+        // The presence wire has no Bots navigator yet; the nearest it can
+        // say is Chats, and a follower is never shown a Bot of their own.
+        NavigatorMode::Bots => Navigator::Chats,
         NavigatorMode::Home => Navigator::Home,
         NavigatorMode::Agents => Navigator::Agents,
         NavigatorMode::Artifacts => Navigator::Artifacts,
@@ -338,6 +341,7 @@ impl MainView {
             NavigatorMode::Files => self.explore.show_files(),
             NavigatorMode::Tasks => self.explore.show_tasks(),
             NavigatorMode::Chats => self.explore.show_chats(),
+            NavigatorMode::Bots => self.explore.show_bots(),
             NavigatorMode::Home => self.explore.show_home(),
             NavigatorMode::Agents => self.explore.show_agents(),
             NavigatorMode::Artifacts => self.explore.show_artifacts(),

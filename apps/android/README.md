@@ -24,7 +24,21 @@ leaves the wait on screen until **Cancel sign-in**.
 `run-local` enables account diagnostics automatically for its launch, including
 native chooser/vault stages and the shared client's categorized HTTP failures.
 
-**Devices → Linked devices → Relink** immediately shows **Waiting to relink**
+**The app opens on one workspace behind four tabs** — Today, Docs, Tasks and
+Chat — and a first launch asks whether to sign in to Koru Cloud or link a
+computer. The workspace's name at the top opens the Profile and workspace
+switcher, and the two rows under its profiles open **Sync & devices** (the
+account, each Profile's Cloud sync switch and the linked devices) and
+**Settings**. The header carries nothing else.
+Tasks shows the workspace's five queues and its lists with their counts, and
+the rows behind each; a row's mark ticks the task (`store.mutate_task`), and
+the row opens the page its task is written in when it is written in one. The
+mark beside a page's title opens its order and *Show recently completed*. Chat says it is not on the phone yet. The screens are
+`ui/Onboarding.kt`, `ui/HomeScreen.kt`, `ui/TasksTab.kt`, `ui/SwitcherSheet.kt`
+and `ui/SyncScreen.kt`, assembled from `ui/KoruComponents.kt` in the tokens of
+`ui/theme/Theme.kt`.
+
+**Sync & devices → Relink** immediately shows **Waiting to relink**
 and rejects repeat taps. The saved account's enrollment targets and retry state
 keep that wait across recreation and beyond ten minutes while work is pending;
 terminal failures retain their account diagnostics. The row remains visible
@@ -94,7 +108,7 @@ and [module installation](https://developers.google.com/android/guides/module-in
 Koru appears in Android's share sheet for single and multiple items of every
 MIME type. Share a URL, text, image or document, choose a Koru profile and
 workspace, then press **Save**. Each item becomes a `kind == "file"` document in
-the embedded Store, so it appears under the Documents screen's **Files** tab and
+the embedded Store, so it appears under **Files** in the **Docs** tab and
 replicates to the linked desktop like anything else.
 
 A share is staged before it is imported: the payload is streamed to a scratch
@@ -174,6 +188,7 @@ launch anything. Use `koru.bat run` explicitly when that is what you want.
 | `.\koru.bat avds` | List configured Android Virtual Devices. |
 | `.\koru.bat emulator <name>` | Start an AVD in a visible window. |
 | `.\koru.bat devices` | List devices, aliases, and report whether each has booted. |
+| `.\koru.bat pair [address] [code]` | Pair a phone over Wi-Fi (wireless debugging), connect to it, then offer to name it. |
 | `.\koru.bat alias` | Ask for a name for each connected device that has none. |
 | `.\koru.bat alias <name> [device]` | Name one device so `--device=<name>` finds it. |
 | `.\koru.bat stop [serial]` | Stop an emulator. |
@@ -217,12 +232,23 @@ so Android-only iteration remains fast when the schemas have not changed.
 
 ### Run against the hosted API
 
-From this directory, copy `.env.example` to `.env.production` and set
-`koruAccountOrigin` and `koruAccountIssuer` to `https://api.koru.do`.
-Set `koruGoogleServerClientId` to the API's existing public **web** OAuth client
-ID and keep `koruAccountChannel` the same as the device's current build.
+From this directory, copy `.env.example` to `.env.production` and fill it from
+the hosted API's public configuration, the same values an official Cloud build
+is given ([Official Cloud builds](#official-cloud-builds)):
+
+| `.env.production` | Public value |
+| --- | --- |
+| `koruAccountOrigin` | `KORU_PUBLIC_API_ORIGIN` |
+| `koruAccountIssuer` | `KORU_PUBLIC_API_ISSUER`, exactly. **It is not the origin**: the issuer is regional. |
+| `koruGoogleServerClientId` | `KORU_PUBLIC_API_GOOGLE_CLIENT_ID`, the public **web** OAuth client ID |
+| `koruAccountCredentialRollout` | `KORU_PUBLIC_API_CREDENTIAL_ROLLOUT`, verbatim; without it the build has no Cloud sync attached |
+
+Keep `koruAccountChannel` the same as the device's current build. A copy of
+the template that still says `REPLACE_ME` is refused by name; one whose issuer
+was set to the origin builds, and then cannot verify a credential.
 This is an ignored Android configuration file with public values only; use
 the Android template, not the API server's secret-bearing environment file.
+It exists per checkout, so a new git worktree starts without one.
 
 ```powershell
 .\koru.bat run-prod --device phone
@@ -383,6 +409,45 @@ For a default instead of a per-command choice, set `$env:KORU_DEVICE =
 
 Nothing sends to two devices at once: build once with `.\koru.bat build`, then
 `install` and `launch` each device in turn.
+
+### Pair a phone over Wi-Fi
+
+`.\koru.bat pair` gives the other commands a phone without a cable. On the
+phone, open **Settings › Developer options › Wireless debugging**, choose
+**Pair device with pairing code**, and leave that dialog open; the phone and
+this computer must be on the same network.
+
+```powershell
+.\koru.bat pair                             # finds the phone, asks for the code
+.\koru.bat pair 192.168.1.20:37215 123456   # the address and code from the dialog
+```
+
+With no arguments it looks for a phone offering a pairing code on the network
+and asks only for the six digits; if it finds none it asks for the address the
+dialog shows, and Enter makes it look again. It then connects and lists the
+phone, and asks for a name for it the way `alias` does, so the next command can
+say `--device=phone`.
+
+**Pairing and connecting are two steps on two ports**, which is why this is
+one command. `adb pair` only makes the phone trust this computer. The phone
+then offers a different port to connect to — the *IP address & Port* at the
+top of the Wireless debugging screen, not the one in the pairing dialog — and
+that port changes each time wireless debugging is switched on. `pair` uses the
+port the phone advertises; when it cannot find one it asks for it, and says
+that it is not the pairing port.
+
+Pairing is remembered by the phone, so it is done once per computer. After
+that a phone with wireless debugging on usually connects by itself; if
+`.\koru.bat devices` does not list it, `adb connect <IP address & Port>`
+does. The code is never printed or logged. With `KORU_NO_PROMPT=1` both
+arguments are required and nothing is asked.
+
+The flow's adb calls, questions and pauses are injectable ports; its tests
+need only PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pair.tests.ps1
+```
 
 The sections below show the underlying Android SDK and Gradle commands for
 troubleshooting or for platforms where `koru.bat` is unavailable.
@@ -655,8 +720,10 @@ local build without the properties stay offline. The nightly package is
 The stable tag workflow does not build Android. Signing is the existing release
 keystore; an unsigned nightly is still not published.
 
-Sign-in on that build offers Google and Apple. Email is not offered: the
-mobile host refuses that action until its journey exists. Credential rollout
+Sign-in on that build offers Google, Apple and email. Apple and email both
+open a browser page — Apple's, and Koru's own login at `koru.do/<locale>/login`
+— and come back through the App Link below. The in-app email journey (an
+address, a code and a password typed in the app) is not built. Credential rollout
 is required together with sign-in, because that is what attaches Cloud sync.
 Passing the build does not show that a device completed sign-in or sync. The
 Google Android client for the package and signing certificate, and the

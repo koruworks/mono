@@ -45,6 +45,19 @@
 //! pill and link at the same position. Recall restores both kinds as pills;
 //! typed `$name` and `/name` words keep their literal meaning.
 //!
+//! ## Somebody the host lets the `@` name
+//!
+//! A host may add its own choices above the pages in the `@` picker
+//! ([`ChatComposer::set_extras`], the editor's
+//! [`ExtraSection`]): a Bot's conversation lists the Bots that Bot may ask.
+//! **This crate knows nothing about them**: it is fed a label, a role and a
+//! list of ids and titles, and feeds them to the picker. A choice picked is
+//! a mention chip where the `@` was typed, holding the host's id. At send a
+//! chip under [`koru_core::attributes::ROLE_BOT`] is stored as a durable
+//! `koru://bot/<id>` link carrying its name; a recalled message brings it
+//! back as the chip it was. Nothing else is sent for it: no field, no
+//! reference.
+//!
 //! ## Where it is drawn
 //!
 //! The editor believes it owns a viewport with its own margins; the chat gives
@@ -65,7 +78,9 @@ use koru_draw::ImageCache;
 use koru_draw::geometry::Rect;
 use koru_draw::theme;
 use koru_editor::components::Overlay;
-use koru_editor::components::entity_picker::{DocumentChoice, HeadingChoice, WorkspaceChoice};
+use koru_editor::components::entity_picker::{
+    DocumentChoice, ExtraSection, HeadingChoice, WorkspaceChoice,
+};
 use koru_editor::draw::{Frame, frame};
 use koru_editor::input::action::Action;
 use koru_editor::trigger::DocumentTarget;
@@ -204,15 +219,57 @@ pub struct ChatComposer {
     /// The document the host is showing, offered to a bare `@#`.
     current_document: Option<(koru_core::DocumentId, String)>,
     recent_documents: Vec<(koru_core::DocumentId, String)>,
+    /// The host's own choices for the `@` picker, listed above the pages.
+    /// Empty unless a host feeds one ([`Self::set_extras`]).
+    extras: ExtraSection,
     /// The box the text sits in, in host coordinates, padding included.
     text: Rect,
     /// Where host coordinates put the editor's view origin.
     origin: (f32, f32),
     open_request: Option<koru_link::KoruLink>,
+    bot_faces: std::collections::HashMap<uuid::Uuid, u8>,
     place_request: Option<koru_link::KoruLink>,
 }
 
 impl ChatComposer {
+    pub(crate) fn set_bot_faces(&mut self, faces: &std::collections::HashMap<uuid::Uuid, u8>) {
+        self.bot_faces.clone_from(faces);
+        self.refresh_bot_pills();
+    }
+
+    fn refresh_bot_pills(&mut self) -> bool {
+        let mut changed = false;
+        for row in &mut self.editor.body.rows {
+            let mut row_changed = false;
+            for info in row.pills.values_mut() {
+                if !matches!(info.kind, koru_draw::pill::PillKind::Bot(_)) {
+                    continue;
+                }
+                let Some(id) = info
+                    .entity
+                    .as_ref()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                else {
+                    continue;
+                };
+                let face = self.bot_faces.get(&id).copied().unwrap_or(0);
+                let kind = koru_draw::pill::PillKind::Bot(face);
+                if info.kind != kind {
+                    info.kind = kind;
+                    row_changed = true;
+                }
+            }
+            if row_changed {
+                row.invalidate_layout();
+                changed = true;
+            }
+        }
+        if changed {
+            self.editor.reflow();
+        }
+        changed
+    }
+
     pub(crate) fn new(store_root: Option<PathBuf>) -> Self {
         let (ws, root, editor) = fresh();
         Self {
@@ -227,9 +284,11 @@ impl ChatComposer {
             current_workspace: None,
             current_document: None,
             recent_documents: Vec::new(),
+            extras: ExtraSection::default(),
             text: Rect::new(0.0, 0.0, 1.0, 1.0),
             origin: (0.0, 0.0),
             open_request: None,
+            bot_faces: std::collections::HashMap::new(),
             place_request: None,
         }
     }
@@ -487,6 +546,13 @@ impl ChatComposer {
                     koru_link::KoruLink::Command { name } => Attr::labelled(
                         koru_core::attributes::ROLE_COMMAND,
                         AttrValue::Text(name.clone()),
+                        name,
+                    ),
+                    // A mentioned Bot comes back as the chip it was, under
+                    // the name it was sent with.
+                    koru_link::KoruLink::Bot { bot, name } => Attr::labelled(
+                        koru_core::attributes::ROLE_BOT,
+                        AttrValue::Text(bot.to_string()),
                         name,
                     ),
                     _ => continue,
@@ -770,6 +836,24 @@ impl ChatComposer {
         }
     }
 
+    /// **The host's own choices for the `@` picker**, listed above the
+    /// pages: a label, the role a picked one is recorded under, and ids with
+    /// titles. An empty section is the picker with pages only. Kept for the
+    /// next `@`, and handed to a picker that is open now. `true` when what
+    /// is drawn changed.
+    pub(crate) fn set_extras(&mut self, section: &ExtraSection) -> bool {
+        if self.extras == *section {
+            return false;
+        }
+        self.extras = section.clone();
+        self.picker_open() && self.editor.set_entity_extras(self.extras.clone())
+    }
+
+    /// The host's choices as last fed.
+    pub(crate) fn extras(&self) -> &ExtraSection {
+        &self.extras
+    }
+
     /// A chip was clicked, in the composer or in a sent message: the document
     /// the host should open.
     /// A paste found no text: the surface reads the clipboard's picture or
@@ -802,6 +886,24 @@ impl ChatComposer {
     /// The height of the text the composer should show at `inner_w`: between
     /// `min_lines` and `max_lines` visual lines, not counting its padding.
     /// Past `max_lines` the composer scrolls.
+    /// Use the already-shaped advances to decide whether controls can share
+    /// the line. Measuring at two alternating widths would reflow every frame.
+    pub(crate) fn fits_single_line(&self, width: f32) -> bool {
+        match self.editor.body.rows.as_slice() {
+            [] => true,
+            [row] => {
+                !row.text.contains('\n')
+                    && row
+                        .layout
+                        .lines()
+                        .map(|line| line.metrics().advance)
+                        .sum::<f32>()
+                        <= width - 1.0
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn text_height(&mut self, inner_w: f32, min_lines: usize, max_lines: usize) -> f32 {
         let w = inner_w.max(1.0) + 2.0 * side();
         if (self.editor.view.viewport.0 - w).abs() > 0.5 {
@@ -813,6 +915,15 @@ impl ChatComposer {
         let Some(first) = rows.first() else {
             return min;
         };
+        // Inline references share the text's line box. The editor's extended
+        // hit band must not increase the composer's visible height.
+        if let [row] = rows.as_slice() {
+            return row
+                .layout
+                .height()
+                .min(line_height() * max_lines as f32)
+                .max(min);
+        }
         let top = first.y;
         let mut lines = 0usize;
         for row in rows {
@@ -836,7 +947,18 @@ impl ChatComposer {
             (text.w - 2.0 * PAD_X).max(1.0),
             (text.h - PAD_TOP - PAD_BOTTOM).max(1.0),
         );
-        let origin = (inner.x - side(), inner.y - theme::MARGIN_TOP);
+        // Center the visible letters, not the font's asymmetric line box.
+        // The shared origin also moves the placeholder, caret and hit targets.
+        let ink_shift = self.editor.body.rows.first().map_or(0.0, |row| {
+            if self.editor.body.rows.len() == 1 && row.layout.len() == 1 {
+                // Use the visible text region's center, including when
+                // an inline object has a larger editor hit-area band.
+                koru_editor::rowlayout::first_line_mid_y(row, 0.0) - inner.h * 0.5
+            } else {
+                koru_editor::rowlayout::ink_shift(row)
+            }
+        });
+        let origin = (inner.x - side(), inner.y - theme::MARGIN_TOP - ink_shift);
         let viewport = (inner.w + 2.0 * side(), inner.h + 2.0 * theme::MARGIN_TOP);
         let embedded = Embedded {
             clip: Rect::new(text.x - origin.0, text.y - origin.1, text.w, text.h),
@@ -910,6 +1032,30 @@ impl ChatComposer {
         }
         self.editor.view.active = true;
         let (vx, vy) = self.view_point(x, y);
+        self.editor.mouse_move(vx, vy);
+        if let Some(koru_editor::view_state::Hover::Pill { row, attr }) = self.editor.view.hover {
+            if let Some(info) = self
+                .editor
+                .body
+                .rows
+                .get(row)
+                .and_then(|row| row.pills.get(&attr))
+            {
+                if matches!(info.kind, koru_draw::pill::PillKind::Bot(_)) {
+                    if let Some(id) = info
+                        .entity
+                        .as_ref()
+                        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    {
+                        self.open_request = Some(koru_link::KoruLink::Bot {
+                            bot: id,
+                            name: info.label.trim_start_matches('@').into(),
+                        });
+                        return true;
+                    }
+                }
+            }
+        }
         let handled = self.editor.mouse_down(&mut self.ws, vx, vy, false);
         self.sync();
         handled || self.text.contains(x, y)
@@ -999,7 +1145,7 @@ impl ChatComposer {
     /// search, route a query or an outline, refuse a new page, surface a chip
     /// click. Cheap when nothing is pending.
     fn sync(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.refresh_bot_pills();
         // **A composer never makes a page.** The picker's "new page" row
         // closes the picker and leaves the typed `@…` as text; nothing is
         // created, and nothing is left waiting for a document that will never
@@ -1065,6 +1211,9 @@ impl ChatComposer {
                 is_file: false,
             });
         changed |= self.editor.set_entity_current_document(here);
+        // The host's choices, above the pages. Compared inside, like the
+        // recents: an identical section is not a change.
+        changed |= self.editor.set_entity_extras(self.extras.clone());
         if !self.recent_documents.is_empty()
             && matches!(&self.editor.view.overlay, Overlay::Entity(picker) if picker.document_query.trim().is_empty())
         {
@@ -1163,6 +1312,12 @@ impl ChatComposer {
             changed |= self.sync();
         }
         changed
+    }
+
+    /// Whether the composer's own lines are still travelling to where a
+    /// wheel notch or a page key sent them, and need frames to get there.
+    pub(crate) fn scroll_animating(&self) -> bool {
+        self.editor.is_scroll_animating()
     }
 
     /// When the next poll is due: only while a search answer, an outline or

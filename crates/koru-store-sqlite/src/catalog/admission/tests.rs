@@ -409,7 +409,7 @@ fn supported_recovery_preserves_history_and_never_reactivates_copied_authority()
 
 #[test]
 fn migration_orders_legacy_root_conversion_before_admission_and_refuses_future() {
-    for version in [0, 12, 13, 14] {
+    for version in [0, 12, 13, 14, 15] {
         let mut connection = db::open_in_memory().unwrap();
         if version >= 12 {
             db::migrate(&mut connection, "catalog.db", super::super::MIGRATIONS, 14).unwrap();
@@ -427,10 +427,21 @@ fn migration_orders_legacy_root_conversion_before_admission_and_refuses_future()
             super::super::root_catalog::migrate_to_root_catalog(&mut connection).unwrap();
         }
         if version >= 14 {
-            db::migrate(&mut connection, "catalog.db", MIGRATIONS, 14).unwrap();
+            // Catalog 14 is the native effect fences, 15 this admission step.
+            let steps = AFTER_ROOT_MIGRATIONS
+                .iter()
+                .filter(|step| step.to <= version)
+                .count();
+            db::migrate(
+                &mut connection,
+                "catalog.db",
+                &AFTER_ROOT_MIGRATIONS[..steps],
+                version,
+            )
+            .unwrap();
         }
         let c = SqliteCatalog::from_connection(connection).unwrap();
-        assert_eq!(c.schema_version().unwrap(), 14);
+        assert_eq!(c.schema_version().unwrap(), CATALOG_SCHEMA_VERSION);
         assert_eq!(count(&c, "admission_coordinators"), 0);
         if version >= 12 {
             assert!(
@@ -444,7 +455,9 @@ fn migration_orders_legacy_root_conversion_before_admission_and_refuses_future()
         }
     }
     let connection = db::open_in_memory().unwrap();
-    connection.pragma_update(None, "user_version", 15).unwrap();
+    connection
+        .pragma_update(None, "user_version", CATALOG_SCHEMA_VERSION + 1)
+        .unwrap();
     assert!(
         matches!(SqliteCatalog::from_connection(connection),Err(error) if error.code()==Code::SchemaTooNew)
     );
@@ -461,15 +474,24 @@ fn migration_orders_legacy_root_conversion_before_admission_and_refuses_future()
 }
 
 #[test]
-fn admission_migration_failure_keeps_root_conversion_and_retries_from_thirteen() {
+fn admission_migration_failure_keeps_earlier_steps_and_retries_from_fourteen() {
     let mut connection = db::open_in_memory().unwrap();
     db::migrate(&mut connection, "catalog.db", super::super::MIGRATIONS, 14).unwrap();
     super::super::root_catalog::migrate_to_root_catalog(&mut connection).unwrap();
     connection
         .execute_batch("CREATE TABLE admission_claims(fault INTEGER);")
         .unwrap();
-    assert!(db::migrate(&mut connection, "catalog.db", MIGRATIONS, 14).is_err());
-    assert_eq!(db::user_version(&connection).unwrap(), 13);
+    assert!(
+        db::migrate(
+            &mut connection,
+            "catalog.db",
+            AFTER_ROOT_MIGRATIONS,
+            CATALOG_SCHEMA_VERSION
+        )
+        .is_err()
+    );
+    // Catalog 14 (native effect fences) committed in its own step.
+    assert_eq!(db::user_version(&connection).unwrap(), 14);
     assert_eq!(
         connection
             .query_row(
@@ -484,6 +506,6 @@ fn admission_migration_failure_keeps_root_conversion_and_retries_from_thirteen()
         .execute_batch("DROP TABLE admission_claims")
         .unwrap();
     let c = SqliteCatalog::from_connection(connection).unwrap();
-    assert_eq!(c.schema_version().unwrap(), 14);
+    assert_eq!(c.schema_version().unwrap(), CATALOG_SCHEMA_VERSION);
     assert_eq!(count(&c, "admission_claims"), 0);
 }

@@ -84,6 +84,8 @@ const MEDIA_VIEWER_OPTIONS: [OptionSet; 3] = [
             labelled("SaveAs", Key::ViewerSaveAs),
             labelled("OpenExternally", Key::ViewerOpenExternally),
             labelled("Close", Key::ViewerClose),
+            labelled("Previous", Key::ViewerPrevious),
+            labelled("Next", Key::ViewerNext),
         ],
     ),
     values(

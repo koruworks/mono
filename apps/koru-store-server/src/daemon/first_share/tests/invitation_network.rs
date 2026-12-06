@@ -90,27 +90,25 @@ pub(super) async fn eventually(mut condition: impl FnMut() -> bool) {
     .unwrap();
 }
 async fn next(recv: &mut iroh::endpoint::RecvStream) -> Option<Message> {
-    loop {
-        let mut header = [0; 4];
-        match recv.read_exact(&mut header).await {
-            Ok(()) => {}
-            Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return None,
-            Err(error) => panic!("response read: {error}"),
-        }
-        let length = u32::from_be_bytes(header);
-        assert_ne!(
-            length, TAKEN_MARKER,
-            "Agent Taken control escaped onto QUIC"
-        );
-        assert_ne!(
-            length, ADMIT_MARKER,
-            "Agent Admit control escaped onto QUIC"
-        );
-        assert!(length > 0 && length <= 65536);
-        let mut bytes = vec![0; length as usize];
-        recv.read_exact(&mut bytes).await.unwrap();
-        return Some(Message::decode(&bytes).unwrap());
+    let mut header = [0; 4];
+    match recv.read_exact(&mut header).await {
+        Ok(()) => {}
+        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return None,
+        Err(error) => panic!("response read: {error}"),
     }
+    let length = u32::from_be_bytes(header);
+    assert_ne!(
+        length, TAKEN_MARKER,
+        "Agent Taken control escaped onto QUIC"
+    );
+    assert_ne!(
+        length, ADMIT_MARKER,
+        "Agent Admit control escaped onto QUIC"
+    );
+    assert!(length > 0 && length <= 65536);
+    let mut bytes = vec![0; length as usize];
+    recv.read_exact(&mut bytes).await.unwrap();
+    Some(Message::decode(&bytes).unwrap())
 }
 
 struct JoinNode {

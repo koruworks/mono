@@ -94,7 +94,14 @@ impl AcpDialect {
         }
         match self {
             Self::Generic | Self::Antigravity => None,
-            Self::Claude | Self::OpenCode | Self::Kimi => bare(printed),
+            Self::Claude | Self::Kimi => bare(printed),
+            // OpenCode 1 printed the bare number; OpenCode 2 prints
+            // `opencode v2.4.1` (seen 2026-11-23). Those two shapes only.
+            Self::OpenCode => match printed.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                [version] => bare(version),
+                ["opencode", version] => bare(version),
+                _ => None,
+            },
             // `devin <version> (<commit>)`, that shape and no other.
             Self::Devin => match printed.split_ascii_whitespace().collect::<Vec<_>>()[..] {
                 ["devin", version, build] if build.starts_with('(') && build.ends_with(')') => {
@@ -290,6 +297,37 @@ impl AcpRoute {
                 .retain(|(name, _)| !name.to_string_lossy().eq_ignore_ascii_case(key));
             self.environment.push((key.into(), value.into()));
         }
+    }
+
+    /// **The Claude Code the person installed, for Claude's adapter**
+    /// (2026-11-23). The adapter carries its own copy of Claude Code, pinned
+    /// with it and older than the person's: a model their settings pick can
+    /// need a newer one (Fable 5.2 refused 2.1.257 while their terminal ran
+    /// 2.1.331). `claude-agent-acp` runs the program `CLAUDE_CODE_EXECUTABLE`
+    /// names instead, so a Bot runs the same Claude Code as their terminal
+    /// and follows `claude update`. `None` for any other route, when the
+    /// route's environment already names one, or when the only copy found
+    /// is a `.cmd`/`.bat` shim the adapter cannot start without a shell:
+    /// then the adapter's own copy runs, as before.
+    pub(super) fn installed_claude(
+        &self,
+        resolve: impl FnOnce(&str) -> Option<PathBuf>,
+    ) -> Option<(OsString, OsString)> {
+        const KEY: &str = "CLAUDE_CODE_EXECUTABLE";
+        if !self.is_claude()
+            || self
+                .environment
+                .iter()
+                .any(|(name, _)| name.to_string_lossy().eq_ignore_ascii_case(KEY))
+        {
+            return None;
+        }
+        let program = resolve("claude")?;
+        let shim = program
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        (!shim).then(|| (KEY.into(), program.into_os_string()))
     }
 
     /// Only this closed route table may append tokens after a Windows batch

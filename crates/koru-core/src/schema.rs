@@ -29,6 +29,9 @@ use loro::{
 use uuid::Uuid;
 
 pub mod file_references;
+mod read_validation;
+pub use read_validation::{DocumentReadIdentity, DocumentReadValidationError, NodeReadEvidence};
+pub use read_validation::{NodeContentRead, NodeContentReadError};
 
 use crate::change::ChangeTracker;
 
@@ -2498,8 +2501,10 @@ impl WorkspaceDoc {
     /// One undo step — but do not promise the user one. Since `loro-internal`
     /// 1.13.9 undo does survive most concurrent remote changes, but it still
     /// declines outright on a node another peer deleted, and this is a hard
-    /// delete of many nodes at once. **Never called on a timer**: nothing in
-    /// this app purges the trash by itself (ADR-69).
+    /// delete of many nodes at once. **Never called on a timer**: this is the
+    /// person's own Empty. The 30-day sweep
+    /// (`koru_replication::cloud::client_store::expiry`) removes only rows whose
+    /// own stamp is due, one by one, through [`delete_permanently`](Self::delete_permanently).
     pub fn empty_trash(&mut self) -> Result<usize> {
         let items = self.trashed_ids()?;
         if items.is_empty() {
@@ -2790,7 +2795,7 @@ impl WorkspaceDoc {
                 .insert(K_DOC_ID, document.to_storage())?;
             self.doc.commit();
         }
-        self.replay_cutting_runs(id, &cutting.runs)?;
+        self.replay_cutting_runs(id, &cutting.runs, None)?;
         for child in &cutting.children {
             self.place_import(child, Parent::Node(id))?;
         }
@@ -2799,9 +2804,12 @@ impl WorkspaceDoc {
 
     /// One cutting and its children, depth first and in order, under `parent`.
     fn place(&mut self, cutting: &Cutting, parent: Parent) -> Result<NodeId> {
-        // A fresh `NodeId`: `Node::new` mints one, and that is what makes this a
-        // copy rather than a second name for the same node.
-        let mut node = Node::new(cutting.kind, cutting.content.clone())?;
+        // Fresh `NodeId` and fresh `AttrId`s: `Node::new` mints the node id, and
+        // remapping every attribute id keeps a duplicated pill distinct from the
+        // original across the document.
+        let mut content = cutting.content.clone();
+        let attr_remap = Self::remap_content_attrs(&mut content);
+        let mut node = Node::new(cutting.kind, content)?;
         node.meta = cutting.meta.clone();
         // A copy of something in the bin is not itself in the bin.
         node.meta.trashed_at = None;
@@ -2810,7 +2818,7 @@ impl WorkspaceDoc {
         node.meta.restored_by = None;
         let id = self.insert(parent, node)?;
 
-        self.replay_cutting_runs(id, &cutting.runs)?;
+        self.replay_cutting_runs(id, &cutting.runs, Some(&attr_remap))?;
 
         for child in &cutting.children {
             self.place(child, Parent::Node(id))?;
@@ -2818,7 +2826,26 @@ impl WorkspaceDoc {
         Ok(id)
     }
 
-    fn replay_cutting_runs(&mut self, id: NodeId, runs: &[TextRun]) -> Result<()> {
+    fn remap_content_attrs(content: &mut Content) -> HashMap<AttrId, AttrId> {
+        let attrs = match content {
+            Content::Text { attrs, .. } | Content::Blob { attrs, .. } => attrs,
+            Content::Embed { .. } => return HashMap::new(),
+        };
+        let mut remap = HashMap::with_capacity(attrs.len());
+        for attr in attrs.iter_mut() {
+            let fresh = AttrId::new();
+            remap.insert(attr.id, fresh);
+            attr.id = fresh;
+        }
+        remap
+    }
+
+    fn replay_cutting_runs(
+        &mut self,
+        id: NodeId,
+        runs: &[TextRun],
+        attr_remap: Option<&HashMap<AttrId, AttrId>>,
+    ) -> Result<()> {
         // Inline formatting, replayed from the ranges `runs` already reported
         // rather than traversed a second time in the mark store.
         for run in runs {
@@ -2847,8 +2874,14 @@ impl WorkspaceDoc {
                 self.set_highlight(id, range.clone(), Some(colour))?;
             }
             if let Some(attr) = run.pill {
-                self.text_handle(id)?
-                    .mark_utf8(range.clone(), PILL_KEY, attr.to_storage())?;
+                let target_attr = attr_remap
+                    .and_then(|map| map.get(&attr).copied())
+                    .unwrap_or(attr);
+                self.text_handle(id)?.mark_utf8(
+                    range.clone(),
+                    PILL_KEY,
+                    target_attr.to_storage(),
+                )?;
                 self.doc.commit();
             }
         }
@@ -4201,7 +4234,13 @@ impl WorkspaceDoc {
         for run in runs {
             if let Some(pill) = run.pill {
                 if let Some(attr) = attrs.iter().find(|a| a.id == pill) {
-                    if self.insert_pill(target, at, attr).is_ok() {
+                    // Mint a fresh `AttrId` on every paste so copied pills never
+                    // collide across paragraphs or inside one paragraph.
+                    let fresh = Attr {
+                        id: AttrId::new(),
+                        ..attr.clone()
+                    };
+                    if self.insert_pill(target, at, &fresh).is_ok() {
                         at += ANCHOR_LEN;
                     }
                 }
@@ -5141,30 +5180,13 @@ fn read_attr_value(record: &LoroMap, role: &str) -> Option<AttrValue> {
         "text" => AttrValue::Text(raw),
         "ref" => {
             let node = NodeId::parse(&raw)?;
-            let home = record.get(K_ATTR_HOME).and_then(as_string).and_then(|h| {
-                let (kind, id) = h.split_once(':')?;
-                match kind {
-                    "profile" => ProfileId::parse(id).map(DocRef::Profile),
-                    "workspace" => WorkspaceId::parse(id).map(DocRef::Workspace),
-                    "document" => DocumentId::parse(id).map(DocRef::Document),
-                    "document-at" => {
-                        let mut ids = id.split('/');
-                        let profile = ProfileId::parse(ids.next()?)?;
-                        let workspace = WorkspaceId::parse(ids.next()?)?;
-                        let document = DocumentId::parse(ids.next()?)?;
-                        ids.next().is_none().then_some(DocRef::DocumentAt {
-                            profile,
-                            workspace,
-                            document,
-                        })
-                    }
-                    // An unknown prefix drops the *cache*, not the
-                    // reference: `home` is a hint, so an older build reading
-                    // a newer home still resolves through the index rather
-                    // than reporting a dangling pill.
-                    _ => None,
-                }
-            });
+            // Ordinary readers may discard an unknown cache hint; strict
+            // projections validate the same decoder's result before this call.
+            let home = record
+                .get(K_ATTR_HOME)
+                .and_then(as_string)
+                .as_deref()
+                .and_then(read_ref_home);
             // **Which roles mean "a document"** — `document`, and the
             // delegated run's `koru.run` (`attributes::DOCUMENT_REFERENCE_ROLES`).
             // The record is byte-identical either way; this decides only what
@@ -5206,6 +5228,27 @@ fn read_attr_value(record: &LoroMap, role: &str) -> Option<AttrValue> {
         }
         _ => return None,
     })
+}
+
+fn read_ref_home(raw: &str) -> Option<DocRef> {
+    let (kind, id) = raw.split_once(':')?;
+    match kind {
+        "profile" => ProfileId::parse(id).map(DocRef::Profile),
+        "workspace" => WorkspaceId::parse(id).map(DocRef::Workspace),
+        "document" => DocumentId::parse(id).map(DocRef::Document),
+        "document-at" => {
+            let mut ids = id.split('/');
+            let profile = ProfileId::parse(ids.next()?)?;
+            let workspace = WorkspaceId::parse(ids.next()?)?;
+            let document = DocumentId::parse(ids.next()?)?;
+            ids.next().is_none().then_some(DocRef::DocumentAt {
+                profile,
+                workspace,
+                document,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Write a string key, or remove it — **guarded**, so clearing a key that is

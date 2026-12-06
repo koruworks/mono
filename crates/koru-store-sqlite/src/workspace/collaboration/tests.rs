@@ -432,13 +432,13 @@ fn private_repository_cannot_manufacture_governance_kind() {
 }
 
 #[test]
-fn schema_thirteen_creates_no_authority_and_fences_older_writers() {
+fn schema_fourteen_creates_no_authority_and_fences_older_writers() {
     let mut connection = crate::db::open_in_memory().unwrap();
-    let thirteen = MIGRATIONS
+    let fourteen = MIGRATIONS
         .iter()
-        .position(|migration| migration.to == 13)
+        .position(|migration| migration.to == 14)
         .unwrap();
-    crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..thirteen], 12).unwrap();
+    crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..fourteen], 13).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
     assert_eq!(
         repo.schema_version().unwrap(),
@@ -450,8 +450,8 @@ fn schema_thirteen_creates_no_authority_and_fences_older_writers() {
         crate::db::migrate(
             &mut repo.connection,
             "workspace.db",
-            &MIGRATIONS[..thirteen],
-            12
+            &MIGRATIONS[..fourteen],
+            13
         )
         .unwrap_err()
         .code(),

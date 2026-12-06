@@ -168,6 +168,16 @@ pub const DELEGATE: &str = "koru-delegate";
 /// [`STORE`] gives.
 pub const READ: &str = "koru-read";
 
+/// Bots engine authority, registered workers, and its gateway workspace door.
+pub const BOTS: &str = "koru-bots";
+pub const BOT_WORKERS: &str = "koru-bot-workers";
+pub const BOT_WORKSPACE: &str = "koru-bot-ws";
+
+/// Supervised local MCP worker relay/control endpoint and the gateway's
+/// restricted private Person-Bot service endpoint (ADR-502).
+pub const MCP: &str = "koru-mcp";
+pub const MCP_BOTS: &str = "koru-mcp-bots";
+
 /// Every service token this crate can name, as one table.
 ///
 /// **It exists so the length budget can be tested rather than remembered.** A
@@ -192,4 +202,9 @@ pub const SERVICES: &[&str] = &[
     VOICE,
     DELEGATE,
     READ,
+    BOTS,
+    BOT_WORKERS,
+    BOT_WORKSPACE,
+    MCP,
+    MCP_BOTS,
 ];

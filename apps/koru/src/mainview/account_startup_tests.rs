@@ -48,7 +48,7 @@ fn window_wrapper_connects_missing_profile_and_stays_in_manager_after_local_ack(
     };
     use koru_workspace_host::account_ui::CommandAdmission;
     for early_result in [false, true] {
-        let mut view = crate::manager_view::ManagerView::Container(MainView::new());
+        let mut view = crate::manager_view::ManagerView::Container(Box::new(MainView::new()));
         let local = ProfileId::new();
         View::set_pane_context(
             &mut view,
@@ -210,7 +210,7 @@ fn window_wrapper_connects_missing_profile_and_stays_in_manager_after_local_ack(
 
 #[test]
 fn window_wrapper_delivers_cached_sign_in_and_identity_results_to_later_opened_manager() {
-    let mut view = crate::manager_view::ManagerView::Container(MainView::new());
+    let mut view = crate::manager_view::ManagerView::Container(Box::new(MainView::new()));
     let profile = ProfileId::new();
     View::set_pane_context(
         &mut view,

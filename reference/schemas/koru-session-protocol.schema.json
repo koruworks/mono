@@ -209,6 +209,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -242,7 +259,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -713,6 +746,17 @@
           "label": {
             "type": "string"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ToolCallId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
+          },
           "tool_call_id": {
             "$ref": "#/$defs/ToolCallId"
           },
@@ -798,6 +842,13 @@
               "$ref": "#/$defs/ApprovalChoice"
             },
             "type": "array"
+          },
+          "detail": {
+            "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kind": {
             "const": "approval_required",
@@ -1318,6 +1369,17 @@
               "label": {
                 "type": "string"
               },
+              "parent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCallId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
+              },
               "tool_call_id": {
                 "$ref": "#/$defs/ToolCallId"
               },
@@ -1403,6 +1465,13 @@
                   "$ref": "#/$defs/ApprovalChoice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "approval_required",
@@ -1806,6 +1875,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -1839,7 +1925,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -2492,6 +2594,23 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
     "properties": {
+      "api_duration_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "cache_write_tokens": {
+        "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "cached_input": {
         "$ref": "#/$defs/CachedInputRelationship",
         "default": "undeclared",
@@ -2525,7 +2644,23 @@
         "default": null,
         "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
       },
+      "model_calls": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "output_tokens": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "reasoning_tokens": {
         "format": "uint64",
         "minimum": 0,
         "type": [
@@ -4256,6 +4391,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "What a delegated launch hands the adapter beyond the profile: the MCP\nendpoint it must render, the bearer that authenticates this attempt\nthere, the tools it may allow, and the resume token of the attempt it\ncontinues, if any.\n\nIts presence on a creation is what makes the creation a delegation. A\nhost that did not negotiate `delegation` refuses it rather than spawning\na provider that would never reach its tools.",
     "properties": {
+      "children_allowed": {
+        "description": "**The agent may start sub-agents Koru cannot switch off** (Steven,\n2026-12-01: \"Support running bots even if we can't stop sub\nagents\"). Set only for a Bot's own sessions: the Bot's tools are\nstill answered only through its credential, and its session process,\nwith whatever it started, ends with the turn. A delegated run keeps\nthe rule that its children must be stoppable. Defaulted, so a peer\nthat predates it reads `false`.",
+        "type": "boolean"
+      },
       "credential": {
         "anyOf": [
           {
@@ -10081,6 +10220,17 @@
               "label": {
                 "type": "string"
               },
+              "parent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCallId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "**The call that started the sub-agent making this one**\n(2026-12-01: \"Can we monitor and show sub agent threads?\"), when\nthe provider says: Claude's Agent or Task call. `None` for the\nagent's own calls, and from an older peer. Added without a\nprotocol bump."
+              },
               "tool_call_id": {
                 "$ref": "#/$defs/ToolCallId"
               },
@@ -10166,6 +10316,13 @@
                   "$ref": "#/$defs/ApprovalChoice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "description": "**What exactly is asked** (2026-12-01: \"Is not clear what command\nthe bot wants to run\"): the command line, or the agent's reason,\nbounded to [`TOOL_CONTENT_CHARS`]. `None` when the\nprovider gave none, and from an older peer. Added without a\nprotocol bump.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "approval_required",
@@ -10569,6 +10726,23 @@
       "AgentUsage": {
         "description": "One usage report for one turn.\n\n**The report is the total for `turn_id` so far, and a later report for\nthe same turn replaces the earlier one.** Whether the provider sends\ndeltas, running totals or replacements is the adapter's business to\ndeclare in its compatibility note and normalize here; above this type\nthere is one total per turn. A missing count is `None` — unavailable is\nnever zero.",
         "properties": {
+          "api_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write_tokens": {
+            "description": "**The other counters a price is made from** (2026-11-26: \"capture\nwhat is used to calculate the cost\"), each as the agent reported it\nand `None` when it did not: input written to the cache, reasoning\n(thinking) output, the model calls the turn made and the time those\ncalls took. Added without a protocol bump; an older peer omits them.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cached_input": {
             "$ref": "#/$defs/CachedInputRelationship",
             "default": "undeclared",
@@ -10602,7 +10776,23 @@
             "default": null,
             "description": "Protocol v14. The model the provider reported for this turn, or\n`None` when it said nothing. Never a copy of the model that was asked\nfor: that lives on the session summary as `requested`."
           },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reasoning_tokens": {
             "format": "uint64",
             "minimum": 0,
             "type": [

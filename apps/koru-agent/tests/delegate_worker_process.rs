@@ -82,22 +82,25 @@ fn wait_until(what: &str, deadline: Duration, mut done: impl FnMut() -> bool) {
 
 fn kill_pid(pid: u32) {
     #[cfg(windows)]
-    let output = Command::new("taskkill")
+    let result = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .output();
     #[cfg(not(windows))]
-    let output = Command::new("kill")
+    let result = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
         .output();
-    let output = output.unwrap_or_else(|error| {
-        panic!("could not run the kill command for fixture PID {pid}: {error}")
+    let output = result.unwrap_or_else(|error| {
+        let detail: String = error.to_string().chars().take(512).collect();
+        panic!("could not start termination of test process {pid}: {detail}");
     });
     assert!(
         output.status.success(),
-        "kill command for fixture PID {pid} failed: status={}\nstdout={}\nstderr={}",
+        "termination of test process {pid} failed: status={}; stderr={}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stderr)
+            .chars()
+            .take(2048)
+            .collect::<String>(),
     );
 }
 

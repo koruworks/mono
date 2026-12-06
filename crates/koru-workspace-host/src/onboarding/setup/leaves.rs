@@ -142,7 +142,7 @@ impl Leaf for TileLeaf {
                 Some(palette.bubble_fg),
             );
         }
-        if focused {
+        if focused && koru_draw::focus::shown() {
             let out = SETUP_RING_GAP.value;
             scene::stroke(
                 scene,

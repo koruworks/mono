@@ -80,6 +80,36 @@ const ATTACHMENT_BODY_LIMIT: usize =
 
 pub const ROUTES: &[AiRoute] = &[
     AiRoute {
+        operation_id: "bots_engine_command",
+        method: "POST",
+        path: "/v1/ai/bots/engine",
+        scope: AiScope::ManageBots,
+        summary: "Read or change engine-owned Bots and conversations",
+        returns: "An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.",
+        handler: || {
+            post(crate::bots_engine::command).layer(DefaultBodyLimit::max(
+                koru_bots_engine::person::MAX_COMMAND_BYTES,
+            ))
+        },
+        request: AiBody::Json(|g| g.subschema_for::<koru_bots_engine::person::Command>()),
+        response: AiBody::Json(|g| g.subschema_for::<serde_json::Value>()),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
+        operation_id: "ai_bot_command",
+        method: "POST",
+        path: "/v1/ai/bots",
+        scope: AiScope::ManageBots,
+        summary: "Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity",
+        returns: "Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.",
+        handler: || post(bot_command),
+        request: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::BotCommand>()),
+        response: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::BotResponse>()),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
         operation_id: "ai_provider_settings",
         method: "GET",
         path: "/v1/ai/providers/settings",
@@ -618,7 +648,7 @@ pub const ROUTES: &[AiRoute] = &[
         path: "/v1/ai/attempts/{attempt}/steer",
         scope: AiScope::Chat,
         summary: "Send a message into a running agent reply",
-        returns: "The person's message as recorded after the running reply, once the local agent took it. A reply that cannot take text now (ended, not an agent's, or an agent with no mid-turn input) answers 409 steer_unavailable; the client then sends the message after the reply. Repeating an operation_id is an idempotent read of the first answer.",
+        returns: "The person's message as recorded after the running reply, once the local agent took it. A safe refusal to take text now answers 409 steer_unavailable; the client may then send after the reply. Nonretryable steer_failed means delivery is uncertain: preserve the input paused for deliberate review, never automatically send it with a new identity. Bot retries require the same live operation, payload and execution fence; restart or a saved message alone cannot recreate that binding. An exact acknowledged live retry returns the saved message without sending again.",
         handler: || post(steer_attempt),
         request: AiBody::Json(|generator| {
             generator.subschema_for::<koru_ai_wire::SteerAttemptRequest>()
@@ -749,6 +779,40 @@ pub const ROUTES: &[AiRoute] = &[
         response: AiBody::Bytes("image/png"),
         stream: false,
         path_parameters: &["chat", "attachment"],
+    },
+    AiRoute {
+        operation_id: "bots_routine_command",
+        method: "POST",
+        path: "/v1/ai/bots/routines",
+        scope: AiScope::ManageBots,
+        summary: "Read native Routine history or control a Routine",
+        returns: "Exact occurrence identities and durable Run now or enable receipts. No legacy Run identity is created.",
+        handler: || {
+            post(crate::bots_engine::routine_command).layer(DefaultBodyLimit::max(
+                koru_bots_engine::person::MAX_COMMAND_BYTES,
+            ))
+        },
+        request: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::bot_routines::Command>()),
+        response: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::bot_routines::Response>()),
+        stream: false,
+        path_parameters: &[],
+    },
+    AiRoute {
+        operation_id: "bots_thread_command",
+        method: "POST",
+        path: "/v1/ai/bots/threads",
+        scope: AiScope::ManageBots,
+        summary: "Read or control an engine-owned Bot conversation",
+        returns: "Typed history, accepted input, live observations and exact durable control receipts. Engine disabled is explicit; unavailable or refused conversations never fall back to legacy data.",
+        handler: || {
+            post(crate::bots_engine::thread_command).layer(DefaultBodyLimit::max(
+                koru_bots_engine::person::MAX_COMMAND_BYTES,
+            ))
+        },
+        request: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::bot_threads::Command>()),
+        response: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::bot_threads::Response>()),
+        stream: false,
+        path_parameters: &[],
     },
 ];
 
@@ -1056,6 +1120,18 @@ async fn cancel_ollama_pull(
         Err(response) => return response,
     };
     answer(call(move || client.cancel_ollama_pull(context)).await)
+}
+
+async fn bot_command(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    payload: Result<Json<koru_ai_wire::BotCommand>, JsonRejection>,
+) -> Response {
+    let request = match json_request(payload) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    crate::bots_engine::window_command(state, principal, request).await
 }
 
 async fn create_chat(
@@ -1711,10 +1787,25 @@ async fn put_attachment(
         }
         _ => return invalid_request("The upload source is not one a person adds a file by."),
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Upload {
+            id: attachment,
+            name: query.name.clone(),
+            source,
+            bytes: body.clone(),
+        },
+    )
+    .await
+    {
+        return response;
+    }
     let upload = koru_ai_api::AttachmentUpload {
         file_name: query.name,
         source,
@@ -1734,10 +1825,20 @@ async fn remove_attachment(
     let Some(attachment) = ChatAttachmentId::parse(&attachment) else {
         return invalid_identity("attachment");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Remove(attachment),
+    )
+    .await
+    {
+        return response;
+    }
     answer(call(move || client.remove_attachment(context, chat, attachment)).await)
 }
 
@@ -1750,10 +1851,20 @@ async fn reference_attachment(
     let Some(chat) = ChatId::parse(&chat) else {
         return invalid_identity("chat");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Reference(request.clone()),
+    )
+    .await
+    {
+        return response;
+    }
     answer(call(move || client.reference_attachment(context, chat, request)).await)
 }
 
@@ -1766,10 +1877,20 @@ async fn from_workspace_attachment(
     let Some(chat) = ChatId::parse(&chat) else {
         return invalid_identity("chat");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Workspace(request.clone()),
+    )
+    .await
+    {
+        return response;
+    }
     answer(call(move || client.from_workspace_attachment(context, chat, request)).await)
 }
 
@@ -1785,10 +1906,23 @@ async fn restage_attachment(
     let Some(attachment) = ChatAttachmentId::parse(&attachment) else {
         return invalid_identity("attachment");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Restage {
+            id: attachment,
+            new_id: request.new_id,
+        },
+    )
+    .await
+    {
+        return response;
+    }
     answer(call(move || client.restage_attachment(context, chat, attachment, request)).await)
 }
 
@@ -1803,10 +1937,23 @@ async fn read_attachment(
     let Some(attachment) = ChatAttachmentId::parse(&attachment) else {
         return invalid_identity("attachment");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Read {
+            id: attachment,
+            thumbnail: false,
+        },
+    )
+    .await
+    {
+        return response;
+    }
     match call(move || client.read_attachment(context, chat, attachment)).await {
         Ok(content) => {
             let disposition = format!(
@@ -1830,17 +1977,34 @@ async fn read_attachment_thumbnail(
     let Some(attachment) = ChatAttachmentId::parse(&attachment) else {
         return invalid_identity("attachment");
     };
-    let (client, context) = match admitted(&state, principal, AiScope::Chat) {
+    let (client, context) = match admitted(&state, principal.clone(), AiScope::Chat) {
         Ok(values) => values,
         Err(response) => return response,
     };
+    if let Some(response) = crate::bots_engine::attachments::route(
+        &state,
+        &principal,
+        chat,
+        crate::bots_engine::attachments::Operation::Read {
+            id: attachment,
+            thumbnail: true,
+        },
+    )
+    .await
+    {
+        return response;
+    }
     match call(move || client.read_attachment_thumbnail(context, chat, attachment)).await {
         Ok(bytes) => bytes_response("image/png", None, bytes),
         Err(failure) => ai_failure(status_for(&failure), failure),
     }
 }
 
-fn bytes_response(media_type: &str, disposition: Option<&str>, bytes: Vec<u8>) -> Response {
+pub(crate) fn bytes_response(
+    media_type: &str,
+    disposition: Option<&str>,
+    bytes: Vec<u8>,
+) -> Response {
     let mut response = Response::new(Body::from(bytes));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -1859,7 +2023,7 @@ fn bytes_response(media_type: &str, disposition: Option<&str>, bytes: Vec<u8>) -
 }
 
 /// RFC 5987 `attr-char`: everything else in the name is percent-encoded.
-fn percent_encode_name(name: &str) -> String {
+pub(crate) fn percent_encode_name(name: &str) -> String {
     let mut encoded = String::with_capacity(name.len());
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
@@ -2093,11 +2257,15 @@ fn invalid_identity(kind: &str) -> Response {
     )
 }
 
-fn status_for(failure: &Failure) -> StatusCode {
+pub(crate) fn status_for(failure: &Failure) -> StatusCode {
     use koru_ai_wire::attachment_codes as attachment;
     match failure.code.as_str() {
-        "invalid_request" | "invalid_id" | attachment::LIMIT => StatusCode::BAD_REQUEST,
-        "forbidden" | attachment::WORKSPACE_NOT_GRANTED => StatusCode::FORBIDDEN,
+        "invalid_request"
+        | "invalid_id"
+        | attachment::LIMIT
+        // The status `invalid_request` had for it before it had its own code.
+        | koru_ai_wire::bot_creation_codes::FOLDER_RESERVED => StatusCode::BAD_REQUEST,
+        "forbidden" | "wrong_owner" | attachment::WORKSPACE_NOT_GRANTED => StatusCode::FORBIDDEN,
         "not_found"
         | "chat_not_found"
         | attachment::NOT_FOUND
@@ -2110,11 +2278,30 @@ fn status_for(failure: &Failure) -> StatusCode {
         | attachment::UNSUPPORTED
         | attachment::WORKSPACE_FILE_UNAVAILABLE => StatusCode::CONFLICT,
         attachment::STORAGE => StatusCode::INSUFFICIENT_STORAGE,
-        "chat_busy" | "idempotency_conflict" | "model_pull_active" | "steer_unavailable" => {
-            StatusCode::CONFLICT
-        }
+        "chat_busy"
+        | "request_conflict"
+        | "revision_conflict"
+        | "folder_locked"
+        | "bot_operation_pending"
+        | "unsupported_capability"
+        | "routine_retry_unsupported"
+        | "idempotency_conflict"
+        | "model_pull_active"
+        | "steer_unavailable"
+        | koru_ai_wire::bot_lifecycle_codes::TRASHED
+        | koru_ai_wire::bot_lifecycle_codes::BOT_TRASHED
+        | koru_ai_wire::bot_lifecycle_codes::PENDING
+        | koru_ai_wire::bot_lifecycle_codes::ARCHIVED
+        // The team pause (M8): new work is refused while every Bot is
+        // paused, and a team change that names another revision reads again.
+        | koru_ai_wire::bot_team_codes::TEAM_PAUSED
+        | koru_ai_wire::bot_team_codes::TEAM_REVISION_CONFLICT => StatusCode::CONFLICT,
         "deadline_exceeded" | "ai_worker_timeout" => StatusCode::GATEWAY_TIMEOUT,
-        "ai_worker_saturated"
+        "workspace_unavailable"
+        | "runtime_unavailable"
+        // A Bot's execution owner did not answer (`read_run`).
+        | "bot_unavailable"
+        | "ai_worker_saturated"
         | "ai_unavailable"
         | "ai_context_unavailable"
         | "ai_provider_management_unavailable"
@@ -2139,3 +2326,6 @@ fn ai_failure(status: StatusCode, failure: Failure) -> Response {
     *response.status_mut() = status;
     response
 }
+
+#[cfg(test)]
+mod tests;

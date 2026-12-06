@@ -33,6 +33,17 @@ fn gateway(root: &Path) -> Arc<GatewayState> {
     .spawn()
     .unwrap();
     let state = GatewayState::new("internal-debug".into(), worker);
+    struct OrdinaryOwner;
+    impl koru_delegate_api::authority::RunAuthorityPort for OrdinaryOwner {
+        fn resolve(
+            &self,
+            _run: RunId,
+            _generation: AttemptGeneration,
+        ) -> Result<(), koru_delegate_api::Failure> {
+            Ok(())
+        }
+    }
+    assert!(state.set_run_authority_port(Arc::new(OrdinaryOwner)));
     let repository =
         koru_artifact_sqlite::Repository::open(&koru_channel::artifacts_root_beside(root)).unwrap();
     assert!(state.set_artifact_service(Arc::new(koru_artifact_api::Service::new(repository))));

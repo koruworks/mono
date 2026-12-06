@@ -42,12 +42,12 @@ fn journal(connection: &Connection) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 #[test]
-fn schema_nineteen_preserves_private_and_shared_journals_and_refuses_older_open() {
-    let nineteen = MIGRATIONS.iter().position(|step| step.to == 19).unwrap();
-    let old = &MIGRATIONS[..nineteen];
+fn schema_twenty_preserves_private_and_shared_journals_and_refuses_older_open() {
+    let twenty = MIGRATIONS.iter().position(|step| step.to == 20).unwrap();
+    let old = &MIGRATIONS[..twenty];
     for shared_journal in [false, true] {
         let mut connection = db::open_in_memory().unwrap();
-        db::migrate(&mut connection, "workspace.db", old, 18).unwrap();
+        db::migrate(&mut connection, "workspace.db", old, 19).unwrap();
         let mut workspace = SqliteWorkspace { connection };
         let document = DocumentId::new();
         workspace
@@ -72,11 +72,11 @@ fn schema_nineteen_preserves_private_and_shared_journals_and_refuses_older_open(
         db::migrate(
             &mut upgraded.connection,
             "workspace.db",
-            &MIGRATIONS[..=nineteen],
-            19,
+            &MIGRATIONS[..=twenty],
+            20,
         )
         .unwrap();
-        assert_eq!(upgraded.schema_version().unwrap(), 19);
+        assert_eq!(upgraded.schema_version().unwrap(), 20);
         assert_eq!(shape(&upgraded.connection), original_shape);
         assert_eq!(journal(&upgraded.connection), original_journal);
         assert_eq!(
@@ -91,11 +91,11 @@ fn schema_nineteen_preserves_private_and_shared_journals_and_refuses_older_open(
                 .snapshot,
             original_checkpoint.snapshot
         );
-        // This is the exact migration gate called by the old18 open, before
+        // This is the exact migration gate called by the old19 open, before
         // content replay or any repository write. It is not a hot-connection fence.
-        let error = db::migrate(&mut upgraded.connection, "workspace.db", old, 18).unwrap_err();
+        let error = db::migrate(&mut upgraded.connection, "workspace.db", old, 19).unwrap_err();
         assert_eq!(error.code(), Code::SchemaTooNew);
-        assert_eq!(upgraded.schema_version().unwrap(), 19);
+        assert_eq!(upgraded.schema_version().unwrap(), 20);
         assert_eq!(shape(&upgraded.connection), original_shape);
         assert_eq!(journal(&upgraded.connection), original_journal);
         assert_eq!(

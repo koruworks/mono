@@ -114,9 +114,9 @@ fn issued_native_opener_preserves_partial_directory_and_old_database() {
     let old = WorkspaceId::new();
     std::fs::create_dir(backend.workspace_dir(old)).unwrap();
     let connection = rusqlite::Connection::open(backend.workspace_db(old)).unwrap();
-    connection.execute_batch("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('old'); PRAGMA user_version=15;").unwrap();
+    connection.execute_batch("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('old'); PRAGMA user_version=16;").unwrap();
     assert!(backend.open_issued_workspace(old).is_err());
-    assert_eq!(crate::db::user_version(&connection).unwrap(), 15);
+    assert_eq!(crate::db::user_version(&connection).unwrap(), 16);
     assert_eq!(
         connection
             .query_row::<String, _, _>("SELECT value FROM retained", [], |row| row.get(0))

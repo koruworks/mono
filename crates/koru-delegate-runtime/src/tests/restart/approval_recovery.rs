@@ -11,6 +11,7 @@ fn recovery_uses_bounded_approval_identity_and_refuses_incomplete_evidence() {
             approval_id: v4(71).to_string().parse().unwrap(),
             summary: "fixture".into(),
             choices: Vec::new(),
+            detail: None,
         };
         h.agent(run, required.clone());
         let mut h = restarted(
@@ -229,6 +230,7 @@ fn a_recovered_reply_for_another_turn_does_not_close_the_known_approval() {
         approval_id,
         summary: "fixture".into(),
         choices: Vec::new(),
+        detail: None,
     };
     h.agent(run, required.clone());
     let mut h = restarted(
@@ -286,6 +288,7 @@ fn complete_matching_replies_reconcile_attention_without_duplicate_reply_fact() 
         approval_id,
         summary: "fixture".into(),
         choices: Vec::new(),
+        detail: None,
     };
     h.agent(run, required.clone());
     let mut h = restarted(
@@ -347,6 +350,7 @@ fn authoritative_original_terminal_closes_truncated_approval_evidence() {
                 approval_id: v4(71).to_string().parse().unwrap(),
                 summary: "fixture".into(),
                 choices: Vec::new(),
+                detail: None,
             },
         );
         let mut h = restarted(
@@ -393,6 +397,7 @@ fn complete_closed_approval_and_original_terminal_reconcile_while_offline() {
             approval_id,
             summary: "fixture".into(),
             choices: Vec::new(),
+            detail: None,
         };
         h.agent(run, required.clone());
         if human_held {

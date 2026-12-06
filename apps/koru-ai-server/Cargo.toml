@@ -11,17 +11,24 @@ description = "Hostable Koru AI domain server and local worker."
 name = "koru-ai-server"
 path = "src/main.rs"
 
+[features]
+fixtures = ["koru-ai-sqlite/fixtures"]
+test-support = ["koru-mcp-server/test-support"]
+
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 koru-ai-api = { path = "../../crates/koru-ai-api" }
-koru-ai-client = { path = "../../crates/koru-ai-client" }
 koru-ai-core = { path = "../../crates/koru-ai-core" }
 koru-ai-provider = { path = "../../crates/koru-ai-provider" }
 koru-ai-provider-agent = { path = "../../crates/koru-ai-provider-agent" }
+koru-agent-accounts = { path = "../../crates/koru-agent-accounts" }
 koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite" }
 koru-ai-wire = { path = "../../crates/koru-ai-wire" }
+koru-delegate-preamble = { path = "../../crates/koru-delegate-preamble" }
+koru-i18n = { path = "../../crates/koru-i18n" }
 koru-export = { path = "../../crates/koru-export" }
 koru-export-markdown = { path = "../../crates/koru-export-markdown" }
 koru-link = { path = "../../crates/koru-link" }
@@ -48,5 +55,3 @@ loro.workspace = true
 koru-log = { path = "../../crates/koru-log" }
 tempfile.workspace = true
 
-[features]
-test-support = ["koru-mcp-server/test-support"]

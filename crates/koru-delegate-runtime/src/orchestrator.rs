@@ -11,6 +11,7 @@ mod control;
 mod create;
 mod deletion;
 mod events;
+mod instructions;
 mod record;
 mod restart;
 mod resume;
@@ -338,6 +339,8 @@ pub struct Orchestrator {
     pub(crate) ports: Ports,
     pub(crate) options: Options,
     pub(crate) claims: ScopeClaims,
+    scope_recovery_incomplete: bool,
+    publication_retry: record::PublicationRetry,
     pub(crate) runs: HashMap<RunId, RunState>,
 }
 
@@ -347,6 +350,8 @@ impl Orchestrator {
             ports,
             options,
             claims: ScopeClaims::new(),
+            scope_recovery_incomplete: false,
+            publication_retry: record::PublicationRetry::default(),
             runs: HashMap::new(),
         }
     }
@@ -410,10 +415,28 @@ impl Orchestrator {
         run: RunId,
         scope: &koru_delegate_core::WorkspaceScope,
     ) -> Result<koru_delegate_scope::ResolvedScope, ScopeRefusal> {
+        if self.scope_recovery_incomplete {
+            return Err(ScopeRefusal::Busy);
+        }
+        if matches!(scope, koru_delegate_core::WorkspaceScope::BotFolder { .. }) {
+            return Err(ScopeRefusal::Busy);
+        }
         if matches!(scope, koru_delegate_core::WorkspaceScope::Temporary) {
             return self.ports.roots.planned_temporary(run);
         }
         koru_delegate_scope::ResolvedScope::resolve(scope, run, self.ports.roots.as_ref())
+    }
+
+    pub(crate) fn ensure_scope_recovery(&self) -> Result<(), RunError> {
+        if self.scope_recovery_incomplete {
+            return Err(crate::PortError::new(
+                crate::Port::Scope,
+                "scope_recovery_pending",
+                "a retained working scope has not been recovered",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// The runs open on this device — every run with a live attempt, plus
@@ -563,7 +586,19 @@ impl Orchestrator {
     /// Every run this device created in `workspace`, by its intent — the
     /// request that became a run — with the header as stored.
     pub fn list(&mut self, workspace: WorkspaceId) -> Result<Vec<crate::ListedRun>, RunError> {
-        Ok(self.ports.documents.list(workspace)?)
+        Ok(self
+            .ports
+            .documents
+            .list(workspace)?
+            .into_iter()
+            .filter(|run| {
+                run.header.bot.is_none()
+                    && !matches!(
+                        run.header.scope,
+                        koru_delegate_core::WorkspaceScope::BotFolder { .. }
+                    )
+            })
+            .collect())
     }
 
     /// The provider session this device is driving `run` in, when it is
@@ -620,7 +655,16 @@ impl Orchestrator {
                 (None, None) => return Err(RunError::UnknownRun),
             };
             let doc = self.ports.documents.open(workspace, document)?;
-            let requested_model = doc.document().header()?.requested_model;
+            let header = doc.document().header()?;
+            if header.bot.is_some()
+                || matches!(
+                    header.scope,
+                    koru_delegate_core::WorkspaceScope::BotFolder { .. }
+                )
+            {
+                return Err(RunError::UnknownRun);
+            }
+            let requested_model = header.requested_model;
             let mut state = RunState::new(workspace, document, doc);
             state.requested_model = requested_model.map(|model| model.as_str().to_owned());
             self.runs.insert(run, state);

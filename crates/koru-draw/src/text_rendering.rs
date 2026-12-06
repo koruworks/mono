@@ -4,7 +4,73 @@
 //! Read once per composed frame, never per glyph or while laying out text.
 use crate::theme::preview::{self, PreviewSlot};
 use koru_settings::{TextRendering, TextRenderingPreferences};
+use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::RwLock;
+
+const MAX_TRACKED_SCENES: usize = 8;
+
+thread_local! {
+    static SURFACE_THEMES: RefCell<Vec<(usize, Vec<(Range<usize>, bool)>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Record that `runs` in `scene` were painted onto a surface whose own polarity
+/// is `dark` (`true` = dark surface, `false` = light surface), so
+/// `koru_window::renderer::prepare_window_text` selects the matching light/dark
+/// text-rendering settings even when the window itself uses the opposite theme.
+pub fn record_surface_theme(scene: &vello::Scene, runs: Range<usize>, dark: bool) {
+    if runs.is_empty() {
+        return;
+    }
+    let key = std::ptr::from_ref(scene) as usize;
+    SURFACE_THEMES.with(|cell| {
+        let mut tracked = cell.borrow_mut();
+        if let Some((_, ranges)) = tracked.iter_mut().find(|(k, _)| *k == key) {
+            if ranges.last().is_some_and(|(last, _)| runs.start < last.end) {
+                ranges.clear();
+            }
+            if let Some((last_range, last_dark)) = ranges.last_mut()
+                && last_range.end == runs.start
+                && *last_dark == dark
+            {
+                last_range.end = runs.end;
+            } else {
+                ranges.push((runs, dark));
+            }
+        } else {
+            if tracked.len() >= MAX_TRACKED_SCENES {
+                tracked.remove(0);
+            }
+            tracked.push((key, vec![(runs, dark)]));
+        }
+    });
+}
+
+/// Move recorded surface-theme ranges from `source` onto `target` after
+/// appending `source` into `target` starting at glyph-run index `run_offset`.
+pub fn transfer_surface_themes(source: &vello::Scene, target: &vello::Scene, run_offset: usize) {
+    for (range, dark) in take_surface_themes(source) {
+        record_surface_theme(
+            target,
+            (range.start + run_offset)..(range.end + run_offset),
+            dark,
+        );
+    }
+}
+
+/// Take and clear all surface-theme ranges recorded for `scene`.
+pub fn take_surface_themes(scene: &vello::Scene) -> Vec<(Range<usize>, bool)> {
+    let key = std::ptr::from_ref(scene) as usize;
+    SURFACE_THEMES.with(|cell| {
+        let mut tracked = cell.borrow_mut();
+        tracked
+            .iter()
+            .position(|(k, _)| *k == key)
+            .map(|index| tracked.swap_remove(index).1)
+            .unwrap_or_default()
+    })
+}
 
 static CURRENT: RwLock<TextRenderingPreferences> = RwLock::new(TextRenderingPreferences::DEFAULT);
 

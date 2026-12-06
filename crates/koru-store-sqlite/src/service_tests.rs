@@ -14,7 +14,9 @@ use crate::{SqliteBackend, SqliteCatalog};
 mod account_provisioning;
 #[cfg(feature = "disk-tests")]
 mod cloud_restart;
+mod creation_origin;
 mod manifest_origin;
+mod native_drain;
 mod objects;
 mod profile_projection;
 mod reading;
@@ -22,6 +24,7 @@ mod replica_discard;
 mod replica_listing;
 mod sync_modes;
 mod transport_modes;
+mod trash_expiry;
 
 /// Every file in the one object store, by name. The assertion that a
 /// cross-Workspace association copied nothing is a count of these.

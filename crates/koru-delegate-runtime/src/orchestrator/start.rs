@@ -43,6 +43,7 @@ pub const CONTEXT_FOLDER: &str = ".koru/context";
 impl Orchestrator {
     /// Start a run that exists and has not started (`Created`).
     pub fn start(&mut self, run: RunId, origin: StartOrigin) -> Result<Started, RunError> {
+        self.ensure_scope_recovery()?;
         match self.status(run)? {
             RunStatus::Created => {}
             other => {
@@ -67,6 +68,7 @@ impl Orchestrator {
         mut scope: ResolvedScope,
         origin: StartOrigin,
     ) -> Result<Started, RunError> {
+        self.ensure_scope_recovery()?;
         match self.status(run)? {
             RunStatus::Created => {}
             other => {
@@ -97,6 +99,7 @@ impl Orchestrator {
         mut scope: ResolvedScope,
         origin: StartOrigin,
     ) -> Result<Started, RunError> {
+        self.ensure_scope_recovery()?;
         match self.status(run)? {
             RunStatus::Created => {}
             other => {
@@ -172,6 +175,7 @@ impl Orchestrator {
         resume: Option<ResumePlan>,
         resolved_scope: Option<ResolvedScope>,
     ) -> Result<Started, RunError> {
+        self.ensure_scope_recovery()?;
         if !self.ports.sessions.supports_delegation() {
             return Err(RunError::NotDelegatable);
         }
@@ -293,6 +297,7 @@ impl Orchestrator {
 
         // The preamble, with the run's line appended (P1.12), then the
         // objective: the first submission.
+        let orientation = self.session_instructions(run, format!("attempt:{attempt_id}"))?;
         let preamble = self.ports.preamble.resolve();
         if let Some(notice) = preamble.notice {
             tracing::warn!(
@@ -302,16 +307,21 @@ impl Orchestrator {
                 "the edited preamble could not be used; the bundled copy was"
             );
         }
+        let instructions = koru_delegate_preamble::session::compose(
+            &orientation.text,
+            &preamble.text,
+            "Session mode: delegated artifact job. The artifact instructions govern how results are delivered; the conversation is not the result. Use only the tools actually offered by the run's endpoint.",
+        );
         let first_submission = match &resume {
             Some(plan) => compose_resume_submission(
-                &preamble.text,
+                &instructions,
                 run,
                 &directory,
                 header.objective.as_str(),
                 plan,
             ),
             None => {
-                compose_first_submission(&preamble.text, run, &directory, header.objective.as_str())
+                compose_first_submission(&instructions, run, &directory, header.objective.as_str())
             }
         };
 
@@ -613,6 +623,7 @@ pub(crate) fn scope_directory(
 ) -> Result<PathBuf, ScopeRefusal> {
     match scope {
         WorkspaceScope::None => Err(ScopeRefusal::NotAdmissible),
+        WorkspaceScope::BotFolder { .. } => Err(ScopeRefusal::NotAdmissible),
         WorkspaceScope::ProjectRoot { project } => match roots.project_root(*project) {
             RootLookup::Directory(root) => Ok(root),
             RootLookup::NoRoot => Err(ScopeRefusal::ProjectHasNoRoot),

@@ -172,7 +172,7 @@ impl ManageView {
                 if self.page_hover == Some(control) {
                     scene::fill(canvas, root, p.hover_tint, &shape);
                 }
-                if self.page_focus == Some(control) {
+                if self.page_focus == Some(control) && koru_draw::focus::shown() {
                     scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &shape);
                 }
                 disclosure(

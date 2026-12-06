@@ -131,6 +131,7 @@ pub fn start(
     store: crate::StoreWorkerClient,
     local: Option<Arc<LocalAuthority>>,
     inspections: Arc<InspectionHub>,
+    bot_peers: crate::bot_peers::BotPeers,
 ) -> Result<(), String> {
     let replication = replication.into();
     let endpoint = koru_ipc::Endpoint::for_service_root(CONTROL_SERVICE, channel, root)
@@ -147,6 +148,7 @@ pub fn start(
                 store,
                 local,
                 inspections,
+                bot_peers,
             )
         })
         .map_err(|error| error.to_string())?;
@@ -241,6 +243,7 @@ pub(crate) fn answer(
     store: &crate::StoreWorkerClient,
     local: Option<&LocalAuthority>,
     inspections: &Arc<InspectionHub>,
+    bot_peers: &crate::bot_peers::BotPeers,
     request: koru_sync_control::ControlRequest,
     frame_bytes: usize,
 ) -> Option<koru_sync_control::ControlResponse> {
@@ -281,7 +284,8 @@ pub(crate) fn answer(
         // The control-state lock is already released. Live callbacks may
         // re-enter it while checking the inspection's authority.
         inspections.revalidate();
-        response = runtime_action.apply(replication, store, local, inspections, response);
+        response =
+            runtime_action.apply(replication, store, local, inspections, bot_peers, response);
         // **Nothing is promoted here any more** (D258). B8 raised this
         // device's seeded `local_only` rows from the account, pairing and
         // selection evidence these very requests carry; on 2026-09-20 the
@@ -328,6 +332,7 @@ struct Hosted {
     store: crate::StoreWorkerClient,
     local: Option<Arc<LocalAuthority>>,
     inspections: Arc<InspectionHub>,
+    bot_peers: crate::bot_peers::BotPeers,
 }
 
 impl ControlHandler for Hosted {
@@ -349,6 +354,7 @@ impl ControlHandler for Hosted {
             &self.store,
             self.local.as_deref(),
             &self.inspections,
+            &self.bot_peers,
             request,
             frame_bytes,
         )
@@ -389,6 +395,7 @@ pub(crate) fn host_in(
     store: crate::StoreWorkerClient,
     local: Option<Arc<LocalAuthority>>,
     inspections: Arc<InspectionHub>,
+    bot_peers: crate::bot_peers::BotPeers,
 ) -> HostedGuard {
     let handler: Arc<dyn ControlHandler> = Arc::new(Hosted {
         host,
@@ -397,6 +404,7 @@ pub(crate) fn host_in(
         store,
         local,
         inspections,
+        bot_peers,
     });
     if let Ok(mut held) = slot.lock() {
         *held = Some(handler);
@@ -414,6 +422,7 @@ fn serve(
     store: crate::StoreWorkerClient,
     local: Option<Arc<LocalAuthority>>,
     inspections: Arc<InspectionHub>,
+    bot_peers: crate::bot_peers::BotPeers,
 ) {
     let local = local.as_deref();
     loop {
@@ -478,6 +487,7 @@ fn serve(
                     &store,
                     local,
                     &inspections,
+                    &bot_peers,
                     request.request,
                     body.len(),
                 ) else {
@@ -863,6 +873,7 @@ impl RuntimeAction {
         store: &crate::StoreWorkerClient,
         local: Option<&LocalAuthority>,
         inspections: &Arc<InspectionHub>,
+        bot_peers: &crate::bot_peers::BotPeers,
         response: koru_sync_control::ControlResponse,
     ) -> koru_sync_control::ControlResponse {
         match self {
@@ -924,8 +935,13 @@ impl RuntimeAction {
                 }
             }
             Self::Authorize(snapshot) => {
-                // Peers first, then the local collaboration fence. Both
-                // drain what they admitted before `AuthorizationApplied` is
+                // The Bot admission port reads the same snapshot replication
+                // is about to take (M8). It is fed first, so by the time a
+                // connection admitted under the new grant can deliver a Bot
+                // stream the port already answers for that grant.
+                bot_peers.replace_authorization(&snapshot);
+                // Then peers, then the local collaboration fence. Both drain
+                // what they admitted before `AuthorizationApplied` is
                 // written, so the Agent's acknowledgement means "nothing
                 // admitted under the previous evidence is still running".
                 runtime.replace_authorization(snapshot.clone());
@@ -1533,6 +1549,7 @@ mod tests {
             test_store_client(),
             local.clone(),
             InspectionHub::new(tokio::runtime::Handle::current()),
+            crate::bot_peers::BotPeers::new(),
         );
         let handler = slot.lock().unwrap().clone().expect("the Store's handler");
         let device = koru_device::DeviceId::new();
@@ -1736,6 +1753,91 @@ mod tests {
         }
     }
 
+    /// **M8, `m8_bot_peers_port`: the port follows `ReplaceAuthorization`.**
+    /// The request the Agent sends is turned into the runtime action and
+    /// applied exactly as the control session applies it, and the Bot
+    /// admission port answers for that snapshot. No other request moves it.
+    /// The runtime here has no endpoint: nothing is bound and no socket is
+    /// opened.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn m8_bot_peers_port_is_fed_by_the_replace_authorization_request() {
+        use koru_sync_control::{AuthorizationSnapshot, AuthorizedPeer};
+
+        let runtime = ReplicationRuntime::Iroh(koru_network_iroh::RuntimeHandle::spawn(
+            koru_network_iroh::IrohNetworkConfig::isolated(),
+        ));
+        let store = test_store_client();
+        let inspections = InspectionHub::new(tokio::runtime::Handle::current());
+        let bot_peers = crate::bot_peers::BotPeers::new();
+        let mut wake = bot_peers.changed();
+        let session_id = ControlSessionId::new();
+        let own = koru_device::DeviceId::new();
+        let other = koru_device::DeviceId::new();
+        let peer = |device_id, own_device| AuthorizedPeer {
+            relationship_id: koru_device::RelationshipId::new(),
+            device_id,
+            endpoint_id: koru_device::ReplicationEndpointId::from_bytes([9; 32]),
+            all_data: true,
+            authorized_profiles: Vec::new(),
+            workspaces: Vec::new(),
+            via: None,
+            display_name: None,
+            build: None,
+            own_device,
+        };
+        let request = |sequence, peers| ControlRequest::ReplaceAuthorization {
+            snapshot: AuthorizationSnapshot {
+                evidence_fingerprint: [0; 32],
+                session_id,
+                sequence,
+                local_device: koru_device::DeviceId::new(),
+                peers,
+                local_build: None,
+            },
+        };
+        let apply = |request: &ControlRequest| {
+            RuntimeAction::from_request(request).apply(
+                &runtime,
+                &store,
+                None,
+                &inspections,
+                &bot_peers,
+                ControlResponse::Ok,
+            )
+        };
+
+        // A request that is not an authorization leaves the port untold.
+        assert_eq!(
+            apply(&ControlRequest::ConnectPeer { peer: other }),
+            ControlResponse::Ok
+        );
+        assert_eq!(bot_peers.current().sequence, 0);
+        assert!(!wake.has_changed().unwrap());
+
+        assert_eq!(
+            apply(&request(1, vec![peer(own, true), peer(other, false)])),
+            ControlResponse::Ok
+        );
+        let answer = bot_peers.current();
+        assert_eq!(answer.sequence, 1);
+        assert_eq!(answer.peers.keys().copied().collect::<Vec<_>>(), [own]);
+        assert!(answer.client_scopes(&own).is_some());
+        assert!(answer.client_scopes(&other).is_none());
+        assert!(wake.has_changed().unwrap());
+        wake.borrow_and_update();
+
+        // The next snapshot unlinks it.
+        assert_eq!(
+            apply(&request(2, vec![peer(other, false)])),
+            ControlResponse::Ok
+        );
+        assert_eq!(bot_peers.current().sequence, 2);
+        assert!(bot_peers.current().peers.is_empty());
+        assert!(wake.has_changed().unwrap());
+
+        runtime.clear();
+    }
+
     /// How long these tests wait for an iroh endpoint to bind or clear.
     ///
     /// A liveness deadline, not a budget: nothing here asserts how fast a bind
@@ -1764,6 +1866,7 @@ mod tests {
             test_store_client(),
             production_fence(),
             InspectionHub::new(tokio::runtime::Handle::current()),
+            crate::bot_peers::BotPeers::new(),
         )
         .unwrap();
         let endpoint =
@@ -1888,6 +1991,7 @@ mod tests {
             test_store_client(),
             production_fence(),
             InspectionHub::new(tokio::runtime::Handle::current()),
+            crate::bot_peers::BotPeers::new(),
         )
         .unwrap();
         let endpoint =
@@ -1931,6 +2035,7 @@ mod tests {
             test_store_client(),
             production_fence(),
             InspectionHub::new(tokio::runtime::Handle::current()),
+            crate::bot_peers::BotPeers::new(),
         )
         .unwrap();
         let endpoint =

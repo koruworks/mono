@@ -956,6 +956,7 @@ fn active_schedule(owner: DeviceId) -> koru_delegate_schedule::ScheduleHeader {
         created_at_ms: 1,
         initial_owner: owner,
         definition: koru_delegate_schedule::ScheduleDefinition {
+            routine: None,
             revision: 1,
             effective_at_ms: 1,
             template: koru_delegate_schedule::DelegationTemplate {

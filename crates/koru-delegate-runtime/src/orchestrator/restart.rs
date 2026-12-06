@@ -59,6 +59,7 @@ impl DurableClaims for Recorded {
 
 impl Orchestrator {
     pub fn restart(&mut self) -> Result<RestartReport, RunError> {
+        self.scope_recovery_incomplete = true;
         let mut report = RestartReport::default();
 
         // §7.1: an unsatisfied intent is completed forward.
@@ -86,15 +87,23 @@ impl Orchestrator {
         // §7.6: every attempt a process may still exist for.
         let mut liveness: HashMap<koru_delegate_core::RunAttemptId, Liveness> = HashMap::new();
         let mut recorded = Vec::new();
+        let mut unresolved_scopes = Vec::new();
         for row in self.ports.store.live_attempts()? {
             let run = row.run;
             let header = match self.header(run) {
                 Ok(header) => header,
                 Err(error) => {
                     tracing::warn!(target: "koru::delegate", run = ?run, %error, "a live attempt's run could not be opened");
+                    unresolved_scopes.push(run);
+                    report.unresolved.push(run);
                     continue;
                 }
             };
+            if !row.retired && !row.phase.is_terminal() && !header.status.is_terminal() {
+                // Exact ordinary authority is visible before host recovery can
+                // wait on a provider's synchronous tool discovery.
+                self.ports.mcp.publish_authority(run, row.generation)?;
+            }
             recorded.push(DurableClaim {
                 run,
                 attempt: row.attempt,
@@ -159,10 +168,16 @@ impl Orchestrator {
         }
 
         // P1.5: the registry, rebuilt. Unknown is never free.
-        let (claims, claims_report) =
-            ScopeClaims::reconcile(&Recorded(recorded), self.ports.roots.as_ref(), |attempt| {
-                liveness.get(&attempt).copied().unwrap_or(Liveness::Unknown)
-            })?;
+        let (claims, claims_report) = ScopeClaims::reconcile_preserving(
+            &Recorded(recorded),
+            self.ports.roots.as_ref(),
+            |attempt| liveness.get(&attempt).copied().unwrap_or(Liveness::Unknown),
+            &self.claims,
+            &unresolved_scopes,
+        )?;
+        self.scope_recovery_incomplete = unresolved_scopes
+            .iter()
+            .any(|run| !claims.claims().any(|claim| claim.run == *run));
         self.claims = claims;
         report.claims = claims_report;
 
@@ -652,7 +667,9 @@ impl Orchestrator {
         )>,
     ) -> Result<(), RunError> {
         let run = row.run;
-        self.open(run)?.attempt = Some(Attempt::new(row.attempt, row.generation));
+        let mut attempt = Attempt::new(row.attempt, row.generation);
+        attempt.session = row.provider_session.and_then(|key| key.session);
+        self.open(run)?.attempt = Some(attempt);
         let status = self.status(run)?;
         if status.is_terminal() {
             self.end_attempt(run, AttemptPhase::Ended, false)?;
@@ -761,7 +778,7 @@ fn recovered_originator(
     None
 }
 
-/// The stream starts at cursor one, before its first event (sequence two).
+/// The stream starts at `AGENT_EVENT_INITIAL_CURSOR`, before its first event.
 /// An oversized event can empty the replay without setting earlier_truncated.
 fn observation_covers_session(
     observation: &koru_session_protocol::AgentEventObservation,
@@ -770,7 +787,7 @@ fn observation_covers_session(
     if observation.earlier_truncated {
         return false;
     }
-    let mut sequence = 1u64;
+    let mut sequence = koru_session_protocol::AGENT_EVENT_INITIAL_CURSOR;
     for entry in &observation.events {
         let Some(next) = sequence.checked_add(1) else {
             return false;

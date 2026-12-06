@@ -117,6 +117,8 @@ impl TabView {
                 PresenceArm::Away(Private)
             }
             Self::Ocr(_) | Self::MiniApp(_) => PresenceArm::Away(Private),
+            // A Bot's conversation and its routine notes are the person's own.
+            Self::Bot(_) | Self::RoutineNote(_) => PresenceArm::Away(Private),
         }
     }
 

@@ -70,6 +70,7 @@ Chords are shown as this platform writes them.
 | `Ctrl+Alt+K` | Copy Cloud sync details |
 | `F2` | Rename |
 | `F6` | Focus window controls |
+| `Shift+F6` | Focus window controls, backwards |
 | `Ctrl+Shift+R` | Reminders |
 | `Ctrl+S` | Save or rename a snapshot |
 | `Ctrl+M` | Move to… |
@@ -139,3 +140,6 @@ Chords are shown as this platform writes them.
 | `Ctrl+Shift+↑` | Previous chat |
 | `Ctrl+Shift+↓` | Next chat |
 | `Ctrl+L` | Add to chat |
+| `←` | Previous result |
+| `→` | Next result |
+| `Alt+N` | Skip to the next result |

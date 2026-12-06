@@ -347,7 +347,9 @@ impl Paragraph {
         }
     }
 
-    pub(crate) fn invalidate_layout(&mut self) {
+    /// Mark the row's shaping stale and ask the layout clock to prepare it
+    /// again. Public for hosts that change how a row's inline parts draw.
+    pub fn invalidate_layout(&mut self) {
         self.dirty = true;
         self.request_preparation();
     }

@@ -72,10 +72,13 @@ impl RunsDb {
         request: &DelegationRequest,
         workspace: WorkspaceId,
     ) -> Result<Option<IntentRecord>, LedgerError> {
+        if matches!(request.scope, WorkspaceScope::BotFolder { .. }) {
+            return Err(LedgerError::IntentConflict);
+        }
         let row: Option<(String, String)> = self
             .conn()
             .query_row(
-                "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1",
+                "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END",
                 params![request.run.to_storage()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -105,13 +108,16 @@ impl RunsDb {
         request: &DelegationRequest,
         workspace: WorkspaceId,
     ) -> Result<WriteOutcome, LedgerError> {
+        if matches!(request.scope, WorkspaceScope::BotFolder { .. }) {
+            return Err(LedgerError::IntentConflict);
+        }
         let run = request.run;
         let payload =
             serde_json::to_string(request).map_err(|_| LedgerError::PayloadUnencodable)?;
         self.write(WriteOp::RecordIntent, |tx, now| {
             let existing: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1",
+                    "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END",
                     params![run.to_storage()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -200,7 +206,7 @@ impl RunsDb {
             .conn()
             .prepare(
                 "SELECT run_id, workspace_id, payload_json, created_at_ms
-                   FROM run_intents WHERE state = 'pending'
+                   FROM run_intents WHERE state = 'pending' AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END
                   ORDER BY created_at_ms, run_id",
             )
             .map_err(|error| LedgerError::sql("list pending intents", error))?;
@@ -239,7 +245,7 @@ impl RunsDb {
             .conn()
             .prepare(
                 "SELECT run_id, workspace_id, state, run_document_id, created_at_ms, updated_at_ms
-                   FROM run_intents
+                   FROM run_intents WHERE CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END
                   ORDER BY created_at_ms, run_id",
             )
             .map_err(|error| LedgerError::sql("list intents", error))?;
@@ -277,7 +283,7 @@ impl RunsDb {
         let row: Option<(String, String)> = self
             .conn()
             .query_row(
-                "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1",
+                "SELECT workspace_id, payload_json FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END",
                 params![run.to_storage()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -306,7 +312,7 @@ impl RunsDb {
         self.conn()
             .query_row(
                 "SELECT workspace_id, state, run_document_id, created_at_ms, updated_at_ms
-                   FROM run_intents WHERE run_id = ?1",
+                   FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END",
                 params![run.to_storage()],
                 |row| {
                     Ok((
@@ -342,7 +348,7 @@ fn read_state(
 ) -> Result<(IntentState, Option<DocumentId>), LedgerError> {
     let row: Option<(String, Option<String>)> = tx
         .query_row(
-            "SELECT state, run_document_id FROM run_intents WHERE run_id = ?1",
+            "SELECT state, run_document_id FROM run_intents WHERE run_id = ?1 AND CASE WHEN json_valid(payload_json) THEN coalesce(json_extract(payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END",
             params![run.to_storage()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

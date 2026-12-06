@@ -92,32 +92,28 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                 if returned {
                     self.return_to_bottom();
                 }
+                let cleared = self.clear_selection();
                 self.dispatch_raw(RawCommand::SendKey { key });
                 InputOutcome {
                     handled: true,
-                    redraw: returned,
+                    redraw: returned || cleared,
                     ..InputOutcome::default()
                 }
             }
             TerminalKeyInput::Shortcut(TerminalShortcut::CopyOrInterrupt) => {
                 if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+                    let cleared = self.clear_selection();
                     InputOutcome {
                         handled: true,
+                        redraw: cleared,
                         clipboard: Some(ClipboardAction::Copy(text)),
-                        ..InputOutcome::default()
                     }
                 } else {
-                    self.dispatch_raw(RawCommand::SendKey {
-                        key: KeyStroke {
-                            key: TerminalKey::Character { text: "c".into() },
-                            modifiers: KeyModifiers {
-                                control: true,
-                                ..KeyModifiers::default()
-                            },
-                        },
-                    });
+                    let cleared = self.clear_selection();
+                    self.dispatch_raw(RawCommand::Interrupt);
                     InputOutcome {
                         handled: true,
+                        redraw: cleared,
                         ..InputOutcome::default()
                     }
                 }
@@ -149,6 +145,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         if text.len() > MAX_PASTE_BYTES {
             return Err(ErrorCode::InvalidRequest);
         }
+        self.clear_selection();
         self.dispatch_raw(RawCommand::PasteText {
             text: text.to_owned(),
         });
@@ -169,6 +166,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         if text.is_empty() {
             return false;
         }
+        self.clear_selection();
         self.dispatch_raw(RawCommand::WriteText {
             text: text.to_owned(),
         });
@@ -249,25 +247,37 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         let Some(row) = self.source_row(point.row) else {
             return InputOutcome::default();
         };
-        let selection = match click_count.max(1) {
+        let redraw = match click_count.max(1) {
             1 => {
-                let point = normalize_point(row, point);
-                CellSelection {
-                    anchor: point,
-                    focus: point,
-                }
+                // A single click focuses the terminal and clears any earlier
+                // selection without creating a 1-cell selection that would
+                // hijack Ctrl+C as Copy instead of Interrupt. Dragging to
+                // another cell promotes this anchor into a real selection.
+                let anchor = normalize_point(row, point);
+                let had_selection = self.selection.take().is_some();
+                self.selection_anchor = Some(anchor);
+                had_selection
             }
-            2 => semantic_selection(row, point),
-            _ => line_selection(
-                point.row,
-                self.model.as_ref().map_or(0, |model| model.size.columns),
-            ),
+            2 => {
+                let selection = semantic_selection(row, point);
+                self.selection_anchor = None;
+                self.selection = Some(selection);
+                true
+            }
+            _ => {
+                let selection = line_selection(
+                    point.row,
+                    self.model.as_ref().map_or(0, |model| model.size.columns),
+                );
+                self.selection_anchor = None;
+                self.selection = Some(selection);
+                true
+            }
         };
-        self.selection = Some(selection);
         self.selecting = true;
         InputOutcome {
             handled: true,
-            redraw: true,
+            redraw,
             ..InputOutcome::default()
         }
     }
@@ -287,11 +297,21 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
             return InputOutcome::default();
         };
         let point = normalize_point(row, point);
-        let changed = self.selection.as_mut().is_some_and(|selection| {
+        let changed = if let Some(selection) = self.selection.as_mut() {
             let changed = selection.focus != point;
             selection.focus = point;
             changed
-        });
+        } else if let Some(anchor) = self.selection_anchor
+            && point != anchor
+        {
+            self.selection = Some(CellSelection {
+                anchor,
+                focus: point,
+            });
+            true
+        } else {
+            false
+        };
         InputOutcome {
             handled: true,
             redraw: changed,
@@ -311,6 +331,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         }
         self.pressed_button = None;
         self.selecting = false;
+        self.selection_anchor = None;
         InputOutcome {
             handled: reporting,
             ..InputOutcome::default()
@@ -415,6 +436,11 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                 modifiers: modifiers.into(),
             },
         });
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        self.selection_anchor = None;
+        self.selection.take().is_some()
     }
 
     pub(crate) fn dispatch_raw(&mut self, command: RawCommand) {

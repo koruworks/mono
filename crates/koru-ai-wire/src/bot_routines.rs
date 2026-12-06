@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native Routine occurrences retain their own identities, never Run IDs.
+use koru_ai_core::{
+    ChatId,
+    bots::{BotId, BotPage, BotRoutineControl, BotRoutineDetail},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(rename = "BotRoutineCommand")]
+pub enum Command {
+    Create {
+        id: Uuid,
+        bot: BotId,
+        expected_bot_revision: u64,
+        name: String,
+        objective: String,
+        recurrence: koru_ai_core::bots::RoutineRecurrenceRule,
+        /// The model and effort it runs as (2026-11-26); absent, the
+        /// agent's defaults.
+        #[serde(
+            default,
+            skip_serializing_if = "koru_ai_core::bots::routines::RoutineRun::is_default"
+        )]
+        run: koru_ai_core::bots::routines::RoutineRun,
+    },
+    /// **Change what a Routine runs as** (2026-11-26): its model and
+    /// effort, at its revision. Its name, task and timing stay.
+    SetRun {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+        run: koru_ai_core::bots::routines::RoutineRun,
+    },
+    Reviews {
+        bot: BotId,
+        before: Option<Cursor>,
+        /// Only what this Routine left in the queue (2026-11-24).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
+    },
+    /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
+    /// or of one of its Routines, that reached the queue by `through_ms`
+    /// are recorded skipped. Questions a run waits on stay.
+    ClearReviews {
+        id: Uuid,
+        bot: BotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine: Option<Uuid>,
+        through_ms: i64,
+    },
+    Review {
+        bot: BotId,
+        occurrence: Uuid,
+        offset: usize,
+    },
+    SkipReview {
+        id: Uuid,
+        bot: BotId,
+        occurrence: Uuid,
+        /// **OK** (2026-11-23): the person saw it and there is nothing to
+        /// do — it is handled, not skipped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
+    },
+    /// Save one Routine result as a document in the Bot's home workspace,
+    /// as a chat reply is saved: `id` and `document` are chosen once and
+    /// resent unchanged after an uncertain answer. The whole retained
+    /// result is saved, read by the engine, never text the window sends.
+    SaveReview {
+        id: Uuid,
+        bot: BotId,
+        occurrence: Uuid,
+        title: String,
+        document: Uuid,
+    },
+    ClaimStartup {
+        id: Uuid,
+        bot: BotId,
+    },
+    History {
+        bot: BotId,
+        routine: Uuid,
+        before: Option<Cursor>,
+    },
+    RunNow {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+    },
+    Enable {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+        enabled: bool,
+    },
+    /// **Delete the Routine for good** (2026-11-24): it stops and leaves
+    /// the list; what it made stays.
+    Delete {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        revision: u32,
+    },
+    /// **The Bot's seen lists** (2026-11-25): what its Routines have
+    /// already reported, by list, with how many items each holds.
+    SeenLists {
+        bot: BotId,
+    },
+    /// Every item of one seen list, oldest first.
+    SeenItems {
+        bot: BotId,
+        list: String,
+    },
+    /// The person's edit of a seen list: what they removed goes, what they
+    /// added counts as seen. Items the Bot added meanwhile stay.
+    EditSeen {
+        id: Uuid,
+        bot: BotId,
+        list: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+    },
+}
+
+/// One of a Bot's seen lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotSeenList")]
+pub struct SeenList {
+    pub name: String,
+    pub count: u64,
+    pub updated_at_ms: i64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineOccurrenceCursor")]
+pub struct Cursor {
+    pub at_ms: i64,
+    pub id: Uuid,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineOccurrence")]
+pub struct Occurrence {
+    pub id: Uuid,
+    pub routine: Uuid,
+    pub definition_revision: u32,
+    pub occurrence_ms: i64,
+    pub manual: bool,
+    pub state: String,
+    pub reason: Option<String>,
+    pub message: Option<Uuid>,
+    pub reply: Option<Uuid>,
+    pub card: Option<Uuid>,
+    pub recorded_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<koru_ai_core::bots::BotReplyPreview>,
+    #[serde(default)]
+    pub review: Option<String>,
+    /// What the run took and spent (2026-11-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineSnapshot")]
+pub struct Snapshot {
+    pub detail: BotRoutineDetail,
+    pub thread: ChatId,
+    pub selected_pages: Vec<BotPage>,
+    pub occurrences: Vec<Occurrence>,
+    pub next: Option<Cursor>,
+}
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RoutineSnapshot(<redacted>)")
+    }
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[schemars(rename = "BotRoutineResponse")]
+pub enum Response {
+    Created {
+        request: Uuid,
+        item: koru_ai_core::bots::BotRoutineListItem,
+        first_enabled: bool,
+        replayed: bool,
+    },
+    Reviews {
+        page: ReviewPage,
+    },
+    Review {
+        detail: ReviewDetail,
+    },
+    SkippedReview {
+        request: Uuid,
+        item: ReviewItem,
+        replayed: bool,
+    },
+    ClearedReviews {
+        request: Uuid,
+        cleared: u64,
+        replayed: bool,
+    },
+    SavedReview {
+        request: Uuid,
+        document: Uuid,
+        workspace: Uuid,
+        title: String,
+    },
+    Startup {
+        request: Uuid,
+        first_enabled: bool,
+        replayed: bool,
+    },
+    History {
+        snapshot: Snapshot,
+    },
+    Started {
+        request: Uuid,
+        occurrence: Occurrence,
+        replayed: bool,
+    },
+    Enabled {
+        request: Uuid,
+        control: BotRoutineControl,
+        first_enabled: bool,
+        replayed: bool,
+    },
+    Deleted {
+        request: Uuid,
+        routine: Uuid,
+        replayed: bool,
+    },
+    /// What the Routine runs as now, with the rest of its row.
+    RunSet {
+        request: Uuid,
+        item: koru_ai_core::bots::BotRoutineListItem,
+        replayed: bool,
+    },
+    SeenLists {
+        lists: Vec<SeenList>,
+    },
+    SeenItems {
+        list: String,
+        items: Vec<String>,
+    },
+    EditedSeen {
+        request: Uuid,
+        added: u64,
+        removed: u64,
+        replayed: bool,
+    },
+}
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RoutineResponse(<redacted>)")
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineReviewItem")]
+pub struct ReviewItem {
+    pub occurrence: Uuid,
+    pub routine: Uuid,
+    pub name: String,
+    pub card: Uuid,
+    pub reply: Uuid,
+    pub published_at_ms: i64,
+    pub review: Option<String>,
+    pub preview: String,
+    pub truncated: bool,
+    /// The Routine's revision now, for the card's *Run again*; `0` from an
+    /// owner that does not say it.
+    #[serde(default)]
+    pub revision: u32,
+    /// The card the Bot showed with this result (2026-11-24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_card: Option<koru_ai_core::bots::ResultCard>,
+    /// A question the Bot asked during a Routine run, waiting on the
+    /// person (2026-11-24). Such an item's `occurrence` is the question's
+    /// id and `review` is `"question"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<WaitingQuestion>,
+}
+
+/// A Routine run's open question.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineWaitingQuestion")]
+pub struct WaitingQuestion {
+    pub id: Uuid,
+    /// The Routine's conversation, where it was asked.
+    pub thread: ChatId,
+    pub prompt: crate::bot_threads::Prompt,
+    /// The Bot's session still listens for the answer.
+    pub provider_available: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineReviewPage")]
+pub struct ReviewPage {
+    pub bot: Uuid,
+    pub count: u64,
+    pub items: Vec<ReviewItem>,
+    pub next: Option<Cursor>,
+    /// Each Routine's share of the whole queue, on a first page
+    /// (2026-11-24).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<RoutineShare>,
+}
+
+/// One Routine's waiting results and questions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineQueueShare")]
+pub struct RoutineShare {
+    pub routine: Uuid,
+    pub name: String,
+    /// Its revision now, to pause it from the queue.
+    pub revision: u32,
+    pub enabled: bool,
+    /// Results that can be cleared.
+    pub results: u64,
+    /// Questions a run waits on: they stay until answered.
+    pub questions: u64,
+    /// When its newest waiting result reached the queue: a clear goes
+    /// through it, and leaves what came after.
+    #[serde(default)]
+    pub newest_ms: i64,
+    /// When it runs next, while it is on (2026-11-25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_ms: Option<i64>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotRoutineReviewDetail")]
+pub struct ReviewDetail {
+    pub bot: Uuid,
+    pub item: ReviewItem,
+    pub text: String,
+    pub offset: usize,
+    pub next: Option<usize>,
+    /// What the person replied to this result, when they did (2026-11-24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replied: Option<String>,
+    /// What the run took and spent, with the last chunk (2026-12-03).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<koru_ai_core::bots::routines::RoutineRunReport>,
+}

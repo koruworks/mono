@@ -17,6 +17,14 @@
 //!   taken by something it cannot see. Recorded in
 //!   `docs/features/accessibility/README.md`.
 //!
+//! **The window's own confirmation** (`MainView::confirm`) is the one dialog
+//! of that table projected with its answers: its question as its name, and
+//! each answer a button, **the one Enter presses marked as the default**
+//! (`Role::DefaultButton`, from `Confirm::default_action`) — so a person
+//! who cannot see the ring hears whether Enter cancels or confirms, which
+//! the Bots' Archive and Trash questions now decide by what they would stop
+//! (QUESTIONS O46). A click answers as a press does.
+//!
 //! ## Instance identity, and the stale action it refuses
 //!
 //! A menu's rows are fixed to a subject when it opens: *the tab menu* over tab
@@ -59,10 +67,33 @@ enum Level {
 /// the tree.
 const ITEM: ControlPart = ControlPart::new("item");
 
+/// The window's confirmation's answers, by what each answers — never by its
+/// label or its place.
+const CONFIRM_CANCEL: ControlPart = ControlPart::new("confirm-cancel");
+const CONFIRM_ALTERNATIVE: ControlPart = ControlPart::new("confirm-alternative");
+const CONFIRM_ANSWER: ControlPart = ControlPart::new("confirm-answer");
+/// The question's body, as text a reader walks before the answers.
+const CONFIRM_BODY: ControlPart = ControlPart::new("confirm-body");
+
+fn answer_part(outcome: koru_ui::confirm::Outcome) -> Option<ControlPart> {
+    use koru_ui::confirm::Outcome;
+    match outcome {
+        Outcome::Cancel => Some(CONFIRM_CANCEL),
+        Outcome::Alternative => Some(CONFIRM_ALTERNATIVE),
+        Outcome::Confirm => Some(CONFIRM_ANSWER),
+        Outcome::Keep => None,
+    }
+}
+
 impl MainView {
     /// The blocking surface, alone.
     pub(super) fn blocker_semantics(&self, cx: &Shell, blockers: Blockers) -> SemanticNode {
         if let Some(node) = self.sharing_semantics(cx) {
+            return node;
+        }
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
+            && let Some(node) = self.routine_creation_semantics(cx)
+        {
             return node;
         }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
@@ -101,6 +132,11 @@ impl MainView {
                 ))
                 .modal();
         }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+            && let Some(node) = self.confirm_semantics(cx, blockers)
+        {
+            return node;
+        }
         if let Some(node) = self.menu_semantics(cx) {
             return node;
         }
@@ -113,6 +149,13 @@ impl MainView {
         // The launcher, the same way: a menu of its tiles.
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Launcher)
             && let Some(node) = self.launcher_semantics(cx)
+        {
+            return node;
+        }
+        // The New bot dialog is projected in full (Bots, O155): its name
+        // field, its faces, where it runs and its buttons.
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::NewBot)
+            && let Some(node) = self.new_bot_semantics(cx)
         {
             return node;
         }
@@ -138,6 +181,11 @@ impl MainView {
         }
         // The media viewer is projected in full too: its name, a picture's
         // size, the zoom and its buttons, rather than an empty dialog.
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::BotWork)
+            && let Some(node) = self.bot_work_semantics(cx)
+        {
+            return node;
+        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::MediaViewer)
             && let Some(semantics) = self.media_viewer_semantics(cx)
         {
@@ -170,6 +218,11 @@ impl MainView {
         if let Some(focus) = self.sharing_focus(cx) {
             return focus;
         }
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
+            && let Some(node) = self.routine_creation_focus(cx)
+        {
+            return node;
+        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
             && let Some(focus) = self.pin_menu_focus(cx)
         {
@@ -198,6 +251,11 @@ impl MainView {
         {
             return occurrence;
         }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::NewBot)
+            && let Some(occurrence) = self.new_bot_focus(cx)
+        {
+            return occurrence;
+        }
         // The reminder popover's own focus, which is the state its arrows move
         // and its ring is painted from.
         if is_reminder_popover(blockers)
@@ -205,7 +263,65 @@ impl MainView {
         {
             return occurrence;
         }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::BotWork)
+            && let Some(focus) = self.bot_work_focus(cx)
+        {
+            return focus;
+        }
         cx.surface(SHELL, blocker_part(blockers))
+    }
+
+    /// **The window's confirmation, with its answers**: the question as the
+    /// dialog's name and its body as its description; each answer a button
+    /// at the rectangle it is drawn at, the one Enter presses now
+    /// (`Confirm::default_action`) a `DefaultButton`. A dialog declaring no
+    /// default marks none.
+    fn confirm_semantics(&self, cx: &Shell, blockers: Blockers) -> Option<SemanticNode> {
+        let (dialog, _) = self.confirm.as_ref()?;
+        let default = dialog.default_action();
+        let (answers, body_rect) = crate::input_engine::with(|engine| {
+            (
+                dialog.answers(engine, cx.viewport),
+                dialog.body_rect(engine, cx.viewport),
+            )
+        });
+        // **The body is text in the dialog**, before its answers, as well as
+        // the dialog's description: `accesskit_windows` maps a description
+        // to UIA's FullDescription, which a client asking for HelpText — and
+        // a reader walking the dialog — never reads (the first window run
+        // found the question's words missing).
+        let body = (!dialog.body().trim().is_empty()).then(|| {
+            SemanticNode::new(cx.surface(SHELL, CONFIRM_BODY), Role::Label)
+                .with_label(dialog.body())
+                .with_bounds(body_rect)
+        });
+        let buttons = answers.into_iter().filter_map(|(outcome, label, rect)| {
+            let role = if default == Some(outcome) {
+                Role::DefaultButton
+            } else {
+                Role::Button
+            };
+            Some(
+                SemanticNode::new(cx.surface(SHELL, answer_part(outcome)?), role)
+                    .with_label(label)
+                    .with_bounds(rect)
+                    .with_action(Action::Click),
+            )
+        });
+        let children: Vec<SemanticNode> = body.into_iter().chain(buttons).collect();
+        Some(
+            SemanticNode::new(cx.surface(SHELL, blocker_part(blockers)), Role::Dialog)
+                .with_label(dialog.title())
+                .with_description(dialog.body())
+                .with_bounds(koru_draw::geometry::Rect::new(
+                    0.0,
+                    0.0,
+                    cx.viewport.0,
+                    cx.viewport.1,
+                ))
+                .modal()
+                .with_children(children),
+        )
     }
 
     /// The three menu levels, outermost first. `None` for a level that is not
@@ -407,10 +523,12 @@ fn modal_keyword(kind: koru_workspace_host::routing::ModalKind) -> &'static str 
         K::ReminderOverlay => "reminders",
         K::ReminderManagement => "reminder-management",
         K::Recording => "recording",
+        K::NewBot => "new-bot",
         K::ContextMenu => "menu",
         K::PlaceChooser => "place-chooser",
         K::Launcher => "launcher",
         K::MediaViewer => "media-viewer",
+        K::BotWork => "bot-work",
     }
 }
 
@@ -440,6 +558,12 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     if view.sharing_is_target(target) {
         return true;
     }
+    if view.routine_creation_is_target(target) {
+        return true;
+    }
+    if confirm_answer_of(view, target).is_some() {
+        return true;
+    }
     if view.blockers() == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
         && view.pin_menu_is_target(target)
     {
@@ -449,6 +573,12 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
         return view.menu_row_at(id).is_some() || view.names_a_live_menu(id);
     }
     if super::place_chooser::is_target(view, target) || super::launcher::is_target(view, target) {
+        return true;
+    }
+    // The New bot dialog's own controls, while it is what stands.
+    if view.blockers() == Blockers::Modal(koru_workspace_host::routing::ModalKind::NewBot)
+        && view.new_bot_is_target(target)
+    {
         return true;
     }
     // The reminder popover's own controls, when it is what is standing. A menu
@@ -463,7 +593,30 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     {
         return true;
     }
+    if view.blockers() == Blockers::Modal(koru_workspace_host::routing::ModalKind::BotWork)
+        && view.bot_work_is_target(target)
+    {
+        return true;
+    }
     is_reminder_popover(view.blockers()) && super::reminders::is_popover_target(view, target)
+}
+
+/// **The answer a request names on the window's standing confirmation**, if
+/// it names one of its buttons and the confirmation is what stands.
+pub(super) fn confirm_answer_of(
+    view: &MainView,
+    target: Occurrence,
+) -> Option<koru_ui::confirm::Outcome> {
+    use koru_ui::confirm::Outcome;
+    if view.blockers() != Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+        || view.confirm.is_none()
+        || super::surface_of(target) != Some(SHELL)
+    {
+        return None;
+    }
+    [Outcome::Cancel, Outcome::Alternative, Outcome::Confirm]
+        .into_iter()
+        .find(|outcome| answer_part(*outcome) == Some(target.part))
 }
 
 /// Whether the standing blocker is the reminder popover — either of its two

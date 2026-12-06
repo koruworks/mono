@@ -5,7 +5,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "ai")]
 use koru_ai_core::AiSearchHit;
+#[cfg(feature = "ai")]
 use koru_store_wire::search::{RecentQuery, SearchFacets, SearchHit, SearchQuery};
 
 pub const API_VERSION: u32 = 1;
@@ -282,6 +284,7 @@ pub struct WorkspaceMigrationOutcome {
 
 /// The public `POST /v1/search` body. Existing Store-search fields stay at the
 /// top level; federation adds only an opt-out and an opaque continuation.
+#[cfg(feature = "ai")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FederatedSearchRequest {
@@ -303,6 +306,7 @@ pub struct FederatedSearchRequest {
     pub profile: Option<koru_ai_core::ProfileId>,
 }
 
+#[cfg(feature = "ai")]
 impl Default for FederatedSearchRequest {
     fn default() -> Self {
         Self {
@@ -316,10 +320,12 @@ impl Default for FederatedSearchRequest {
     }
 }
 
+#[cfg(feature = "ai")]
 fn default_true() -> bool {
     true
 }
 
+#[cfg(feature = "ai")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum FederatedSearchHit {
@@ -327,6 +333,7 @@ pub enum FederatedSearchHit {
     Ai { hit: AiSearchHit },
 }
 
+#[cfg(feature = "ai")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchSource {
@@ -334,6 +341,7 @@ pub enum SearchSource {
     Ai,
 }
 
+#[cfg(feature = "ai")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchSourceState {
@@ -343,6 +351,7 @@ pub enum SearchSourceState {
     TimedOut,
 }
 
+#[cfg(feature = "ai")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchSourceStatus {
     pub source: SearchSource,
@@ -351,6 +360,7 @@ pub struct SearchSourceStatus {
     pub error_code: Option<String>,
 }
 
+#[cfg(feature = "ai")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FederatedSearchPage {
     pub hits: Vec<FederatedSearchHit>,
@@ -369,6 +379,7 @@ pub struct FederatedSearchPage {
     pub reading: Option<koru_store_wire::search::ReadingCounts>,
 }
 
+#[cfg(feature = "ai")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FederatedSearchResponse {
     pub page: FederatedSearchPage,
@@ -459,6 +470,7 @@ pub const STREAM_CHANNELS: &[StreamChannel] = &[
         backpressured: true,
         messages: LORO_MESSAGES,
     },
+    #[cfg(feature = "ai")]
     StreamChannel {
         path: "/v1/ai/chats/{chat}/turns",
         protocol: "sse",
@@ -467,6 +479,7 @@ pub const STREAM_CHANNELS: &[StreamChannel] = &[
         backpressured: true,
         messages: AI_MESSAGES,
     },
+    #[cfg(feature = "ai")]
     StreamChannel {
         path: "/v1/ai/providers/ollama/pulls",
         protocol: "sse",
@@ -477,5 +490,5 @@ pub const STREAM_CHANNELS: &[StreamChannel] = &[
     },
 ];
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ai"))]
 mod tests;

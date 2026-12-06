@@ -103,6 +103,10 @@ pub struct SubscriptionSnapshot {
     pub cancel_at_period_end: bool,
     pub cancel_at_millis: Option<i64>,
     pub canceled_at_millis: Option<i64>,
+    /// Cloud file storage allowance granted by this subscription while active,
+    /// derived from its Stripe price tier and item quantity (e.g. 5 GB Pro,
+    /// 100 GB Pro+, N TB Max).
+    pub storage_allowance_bytes: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -157,7 +161,11 @@ impl SubscriptionSnapshot {
             customer_id: self.customer_id.clone(),
             status: self.status,
             cloud_access: access,
-            storage_allowance_bytes: if access { 100_000_000_000 } else { 0 },
+            storage_allowance_bytes: if access {
+                self.storage_allowance_bytes
+            } else {
+                0
+            },
             // A trial's settled period runs through the trial end, so this is
             // the trial end while trialing and `at` revokes access after it.
             paid_through_millis: self.invoice_paid.then_some(self.current_period_end_millis),
@@ -271,6 +279,7 @@ mod current_subscription_tests {
             cancel_at_period_end: ending,
             cancel_at_millis: None,
             canceled_at_millis: None,
+            storage_allowance_bytes: 100_000_000_000,
         }
     }
     use SubscriptionStatus::{Active, Canceled};
@@ -415,6 +424,7 @@ mod entitlement_tests {
             cancel_at_period_end: false,
             cancel_at_millis: None,
             canceled_at_millis: None,
+            storage_allowance_bytes: 100_000_000_000,
         }
     }
 

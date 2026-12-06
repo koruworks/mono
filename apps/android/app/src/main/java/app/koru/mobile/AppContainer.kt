@@ -37,11 +37,14 @@ class AppContainer(application: Application) {
     val blobs: BlobService = content
     val files: WorkspaceFileService = content
     val runs: RunService = NativeRunService(deviceLink, logger)
+    val tasks: TaskService = NativeTaskService(deviceLink)
     /** The Cloud sync progress screen's reads: the desktop's two Manage
      *  Profiles questions, answered by the embedded host. */
     internal val cloudProgress: CloudProgressSource = NativeCloudProgressSource(deviceLink, content)
     val shareIntents = AndroidShareIntentReader(application.contentResolver)
     val recents = RecentDestinations(application)
+    /** Where the tabs open, and whether the first-launch choice was made. */
+    val homePlace: HomePlaceStore = AndroidHomePlaceStore(application)
     /** The nightly's update notice; inert in every other build (§5.5). */
     val updates = AppUpdates(application, logger)
     val serviceImplementation = "native-link + replicated-store"

@@ -4,6 +4,21 @@ use super::*;
 use crate::mainview::tab::TabView;
 use koru_session_protocol::{CapabilitySet, ErrorCode, ProviderKind};
 
+#[test]
+fn bots_capacity_uses_the_existing_global_owner_and_preserves_other_settings() {
+    let mut view = MainView::new();
+    let before = view.delegate_folder.authoritative().clone();
+    view.perform_settings_request(koru_settings_ui::Request::SetBotsCapacity(Some(7)));
+    let mut expected = before.clone();
+    expected.bots_session_capacity = Some(7);
+    assert_eq!(view.delegate_folder.authoritative(), &expected);
+    view.perform_settings_request(koru_settings_ui::Request::SetBotsCapacity(Some(0)));
+    assert_eq!(view.delegate_folder.authoritative(), &expected);
+    view.perform_settings_request(koru_settings_ui::Request::SetBotsCapacity(None));
+    expected.bots_session_capacity = None;
+    assert_eq!(view.delegate_folder.authoritative(), &expected);
+}
+
 fn profile(key: &str) -> LaunchProfile {
     koru_session_profiles::coding_agents()
         .into_iter()
@@ -75,7 +90,9 @@ fn an_agents_status_comes_from_the_probe_and_the_readiness_row() {
     );
     assert_eq!(
         status("kimi", Some(true)),
-        AgentProviderStatus::NeedsAttention(AgentAttention::SignedOut { sign_in: None })
+        AgentProviderStatus::NeedsAttention(AgentAttention::SignedOut {
+            sign_in: Some("kimi login".into())
+        })
     );
     assert_eq!(
         status("antigravity", Some(true)),
@@ -136,7 +153,9 @@ fn devins_attention_rows_name_the_command_to_run() {
     assert!(words("devin", &signed_out).contains("Run `devin auth login` to sign in."));
     // Codex knows no such command here: the row reads as it always did.
     assert!(words("codex", &incompatible).ends_with("This version isn't one Koru supports yet."));
-    assert!(words("kimi", &signed_out).ends_with("Sign in from the agent's own CLI."));
+    assert!(words("kimi", &signed_out).contains("Run `kimi login` to sign in."));
+    // An agent with no sign-in command of its own says where to sign in.
+    assert!(words("grok", &signed_out).ends_with("Sign in from the agent's own CLI."));
 }
 
 /// **The page lists every coding agent Koru supports** — the *Agents ›*

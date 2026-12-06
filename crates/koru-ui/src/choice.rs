@@ -30,8 +30,12 @@ const RADIUS: f32 = 10.0;
 const EDGE: f32 = 16.0;
 const GAP: f32 = 8.0;
 
-const TITLE: theme::TextStyle = theme::role::section_heading();
-const BODY: theme::TextStyle = theme::role::row();
+fn title_style() -> theme::TextStyle {
+    theme::role::section_heading()
+}
+fn body_style() -> theme::TextStyle {
+    theme::role::row()
+}
 
 /// What a press or a key amounted to.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -103,8 +107,12 @@ impl Choice {
 
     fn height(&self, engine: &mut TextEngine, panel_w: f32) -> f32 {
         let w = Self::text_w(panel_w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, w).height();
-        let body = engine.simple_layout_wrapped(&self.body, BODY, w).height();
+        let title = engine
+            .simple_layout_wrapped(&self.title, title_style(), w)
+            .height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), w)
+            .height();
         let buttons = self.labels.len() as f32 * button::H
             + (self.labels.len().saturating_sub(1)) as f32 * GAP;
         PAD + title + 8.0 + body + 18.0 + buttons + PAD
@@ -119,8 +127,12 @@ impl Choice {
     fn targets(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Vec<Rect> {
         let p = self.panel(engine, viewport);
         let w = Self::text_w(p.w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, w).height();
-        let body = engine.simple_layout_wrapped(&self.body, BODY, w).height();
+        let title = engine
+            .simple_layout_wrapped(&self.title, title_style(), w)
+            .height();
+        let body = engine
+            .simple_layout_wrapped(&self.body, body_style(), w)
+            .height();
         let mut y = p.y + PAD + title + 8.0 + body + 18.0;
         self.labels
             .iter()
@@ -234,24 +246,24 @@ impl Choice {
         let tx = panel.x + PAD;
         let ty = panel.y + PAD;
         let tw = Self::text_w(panel.w);
-        let title = engine.simple_layout_wrapped(&self.title, TITLE, tw);
+        let title = engine.simple_layout_wrapped(&self.title, title_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog title",
                 root,
                 Rect::new(tx, ty, tw, title.height()),
-                TITLE,
+                title_style(),
                 "theme::role::section_heading()",
             );
             scene::draw_layout(scene, root, &title, tx, ty, Some(p.text));
         }
-        let body = engine.simple_layout_wrapped(&self.body, BODY, tw);
+        let body = engine.simple_layout_wrapped(&self.body, body_style(), tw);
         {
             let _part = crate::typography::part(
                 "Dialog description",
                 root,
                 Rect::new(tx, ty + title.height() + 8.0, tw, body.height()),
-                BODY,
+                body_style(),
                 "theme::role::row()",
             );
             scene::draw_layout(

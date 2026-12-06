@@ -105,6 +105,19 @@ pub struct ChatToolMessage {
     pub created_at: Timestamp,
 }
 
+/// Trusted read scope for chat tools.
+///
+/// Constructed only from trusted server/gateway authority — never from tool
+/// arguments. A calling Koru AI chat narrows to its own stored Profile and may
+/// see itself even when private; an explicit Profile caller (such as a Bot
+/// bound to its home workspace's placement Profile) has no calling chat and
+/// sees only non-private chats placed in that exact Profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatReadScope {
+    Lens(ChatAccessLens),
+    Profile(ProfileId),
+}
+
 /// The chats a tool may list. **A chat of a profile in `removed`** — one
 /// removed from this computer ([`crate::StoreContextPort::removed_profiles`])
 /// — is left out before the page is cut, so a page is never short of what
@@ -115,6 +128,16 @@ pub fn list_chats(
     request: ListChatsToolRequest,
     removed: &[ProfileId],
 ) -> Result<ListChatsToolResponse, AiError> {
+    list_chats_scoped(persistence, ChatReadScope::Lens(lens), request, removed)
+}
+
+/// Scoped variant of [`list_chats`] supporting an explicit trusted Profile.
+pub fn list_chats_scoped(
+    persistence: &dyn AiPersistence,
+    scope: ChatReadScope,
+    request: ListChatsToolRequest,
+    removed: &[ProfileId],
+) -> Result<ListChatsToolResponse, AiError> {
     let offset = offset_cursor(request.cursor.as_deref())?;
     let page_size = usize::from(
         request
@@ -122,12 +145,20 @@ pub fn list_chats(
             .unwrap_or(DEFAULT_LIST_PAGE_SIZE)
             .clamp(1, MAX_LIST_PAGE_SIZE),
     );
-    let scope = profile_scope(persistence, lens)?;
+    if let ChatReadScope::Profile(profile) = scope
+        && removed.contains(&profile)
+    {
+        return Ok(ListChatsToolResponse {
+            chats: Vec::new(),
+            next_cursor: None,
+        });
+    }
+    let expected_profile = profile_scope(persistence, scope)?;
     let visible = persistence
         .chat_overviews()?
         .into_iter()
-        .filter(|chat| lens_allows(lens, chat.chat_id, chat.private))
-        .filter(|chat| scope.is_none_or(|profile| chat.profile_id == profile))
+        .filter(|chat| scope_allows(scope, chat.chat_id, chat.private))
+        .filter(|chat| expected_profile.is_none_or(|profile| chat.profile_id == profile))
         .filter(|chat| {
             chat.profile_id
                 .is_none_or(|profile| !removed.contains(&profile))
@@ -160,6 +191,32 @@ pub fn search_chats(
     request: SearchChatsToolRequest,
     removed: &[ProfileId],
 ) -> Result<SearchChatsToolResponse, AiError> {
+    search_chats_scoped(persistence, ChatReadScope::Lens(lens), request, removed)
+}
+
+/// Scoped variant of [`search_chats`] supporting an explicit trusted Profile.
+/// Scope is applied inside the persistence query before pagination.
+pub fn search_chats_scoped(
+    persistence: &dyn AiPersistence,
+    scope: ChatReadScope,
+    request: SearchChatsToolRequest,
+    removed: &[ProfileId],
+) -> Result<SearchChatsToolResponse, AiError> {
+    let (visibility, profile) = match scope {
+        ChatReadScope::Lens(lens) => (lens, None),
+        ChatReadScope::Profile(profile) => {
+            if removed.contains(&profile) {
+                return Ok(SearchChatsToolResponse {
+                    hits: Vec::new(),
+                    next_cursor: None,
+                });
+            }
+            (
+                ChatAccessLens::ToolSurface { calling_chat: None },
+                Some(profile),
+            )
+        }
+    };
     let page = persistence.search(&AiSearchQuery {
         text: request.query,
         limit: request
@@ -167,9 +224,8 @@ pub fn search_chats(
             .unwrap_or(DEFAULT_SEARCH_PAGE_SIZE)
             .clamp(1, MAX_SEARCH_PAGE_SIZE),
         cursor: request.cursor,
-        visibility: lens,
-        // A calling chat's own profile is applied by the search itself.
-        profile: None,
+        visibility,
+        profile,
         removed_profiles: removed.to_vec(),
     })?;
     Ok(SearchChatsToolResponse {
@@ -193,11 +249,32 @@ pub fn read_chat(
     lens: ChatAccessLens,
     request: ReadChatToolRequest,
 ) -> Result<ReadChatToolResponse, AiError> {
-    let scope = profile_scope(persistence, lens)?;
+    read_chat_scoped(persistence, ChatReadScope::Lens(lens), request, &[])
+}
+
+/// Scoped variant of [`read_chat`] supporting an explicit trusted Profile and
+/// removed-Profile exclusion. Private, foreign-Profile, unplaced, and
+/// removed-Profile chats return the same not-found refusal.
+pub fn read_chat_scoped(
+    persistence: &dyn AiPersistence,
+    scope: ChatReadScope,
+    request: ReadChatToolRequest,
+    removed: &[ProfileId],
+) -> Result<ReadChatToolResponse, AiError> {
+    if let ChatReadScope::Profile(profile) = scope
+        && removed.contains(&profile)
+    {
+        return Err(chat_not_found());
+    }
+    let expected_profile = profile_scope(persistence, scope)?;
     let chat = persistence
         .chat(request.chat_id)?
-        .filter(|chat| lens_allows(lens, chat.id, chat.private))
-        .filter(|chat| scope.is_none_or(|profile| chat.profile_id == profile))
+        .filter(|chat| scope_allows(scope, chat.id, chat.private))
+        .filter(|chat| expected_profile.is_none_or(|profile| chat.profile_id == profile))
+        .filter(|chat| {
+            chat.profile_id
+                .is_none_or(|profile| !removed.contains(&profile))
+        })
         .ok_or_else(chat_not_found)?;
     let before = ordinal_cursor(request.cursor.as_deref())?;
     let page_size = usize::from(
@@ -245,28 +322,33 @@ pub fn read_chat(
 }
 
 /// **A chat's tools see only its own profile's chats** (AI schema 13): the
-/// profile the calling chat is stored with, which no request can name.
+/// profile the calling chat is stored with, which no request can name. An
+/// explicit trusted Profile scope narrows directly to that exact Profile.
 /// `None` where nothing narrows the list — the person's own surface, and an
 /// outside MCP client, which is not a chat.
 fn profile_scope(
     persistence: &dyn AiPersistence,
-    lens: ChatAccessLens,
+    scope: ChatReadScope,
 ) -> Result<Option<Option<ProfileId>>, AiError> {
-    match lens {
-        ChatAccessLens::ToolSurface {
+    match scope {
+        ChatReadScope::Profile(profile) => Ok(Some(Some(profile))),
+        ChatReadScope::Lens(ChatAccessLens::ToolSurface {
             calling_chat: Some(calling),
-        } => Ok(Some(
+        }) => Ok(Some(
             persistence.chat(calling)?.and_then(|chat| chat.profile_id),
         )),
-        _ => Ok(None),
+        ChatReadScope::Lens(_) => Ok(None),
     }
 }
 
-fn lens_allows(lens: ChatAccessLens, chat: ChatId, private: bool) -> bool {
+fn scope_allows(scope: ChatReadScope, chat: ChatId, private: bool) -> bool {
     !private
-        || match lens {
-            ChatAccessLens::UserSurface => true,
-            ChatAccessLens::ToolSurface { calling_chat } => calling_chat == Some(chat),
+        || match scope {
+            ChatReadScope::Lens(ChatAccessLens::UserSurface) => true,
+            ChatReadScope::Lens(ChatAccessLens::ToolSurface { calling_chat }) => {
+                calling_chat == Some(chat)
+            }
+            ChatReadScope::Profile(_) => false,
         }
 }
 

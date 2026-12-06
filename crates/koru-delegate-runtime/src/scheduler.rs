@@ -354,6 +354,13 @@ impl ScheduleCoordinator {
             .filter(|listed| listed.header.schedule == schedule)
             .min_by_key(|listed| (listed.workspace, listed.document))
         {
+            if existing.header.definition.routine.is_some() {
+                return Err(PortError::new(
+                    Port::Schedules,
+                    "schedule_not_found",
+                    "the schedule is unavailable",
+                ));
+            }
             if existing.workspace != workspace {
                 return Err(PortError::new(
                     Port::Schedules,
@@ -370,6 +377,7 @@ impl ScheduleCoordinator {
             created_at_ms: now_ms,
             initial_owner: self.device,
             definition: ScheduleDefinition {
+                routine: None,
                 revision: 1,
                 effective_at_ms: now_ms,
                 template,
@@ -455,6 +463,13 @@ impl ScheduleCoordinator {
         let mut handle = self.schedules.open(workspace, document)?;
         handle.absorb()?;
         let current = handle.document().header()?.definition;
+        if current.routine.is_some() {
+            return Err(PortError::new(
+                Port::Schedules,
+                "schedule_not_found",
+                "the schedule is unavailable",
+            ));
+        }
         let successor = expected_revision
             .checked_add(1)
             .ok_or(ScheduleDocumentError::RevisionExhausted)?;
@@ -464,6 +479,7 @@ impl ScheduleCoordinator {
             now_ms.max(current.effective_at_ms.saturating_add(1))
         };
         let definition = ScheduleDefinition {
+            routine: None,
             revision: successor,
             effective_at_ms,
             template,
@@ -541,6 +557,13 @@ impl ScheduleCoordinator {
         let mut handle = self.schedules.open(workspace, document)?;
         handle.absorb()?;
         let current = handle.document().header()?.definition;
+        if current.routine.is_some() {
+            return Err(PortError::new(
+                Port::Schedules,
+                "schedule_not_found",
+                "the schedule is unavailable",
+            ));
+        }
         let successor = expected_revision
             .checked_add(1)
             .ok_or(ScheduleDocumentError::RevisionExhausted)?;
@@ -550,6 +573,7 @@ impl ScheduleCoordinator {
             now_ms.max(current.effective_at_ms.saturating_add(1))
         };
         let definition = ScheduleDefinition {
+            routine: None,
             revision: successor,
             effective_at_ms,
             template: current.template.clone(),
@@ -629,6 +653,13 @@ impl ScheduleCoordinator {
                     "the schedule does not exist",
                 )
             })?;
+        if existing.header.definition.routine.is_some() {
+            return Err(PortError::new(
+                Port::Schedules,
+                "schedule_not_found",
+                "the schedule is unavailable",
+            ));
+        }
         if existing.workspace != workspace {
             return Err(PortError::new(
                 Port::Schedules,
@@ -663,7 +694,8 @@ impl ScheduleCoordinator {
         let canonical = canonical_schedule_locations(&catalog.schedules);
         let mut schedules = Vec::new();
         for listed in catalog.schedules.into_iter().filter(|listed| {
-            listed.workspace == workspace
+            listed.header.definition.routine.is_none()
+                && listed.workspace == workspace
                 && listed.trashed_at_ms.is_none()
                 && canonical.get(&listed.header.schedule)
                     == Some(&(listed.workspace, listed.document))
@@ -689,6 +721,13 @@ impl ScheduleCoordinator {
         let mut handle = self.schedules.open(workspace, document)?;
         handle.absorb()?;
         let header = handle.document().header()?;
+        if header.definition.routine.is_some() {
+            return Err(PortError::new(
+                Port::Schedules,
+                "schedule_not_found",
+                "the schedule is unavailable",
+            ));
+        }
         let name = handle.document().name()?;
         let state = handle.document().state()?;
         let firings = handle.document().firings()?;
@@ -805,7 +844,9 @@ impl ScheduleCoordinator {
         }
         let canonical = canonical_schedule_locations(&catalog.schedules);
         for listed in catalog.schedules.into_iter().filter(|listed| {
-            canonical.get(&listed.header.schedule) == Some(&(listed.workspace, listed.document))
+            listed.header.definition.routine.is_none()
+                && canonical.get(&listed.header.schedule)
+                    == Some(&(listed.workspace, listed.document))
         }) {
             crate::counters::schedule_document_evaluated();
             if let Err(error) =
@@ -828,6 +869,9 @@ impl ScheduleCoordinator {
         let mut handle = self.schedules.open(listed.workspace, listed.document)?;
         handle.absorb()?;
         let authoritative_header = handle.document().header()?;
+        if authoritative_header.definition.routine.is_some() {
+            return Ok(());
+        }
         let schedule_ref = ScheduleEventRef {
             schedule: authoritative_header.schedule,
             workspace: listed.workspace,
@@ -1678,6 +1722,7 @@ mod tests {
 
     fn definition(effective_at_ms: i64) -> ScheduleDefinition {
         ScheduleDefinition {
+            routine: None,
             revision: 1,
             effective_at_ms,
             template: DelegationTemplate {

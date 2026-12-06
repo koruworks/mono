@@ -101,6 +101,7 @@ if /i "%SUB%"=="env" goto do_doctor
 if /i "%SUB%"=="avds" goto do_avds
 if /i "%SUB%"=="emulator" goto do_emulator
 if /i "%SUB%"=="devices" goto do_devices
+if /i "%SUB%"=="pair" goto do_pair
 if /i "%SUB%"=="alias" goto do_alias
 if /i "%SUB%"=="stop" goto do_stop
 if /i "%SUB%"=="logcat" goto do_logcat
@@ -302,6 +303,20 @@ echo Connected devices:
 for /l %%I in (1,1,!DEV_COUNT!) do call :show_device_row %%I
 echo.
 echo Run "koru.bat alias" to name the unnamed ones.
+exit /b 0
+
+:do_pair
+rem Pair a phone over Wi-Fi (wireless debugging) and connect to it. The address
+rem and code travel in the environment, as clean-install's target does: nothing
+rem typed is interpolated into a PowerShell command line.
+set "KORU_PAIR_ADDRESS=%ARG1%"
+set "KORU_PAIR_CODE=%ARG2%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\pair.ps1"
+if errorlevel 1 exit /b %ERRORLEVEL%
+rem A phone paired a moment ago has no name yet. Ask once, the way "alias" does,
+rem so the next command can say --device=phone instead of a serial.
+echo.
+call :name_devices
 exit /b 0
 
 :show_device_row
@@ -801,6 +816,7 @@ echo   contracts           regenerate Rust, Kotlin, and Swift contract bindings
 echo   avds                list configured Android Virtual Devices
 echo   emulator ^<avd^>    start an AVD in a visible emulator window
 echo   devices             list devices, aliases, and boot readiness
+echo   pair [addr] [code]  pair a phone over Wi-Fi and connect to it, no cable
 echo   alias               ask for a name for each unnamed connected device
 echo   alias ^<name^> [dev]  name one device so --device=^<name^> finds it
 echo   stop [serial]       stop an emulator
@@ -833,6 +849,10 @@ echo --device also takes a serial, or any part of a model or product name:
 echo   koru.bat logcat --device=pixel
 echo Set KORU_DEVICE=emulator-5554 for a default, or KORU_NO_PROMPT=1 to make
 echo an ambiguous device an error instead of a question.
+echo To use a phone without a cable, open Wireless debugging on it, choose
+echo "Pair device with pairing code", and run:
+echo   koru.bat pair                             finds the phone, asks for the code
+echo   koru.bat pair 192.168.1.20:37215 123456   the address and code from that dialog
 echo clean-install always requires an exact serial or complete model, never an alias/default:
 echo   koru.bat clean-install --device emulator-5554
 echo It erases the selected app's Store, trust, device seeds and account vault.

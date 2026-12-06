@@ -674,6 +674,18 @@ Record that a search led somewhere
 
 Returns: nothing. Machine-local and derived: it feeds recent queries and a workspace's recency, and reaches no document and no shared profile. A query earns a place in the history only by leading somewhere, which is why the text arrives here rather than on the search
 
+## POST `/v1/ai/bots/engine`
+
+Read or change engine-owned Bots and conversations
+
+Returns: An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.
+
+## POST `/v1/ai/bots`
+
+Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity
+
+Returns: Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.
+
 ## GET `/v1/ai/providers/settings`
 
 Read non-secret AI provider settings
@@ -912,7 +924,7 @@ Returns: The current terminal state; cancelling an already-terminal attempt is a
 
 Send a message into a running agent reply
 
-Returns: The person's message as recorded after the running reply, once the local agent took it. A reply that cannot take text now (ended, not an agent's, or an agent with no mid-turn input) answers 409 steer_unavailable; the client then sends the message after the reply. Repeating an operation_id is an idempotent read of the first answer.
+Returns: The person's message as recorded after the running reply, once the local agent took it. A safe refusal to take text now answers 409 steer_unavailable; the client may then send after the reply. Nonretryable steer_failed means delivery is uncertain: preserve the input paused for deliberate review, never automatically send it with a new identity. Bot retries require the same live operation, payload and execution fence; restart or a saved message alone cannot recreate that binding. An exact acknowledged live retry returns the saved message without sending again.
 
 ## POST `/v1/ai/tool-calls/{tool}/approve`
 
@@ -967,6 +979,18 @@ Returns: The original bytes, with the stored media type and the file name as an 
 Read a picture attachment's thumbnail
 
 Returns: A PNG at most 512 pixels on its long edge; attachment_no_preview for anything but a picture.
+
+## POST `/v1/ai/bots/routines`
+
+Read native Routine history or control a Routine
+
+Returns: Exact occurrence identities and durable Run now or enable receipts. No legacy Run identity is created.
+
+## POST `/v1/ai/bots/threads`
+
+Read or control an engine-owned Bot conversation
+
+Returns: Typed history, accepted input, live observations and exact durable control receipts. Engine disabled is explicit; unavailable or refused conversations never fall back to legacy data.
 
 ## GET `/v1/artifacts/families`
 

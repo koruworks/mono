@@ -4,7 +4,7 @@
 //! run endpoint.
 //!
 //! Authority first, on every message including `initialize`: the bearer
-//! is resolved through the artifact domain's [`RunAuthority`] port, and it
+//! is resolved through the artifact domain's authority port, and it
 //! must name the run in the path — a token for one run at another run's
 //! URL is refused as unknown. Then the body, which is one SDK
 //! `ClientJsonRpcMessage`: a request is answered `200` with the JSON-RPC
@@ -108,9 +108,7 @@ fn answer(id: RequestId, result: ServerResult) -> Response {
     Json(message).into_response()
 }
 
-/// What `initialize` answers. The protocol version is the client's when
-/// this SDK knows it, else the latest this SDK speaks — the SDK server's
-/// own negotiation rule.
+/// Negotiate the ordinary Run endpoint's MCP version.
 fn initialize(offered: &ProtocolVersion) -> InitializeResult {
     let negotiated = if ProtocolVersion::KNOWN_VERSIONS.contains(offered) {
         offered.clone()
@@ -119,14 +117,15 @@ fn initialize(offered: &ProtocolVersion) -> InitializeResult {
     };
     InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
         .with_protocol_version(negotiated)
-        .with_server_info(Implementation::new(
-            "koru-run",
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_instructions(
-            "This is the run's artifact endpoint. Write results under your .artifacts/<RunId>/ folder, then register them with `create`; use `create_version` for a further version of a result, `get`/`read` to inspect one, `search` to find earlier results in the workspaces granted to this run, and `attach_to_run` to record one as your input.",
-        )
+        .with_server_info(Implementation::new("koru-run", env!("CARGO_PKG_VERSION")))
+        .with_instructions(ORDINARY_INSTRUCTIONS.to_owned())
 }
+
+/// An ordinary Run's artifact endpoint instructions.
+const ORDINARY_INSTRUCTIONS: &str = "This is the run's artifact endpoint. Write results under your .artifacts/<RunId>/ folder, then register them with `create`; use `create_version` for a further version of a result, `get`/`read` to inspect one, `search` to find earlier results in the workspaces granted to this run, and `attach_to_run` to record one as your input.";
+
+#[cfg(test)]
+mod tests;
 
 pub(super) async fn handle(
     State(state): State<Arc<GatewayState>>,
@@ -161,13 +160,49 @@ pub(super) async fn handle(
         Ok(authority) => authority,
         Err(response) => return response,
     };
+    // A valid artifact bearer does not prove this is an ordinary Run. The
+    // execution owner must still confirm the exact current generation.
+    if let Err(error) = classify(state.run_authority_port(), &authority).await {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, error);
+    }
+    authenticated_message(body, |params| async move {
+        tools::call(&state, authority, params).await
+    })
+    .await
+}
+
+async fn classify(
+    port: Option<Arc<dyn koru_delegate_api::authority::RunAuthorityPort>>,
+    record: &RunAuthorityRecord,
+) -> Result<(), ToolFailure> {
+    let unavailable = || {
+        ToolFailure::new(
+            "run_authority_unavailable",
+            "The Run tool authority is unavailable.",
+        )
+    };
+    let port = port.ok_or_else(unavailable)?;
+    let (run, generation) = (record.run, record.generation);
+    tokio::task::spawn_blocking(move || port.resolve(run, generation))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())
+}
+
+/// Shared transport after bearer authentication and current Run classification.
+/// The callback owns dispatch only; this function never establishes authority.
+async fn authenticated_message<F, R>(body: Bytes, dispatch: F) -> Response
+where
+    F: FnOnce(rmcp::model::CallToolRequestParams) -> R,
+    R: std::future::Future<Output = rmcp::model::CallToolResult>,
+{
     if body.len() > MESSAGE_LIMIT {
         return jsonrpc_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             None,
             ErrorData::new(
                 ErrorCode::INVALID_REQUEST,
-                "The message exceeds the run endpoint's limit; bytes are registered from files, never sent inline.",
+                "The message exceeds the Run endpoint's limit.",
                 None,
             ),
         );
@@ -209,7 +244,7 @@ pub(super) async fn handle(
         ),
         ClientRequest::CallToolRequest(call) => answer(
             id,
-            ServerResult::CallToolResult(tools::call(&state, authority, call.params).await),
+            ServerResult::CallToolResult(dispatch(call.params).await),
         ),
         other => jsonrpc_error(
             StatusCode::OK,

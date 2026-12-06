@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! **Checkout progress and recovery modals** (between sign-in and profile
-//! selection/setup):
+//! selection/setup when the person picked a paid plan in O1):
 //! - `Screen::CheckoutPending`: *"Finish checkout in your browser"* with a
-//!   spinner, plan summary card, *Reopen checkout page*, and *Cancel checkout*.
+//!   spinner, dynamic plan summary card from `PricingCatalog`, *Reopen
+//!   checkout page*, and *Cancel checkout*.
 //! - `Screen::CheckoutIncomplete`: *"Checkout was not completed"* with a
-//!   Monthly / Yearly billing toggle, *Retry checkout*, and *Continue offline*
-//!   (keeping the person signed in).
+//!   Monthly / Yearly billing toggle, *Retry checkout*, and *Continue with
+//!   Free (1 GB)* (keeping the person signed in).
 
 use super::setup::leaves::{ButtonLeaf, ButtonStyle};
 use super::welcome_modal::leaves::{
@@ -85,9 +86,49 @@ impl OnboardingView {
         self.screen == Screen::CheckoutPending
     }
 
-    #[cfg(test)]
-    pub(crate) fn checkout_plan(&self) -> &'static str {
-        self.welcome_billing.plan_code()
+    /// Return `(plan_code, quantity)` for the currently selected paid plan.
+    pub(crate) fn selected_paid_checkout(&self) -> Option<(String, Option<u32>)> {
+        let (tier_index, interval, max_tb) = match self.welcome_chosen_plan {
+            Some(WelcomePlanChoice::Paid {
+                tier_index,
+                interval,
+                max_tb,
+            }) => (tier_index, interval, max_tb),
+            _ => return None,
+        };
+        let view = self.pricing.paid_selection(tier_index, interval, max_tb);
+        if view.is_custom {
+            return None;
+        }
+        let quantity = (view.quantity > 1).then_some(view.quantity);
+        Some((view.plan_code, quantity))
+    }
+
+    fn checkout_selection(&self) -> pricing::PaidSelectionView {
+        let (tier_index, interval, max_tb) = match self.welcome_chosen_plan {
+            Some(WelcomePlanChoice::Paid {
+                tier_index,
+                interval,
+                max_tb,
+            }) => (tier_index, interval, max_tb),
+            _ => (
+                self.welcome_tier_index,
+                self.welcome_billing,
+                self.welcome_max_tb,
+            ),
+        };
+        self.pricing.paid_selection(tier_index, interval, max_tb)
+    }
+
+    fn set_checkout_interval(&mut self, interval: WelcomeBillingInterval) {
+        self.welcome_billing = interval;
+        if let Some(WelcomePlanChoice::Paid {
+            interval: ref mut chosen,
+            ..
+        }) = self.welcome_chosen_plan
+        {
+            *chosen = interval;
+        }
     }
 
     pub(super) fn checkout_modal_controls(&self) -> Vec<Hit> {
@@ -107,22 +148,20 @@ impl OnboardingView {
     pub(super) fn activate_checkout_modal(&mut self, hit: Hit) {
         match hit {
             Hit::Back => {
-                if self.workspace_modal && self.welcome_signed_in {
-                    self.show_welcome_signed_in();
-                } else {
-                    self.modal_account_flow = false;
-                    self.show_entry();
-                }
+                self.modal_account_flow = false;
+                self.show_entry();
             }
             Hit::BillingMonthly => {
-                self.welcome_billing = WelcomeBillingInterval::Monthly;
+                self.set_checkout_interval(WelcomeBillingInterval::Monthly);
             }
             Hit::BillingYearly => {
-                self.welcome_billing = WelcomeBillingInterval::Yearly;
+                self.set_checkout_interval(WelcomeBillingInterval::Yearly);
             }
             Hit::ReopenCheckout => {
+                let selection = self.checkout_selection();
                 self.pending = Some(Action::StartCheckout {
-                    plan: self.welcome_billing.plan_code(),
+                    plan: selection.plan_code,
+                    quantity: (selection.quantity > 1).then_some(selection.quantity),
                 });
             }
             Hit::CancelCheckout => {
@@ -130,28 +169,20 @@ impl OnboardingView {
                 self.pending = Some(Action::CancelCheckout);
             }
             Hit::RetryCheckout => {
+                let selection = self.checkout_selection();
                 self.show_checkout_pending();
                 self.pending = Some(Action::StartCheckout {
-                    plan: self.welcome_billing.plan_code(),
+                    plan: selection.plan_code,
+                    quantity: (selection.quantity > 1).then_some(selection.quantity),
                 });
             }
             Hit::ContinueOffline => {
-                // Keep the signed-in session in the agent so the person can
-                // start their trial later from Settings. When the unified
-                // welcome form already holds both names, create and open the
-                // space right away; otherwise return to the signed-in form with
-                // Cloud toggled off.
-                if self.workspace_modal {
-                    self.welcome_cloud_enabled = false;
-                    self.welcome_path = WelcomePath::Offline;
-                    if self.setup_complete() {
-                        self.finish_welcome_profile_creation(true);
-                    } else {
-                        self.show_welcome_signed_in();
-                    }
-                } else {
-                    self.show_setup();
-                }
+                // Keep the signed-in session on the Free (1 GB) tier and move
+                // straight to profile selection / first-run setup.
+                self.welcome_chosen_plan = Some(WelcomePlanChoice::Free);
+                self.pending = Some(Action::Account(
+                    koru_agent_wire::AccountCommand::ListProfileChoices,
+                ));
             }
             _ => {}
         }
@@ -161,6 +192,8 @@ impl OnboardingView {
         let lang = self.language;
         let pending = self.screen == Screen::CheckoutPending;
         let is_yearly = self.welcome_billing == WelcomeBillingInterval::Yearly;
+        let selection = self.checkout_selection();
+        let catalog = self.pricing.clone();
         let controls = self.controls();
         let focused = self
             .keyboard_focus
@@ -176,22 +209,13 @@ impl OnboardingView {
             "checkout modal width",
         );
 
-        let price_key = if is_yearly {
-            T::WelcomeModalPlusPriceYearly
-        } else {
-            T::WelcomeModalPlusPrice
-        };
-        let terms_key = if is_yearly {
-            T::CheckoutTrialTermsYearly
-        } else {
-            T::CheckoutTrialTermsMonthly
-        };
+        let price_label = format!("{} {}", selection.price, selection.period);
 
         let mut plan_col = col("Plan identity")
             .fill()
             .gap(WELCOME_OPTION_TEXT_GAP)
             .child(
-                text(t(lang, T::CheckoutPlanName))
+                text(format!("{} · {}", selection.tier_name, selection.storage_label))
                     .role(roles::ROW)
                     .emphasis(true),
             );
@@ -208,7 +232,7 @@ impl OnboardingView {
             .items_center()
             .gap(WELCOME_ROW_GAP)
             .child(plan_col)
-            .child(text(t(lang, price_key)).role(roles::ROW).emphasis(true));
+            .child(text(price_label).role(roles::ROW).emphasis(true));
 
         let mut summary = col("Checkout summary")
             .id(KEY_SUMMARY)
@@ -220,7 +244,7 @@ impl OnboardingView {
         if !pending {
             let monthly_segment = BillingSegmentLeaf::new(
                 &mut self.engine,
-                t(lang, T::WelcomeModalBillingMonthly),
+                &catalog.billing.monthly,
                 None,
                 !is_yearly,
                 hover == Some(Hit::BillingMonthly),
@@ -229,8 +253,8 @@ impl OnboardingView {
             );
             let yearly_segment = BillingSegmentLeaf::new(
                 &mut self.engine,
-                t(lang, T::WelcomeModalBillingYearly),
-                Some(t(lang, T::WelcomeModalSave16)),
+                &catalog.billing.yearly,
+                Some(&catalog.billing.save_badge),
                 is_yearly,
                 hover == Some(Hit::BillingYearly),
                 focused == Some(Hit::BillingYearly),
@@ -256,7 +280,7 @@ impl OnboardingView {
         }
 
         summary = summary.child(
-            text(t(lang, terms_key))
+            text(selection.billing_note)
                 .role(roles::META)
                 .ink(Ink::Secondary)
                 .wrap(),
@@ -369,9 +393,9 @@ impl OnboardingView {
                 )
                 .child(
                     leaf(
-                        "Continue offline",
+                        "Continue with Free",
                         SecondaryFullButtonLeaf {
-                            label: t(lang, T::CheckoutContinueOffline).to_owned(),
+                            label: t(lang, T::CheckoutContinueFree).to_owned(),
                             external_icon: false,
                             hovered: hover == Some(Hit::ContinueOffline),
                             focused: focused == Some(Hit::ContinueOffline),

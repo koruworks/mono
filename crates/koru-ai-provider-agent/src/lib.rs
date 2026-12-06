@@ -48,6 +48,17 @@ use koru_session_protocol::{
 
 mod control;
 mod joined;
+pub mod mapping;
+
+/// Shared AI-owned conversation/context rendering for a fresh delegated turn.
+/// This does not start a session or add delegate-owned Run/file instructions.
+pub fn compose_delegated_prompt(request: &koru_ai_core::AiRequest) -> String {
+    turn::compose_content(request, true)
+}
+pub use turn::{
+    AGENT_OLDER_THAN_APP, check_path_references, delivers_natively, native_pictures,
+    path_references,
+};
 mod mini_apps;
 mod turn;
 
@@ -559,28 +570,7 @@ impl LiveTurns {
             .pending
             .get(&invocation)
             .ok_or(AnswerError::NoSuchApproval)?;
-        let (decision, chosen) = if pending.choices.is_empty() {
-            (
-                if approve {
-                    ApprovalDecision::Approve
-                } else {
-                    ApprovalDecision::Reject
-                },
-                None,
-            )
-        } else {
-            let choice = choice.ok_or(AnswerError::ChoiceRequired)?;
-            let (id, decision) = pending
-                .choices
-                .iter()
-                .find(|(id, _)| id.to_string() == choice)
-                .copied()
-                .ok_or(AnswerError::UnknownChoice)?;
-            if (decision == ApprovalDecision::Approve) != approve {
-                return Err(AnswerError::UnknownChoice);
-            }
-            (decision, Some(id))
-        };
+        let (decision, chosen) = select_approval_choice(&pending.choices, choice, approve)?;
         let answer = TurnAnswer::Approval(ApprovalAnswer {
             approval: pending.approval,
             decision,
@@ -599,10 +589,38 @@ impl LiveTurns {
     }
 }
 
+/// Validate a shared Chat approval against the exact currently offered native
+/// choices. Both ordinary and delegated conversations use this rule.
+pub fn select_approval_choice(
+    choices: &[(ApprovalChoiceId, ApprovalDecision)],
+    choice: Option<&str>,
+    approve: bool,
+) -> Result<(ApprovalDecision, Option<ApprovalChoiceId>), AnswerError> {
+    Ok(if choices.is_empty() {
+        (
+            if approve {
+                ApprovalDecision::Approve
+            } else {
+                ApprovalDecision::Reject
+            },
+            None,
+        )
+    } else {
+        let choice = choice.ok_or(AnswerError::ChoiceRequired)?;
+        let (id, decision) = choices
+            .iter()
+            .find(|(id, _)| id.to_string() == choice)
+            .copied()
+            .ok_or(AnswerError::UnknownChoice)?;
+        if (decision == ApprovalDecision::Approve) != approve {
+            return Err(AnswerError::UnknownChoice);
+        }
+        (decision, Some(id))
+    })
+}
+
 /// A chat's answer in the session protocol's terms.
-pub(crate) fn protocol_answer(
-    answer: koru_ai_core::AgentAnswer,
-) -> koru_session_protocol::QuestionAnswer {
+pub fn protocol_answer(answer: koru_ai_core::AgentAnswer) -> koru_session_protocol::QuestionAnswer {
     use koru_ai_core::AgentAnswerValue;
     use koru_session_protocol::QuestionAnswerValue;
     koru_session_protocol::QuestionAnswer {

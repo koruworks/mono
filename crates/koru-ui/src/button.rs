@@ -29,7 +29,9 @@ const PAD_X: f32 = 24.0;
 
 /// The label tier. The same `SM`/`Medium` the dialogs' body text uses, so a
 /// button reads as part of the sentence above it rather than as chrome.
-pub const LABEL: theme::TextStyle = theme::role::row();
+pub fn label_style() -> theme::TextStyle {
+    theme::role::row()
+}
 
 /// What a button is *for*, which decides how it looks.
 ///
@@ -73,6 +75,30 @@ pub enum ActionStyle {
     Destructive,
 }
 
+/// **A mark before a compact action's label, and the inks of both** (Bots
+/// P1.8 §20): a Bot's mode chip leads with the mode's icon in the mode's
+/// color, and words *Full access* in the warning ink, as the approval-mode
+/// list's row does. The action keeps its style's frame, hover, focus ring
+/// and measure rules; drawn inert, the mark and the label are both in the
+/// inert ink, as an inert action's label is — inert reads as inert.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Lead {
+    pub glyph: char,
+    pub ink: theme::Ink,
+    /// The label's ink; `None` keeps the style's.
+    pub label: Option<theme::Ink>,
+}
+
+/// An ink role as the inspector records it: `Ink::Notice -> #rrggbb`, as an
+/// element's ink is recorded.
+fn ink_record(ink: theme::Ink, palette: &theme::Palette) -> String {
+    format!(
+        "{} -> {}",
+        ink.name(),
+        koru_draw::inspect::color(ink.of(palette))
+    )
+}
+
 /// The reusable compact text-button specification.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ActionButton<'a> {
@@ -99,14 +125,43 @@ impl<'a> ActionButton<'a> {
         }
     }
 
+    /// **An icon-only action** (2026-11-25): the glyph alone, centred in a
+    /// square of [`Self::H`] — copy and save beside a card's *OK*. The
+    /// caller names it for accessibility; nothing is painted but the glyph.
+    pub const fn icon(glyph: char, style: ActionStyle) -> Self {
+        Self::new("", style, Some(glyph))
+    }
+
+    /// The air between the label and a trailing icon: none when there is no
+    /// label, so an icon-only action's glyph sits in its middle.
+    fn icon_gap(self) -> f32 {
+        if self.label.is_empty() {
+            0.0
+        } else {
+            Self::GAP
+        }
+    }
+
     /// Content-measured width with the component's horizontal air included.
     pub fn width(self, engine: &mut TextEngine) -> f32 {
+        self.width_led(engine, None)
+    }
+
+    /// [`Self::width`] with a [`Lead`] before the label, which counts its
+    /// mark and the gap after it.
+    pub fn width_led(self, engine: &mut TextEngine, lead: Option<Lead>) -> f32 {
         let text = engine.simple_layout(self.label, theme::role::row());
         let icon = self
             .trailing_icon
             .map(|glyph| engine.icon_layout(glyph, Self::ICON_SIZE));
-        text.width()
-            + icon.as_ref().map_or(0.0, |icon| Self::GAP + icon.width())
+        let lead_w = lead.map_or(0.0, |lead| {
+            engine.icon_layout(lead.glyph, Self::ICON_SIZE).width() + Self::GAP
+        });
+        lead_w
+            + text.width()
+            + icon
+                .as_ref()
+                .map_or(0.0, |icon| self.icon_gap() + icon.width())
             + Self::PAD_X * 2.0
     }
 
@@ -139,6 +194,24 @@ impl<'a> ActionButton<'a> {
         hovered: bool,
         focused: bool,
     ) {
+        self.draw_led(canvas, root, engine, rect, hovered, focused, None);
+    }
+
+    /// [`Self::draw_focused`] with a [`Lead`] before the label: the mark in
+    /// its ink, the label in the lead's label ink when it names one. The
+    /// mark, the label and a trailing icon are centred together.
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn draw_led(
+        self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        hovered: bool,
+        focused: bool,
+        lead: Option<Lead>,
+    ) {
         let _inspection = koru_draw::inspect::scope(
             "KoruButton",
             "component",
@@ -163,6 +236,9 @@ impl<'a> ActionButton<'a> {
                 );
                 r.property("icon gap", Self::GAP, "ActionButton::GAP");
                 inspect_label(r, theme::role::row(), "theme::role::row()");
+                if let Some(lead) = lead {
+                    inspect_lead(r, lead, lead.ink, lead.label, theme::p());
+                }
             },
         );
         let p = theme::p();
@@ -215,31 +291,106 @@ impl<'a> ActionButton<'a> {
             .trailing_icon
             .map(|glyph| engine.icon_layout(glyph, Self::ICON_SIZE));
         let icon_w = icon.as_ref().map_or(0.0, |icon| icon.width());
-        let gap = icon.as_ref().map_or(0.0, |_| Self::GAP);
-        let content_w = text.width() + gap + icon_w;
+        let gap = icon.as_ref().map_or(0.0, |_| self.icon_gap());
+        let mark = lead.map(|lead| (engine.icon_layout(lead.glyph, Self::ICON_SIZE), lead));
+        let lead_w = mark
+            .as_ref()
+            .map_or(0.0, |(mark, _)| mark.width() + Self::GAP);
+        let content_w = lead_w + text.width() + gap + icon_w;
         let content_x = rect.x + (rect.w - content_w) * 0.5;
+        if let Some((mark, lead)) = &mark {
+            scene::draw_layout(
+                canvas,
+                root,
+                mark,
+                content_x,
+                rect.y + (rect.h - mark.height()) * 0.5,
+                Some(lead.ink.of(p)),
+            );
+        }
+        let label_colour = lead
+            .and_then(|lead| lead.label)
+            .map_or(colour, |ink| ink.of(p));
+        let label_x = content_x + lead_w;
         let label_y = crate::text_field::baseline_centred_y(&text, rect.y, rect.h);
         crate::typography::line(
             "Button label",
             canvas,
             root,
             &text,
-            content_x,
+            label_x,
             label_y,
             theme::role::row(),
             "theme::role::row()",
-            colour,
+            label_colour,
         );
         if let Some(icon) = icon {
             scene::draw_layout(
                 canvas,
                 root,
                 &icon,
-                content_x + text.width() + gap,
+                label_x + text.width() + gap,
                 rect.y + (rect.h - icon.height()) * 0.5,
                 Some(colour),
             );
         }
+    }
+
+    /// Underline the label's first `letter`, case aside, as an access key
+    /// is marked: the label exactly where [`Self::draw_focused`] puts it,
+    /// a hairline under that letter's advance in the label's own ink. A
+    /// label without the letter (a translation, say) is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn underline_mnemonic(
+        self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        letter: char,
+        enabled: bool,
+    ) {
+        use parley::editing::Cursor;
+        use parley::layout::Affinity;
+        let Some((byte, found)) = self
+            .label
+            .char_indices()
+            .find(|(_, c)| c.to_lowercase().eq(letter.to_lowercase()))
+        else {
+            return;
+        };
+        let text = engine.simple_layout(self.label, theme::role::row());
+        let Some(metrics) = text.lines().next().map(|line| line.metrics().clone()) else {
+            return;
+        };
+        let icon_w = self.trailing_icon.map_or(0.0, |glyph| {
+            engine.icon_layout(glyph, Self::ICON_SIZE).width() + self.icon_gap()
+        });
+        let label_x = rect.x + (rect.w - text.width() - icon_w) * 0.5;
+        let label_y = crate::text_field::baseline_centred_y(&text, rect.y, rect.h);
+        let x0 = Cursor::from_byte_index(&text, byte, Affinity::Downstream)
+            .geometry(&text, 1.0)
+            .x0 as f32;
+        let x1 = Cursor::from_byte_index(&text, byte + found.len_utf8(), Affinity::Upstream)
+            .geometry(&text, 1.0)
+            .x0 as f32;
+        let p = theme::p();
+        let ink = if !enabled {
+            p.text_dim
+        } else {
+            match self.style {
+                ActionStyle::Primary => p.on_accent,
+                ActionStyle::Secondary | ActionStyle::Ghost => p.text,
+                ActionStyle::Destructive => p.close_hover,
+            }
+        };
+        let y = (label_y + metrics.baseline + 1.5).round();
+        scene::fill(
+            canvas,
+            root,
+            ink,
+            &scene::rect(label_x + x0, y, (x1 - x0).max(1.0), 1.0),
+        );
     }
 
     /// Draw a compact action whose label fits its allocated rectangle. The
@@ -290,6 +441,23 @@ impl<'a> ActionButton<'a> {
         engine: &mut TextEngine,
         rect: Rect,
     ) {
+        self.draw_disabled_led(canvas, root, engine, rect, None);
+    }
+
+    /// [`Self::draw_disabled`] with a [`Lead`] before the label: the mark
+    /// keeps its place and the label its, both in the inert ink — the
+    /// lead's inks are not drawn while the action cannot act.
+    #[track_caller]
+    pub fn draw_disabled_led(
+        self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        lead: Option<Lead>,
+    ) {
+        /// The ink an inert action is drawn in: the palette's `text_dim`.
+        const INERT: theme::Ink = theme::Ink::Secondary;
         let _inspection = koru_draw::inspect::scope(
             "KoruButton",
             "component",
@@ -303,21 +471,81 @@ impl<'a> ActionButton<'a> {
                 );
                 r.property("disabled", true, "instance state");
                 inspect_label(r, theme::role::row(), "theme::role::row()");
+                if let Some(lead) = lead {
+                    inspect_lead(r, lead, INERT, Some(INERT), theme::p());
+                }
             },
         );
         let text = engine.simple_layout(self.label, theme::role::row());
+        // The trailing icon keeps its place too, so an inert action is the
+        // same shape as a live one — an icon-only action is nothing else.
+        let icon = self
+            .trailing_icon
+            .map(|glyph| engine.icon_layout(glyph, Self::ICON_SIZE));
+        let icon_w = icon
+            .as_ref()
+            .map_or(0.0, |icon| self.icon_gap() + icon.width());
+        let label_x = match lead {
+            None => rect.x + (rect.w - text.width() - icon_w) * 0.5,
+            Some(lead) => {
+                let mark = engine.icon_layout(lead.glyph, Self::ICON_SIZE);
+                let lead_w = mark.width() + Self::GAP;
+                let content_x = rect.x + (rect.w - lead_w - text.width() - icon_w) * 0.5;
+                scene::draw_layout(
+                    canvas,
+                    root,
+                    &mark,
+                    content_x,
+                    rect.y + (rect.h - mark.height()) * 0.5,
+                    Some(INERT.of(theme::p())),
+                );
+                content_x + lead_w
+            }
+        };
         crate::typography::line(
             "Button label",
             canvas,
             root,
             &text,
-            rect.x + (rect.w - text.width()) * 0.5,
+            label_x,
             crate::text_field::baseline_centred_y(&text, rect.y, rect.h),
             theme::role::row(),
             "theme::role::row()",
             theme::p().text_dim,
         );
+        if let Some(icon) = icon {
+            scene::draw_layout(
+                canvas,
+                root,
+                &icon,
+                label_x + text.width() + self.icon_gap(),
+                rect.y + (rect.h - icon.height()) * 0.5,
+                Some(theme::p().text_dim),
+            );
+        }
     }
+}
+
+/// A [`Lead`]'s record: its mark and the inks the mark and the label were
+/// drawn in (an inert action's are its inert ink, whatever the lead asked).
+fn inspect_lead(
+    r: &mut koru_draw::inspect::Record,
+    lead: Lead,
+    ink: theme::Ink,
+    label: Option<theme::Ink>,
+    palette: &theme::Palette,
+) {
+    r.property(
+        "lead icon",
+        format!("U+{:04X}", lead.glyph as u32),
+        "Lead::glyph",
+    );
+    r.property("lead ink", ink_record(ink, palette), "Lead::ink");
+    r.property(
+        "label ink",
+        label.map_or_else(|| "the style's".to_owned(), |ink| ink_record(ink, palette)),
+        "Lead::label",
+    );
 }
 
 /// **The keyboard-focus mark a shared control wears on its own shape**: the
@@ -333,6 +561,10 @@ pub(crate) fn focus_stroke(
     radius: f32,
     alpha: f32,
 ) {
+    // Only for the keyboard (koru_draw::focus).
+    if !koru_draw::focus::shown() {
+        return;
+    }
     scene::stroke(
         canvas,
         root,
@@ -350,7 +582,7 @@ fn darkened(colour: vello::peniko::Color, amount: f32) -> vello::peniko::Color {
 /// A button wide enough for its label, never narrower than [`MIN_W`].
 pub fn button_width(engine: &mut TextEngine, label: &str) -> f32 {
     engine
-        .simple_layout(label, LABEL)
+        .simple_layout(label, label_style())
         .width()
         .max(MIN_W - PAD_X)
         + PAD_X
@@ -395,7 +627,7 @@ pub fn draw_button_enabled(
 ) {
     let _inspection = inspect_dialog(root, r, role, hot, focused, enabled);
     let fg = draw_button_surface(scene, root, r, role, hot, focused, enabled);
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     crate::typography::line(
         "Button label",
         scene,
@@ -403,7 +635,7 @@ pub fn draw_button_enabled(
         &text,
         r.x + (r.w - text.width()) * 0.5,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -440,7 +672,7 @@ pub fn draw_google_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, true);
     const MARK: f32 = 18.0;
     const GAP: f32 = 10.0;
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
     draw_google_mark(
@@ -455,7 +687,7 @@ pub fn draw_google_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -478,7 +710,7 @@ pub fn draw_apple_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, enabled);
     const MARK: f32 = 18.0;
     const GAP: f32 = 10.0;
-    let text = engine.simple_layout(label, LABEL);
+    let text = engine.simple_layout(label, label_style());
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
     draw_apple_mark(
@@ -494,7 +726,7 @@ pub fn draw_apple_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -517,7 +749,7 @@ pub fn draw_help_button(
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, true);
     const MARK: f32 = 16.0;
     const GAP: f32 = 7.0;
-    let text = engine.simple_layout("Help", LABEL);
+    let text = engine.simple_layout("Help", label_style());
     let question = engine.icon_layout(koru_draw::icons::QUESTION, MARK);
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
@@ -536,7 +768,7 @@ pub fn draw_help_button(
         &text,
         x + MARK + GAP,
         scene::centre_y_in(&text, r),
-        LABEL,
+        label_style(),
         "theme::role::row()",
         fg,
     );
@@ -612,7 +844,7 @@ fn draw_button_surface(
     if enabled && hot {
         scene::fill(scene, root, hover, &shape);
     }
-    if enabled && focused {
+    if enabled && focused && koru_draw::focus::shown() {
         // Outside the button, so it reads as a ring around it rather than as a
         // second border on it — and so it does not eat a pixel of the fill.
         scene::stroke(
@@ -701,7 +933,7 @@ fn inspect_dialog(
                 },
                 "shared palette; hover tint may composite",
             );
-            inspect_label(r, LABEL, "button::LABEL = theme::role::row()");
+            inspect_label(r, label_style(), "button::LABEL = theme::role::row()");
         },
     )
 }

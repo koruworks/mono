@@ -561,11 +561,16 @@ impl MobileAccount {
                 locale: request.locale.clone(),
                 ab: None,
             },
-            // V2 gave the email journey an address, a code and a password, and
-            // this action carries none of them. V2-C adds the fields and the
-            // Compose screens together; until then the action is refused rather
-            // than sent half-formed.
-            wire::AccountAction::StartEmail => return Err("account_action_unsupported"),
+            // Koru's own login page in the browser, returning through the same
+            // verified App Link Apple's does: the action carries a locale and
+            // nothing else, which is all this journey needs. The in-app one —
+            // an address, a code and a password typed on Compose screens — is
+            // `ContinueWithEmail` and its three follow-ups, and needs fields
+            // this request does not have (V2-C).
+            wire::AccountAction::StartEmail => AccountCommand::StartEmailBrowser {
+                locale: request.locale.clone(),
+                ab: None,
+            },
             wire::AccountAction::Cancel => AccountCommand::Cancel {
                 generation: request.generation,
             },

@@ -74,7 +74,8 @@ mod shared_local_tests;
 mod store_jobs;
 #[cfg(feature = "test-support")]
 pub mod supervised_memory;
-pub use store_jobs::{StoreJobs, StoreReply};
+pub mod trash_sweep;
+pub use store_jobs::{Announcements, StoreJobs, StoreReply};
 
 use crate::tray;
 use koru_store_api::AppState;
@@ -178,6 +179,10 @@ pub struct WorkerConfig {
     /// The events worker the commit feed forwards into, when the host opened
     /// one (the gateway does; the standalone diagnostic host does not).
     events: Option<koru_events_server::EventsHandle>,
+    /// The Bot admission port this worker's sync control session feeds
+    /// (M8). Made with the configuration, so a host can hand it to whatever
+    /// serves Bot streams before the worker has started.
+    bot_peers: crate::bot_peers::BotPeers,
     /// Whether this host supervises the read worker (OCR TECHNICAL D4, §10).
     ///
     /// **The product desktop does; nothing else does.** A phone reads nothing
@@ -266,6 +271,7 @@ impl WorkerConfig {
             gate_transport_modes: true,
             network_edge: None,
             events: None,
+            bot_peers: crate::bot_peers::BotPeers::new(),
             reader: crate::readings::ReaderLaunch::None,
             offline_sink: None,
             identity_feed: None,
@@ -293,6 +299,7 @@ impl WorkerConfig {
             gate_transport_modes: true,
             network_edge: None,
             events: None,
+            bot_peers: crate::bot_peers::BotPeers::new(),
             reader: crate::readings::ReaderLaunch::Sibling,
             offline_sink: None,
             identity_feed: None,
@@ -314,6 +321,12 @@ impl WorkerConfig {
     pub fn with_auth(mut self, auth: crate::auth::Source) -> Self {
         self.auth = auth;
         self
+    }
+    /// The Bot admission port this worker will feed from the Agent's
+    /// authorization snapshots (M8). It answers "told nothing" until the
+    /// worker's sync control session receives one.
+    pub fn bot_peers(&self) -> crate::bot_peers::BotPeers {
+        self.bot_peers.clone()
     }
 
     /// Choose whether this host supervises the read worker. The standalone
@@ -601,6 +614,19 @@ enum WorkerCommand {
     Store(
         Box<dyn FnOnce(std::result::Result<&mut crate::WorkerStore, WorkerError>) + Send + 'static>,
     ),
+    /// A Store job that names what it committed for the rooms
+    /// ([`StoreWorkerClient::with_store_announcing`]). It returns its reply
+    /// instead of sending it, so the worker announces first.
+    StoreAnnounced(
+        Box<
+            dyn FnOnce(
+                    std::result::Result<&mut crate::WorkerStore, WorkerError>,
+                    &mut store_jobs::Announcements,
+                ) -> store_jobs::AnnouncedReply
+                + Send
+                + 'static,
+        >,
+    ),
     Search {
         request: koru_store_wire::search::SearchRequest,
         reply: std::sync::mpsc::SyncSender<
@@ -634,6 +660,8 @@ enum WorkerCommand {
     },
     SeedDocument {
         workspace: koru_store_core::ids::WorkspaceId,
+        /// Rechecked under the Store lock immediately before creation/replay.
+        required_profile: Option<koru_store_core::ids::ProfileId>,
         title: String,
         kind: String,
         parent: Option<koru_store_core::ids::DocumentId>,
@@ -877,10 +905,83 @@ impl StoreWorkerClient {
         std::result::Result<koru_store_core::service::SeededCreation, Error>,
         WorkerError,
     > {
+        self.seed_document_checked(
+            workspace,
+            title,
+            kind,
+            parent,
+            index,
+            scope,
+            idempotency_key,
+            request_hash,
+            initial_update,
+            attribution,
+            at,
+            None,
+        )
+    }
+
+    /// Publish for a Profile only while it currently holds the Workspace.
+    /// The check and creation share the worker's Store lock, including replay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seed_document_for_profile(
+        &self,
+        profile: koru_store_core::ids::ProfileId,
+        workspace: koru_store_core::ids::WorkspaceId,
+        title: String,
+        kind: String,
+        parent: Option<koru_store_core::ids::DocumentId>,
+        index: Option<usize>,
+        scope: String,
+        idempotency_key: String,
+        request_hash: String,
+        initial_update: Vec<u8>,
+        at: Timestamp,
+    ) -> std::result::Result<
+        std::result::Result<koru_store_core::ids::DocumentId, Error>,
+        WorkerError,
+    > {
+        self.seed_document_checked(
+            workspace,
+            title,
+            kind,
+            parent,
+            index,
+            scope,
+            idempotency_key,
+            request_hash,
+            initial_update,
+            None,
+            at,
+            Some(profile),
+        )
+        .map(|result| result.map(|creation| creation.document))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_document_checked(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+        title: String,
+        kind: String,
+        parent: Option<koru_store_core::ids::DocumentId>,
+        index: Option<usize>,
+        scope: String,
+        idempotency_key: String,
+        request_hash: String,
+        initial_update: Vec<u8>,
+        attribution: Option<String>,
+        at: Timestamp,
+        required_profile: Option<koru_store_core::ids::ProfileId>,
+    ) -> std::result::Result<
+        std::result::Result<koru_store_core::service::SeededCreation, Error>,
+        WorkerError,
+    > {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         self.requests
             .try_send(WorkerCommand::SeedDocument {
                 workspace,
+                required_profile,
                 title,
                 kind,
                 parent,
@@ -1166,6 +1267,7 @@ async fn run(
         claim_root,
         network_edge,
         events,
+        bot_peers,
         reader,
         offline_sink,
         identity_feed,
@@ -1362,6 +1464,31 @@ async fn run(
     // before the projector starts, because its consumer is registered there and
     // the engine it feeds does not exist until the read model is open.
     let blob_changes = crate::daemon::blob_sync::BlobChanges::new();
+    // The 30-day trash sweep, at start and daily. Local-only Workspaces sweep
+    // by this device's clock; a Cloud Workspace waits for the time its Cloud
+    // session vouches for, which the Cloud driver records here.
+    let trash_times = Arc::new(trash_sweep::TrustedTimes::default());
+    let told = Arc::clone(&state);
+    trash_sweep::install(
+        &tokio::runtime::Handle::current(),
+        store_client.clone(),
+        Arc::clone(&trash_times),
+        // What the sweep removed reaches open windows through their rooms,
+        // as the reading coordinator's commits do, and replication now.
+        Arc::new(move |wrote| {
+            match wrote {
+                koru_replication::cloud::client_store::expiry::Wrote::Document {
+                    document,
+                    update,
+                } => told.broadcast_document(document, update),
+                koru_replication::cloud::client_store::expiry::Wrote::Listing {
+                    workspace,
+                    update,
+                } => told.broadcast_manifest(workspace, update),
+            }
+            told.notify_replication();
+        }),
+    );
     let replication = if host_iroh {
         tracing::info!("store startup: replication (iroh)");
         let replication_store = Arc::new(crate::replication::LiveReplicationStore::new(
@@ -1392,6 +1519,7 @@ async fn run(
             store_client.clone(),
             local_authority.clone(),
             crate::cloud_inspection_host::InspectionHub::new(tokio::runtime::Handle::current()),
+            bot_peers.clone(),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         Some(crate::sync_control::ReplicationRuntime::Iroh(replication))
@@ -1427,6 +1555,7 @@ async fn run(
                     store_client.clone(),
                     local_authority.clone(),
                     Arc::clone(&inspections),
+                    bot_peers.clone(),
                 ));
             }
             None => crate::sync_control::start(
@@ -1438,6 +1567,7 @@ async fn run(
                 store_client.clone(),
                 local_authority.clone(),
                 Arc::clone(&inspections),
+                bot_peers.clone(),
             )
             .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?,
         }
@@ -1452,6 +1582,7 @@ async fn run(
             Arc::clone(&state.cloud_activity),
             Arc::clone(&blob_engine_slot),
             inspections,
+            Arc::clone(&trash_times),
         );
         // The channel to devices of other people, composed before the first
         // bridged session like the Cloud owner. Composing it registers

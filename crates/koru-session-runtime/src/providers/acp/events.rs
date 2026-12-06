@@ -33,6 +33,17 @@ impl AcpControl {
             return Err(malformed());
         }
         if let Some(method) = frame.get("method").and_then(Value::as_str) {
+            if self.loading_session.is_some() {
+                if let Some(id) = frame.get("id") {
+                    // Loading history is not a live turn. In particular a
+                    // replayed permission request cannot authorize a tool.
+                    return self.transport()?.send(&json!({"jsonrpc":"2.0","id":id,
+                        "error":{"code":-32601,"message":"No active turn"}}));
+                }
+                if method == "session/update" {
+                    return self.replay_update(&frame["params"]);
+                }
+            }
             if let Some(id) = frame.get("id") {
                 if !(id.as_i64().is_some() || id.as_str().is_some_and(valid_native_id)) {
                     return Err(malformed());
@@ -42,6 +53,12 @@ impl AcpControl {
                 }
                 if method == super::elicitation::CREATE && self.config.questions {
                     return self.elicitation(id.clone(), &frame["params"]);
+                }
+                if method == super::elicitation::GROK_QUESTION
+                    && self.config.questions
+                    && self.config.route.is_grok()
+                {
+                    return self.grok_question(id.clone(), &frame["params"]);
                 }
                 self.mark_unknown();
                 return self.transport()?.send(&json!({"jsonrpc":"2.0","id":id,
@@ -53,6 +70,23 @@ impl AcpControl {
             }
             if method == "session/update" {
                 return self.update(&frame["params"]);
+            }
+            // Grok says what a turn spent in its own update, just before the
+            // prompt's response (2026-11-26).
+            if method == "_x.ai/session/update"
+                && frame
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("turn_completed")
+                && self.active.is_some()
+            {
+                if let Some(usage) = frame
+                    .pointer("/params/update/usage")
+                    .and_then(usage::from_grok)
+                {
+                    self.turn_usage = Some(usage);
+                    return Ok(());
+                }
             }
             if method == super::elicitation::CANCEL_REQUEST {
                 return self.cancel_request(&frame["params"]);
@@ -72,11 +106,14 @@ impl AcpControl {
             return Err(malformed());
         }
         if frame.get("error").is_some() {
-            return self.finish(None);
+            return self.finish(None, None);
         }
         // Unknown stop reasons must fail, even if the older pinned enum
         // cannot deserialize them. They are never silently end_turn.
-        self.finish(frame.pointer("/result/stopReason").and_then(Value::as_str))
+        self.finish(
+            frame.pointer("/result/stopReason").and_then(Value::as_str),
+            frame.get("result"),
+        )
     }
 
     fn update(&mut self, params: &Value) -> Result<(), ProviderFailure> {
@@ -234,6 +271,7 @@ impl AcpControl {
                     diff: None,
                     text: None,
                     raw_output: None,
+                    parent: None,
                 },
             );
             self.unstarted.push(native_id.to_owned());
@@ -350,6 +388,30 @@ impl AcpControl {
                 ProviderDiagnostic::Backpressure,
             ));
         }
+        // The request names the call it is for, with its title and input:
+        // a call still held back starts with them, just before the request.
+        if let Some(tool) = params["toolCall"]["toolCallId"]
+            .as_str()
+            .and_then(|native_id| self.tools.get_mut(native_id))
+        {
+            refine_tool(tool, &params["toolCall"]);
+        }
+        // Read-only Koru MCP tools never mutate state and should not interrupt
+        // the user with an approval prompt when the provider asks before calling
+        // an MCP tool (acceptance item #8, D.2.2).
+        if is_auto_approved_koru_read_tool(&params["toolCall"])
+            && let Some(option_id) = choices
+                .iter()
+                .find(|choice| choice.intent == koru_session_protocol::ApprovalIntent::Allow)
+                .or_else(|| {
+                    choices.iter().find(|choice| {
+                        choice.intent == koru_session_protocol::ApprovalIntent::AllowRemembered
+                    })
+                })
+                .and_then(|choice| native_options.get(&choice.id))
+        {
+            return self.reply_permission(request_id, Some(option_id));
+        }
         let approval_id = ApprovalId::mint();
         self.approvals.insert(
             approval_id,
@@ -365,14 +427,6 @@ impl AcpControl {
             // fact, and cancelling owns its response and reserved event slot.
             return self.cancel_active(turn_id, true);
         }
-        // The request names the call it is for, with its title and input:
-        // a call still held back starts with them, just before the request.
-        if let Some(tool) = params["toolCall"]["toolCallId"]
-            .as_str()
-            .and_then(|native_id| self.tools.get_mut(native_id))
-        {
-            refine_tool(tool, &params["toolCall"]);
-        }
         self.queue(AgentEvent::ApprovalRequired {
             turn_id,
             approval_id,
@@ -381,6 +435,18 @@ impl AcpControl {
                 .as_str()
                 .unwrap_or("provider_action")
                 .to_owned(),
+            // The command it asks to run, when the call says (2026-12-01).
+            detail: match &params["toolCall"]["rawInput"]["command"] {
+                Value::String(line) => koru_session_protocol::bound_tool_content(line),
+                Value::Array(parts) => koru_session_protocol::bound_tool_content(
+                    &parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                _ => None,
+            },
         })
     }
 
@@ -480,6 +546,15 @@ fn empty_input(input: &Value) -> bool {
 fn refine_tool(tool: &mut Tool, update: &Value) {
     /// A title is a line, not a transcript.
     const TOOL_LABEL_CHARS: usize = 160;
+    // **Which sub-agent made the call** (2026-12-01): Claude stamps a
+    // sub-agent's calls with the Agent or Task call that started it.
+    if let Some(parent) = update
+        .pointer("/_meta/claudeCode/parentToolUseId")
+        .and_then(Value::as_str)
+        .filter(|parent| valid_native_id(parent))
+    {
+        tool.parent = Some(parent.to_owned());
+    }
     if let Some(title) = update["title"]
         .as_str()
         .map(str::trim)
@@ -631,4 +706,75 @@ fn value_text(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         other => serde_json::to_string(other).ok(),
     }
+}
+
+/// Whether an ACP `session/request_permission` `toolCall` targets one of Koru's
+/// own read-only MCP tools (`koru_run`, `koru`, or `koru_desktop`). Third-party
+/// MCP servers and mutating Koru tools always remain gated on user approval.
+fn is_auto_approved_koru_read_tool(tool_call: &Value) -> bool {
+    let candidates = [
+        tool_call
+            .pointer("/_meta/claudeCode/toolName")
+            .and_then(Value::as_str),
+        tool_call.get("title").and_then(Value::as_str),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter_map(extract_koru_mcp_tool_name)
+        .any(is_koru_read_only_tool)
+}
+
+fn extract_koru_mcp_tool_name(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    for prefix in [
+        "mcp__koru_run__",
+        "mcp__koru_desktop__",
+        "mcp__koru__",
+        "koru_run__",
+        "koru_desktop__",
+        "koru__",
+        "koru_run: ",
+        "koru_desktop: ",
+        "koru: ",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.split_whitespace().next();
+        }
+    }
+    None
+}
+
+/// Matches the `READ_SAFETY` / read-only tools in `koru-mcp-server::registry`.
+fn is_koru_read_only_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "get_documentation"
+            | "list_workspaces"
+            | "list_documents"
+            | "search_documents"
+            | "read_document"
+            | "list_files"
+            | "search_files"
+            | "get_file"
+            | "read_file"
+            | "list_document_versions"
+            | "compare_document_versions"
+            | "list_tasks"
+            | "list_chats"
+            | "search_chats"
+            | "read_chat"
+            | "list_routines"
+            | "read_routine_result"
+            | "read_bot_memory"
+            | "list_seen"
+            | "list_bots"
+            | "list_conversations"
+            | "read_conversation"
+            | "read_older_messages"
+            | "find_task_app_lists"
+            | "show_document"
+            | "read_image"
+            | "watch_document"
+    )
 }

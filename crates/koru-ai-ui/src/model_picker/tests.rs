@@ -116,6 +116,26 @@ fn on_agent(surface: &mut ChatSurface, id: &str, model: &str, reasoning: Reasoni
 }
 
 #[test]
+fn context_report_appears_only_after_the_session_starts() {
+    let mut surface = surface();
+    on_agent(
+        &mut surface,
+        "agent-claude",
+        "default",
+        ReasoningChoice::Default,
+    );
+    surface.chat_model_open = true;
+    assert!(surface.picker_precompute().report.is_none());
+    surface.pending_user = Some("Hello".into());
+    assert!(surface.picker_precompute().report.is_some());
+    surface.pending_user = None;
+    begin(&mut surface);
+    assert!(surface.picker_precompute().report.is_some());
+    surface.chat_model_open = false;
+    assert!(surface.picker_precompute().report.is_none());
+}
+
+#[test]
 fn the_geometry_fits_narrow_wide_and_middling_composers() {
     for composer in [280.0, 360.0, 1000.0] {
         let (w, h) = size(composer, rail_height(2, 0));
@@ -387,6 +407,20 @@ fn the_picker_follows_the_composers_empty_and_begun_positions() {
     // A composer near the window's top has no room above it: the picker
     // hangs from the chip instead.
     surface.composer_hit_rect = Rect::new(20.0, 60.0, 600.0, 100.0);
+    // Placement reads the same resolved element frame as painting/hits.
+    // Move that frame too; changing only the legacy hit rect leaves the
+    // model icon at its previously laid-out position at the window's foot.
+    surface.composer_shell = Some(crate::composer_shell::layout(
+        surface.composer_hit_rect,
+        0.0,
+        koru_draw::theme::role::ui().metrics.line_height,
+        true,
+        "Add context",
+        "Send",
+        None,
+        None,
+        None,
+    ));
     open(&mut surface);
     let low = surface.picker_geometry().unwrap().panel;
     let chip = surface.chat_model_button();
@@ -943,18 +977,38 @@ fn a_begun_agent_chat_moves_between_its_own_agents_models_where_its_host_takes_o
 
     // While a reply runs: the choice is the next message's, and says so.
     surface.attempt = Some(koru_ai_core::InferenceAttemptId::new());
+    let notice_started = std::time::Instant::now();
     surface.choose_agent_model(agent("agent-claude"), "sonnet".into());
     assert_eq!(updates(&commands).len(), 1);
     let note = surface.copy_feedback.label().unwrap_or_default().to_owned();
-    assert_eq!(note, "Sonnet 4.6 · applies to your next message");
+    assert_eq!(
+        note,
+        "An answer is in progress. Sonnet 4.6 applies to your next message."
+    );
+    let until = surface.copy_feedback.maintenance_deadline().unwrap();
+    assert!(
+        surface
+            .copy_feedback
+            .visibility(until - std::time::Duration::from_millis(1))
+            > 0.0
+    );
+    assert!(until >= notice_started + std::time::Duration::from_secs(5));
+    surface.copy_feedback.maintain(until);
+    surface
+        .copy_feedback
+        .maintain(until + std::time::Duration::from_secs(1));
+    assert!(
+        surface.copy_feedback.label().is_none(),
+        "model notice expires rather than becoming status"
+    );
 }
 
 /// **The rail shows until the chat begins, and then it is gone** (the
 /// user: *once the chat is running, hide the model rail since we don't
 /// support switching models*). A new chat has every agent, *Favorites* and
 /// the **+**; from the first message the picker is the chat's own agent's
-/// list alone, in the rail's room — the panel keeps its size — with its
-/// footer as before, and no press, tooltip, Tab or arrow reaches a rail.
+/// list alone, in the rail's room, with context statistics below the model
+/// controls. No press, tooltip, Tab or arrow reaches a rail.
 #[test]
 fn the_rail_is_hidden_once_the_chat_has_begun() {
     let mut surface = picker_with_everything();
@@ -1003,7 +1057,15 @@ fn the_rail_is_hidden_once_the_chat_has_begun() {
     let spec = surface.picker_spec();
     assert!(spec.hide_rail && !spec.manage && spec.marks.is_empty());
     let after = surface.picker_geometry().unwrap();
-    assert_eq!(after.panel, before.panel, "the picker keeps its size");
+    let report = surface
+        .picker_spec()
+        .report
+        .expect("a begun chat includes context statistics");
+    assert_eq!(after.panel.w, before.panel.w, "the picker keeps its width");
+    assert!(
+        (after.panel.h - before.panel.h - report.height(after.panel.w)).abs() < 0.01,
+        "the report extends the panel below its existing model controls"
+    );
     assert_eq!(after.rail.w, 0.0);
     assert!(surface.picker_manage_rect(&after).is_none());
     // The list takes the rail's room: inset from the panel's start as
@@ -2860,6 +2922,8 @@ fn a_begun_chats_picker_tree_has_no_rail() {
     let content = one(elements::CONTENT);
     assert_eq!(records[content].parent, Some(picker));
     let panel = geometry.panel;
+    // The content fills the panel, and the context row is its last band
+    // (2026-12-02: "the rail goes all the way").
     assert_eq!(
         records[content].bounds,
         [
@@ -2868,8 +2932,10 @@ fn a_begun_chats_picker_tree_has_no_rail() {
             f64::from(panel.x + panel.w),
             f64::from(panel.y + panel.h),
         ],
-        "the content fills the panel"
+        "model controls fill the panel"
     );
+    let report = one(koru_agent_config_ui::picker::report::BAND);
+    assert_eq!(records[report].parent, Some(content));
     for part in [elements::SEARCH_ROW, elements::LIST, elements::FOOTER] {
         assert_eq!(records[one(part)].parent, Some(content), "{part}");
     }
@@ -2894,8 +2960,9 @@ fn a_begun_chats_picker_tree_has_no_rail() {
         .into_iter()
         .filter(|node| node.role == Role::Button)
         .collect();
-    // ↻; Low and High; Fast and 1M context. No mark, no +.
-    assert_eq!(buttons.len(), 5, "{buttons:?}");
+    // ↻; Low and High; Fast and 1M context; the *Context* row (2026-12-02).
+    // No mark, no +.
+    assert_eq!(buttons.len(), 6, "{buttons:?}");
     assert_eq!(
         buttons[0].name,
         Some(Name::Key(koru_i18n::Key::AiModelsRefresh))
@@ -3282,4 +3349,53 @@ fn the_footer_is_the_designs_size() {
         "*1M context* has more words than *Fast*"
     );
     assert!((context.x - (fast.x + fast.w + 6.0)).abs() < 0.01);
+}
+
+/// **The account strip's + in a chat** (2026-11-30: "the + didn't work"):
+/// a press on it asks the host to add an account for the chat's agent.
+#[test]
+fn the_account_strips_plus_asks_the_host_to_add_an_account() {
+    use cfg::{AccountChoice, accounts::ADD_KEY};
+    let mut surface = surface();
+    on_agent(
+        &mut surface,
+        "agent-claude",
+        "default",
+        ReasoningChoice::Default,
+    );
+    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: None,
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key: "claude".into(),
+        choices: vec![
+            choice(None, "Your own login", true),
+            choice(Some("a"), "steven@example.com", false),
+            choice(Some("b"), "ada@example.com", false),
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    open(&mut surface);
+    let (rect, panel) = surface.picker_read(|picker| {
+        let (geometry, _, frame) = picker.frame().expect("open");
+        (frame.node(ADD_KEY).map(|node| node.rect), geometry.panel)
+    });
+    let rect = rect.expect("the + is drawn");
+    assert!(
+        panel.contains(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+        "{rect:?} in {panel:?}"
+    );
+    surface.picker_mouse_down(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    assert_eq!(
+        surface.take_account_request(),
+        Some(crate::AccountRequest::Add("claude".into()))
+    );
 }

@@ -200,14 +200,14 @@ fn the_endpoint_offers_the_collaborator_alpn_only_while_registered() {
     // What a production build, which registers nothing, offers: exactly the
     // three protocols it offered before this channel existed.
     assert_eq!(
-        endpoint_alpns(false),
+        endpoint_alpns(crate::default_alpns(), false),
         vec![
             b"koru/replication/1".to_vec(),
             b"koru/pairing/1".to_vec(),
             b"koru/enrollment/1".to_vec(),
         ]
     );
-    assert!(endpoint_alpns(true).contains(&COLLABORATOR_ALPN_V1.to_vec()));
+    assert!(endpoint_alpns(crate::default_alpns(), true).contains(&COLLABORATOR_ALPN_V1.to_vec()));
     assert_eq!(COLLABORATOR_ALPN_V1, b"koru/collab/1");
     assert_eq!(
         collaborator_protocol().as_str().as_bytes(),
@@ -396,6 +396,7 @@ async fn sessions_cross_a_relay_only_path_in_both_directions() {
             relay_provider: RelayProviderConfig::CustomUrls(vec![relay_url.to_string()]),
             address_lookup: AddressLookupConfig::Disabled,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: crate::default_alpns(),
         },
         Limits::default(),
     )
@@ -497,6 +498,7 @@ async fn relay_only_collaborator_sessions_are_refused_while_relays_are_off() {
             relay_provider: RelayProviderConfig::CustomUrls(vec![relay_url.to_string()]),
             address_lookup: AddressLookupConfig::Disabled,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: crate::default_alpns(),
         },
         Limits::default(),
     )
@@ -685,6 +687,7 @@ async fn a_flood_of_strangers_stays_inside_the_caps_and_does_not_starve_own_devi
             via: None,
             display_name: None,
             build: None,
+            own_device: true,
         }],
         local_build: None,
     });
@@ -1530,6 +1533,7 @@ async fn a_collaborator_address_cannot_reach_arbitrary_hosts() {
             relay_provider: RelayProviderConfig::CustomUrls(vec![relay.url().to_string()]),
             address_lookup: AddressLookupConfig::Disabled,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: crate::default_alpns(),
         },
         Limits {
             dial: Duration::from_secs(6),
@@ -1789,6 +1793,7 @@ async fn an_unconfigured_relay_is_never_contacted() {
             relay_provider: RelayProviderConfig::CustomUrls(vec![relay.url().to_string()]),
             address_lookup: AddressLookupConfig::Disabled,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: crate::default_alpns(),
         },
         Limits {
             dial: Duration::from_secs(3),
@@ -2064,6 +2069,7 @@ async fn authenticated_connections_get_the_raised_window_and_strangers_do_not() 
             via: None,
             display_name: None,
             build: None,
+            own_device: true,
         }],
         local_build: None,
     });

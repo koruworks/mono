@@ -20,6 +20,7 @@ description = "Desktop host for Koru's public API gateway and embedded domain wo
 test-support = []
 
 [dependencies]
+koru-bots-engine = { path = "../koru-bots-engine" }
 # The Artifact Store the gateway worker hosts (D13): the SQLite database
 # and the service over it, composed beside the AI worker.
 koru-artifact-api = { path = "../koru-artifact-api" }
@@ -47,6 +48,7 @@ koru-network-bridge = { path = "../koru-network-bridge" }
 # that needs it (the Store today, auth's membership session next).
 koru-network-edge = { path = "../koru-network-edge" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
+koru-mcp-server = { path = "../koru-mcp-server" }
 # Auth, opened here once per root and handed to the workers that ask it.
 # `peer`: auth's membership session, hosted here beside the collaborator
 # channel it runs on.

@@ -133,11 +133,7 @@ fn definition_disposition(prepared_revision: u32, current_revision: u32) -> Reco
 }
 
 fn page_retry_needed(more: bool, dispositions: &[ReconcileDisposition]) -> bool {
-    dispositions.contains(&ReconcileDisposition::Retry)
-        || (more
-            && !dispositions
-                .iter()
-                .all(|item| *item == ReconcileDisposition::AwaitAuthorityWake))
+    more || dispositions.contains(&ReconcileDisposition::Retry)
 }
 
 pub struct BusScheduleEvents {
@@ -146,6 +142,7 @@ pub struct BusScheduleEvents {
     ledger: SharedLedger,
     ctx: EmitContext,
     prepared_cursor: Option<SchedulePublicationCursor>,
+    ready_cursor: Option<(i64, i64, koru_delegate_core::EventId)>,
     reconcile_gate: Option<Arc<ScheduleEventAuthorityGate>>,
 }
 
@@ -162,6 +159,7 @@ impl BusScheduleEvents {
             ledger,
             ctx: EmitContext::system(COMPONENT),
             prepared_cursor: None,
+            ready_cursor: None,
             reconcile_gate: None,
         }
     }
@@ -554,6 +552,31 @@ impl BusScheduleEvents {
             })
     }
 
+    // Routine envelopes share this ordinary outbox. Classify through the
+    // Schedule header before changing any retained publication row.
+    fn ordinary_schedule(&self, schedule: SchedulePublicationRef) -> Result<bool, ()> {
+        let document = match self.authoritative_document(schedule) {
+            Ok(document) => document,
+            Err(error)
+                if matches!(
+                    error.code(),
+                    koru_store_core::Code::DocumentNotFound
+                        | koru_store_core::Code::WorkspaceNotFound
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(_) => return Err(()),
+        };
+        let header = document.header().map_err(|_| ())?;
+        Ok(header.schedule == schedule.schedule
+            && header.definition.routine.is_none()
+            && !matches!(
+                header.definition.template.scope,
+                koru_delegate_core::WorkspaceScope::BotFolder { .. }
+            ))
+    }
+
     fn reconcile_created_authority(
         &mut self,
         record: &SchedulePublicationRecord,
@@ -605,8 +628,13 @@ impl BusScheduleEvents {
         &mut self,
         record: SchedulePublicationRecord,
     ) -> PortResult<ReconcileDisposition> {
-        // Parse and validate before consulting authority. An invalid prepared
-        // body can never be made publishable; it is still safe to abandon.
+        match self.ordinary_schedule(record.schedule) {
+            Ok(true) => {}
+            Ok(false) => return Ok(ReconcileDisposition::AwaitAuthorityWake),
+            Err(()) => return Ok(ReconcileDisposition::Retry),
+        }
+        // After proving ordinary ownership, validate before reconciling the
+        // fact. An invalid ordinary body can never be made publishable.
         if Self::parse(&record).is_err() {
             self.ledger
                 .abandon_schedule_publication(record.event)
@@ -796,24 +824,35 @@ impl ScheduleEvents for BusScheduleEvents {
     }
 
     fn drain_ready(&mut self, limit: usize) -> PortResult<ScheduleEventMaintenance> {
-        for _ in 0..limit {
-            let Some(record) = self
+        if limit == 0 {
+            return Ok(ScheduleEventMaintenance {
+                retry_needed: false,
+            });
+        }
+        let mut rows = self
+            .ledger
+            .ready_schedule_publications_after(self.ready_cursor, limit.saturating_add(1))
+            .map_err(|error| Self::error("schedule_event_ledger", error))?;
+        if rows.is_empty() && self.ready_cursor.take().is_some() {
+            rows = self
                 .ledger
-                .ready_schedule_publications(1)
-                .map_err(|error| Self::error("schedule_event_ledger", error))?
-                .pop()
-            else {
-                break;
-            };
-            if !self.drain_one(record)? {
-                break;
+                .ready_schedule_publications_after(None, limit.saturating_add(1))
+                .map_err(|error| Self::error("schedule_event_ledger", error))?;
+        }
+        let mut retry_needed = rows.len() > limit;
+        rows.truncate(limit);
+        for record in rows {
+            self.ready_cursor = Some((
+                record.ready_at_ms.expect("ready query"),
+                record.queued_at_ms,
+                record.event,
+            ));
+            match self.ordinary_schedule(record.schedule) {
+                Ok(true) => retry_needed |= !self.drain_one(record)?,
+                Ok(false) => {}
+                Err(()) => retry_needed = true,
             }
         }
-        let retry_needed = !self
-            .ledger
-            .ready_schedule_publications(1)
-            .map_err(|error| Self::error("schedule_event_ledger", error))?
-            .is_empty();
         Ok(ScheduleEventMaintenance { retry_needed })
     }
 
@@ -830,9 +869,8 @@ impl ScheduleEvents for BusScheduleEvents {
             // schedule. A lone failed row is reached again after cursor wrap.
             self.prepared_cursor = Some(next_cursor);
         }
-        // Keep walking a recovered backlog after this batch made progress.
-        // A prefix made entirely of authority-ambiguous historical definitions
-        // must not become an idle polling loop.
+        // Walk every bounded page once, including retired prefixes. Stop at
+        // the end when all remaining rows only need a future authority wake.
         Ok(ScheduleEventMaintenance {
             retry_needed: page_retry_needed(more_prepared, &dispositions),
         })

@@ -541,3 +541,34 @@ fn an_evernote_callout_imports_as_a_box_with_its_lines_inside() {
     assert_eq!(document.read(only_list[0]).unwrap().kind, Kind::ListBlock);
     assert!(document.effective_schema_version() >= 5);
 }
+
+/// The report this exists for: one note whose text was wrapped in the source
+/// ended the import of a 31,000-note export with "a text node holds one line".
+#[test]
+fn a_line_break_inside_text_is_a_space_and_never_a_refused_row() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>wrapped\n   across\r\nlines</div><div>\n  <b>bold</b>\n<i>then</i> plain \n</div><div>kept  as   typed</div></en-note>",
+    );
+    assert!(warnings.is_empty());
+    row_with_text(&document, "wrapped across lines");
+    // Nothing at the start of a row, one space between the two runs, and the
+    // space the source already had is not doubled.
+    row_with_text(&document, "bold then plain ");
+    // Spaces with no line break in them are the author's.
+    row_with_text(&document, "kept  as   typed");
+}
+
+#[test]
+fn folding_line_breaks_leaves_other_text_untouched() {
+    assert!(matches!(
+        fold_line_breaks("no break  here\t", false),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert_eq!(fold_line_breaks("a\nb", false), "a b");
+    assert_eq!(fold_line_breaks("a \n\t b", false), "a b");
+    assert_eq!(fold_line_breaks("\n  lead", true), "lead");
+    assert_eq!(fold_line_breaks("\n  lead", false), " lead");
+    assert_eq!(fold_line_breaks("tail\r\n", false), "tail ");
+    assert_eq!(fold_line_breaks("\n", true), "");
+    assert_eq!(fold_line_breaks("café\nnaïve", false), "café naïve");
+}

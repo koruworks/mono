@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The review card under the pointer and the keyboard: hover and tooltips
+//! from what was drawn, the result's words selectable as a chat reply's are
+//! (a drag, a double click, `Ctrl+C`, `Ctrl+L`), and the reply actions a
+//! chat reply has — copy the whole result, save it as a document.
+use super::*;
+use parley::editing::Selection;
+
+/// One block of the result, laid out as a chat reply's block is.
+pub(crate) struct CardBlock {
+    pub block: crate::layout_cache::BlockLayout,
+    /// Where the block's text starts in [`WordsLayout::text`].
+    pub start: usize,
+    /// The block's top, from the words' top.
+    pub top: f32,
+}
+
+impl CardBlock {
+    /// Text a selection can land in: not a table, picture or rule.
+    fn selectable(&self) -> bool {
+        self.block.table.is_none() && self.block.image.is_none() && !self.block.text.is_empty()
+    }
+}
+
+/// The result as last laid out, at the width it was laid out for.
+/// **Drawn as the chat draws a reply** (2026-11-23): the same Markdown
+/// blocks — headings, lists, emphasis, tables — not its raw source.
+pub(crate) struct WordsLayout {
+    pub source: String,
+    pub width: f32,
+    /// The blocks' text, joined as their copy reads: what a selection
+    /// indexes, in bytes.
+    pub text: String,
+    pub blocks: std::rc::Rc<Vec<CardBlock>>,
+    pub height: f32,
+}
+
+impl WordsLayout {
+    fn new(engine: &mut TextEngine, source: &str, width: f32) -> Self {
+        let mut text = String::new();
+        let mut top = 0.0;
+        let mut blocks: Vec<CardBlock> = Vec::new();
+        for block in koru_ai_core::finalize_markdown(MessageId::from_uuid(Uuid::nil()), source) {
+            if let Some(previous) = blocks.last() {
+                top += previous.block.gap_after();
+            }
+            let block = crate::render_chat_block(engine, block.id, &block.markdown, width);
+            let card = CardBlock {
+                start: 0,
+                top,
+                block,
+            };
+            top += card.block.height();
+            let card = if card.selectable() {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                let start = text.len();
+                text.push_str(&card.block.text);
+                CardBlock { start, ..card }
+            } else {
+                CardBlock {
+                    start: text.len(),
+                    ..card
+                }
+            };
+            blocks.push(card);
+        }
+        Self {
+            source: source.to_owned(),
+            width,
+            text,
+            blocks: std::rc::Rc::new(blocks),
+            height: top,
+        }
+    }
+
+    /// The text block at `y` from the words' top — the one under it, or
+    /// while dragging (`nearest`), the last one starting above it.
+    fn block_at(&self, y: f32, nearest: bool) -> Option<&CardBlock> {
+        let mut text = self.blocks.iter().filter(|block| block.selectable());
+        if !nearest {
+            return text.find(|b| y >= b.top && y < b.top + b.block.height());
+        }
+        let first = self.blocks.iter().find(|block| block.selectable());
+        text.filter(|b| b.top <= y).last().or(first)
+    }
+
+    /// The block holding byte `index` of [`Self::text`].
+    fn block_of(&self, index: usize) -> Option<&CardBlock> {
+        self.blocks
+            .iter()
+            .filter(|block| block.selectable() && block.start <= index)
+            .last()
+    }
+}
+
+impl ChatSurface {
+    /// What the card shows: the selected result, or — while the next one
+    /// loads after a skip or an arrow — the one it showed last, so the card
+    /// changes its content in place instead of emptying and growing back.
+    pub(crate) fn review_displayed(&self) -> Option<&wire::ReviewDetail> {
+        self.review.selected.as_ref().or(self.review.shown.as_ref())
+    }
+
+    /// The result laid out at `width`, reused while neither changes.
+    pub(super) fn review_words_layout(
+        &mut self,
+        source: &str,
+        width: f32,
+    ) -> (std::rc::Rc<Vec<CardBlock>>, f32) {
+        let fresh = self
+            .review
+            .words
+            .as_ref()
+            .is_some_and(|words| words.source == source && (words.width - width).abs() < 0.5);
+        if !fresh {
+            self.review.words = Some(WordsLayout::new(&mut self.engine, source, width));
+        }
+        let words = self.review.words.as_ref().unwrap();
+        (words.blocks.clone(), words.height)
+    }
+
+    /// The byte of the words under `(x, y)`, when the point is on them and
+    /// inside the card's visible body — or, while dragging (`nearest`), the
+    /// nearest place in them.
+    fn review_text_index(&self, x: f32, y: f32, nearest: bool) -> Option<usize> {
+        let at = self.review.words_at?;
+        let body = self.review.body?;
+        if !nearest && (!at.contains(x, y) || !body.contains(x, y)) {
+            return None;
+        }
+        let words = self.review.words.as_ref()?;
+        let block = words.block_at(y - at.y, nearest)?;
+        let (dx, dy) = block.block.text_offset();
+        let local = Selection::from_point(
+            &block.block.layout,
+            x - at.x - dx,
+            y - at.y - block.top - dy,
+        )
+        .focus()
+        .index()
+        .min(block.block.text.len());
+        Some(block.start + local)
+    }
+
+    pub(super) fn review_selection_range(&self) -> Option<std::ops::Range<usize>> {
+        let (anchor, focus) = self.review.selection?;
+        let len = self.review.words.as_ref()?.text.len();
+        let range = anchor.min(focus).min(len)..anchor.max(focus).min(len);
+        (!range.is_empty()).then_some(range)
+    }
+
+    /// The selected part of the result's words.
+    pub(crate) fn review_selected_text(&self) -> Option<String> {
+        let range = self.review_selection_range()?;
+        let words = self.review.words.as_ref()?;
+        words
+            .text
+            .get(range)
+            .filter(|piece| !piece.is_empty())
+            .map(str::to_owned)
+    }
+
+    pub(crate) fn clear_review_selection(&mut self) -> bool {
+        self.review.selecting = false;
+        let had = self.review.selection.take().is_some();
+        // The pill offered for these words goes with them.
+        if had && self.selected_response_text().is_none() {
+            self.add_pill.hide();
+        }
+        had
+    }
+
+    /// Where the selection starts, on screen: its first line's top and
+    /// bottom and its first character's left edge, for the *Add to chat*
+    /// pill over it.
+    pub(crate) fn review_selection_start(&self) -> Option<(f32, f32, f32)> {
+        use parley::editing::Cursor;
+        use parley::layout::Affinity;
+        let range = self.review_selection_range()?;
+        let words = self.review.words.as_ref()?;
+        let at = self.review.words_at?;
+        let block = words.block_of(range.start)?;
+        let local = (range.start - block.start).min(block.block.text.len());
+        let caret = Cursor::from_byte_index(&block.block.layout, local, Affinity::Downstream)
+            .geometry(&block.block.layout, 1.0);
+        let (dx, dy) = block.block.text_offset();
+        let at = Rect::new(at.x + dx, at.y + block.top + dy, at.w, at.h);
+        let top = at.y + caret.y0 as f32;
+        // A first line scrolled out of the card's body offers nothing.
+        if !self
+            .review
+            .body
+            .is_some_and(|body| body.contains(at.x, top.max(body.y)))
+        {
+            return None;
+        }
+        Some((at.x + caret.x0 as f32, top, at.y + caret.y1 as f32))
+    }
+
+    /// **The link in the result's words under `(x, y)`**, on the card's
+    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
+    /// reply's links are.
+    ///
+    /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
+    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+        let at = self.review.words_at?;
+        let body = self.review.body?;
+        if !at.contains(x, y) || !body.contains(x, y) {
+            return None;
+        }
+        let words = self.review.words.as_ref()?;
+        let local = y - at.y;
+        let block = words
+            .blocks
+            .iter()
+            .find(|block| local >= block.top && local < block.top + block.block.height())?;
+        block
+            .block
+            .link_at(x - at.x, local - block.top)
+            .map(|hit| hit.url.to_owned())
+    }
+
+    /// A press in the result's words starts a selection there.
+    /// **The card's cursor** where it covers the pointer (Steven,
+    /// 2026-11-27: "hover on ok shows the text cursor. same goes for the
+    /// dropdown chevron"): the I-beam in its words, the arrow on all the
+    /// rest — never the I-beam of the reply it lies over.
+    pub(crate) fn review_cursor(&self, x: f32, y: f32) -> Option<winit::window::CursorIcon> {
+        use winit::window::CursorIcon;
+        if !self.review_covers(x, y) {
+            return None;
+        }
+        let on_target = self
+            .review
+            .targets
+            .iter()
+            .any(|(_, at, _)| at.contains(x, y));
+        Some(
+            if !on_target && self.review_text_index(x, y, false).is_some() {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            },
+        )
+    }
+
+    pub(super) fn review_text_press(&mut self, x: f32, y: f32) -> bool {
+        let Some(index) = self.review_text_index(x, y, false) else {
+            return false;
+        };
+        self.review.selection = Some((index, index));
+        self.review.selecting = true;
+        true
+    }
+
+    /// A double click in the result's words selects the word under it.
+    pub(crate) fn review_double_click(&mut self, x: f32, y: f32) -> Option<bool> {
+        if !self.review.open {
+            return None;
+        }
+        let at = self.review.words_at?;
+        self.review_text_index(x, y, false)?;
+        let words = self.review.words.as_ref()?;
+        let block = words.block_at(y - at.y, false)?;
+        let word = Selection::word_from_point(&block.block.layout, x - at.x, y - at.y - block.top);
+        let len = block.block.text.len();
+        self.review.selection = Some((
+            block.start + word.anchor().index().min(len),
+            block.start + word.focus().index().min(len),
+        ));
+        self.review.selecting = false;
+        self.show_add_pill();
+        Some(true)
+    }
+
+    /// The pointer moved: a selection being dragged follows it, and the
+    /// control under it changes its hover. `true` when either repaints.
+    pub(crate) fn review_pointer(&mut self, old: (f32, f32), x: f32, y: f32) -> bool {
+        if !self.review.open {
+            return false;
+        }
+        // Dragging the top edge: up grows the card, down shrinks it.
+        if let Some((from, height)) = self.review.resizing {
+            let tallest = self.review.room.max(MIN_PANEL_H);
+            let to = (height + from - y).clamp(MIN_PANEL_H, tallest);
+            let changed = super::remembered_height() != Some(to);
+            super::remember_height(Some(to));
+            return changed;
+        }
+        let mut changed = false;
+        let (px, py) = self.review.pressed_at;
+        let on_link = self.review.pressed_link.is_some()
+            && (x - px).abs() < LINK_SLOP
+            && (y - py).abs() < LINK_SLOP;
+        if self.review.selecting
+            && !on_link
+            && let Some(index) = self.review_text_index(x, y, true)
+            && let Some((anchor, focus)) = self.review.selection
+            && focus != index
+        {
+            self.review.selection = Some((anchor, index));
+            changed = true;
+        }
+        changed || self.review_target_at(old.0, old.1) != self.review_target_at(x, y)
+    }
+
+    /// A drag in the words ended: *Add to chat* is offered over what it
+    /// selected, as over a reply's selection.
+    pub(crate) fn review_release(&mut self) -> bool {
+        if self.review.resizing.take().is_some() {
+            return true;
+        }
+        let released = std::mem::take(&mut self.review.selecting);
+        let link = self.review.pressed_link.take();
+        if released && self.review_selected_text().is_some() {
+            self.show_add_pill();
+            return true;
+        }
+        // A press on a link that did not become a selection follows it.
+        if let Some(url) = link {
+            self.review.selection = None;
+            return self.follow_link(&url);
+        }
+        released
+    }
+
+    /// Whether `(x, y)` is on the card's top edge, which a drag moves —
+    /// or a drag of it is under way.
+    pub(crate) fn review_grip_at(&self, x: f32, y: f32) -> bool {
+        self.review.resizing.is_some()
+            || self.review.open
+                && !self.review_full()
+                && self.review.panel.is_some_and(|panel| {
+                    x >= panel.x && x <= panel.x + panel.w && (y - panel.y).abs() <= GRIP
+                })
+    }
+
+    /// The control drawn under `(x, y)`, enabled or not.
+    pub(super) fn review_target_at(&self, x: f32, y: f32) -> Option<Part> {
+        self.review
+            .targets
+            .iter()
+            .find(|(_, rect, _)| rect.contains(x, y))
+            .map(|(part, _, _)| *part)
+    }
+
+    /// The tooltip of the card's icon buttons and of Skip: the name, and
+    /// the shortcut on its second line where there is one.
+    pub(crate) fn review_tooltip_at(&self, x: f32, y: f32) -> Option<TooltipContent> {
+        let (part, rect, _) = *self
+            .review
+            .targets
+            .iter()
+            .find(|(_, rect, _)| rect.contains(x, y))?;
+        let (words, shortcut) = match part {
+            Part::Previous => (
+                Words::BotsReviewPrevious,
+                Some(koru_keys::ShortcutId::ReviewPrevious),
+            ),
+            Part::Next => (
+                Words::BotsReviewNext,
+                Some(koru_keys::ShortcutId::ReviewNext),
+            ),
+            // The page's *Back to chat* says what it does in its own words.
+            Part::Close if PAGE => return None,
+            Part::Close => (Words::ViewerClose, None),
+            Part::Expand => (Words::BotsReviewFullView, None),
+            Part::Collapse => (Words::BotsReviewLeaveFullView, None),
+            Part::EditRoutine => (Words::BotsRoutineInstructions, None),
+            Part::Copy => (Words::AiReplyCopy, None),
+            Part::Save => (Words::AiReplySave, None),
+            Part::Skip => (
+                Words::BotsReviewSkipToNext,
+                Some(koru_keys::ShortcutId::ReviewSkip),
+            ),
+            Part::EditDraft => (Words::BotsReviewEditDraft, None),
+            Part::Count => (Words::BotsReviewCountMenu, None),
+            Part::ShowEvery => (Words::BotsReviewShowEvery, None),
+            Part::Show(_)
+            | Part::ClearAll
+            | Part::ClearThese
+            | Part::ConfirmClear
+            | Part::ConfirmPause
+            | Part::CancelClear
+            | Part::More
+            | Part::Retry
+            | Part::Ok
+            | Part::RunAgain
+            | Part::Action(_)
+            | Part::Open(_)
+            | Part::OpenConversation
+            | Part::RunDetails
+            | Part::RunFailedOnly
+            | Part::RunShowAll => return None,
+        };
+        Some(
+            TooltipContent::new(
+                0x7265_7669_6577_0000 | part.code(),
+                rect,
+                t(self.lang, words),
+            )
+            .with_optional_shortcut(
+                shortcut.and_then(|id| koru_keys::show_hint(id, koru_keys::Section::Tooltip)),
+            ),
+        )
+    }
+
+    /// Copy the whole result. A result the engine sends in parts is read
+    /// to its end first; the parts land in [`State::copying`].
+    pub(super) fn copy_review(&mut self, bot: BotId) -> bool {
+        let Some(detail) = self.review_displayed() else {
+            return false;
+        };
+        if detail.offset == 0 && detail.next.is_none() {
+            koru_ui::clipboard::put_plain(&detail.text);
+            self.show_copy_feedback("Copied");
+            return true;
+        }
+        let occurrence = detail.item.occurrence;
+        if self.review.pending.is_some() && !self.review.failed {
+            return false;
+        }
+        self.review.copying = Some((occurrence, String::new()));
+        self.request_review(wire::Command::Review {
+            bot,
+            occurrence,
+            offset: 0,
+        })
+    }
+
+    /// One part of a result being copied arrived: read on, or copy.
+    pub(super) fn copied_part(
+        &mut self,
+        bot: BotId,
+        occurrence: Uuid,
+        detail: wire::ReviewDetail,
+    ) -> bool {
+        let Some((_, mut words)) = self.review.copying.take() else {
+            return false;
+        };
+        words.push_str(&detail.text);
+        match detail.next {
+            Some(next) if next > detail.offset => {
+                self.review.copying = Some((occurrence, words));
+                self.request_review(wire::Command::Review {
+                    bot,
+                    occurrence,
+                    offset: next,
+                })
+            }
+            _ => {
+                koru_ui::clipboard::put_plain(&words);
+                self.show_copy_feedback("Copied");
+                true
+            }
+        }
+    }
+
+    /// Save opens the chat's own name prompt, named after the Routine.
+    pub(super) fn ask_review_save_name(&mut self) -> bool {
+        let Some(detail) = self.review_displayed() else {
+            return false;
+        };
+        let (reply, name) = (detail.item.reply, detail.item.name.clone());
+        self.selected_destination = 0;
+        self.save_name.set_text(&mut self.engine, &name);
+        self.destination_open = Some(MessageId::from_uuid(reply));
+        self.focus = Focus::SaveName;
+        true
+    }
+
+    /// The name prompt's Save for a Routine result: the engine's copy of
+    /// the whole result becomes a page in the Bot's workspace. An uncertain
+    /// answer keeps the request, so saving again under the same name finds
+    /// the page instead of making a second one. `None` when `message` is
+    /// not the result on the card.
+    pub(crate) fn save_review_result(&mut self, message: MessageId) -> Option<bool> {
+        let (bot, _, _) = self.review_subject()?;
+        let detail = self.review_displayed()?;
+        if detail.item.reply != message.as_uuid() {
+            return None;
+        }
+        let occurrence = detail.item.occurrence;
+        let typed = self.save_name.value().trim().to_owned();
+        let title = if typed.is_empty() {
+            detail.item.name.clone()
+        } else {
+            typed
+        };
+        let command = match &self.review.saving {
+            Some(
+                kept @ wire::Command::SaveReview {
+                    occurrence: kept_occurrence,
+                    title: kept_title,
+                    ..
+                },
+            ) if *kept_occurrence == occurrence && *kept_title == title => kept.clone(),
+            _ => wire::Command::SaveReview {
+                id: Uuid::new_v4(),
+                bot,
+                occurrence,
+                title,
+                document: Uuid::new_v4(),
+            },
+        };
+        self.destination_open = None;
+        self.focus = Focus::Composer;
+        self.review.saving = Some(command.clone());
+        // Another card request is in flight: the save follows it.
+        if self.review.pending.is_some() && !self.review.failed {
+            self.review.save_waiting = true;
+            return Some(true);
+        }
+        Some(self.request_review(command))
+    }
+}

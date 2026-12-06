@@ -3,14 +3,14 @@
 use super::*;
 
 #[test]
-fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refuses() {
+fn schema_18_upgrades_without_changing_existing_documents_and_older_reader_refuses() {
     let mut connection = crate::db::open_in_memory().unwrap();
-    let eighteen = super::super::MIGRATIONS
+    let nineteen = super::super::MIGRATIONS
         .iter()
-        .position(|step| step.to == 18)
+        .position(|step| step.to == 19)
         .unwrap();
-    let steps = &super::super::MIGRATIONS[..eighteen];
-    crate::db::migrate(&mut connection, "workspace.db", steps, 17).unwrap();
+    let steps = &super::super::MIGRATIONS[..nineteen];
+    crate::db::migrate(&mut connection, "workspace.db", steps, 18).unwrap();
     let mut old = SqliteWorkspace { connection };
     let document = DocumentId::new();
     let at = koru_store_core::model::Timestamp::from_millis(123);
@@ -33,11 +33,11 @@ fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refus
     crate::db::migrate(
         &mut upgraded.connection,
         "workspace.db",
-        &super::super::MIGRATIONS[..=eighteen],
-        18,
+        &super::super::MIGRATIONS[..=nineteen],
+        19,
     )
     .unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(upgraded.schema_version().unwrap(), 19);
     let after = upgraded.document(document).unwrap().unwrap();
     assert_eq!(after.version_vector, before.version_vector);
     assert_eq!(after.frontiers, before.frontiers);
@@ -47,12 +47,12 @@ fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refus
         retained
     );
     assert_eq!(
-        crate::db::migrate(&mut upgraded.connection, "workspace.db", steps, 17)
+        crate::db::migrate(&mut upgraded.connection, "workspace.db", steps, 18)
             .unwrap_err()
             .code(),
         Code::SchemaTooNew
     );
-    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(upgraded.schema_version().unwrap(), 19);
     assert!(upgraded.document(document).unwrap().is_some());
 }
 

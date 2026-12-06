@@ -33,6 +33,67 @@ pub(super) enum BranchPlan {
     Copy(Box<BranchCopy>, Vec<BranchFolder>),
 }
 
+/// Visibility-filtered reads cannot establish that a destination is unused.
+pub(super) fn require_ordinary_branch_destination(
+    repository: &Repository,
+    destination: ChatId,
+) -> ApiResult<()> {
+    if repository
+        .is_retired_bot_chat(destination)
+        .map_err(ai_failure)?
+    {
+        return Err(branch_identity_conflict());
+    }
+    Ok(())
+}
+
+fn branch_identity_conflict() -> Failure {
+    failure(
+        "idempotency_conflict",
+        "This chat identity was already used for another branch.",
+        false,
+    )
+}
+
+pub(super) fn require_unreserved_branch(
+    branching: &HashSet<ChatId>,
+    chat: ChatId,
+) -> ApiResult<()> {
+    if branching.contains(&chat) {
+        return Err(failure(
+            "chat_busy",
+            "This branch is still being made.",
+            true,
+        ));
+    }
+    Ok(())
+}
+
+/// Only this copy's fresh attachment identities belong to its rollback.
+pub(super) fn commit_branch_copy(
+    repository: &mut Repository,
+    cleanup: &Cleanup,
+    copy: &BranchCopy,
+) -> ApiResult<()> {
+    let committed = (|| {
+        require_ordinary_branch_destination(repository, copy.chat.id)?;
+        if repository.chat(copy.chat.id).map_err(ai_failure)?.is_some() {
+            return Err(branch_identity_conflict());
+        }
+        repository.create_branch(copy).map_err(ai_failure)
+    })();
+    if committed.is_err() {
+        cleanup.submit(CleanupJob::RemoveAttachments(
+            copy.attachments
+                .iter()
+                .filter(|record| record.attachment.source != AttachmentSource::Path)
+                .map(|record| (record.chat_id, record.attachment.id))
+                .collect(),
+        ));
+    }
+    committed
+}
+
 impl WorkerState {
     // ----- rows, for the caller's thread --------------------------------
 
@@ -45,7 +106,7 @@ impl WorkerState {
     ) -> ApiResult<koru_ai_core::ProfileId> {
         authorize(&context, AiScope::Chat)?;
         self.admit_chat_work(Some(chat))?;
-        let chat = self.require_attachment_chat(chat)?;
+        let chat = self.require_attachment_chat(&context, chat)?;
         let granted = self
             .repository
             .chat_tool_policy(chat.id)
@@ -79,7 +140,7 @@ impl WorkerState {
     ) -> ApiResult<Option<AttachmentRecord>> {
         authorize(&context, AiScope::Chat)?;
         self.admit_chat_work(Some(chat))?;
-        self.require_attachment_chat(chat)?;
+        self.require_attachment_chat(&context, chat)?;
         match self.repository.attachment(id).map_err(ai_failure)? {
             Some(record) if record.chat_id != chat => Err(attachment_failure(
                 attachment_codes::CONFLICT,
@@ -99,7 +160,7 @@ impl WorkerState {
     ) -> ApiResult<StageAnswer> {
         authorize(&context, AiScope::Chat)?;
         self.admit_chat_work(Some(record.chat_id))?;
-        self.require_attachment_chat(record.chat_id)?;
+        self.require_attachment_chat(&context, record.chat_id)?;
         let id = record.attachment.id;
         if let Some(origin) = &record.attachment.origin {
             // A revoked grant while the blocking copy ran cannot publish a
@@ -148,7 +209,15 @@ impl WorkerState {
         ids: &[ChatAttachmentId],
     ) -> ApiResult<Vec<AttachmentRecord>> {
         authorize(&context, AiScope::Chat)?;
-        self.require_attachment_chat(chat)?;
+
+        let stored = self
+            .repository
+            .chat(chat)
+            .map_err(ai_failure)?
+            .ok_or_else(not_found)?;
+        if !is_agent_provider(&stored.current_model.provider) {
+            return Err(attachments_unsupported());
+        }
         ids.iter()
             .map(|id| {
                 self.repository
@@ -160,7 +229,9 @@ impl WorkerState {
             .collect()
     }
 
-    fn require_attachment_chat(&self, chat: ChatId) -> ApiResult<Chat> {
+    /// Attachments belong only to an ordinary agent chat.
+    fn require_attachment_chat(&self, context: &RequestContext, chat: ChatId) -> ApiResult<Chat> {
+        authorize(context, AiScope::Chat)?;
         let chat = self
             .repository
             .chat(chat)
@@ -323,12 +394,8 @@ impl WorkerState {
         request: BranchChatRequest,
         reply: SyncSender<ApiResult<BranchChatResponse>>,
     ) {
-        if self.branching.contains(&request.branch_chat_id) {
-            let _ = reply.send(Err(failure(
-                "chat_busy",
-                "This branch is still being made.",
-                true,
-            )));
+        if let Err(error) = require_unreserved_branch(&self.branching, request.branch_chat_id) {
+            let _ = reply.send(Err(error));
             return;
         }
         match self.branch_chat(context.clone(), source, request) {
@@ -376,14 +443,11 @@ impl WorkerState {
             )));
             return;
         }
-        let answer = match self.repository.create_branch(&copy) {
+        let answer = match commit_branch_copy(&mut self.repository, &self.cleanup, &copy) {
             Ok(()) => self
                 .read_chat(context, branch)
                 .map(|transcript| BranchChatResponse { transcript }),
-            Err(error) => {
-                self.cleanup.submit(CleanupJob::RemoveChat(branch));
-                Err(ai_failure(error))
-            }
+            Err(error) => Err(error),
         };
         let _ = reply.send(answer);
     }

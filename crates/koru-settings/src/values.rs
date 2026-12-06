@@ -552,6 +552,11 @@ pub enum FontSetting {
     /// Use this installed family, by name. On a computer without it the role
     /// draws its default and the choice is kept for one that has it.
     Installed(FamilyName),
+    /// Use whatever the app font is, now and later: a document font set to
+    /// *Same as app* follows an App font change rather than copying the face
+    /// (Steven, 2026-12-02). Persists as `app`. The app font itself cannot
+    /// follow itself, so for it this reads as following the default.
+    FollowApp,
 }
 
 impl FontSetting {
@@ -560,7 +565,7 @@ impl FontSetting {
     pub fn family(&self) -> Option<FontFamily> {
         match self {
             Self::Chosen(family) => Some(*family),
-            Self::FollowDefault | Self::Installed(_) => None,
+            Self::FollowDefault | Self::FollowApp | Self::Installed(_) => None,
         }
     }
 
@@ -568,7 +573,7 @@ impl FontSetting {
     pub fn installed(&self) -> Option<&FamilyName> {
         match self {
             Self::Installed(name) => Some(name),
-            Self::FollowDefault | Self::Chosen(_) => None,
+            Self::FollowDefault | Self::FollowApp | Self::Chosen(_) => None,
         }
     }
 
@@ -576,6 +581,9 @@ impl FontSetting {
     /// installed family, anything else a bundled one. A name that is not
     /// storable follows the default.
     pub fn parse_file_value(value: &str) -> Self {
+        if value.trim() == Self::FOLLOW_APP_FILE_VALUE {
+            return Self::FollowApp;
+        }
         match value.strip_prefix("family:") {
             Some(name) => FamilyName::new(name).map_or(Self::FollowDefault, Self::Installed),
             None => Self::Chosen(FontFamily::parse(value)),
@@ -588,8 +596,13 @@ impl FontSetting {
             Self::FollowDefault => None,
             Self::Chosen(family) => Some(family.token().to_owned()),
             Self::Installed(name) => Some(format!("family:{}", name.as_str())),
+            Self::FollowApp => Some(Self::FOLLOW_APP_FILE_VALUE.to_owned()),
         }
     }
+
+    /// `preferences.conf`'s spelling of [`Self::FollowApp`]: not a family
+    /// token, so no bundled family can be read as it.
+    pub const FOLLOW_APP_FILE_VALUE: &'static str = "app";
 }
 
 /// A document's body text size, in px: one of the sizes Settings offers.
@@ -671,6 +684,87 @@ pub enum DocTextSizeSetting {
 impl DocTextSizeSetting {
     /// The chosen size, or `None` while the default applies.
     pub fn chosen(self) -> Option<DocTextSize> {
+        match self {
+            Self::FollowDefault => None,
+            Self::Chosen(size) => Some(size),
+        }
+    }
+}
+
+/// The app's own text size, in px: menus, the sidebar, controls and chats.
+/// The base the app's other text steps are set from, so a person who wants
+/// larger text picks a whole size here rather than zooming to 110 %, where
+/// every size lands between pixels (Steven, 2026-12-01).
+///
+/// A closed set, like [`DocTextSize`], for the same reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct AppTextSize(u8);
+
+impl AppTextSize {
+    /// Every size offered, smallest first. Chrome's rows are built around
+    /// 14; above 18 is what zoom is for.
+    pub const ALL: [u8; 5] = [14, 15, 16, 17, 18];
+    /// The default: the app's 14 px text.
+    pub const DEFAULT: Self = Self(14);
+
+    pub fn new(px: u8) -> Option<Self> {
+        Self::ALL.contains(&px).then_some(Self(px))
+    }
+
+    pub fn px(self) -> u8 {
+        self.0
+    }
+
+    /// Read an `app_text_size=` value, or `None` for anything not offered.
+    pub fn parse(text: &str) -> Option<Self> {
+        text.trim().parse::<u8>().ok().and_then(Self::new)
+    }
+}
+
+impl TryFrom<u8> for AppTextSize {
+    type Error = String;
+
+    fn try_from(px: u8) -> Result<Self, Self::Error> {
+        Self::new(px).ok_or_else(|| format!("an app text size is one of {:?}", Self::ALL))
+    }
+}
+
+impl From<AppTextSize> for u8 {
+    fn from(size: AppTextSize) -> Self {
+        size.0
+    }
+}
+
+impl schemars::JsonSchema for AppTextSize {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("AppTextSize")
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "integer",
+            "enum": Self::ALL,
+        })
+    }
+}
+
+/// What the app text size is set to: the shape of [`DocTextSizeSetting`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTextSizeSetting {
+    /// This build's default size, now and later.
+    #[default]
+    FollowDefault,
+    /// This size, whatever the build's default becomes.
+    Chosen(AppTextSize),
+}
+
+impl AppTextSizeSetting {
+    /// The chosen size, or `None` while the default applies.
+    pub fn chosen(self) -> Option<AppTextSize> {
         match self {
             Self::FollowDefault => None,
             Self::Chosen(size) => Some(size),

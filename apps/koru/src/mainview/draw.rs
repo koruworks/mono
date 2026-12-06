@@ -152,6 +152,9 @@ impl MainView {
         pointer: (f32, f32),
     ) {
         self.refresh_shared_read_only(workspace);
+        // The pages Bots made, read since the last frame, drawn once for
+        // their tiles before any chat draws.
+        self.draw_document_previews(images);
         // Clone only the already-discovered client. No Store request occurs on
         // the frame thread; both reminder controllers dispatch work later.
         self.reminder_preferences
@@ -165,6 +168,21 @@ impl MainView {
         // costs a few string comparisons.
         if matches!(self.tabs().active_tab().view, TabView::Welcome(_)) {
             self.sync_welcome_lists();
+        }
+        // A Bot conversation's row being renamed stands aside for the field
+        // drawn over it, as a Chats row does (koru-ai D89).
+        let renaming = match self.workspace_rename.as_ref().map(|field| field.target) {
+            Some(super::workspace_rename::Target::BotChat { tab, chat, .. }) => Some((tab, chat)),
+            _ => None,
+        };
+        let front = self.tabs_mut().active_mut();
+        let front_id = front.id;
+        if let TabView::Bot(view) = &mut front.view {
+            view.set_renaming(
+                renaming
+                    .filter(|(tab, _)| *tab == front_id)
+                    .map(|(_, chat)| chat),
+            );
         }
         if crate::taskbar::take_new_document() {
             self.prompt_new_document();
@@ -289,6 +307,9 @@ impl MainView {
         let mut access_bands = Vec::new();
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
+        } else if self.bots_empty_visible() {
+            // No Bot yet (O155): what a Bot is, in the tabs' place.
+            self.draw_bots_empty(scene, root);
         } else {
             for (path, rect) in self.panes.leaf_rects(self.content()) {
                 let Some(lane) = self.lane_rect_for(&path) else {
@@ -387,6 +408,12 @@ impl MainView {
                         a.set_recent_documents(recent_chat_documents.clone());
                         View::draw(a, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::Bot(b) => {
+                        if let Some(a) = b.conversation_mut() {
+                            a.set_recent_documents(recent_chat_documents.clone());
+                        }
+                        View::draw(b, scene, workspace, images, leaf_root, caret_on, local)
+                    }
                     TabView::Socials(a) => {
                         View::draw(a, scene, workspace, images, leaf_root, caret_on, local)
                     }
@@ -399,6 +426,15 @@ impl MainView {
                     TabView::Result(r) => {
                         View::draw(r, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::RoutineNote(n) => View::draw(
+                        n.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Ocr(r) => {
                         View::draw(r, scene, workspace, images, leaf_root, caret_on, local)
                     }
@@ -677,7 +713,7 @@ impl MainView {
         });
         self.refresh_tasks_context(workspace);
         let cx = self.context_rect();
-        if cx.w > 0.0 {
+        if cx.w > 0.0 && self.snapshot_target_agrees() {
             self.document_history.set_client(workspace.store_client());
             self.cloud_sync.set_client(workspace.store_client());
             // **The one sweep in this frame that walks the document**, and it
@@ -698,6 +734,7 @@ impl MainView {
         // Paint the right/bottom ground lanes, card borders and rounded corners
         // after every column so nothing overwrites the corner arcs.
         self.draw_cards(scene, root);
+        self.draw_bot_context(scene, root);
         if self.explore_preview && !self.sidebar.is_open() {
             let panel = self.explore_preview_rect();
             let drawn = Rect::new(panel.x + preview_dx, panel.y, panel.w, panel.h);
@@ -783,6 +820,7 @@ impl MainView {
         // Caption popovers cross pane boundaries: above all pane paint and
         // card borders, below menus and modal dialogs.
         self.draw_offline_popover(scene, root);
+        self.draw_bot_work(scene, root);
         self.draw_menu(scene, root);
         // Where the menu would be: it is opened in a menu's place, and its
         // targets' names are tooltips drawn after it.
@@ -799,6 +837,8 @@ impl MainView {
         self.draw_delegation(scene, root);
         // The recording setup modal, over the menu row that opened it too.
         self.draw_recording(scene, root);
+        // The New bot dialog, over the Bots view it was opened from.
+        self.draw_new_bot(scene, root);
         // Above the update banner, below the modals: a toast is transient and a
         // dialog is not, so a dialog must never end up behind one.
         // The follow status and followers chips (W16) are notices in it.
@@ -932,7 +972,7 @@ impl MainView {
             }
             Some(super::LiftedViewer::AiPane) => self.ai_chat.draw_lifted_viewer(scene, root),
             Some(super::LiftedViewer::AiTab(_)) => {
-                if let TabView::AiChat(view) = self.active_view() {
+                if let Some(view) = self.active_view().chat_view_mut() {
                     view.draw_lifted_viewer(scene, root);
                 }
             }
@@ -963,6 +1003,30 @@ impl MainView {
         if let Some(menu) = self.menu.clone() {
             let enabled = self.enabled_items(&menu);
             menu.draw_inspected(scene, root, &mut self.engine, self.viewport, &enabled, None);
+            // A *Forward to* menu's Bots wear their faces, in the room
+            // their rows keep for them.
+            if matches!(
+                menu.subject,
+                super::context_menu::MenuSubject::Forward { .. }
+            ) {
+                for (index, item) in menu.items().iter().enumerate() {
+                    let super::context_menu::MenuAction::ForwardToBot(bot) = item else {
+                        continue;
+                    };
+                    let Some(at) = menu.lead_rect(self.viewport, index) else {
+                        continue;
+                    };
+                    if let Some(row) = self.explore.bots().bots().iter().find(|row| row.id == *bot)
+                    {
+                        koru_draw::face::Face::new(row.avatar, &row.name).draw(
+                            scene,
+                            root,
+                            &mut self.engine,
+                            at,
+                        );
+                    }
+                }
+            }
         }
         // After its parent, because it overlaps it — a submenu drawn first would
         // have the parent's own panel painted over the top of it.
@@ -1227,6 +1291,7 @@ impl MainView {
         // document action and normally lives on the title block; this remains
         // behind the zero-width product switch for compatible chrome geometry.
         if CONTEXT_TOGGLE {
+            let disabled = !self.context_has_sections();
             koru_ui::icon_button::draw(
                 scene,
                 root,
@@ -1243,7 +1308,7 @@ impl MainView {
                     active: false,
                     // Dimmed, never hidden, while the column has nothing to
                     // show (DESIGN.md: a disabled control explains itself).
-                    disabled: !super::context_has_sections(),
+                    disabled,
                 },
             );
         }
@@ -1449,7 +1514,9 @@ impl MainView {
             Some(super::chrome_focus::LaneControl::New) if rects.new.w > 0.0 => Some(rects.new),
             _ => None,
         };
-        if let Some(slot) = focused {
+        if let Some(slot) = focused
+            && koru_draw::focus::shown()
+        {
             let chip = koru_ui::icon_button::hover_chip(slot);
             scene::stroke(
                 scene,

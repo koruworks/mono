@@ -98,7 +98,7 @@ pub(super) fn mark_reported(
     state
         .pending_inputs
         .values_mut()
-        .find(|submission| submission.turn_id == turn_id)
+        .find(|submission| submission.turn_id == turn_id && submission.conditional.is_none())
         .is_some_and(|submission| submission.reported.insert((attachment_id, outcome)))
 }
 
@@ -118,7 +118,22 @@ pub(super) fn publish_delivery_fact(
     shared.lifecycle.publish(event.into());
 }
 
+/// A reserved conditional command is never eligible for ordinary resend.
+#[derive(Clone)]
+enum ConditionalOutcome {
+    InFlight,
+    Finished(Result<(), ErrorCode>),
+}
+
+#[derive(Clone)]
+enum InitialOutcome {
+    InFlight,
+    Finished(Result<SendPendingInputResult, ErrorCode>),
+}
+
 pub(super) struct PendingSubmission {
+    initial: Option<InitialOutcome>,
+    conditional: Option<ConditionalOutcome>,
     fingerprint: blake3::Hash,
     turn_id: AgentTurnId,
     command_sent: bool,
@@ -126,7 +141,183 @@ pub(super) struct PendingSubmission {
     reported: BTreeSet<(AttachmentId, ReportedOutcome)>,
 }
 
+/// A retained provider response proves the exact carrier reached the agent.
+/// TurnStarted is deliberately excluded: adapters may emit it on a write.
+pub(super) fn observe_orientation(
+    state: &mut State,
+    event: &koru_session_protocol::AgentEvent,
+) -> Option<(AgentTurnId, koru_delegate_preamble::Notice)> {
+    use koru_session_protocol::AgentEvent;
+    let turn = match event {
+        AgentEvent::MessageDelta { turn_id, .. }
+        | AgentEvent::ToolStarted { turn_id, .. }
+        | AgentEvent::ApprovalRequired { turn_id, .. }
+        | AgentEvent::QuestionsRequired { turn_id, .. }
+        | AgentEvent::TurnCompleted { turn_id } => *turn_id,
+        _ => return None,
+    };
+    let key = state.orientation.owner()?;
+    let pending = state.pending_inputs.get_mut(&key)?;
+    if pending.turn_id != turn {
+        return None;
+    }
+    pending.command_sent = true;
+    state.orientation.accepted(key).map(|notice| (turn, notice))
+}
+
 impl SessionHandle {
+    /// Conditional steering has its own reservation and never calls send_input.
+    pub fn steer_pending_input(
+        &self,
+        lease: ControllerLeaseToken,
+        expected_turn: AgentTurnId,
+        input: PendingInput,
+    ) -> Result<SendPendingInputResult, ErrorCode> {
+        let SessionIo::Managed(managed) = &self.shared.io else {
+            return Err(ErrorCode::DeliveryUnsupported);
+        };
+        let fingerprint = {
+            let mut state = self.shared.lock();
+            require_lease(&state, lease)?;
+            input.validate_conditional_steering()?;
+            validate_input(&input, false)?;
+            if !state
+                .summary
+                .capabilities
+                .supports(capability::CONDITIONAL_TURN_STEERING)
+            {
+                return Err(ErrorCode::DeliveryUnsupported);
+            }
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"koru-conditional-turn-steering-v1");
+            hash.update(self.shared.id.as_uuid().as_bytes());
+            hash.update(expected_turn.as_uuid().as_bytes());
+            // Lease bytes are hashed privately, never logged or returned.
+            hash.update(&serde_json::to_vec(&lease).map_err(|_| ErrorCode::InvalidRequest)?);
+            hash.update(&serde_json::to_vec(&input).map_err(|_| ErrorCode::InvalidRequest)?);
+            let fingerprint = hash.finalize();
+            if let Some(previous) = state.pending_inputs.get(&input.idempotency_key) {
+                if previous.fingerprint != fingerprint || previous.turn_id != expected_turn {
+                    return Err(ErrorCode::IdempotencyConflict);
+                }
+                return match &previous.conditional {
+                    Some(ConditionalOutcome::Finished(outcome)) => {
+                        outcome.clone().map(|()| SendPendingInputResult {
+                            turn_id: expected_turn,
+                            attachments: Vec::new(),
+                        })
+                    }
+                    Some(ConditionalOutcome::InFlight) => Err(ErrorCode::Backpressure),
+                    None => Err(ErrorCode::IdempotencyConflict),
+                };
+            }
+            if state
+                .failed_ordinary_steers
+                .contains(&input.idempotency_key)
+            {
+                return Err(ErrorCode::IdempotencyConflict);
+            }
+            if state.summary.process != koru_session_protocol::ProcessState::Running {
+                return Err(ErrorCode::SessionExited);
+            }
+            if state.summary.active_turn_id != Some(expected_turn) {
+                return Err(ErrorCode::InvalidTransition);
+            }
+            // No eviction: uncertainty must outlive every replay in this session.
+            if state
+                .pending_inputs
+                .len()
+                .saturating_add(state.failed_ordinary_steers.len())
+                >= 4096
+            {
+                return Err(ErrorCode::Backpressure);
+            }
+            state.pending_inputs.insert(
+                input.idempotency_key,
+                PendingSubmission {
+                    initial: None,
+                    fingerprint,
+                    turn_id: expected_turn,
+                    command_sent: true,
+                    in_flight: true,
+                    reported: BTreeSet::new(),
+                    conditional: Some(ConditionalOutcome::InFlight),
+                },
+            );
+            fingerprint
+        };
+        let outcome = managed.steer(
+            AgentInput {
+                turn_id: expected_turn,
+                text: input.text.clone(),
+                attachments: Vec::new(),
+                references: Vec::new(),
+                mode: None,
+                fast: None,
+                reasoning: None,
+                skills: Vec::new(),
+                model: None,
+            },
+            None,
+        );
+        {
+            let mut state = self.shared.lock();
+            let reserved = state
+                .pending_inputs
+                .get_mut(&input.idempotency_key)
+                .ok_or(ErrorCode::IdempotencyConflict)?;
+            if reserved.fingerprint != fingerprint {
+                return Err(ErrorCode::IdempotencyConflict);
+            }
+            reserved.in_flight = false;
+            reserved.conditional = Some(ConditionalOutcome::Finished(outcome.clone()));
+        }
+        outcome?;
+        let event = InputSubmittedFact {
+            session_id: self.shared.id,
+            input_kind: input_kind(&input, false),
+        }
+        .commit(self.shared.trace);
+        self.shared.lifecycle.publish(event.into());
+        Ok(SendPendingInputResult {
+            turn_id: expected_turn,
+            attachments: Vec::new(),
+        })
+    }
+
+    /// Begin an idle managed turn exactly once. Current lease authority is
+    /// checked on every replay, independently of the immutable input identity.
+    /// A native failure remains pinned; it is never retried as a new submit.
+    pub fn begin_pending_input(
+        &self,
+        lease: ControllerLeaseToken,
+        input: PendingInput,
+    ) -> Result<SendPendingInputResult, ErrorCode> {
+        validate_input(&input, false)?;
+        let (turn_id, report, cached) = self.reserve_pending_input(lease, &input, None, true)?;
+        if let Some(result) = cached {
+            return result;
+        }
+        if report {
+            let event = InputSubmittedFact {
+                session_id: self.shared.id,
+                input_kind: input_kind(&input, false),
+            }
+            .commit(self.shared.trace);
+            self.shared.lifecycle.publish(event.into());
+        }
+        let provider = match &self.shared.lock().summary.mode {
+            SessionMode::Managed { provider } => provider.clone(),
+            SessionMode::RawPty => unreachable!("initial reservation requires managed mode"),
+        };
+        let operation = self.deliver_native(lease, &input, turn_id, provider, None);
+        let result = self.finish_pending_input(&input, turn_id, operation);
+        let mut state = self.shared.lock();
+        let reservation = submission_mut(&mut state, input.idempotency_key)?;
+        reservation.initial = Some(InitialOutcome::Finished(result.clone()));
+        result
+    }
+
     pub fn send_pending_input(
         &self,
         lease: ControllerLeaseToken,
@@ -173,7 +364,8 @@ impl SessionHandle {
         if let Some(result) = self.steer_running_turn(lease, &input, answers.as_ref())? {
             return Ok(result);
         }
-        let (turn_id, report_input) = self.begin_pending_input(lease, &input, answers.as_ref())?;
+        let (turn_id, report_input, _) =
+            self.reserve_pending_input(lease, &input, answers.as_ref(), false)?;
         if report_input {
             let input_kind = input_kind(&input, answers.is_some());
             let event = InputSubmittedFact {
@@ -238,14 +430,14 @@ impl SessionHandle {
         answers: Option<&QuestionsReply>,
     ) -> Result<Option<SendPendingInputResult>, ErrorCode> {
         let active = {
-            let state = self.shared.lock();
+            let mut state = self.shared.lock();
             require_lease(&state, lease)?;
             let running = matches!(state.summary.mode, SessionMode::Managed { .. })
                 && state.summary.process == koru_session_protocol::ProcessState::Running;
             // A steer carries text: an input that names a skill (koru-ai
             // D121) or a model (v22) waits for a turn of its own, as one
             // with attachments does.
-            match state.summary.active_turn_id {
+            let active = match state.summary.active_turn_id {
                 Some(active)
                     if running
                         && input.attachment_ids.is_empty()
@@ -257,12 +449,25 @@ impl SessionHandle {
                     active
                 }
                 _ => return Ok(None),
-            }
+            };
+            state.pending_inputs.insert(
+                input.idempotency_key,
+                PendingSubmission {
+                    initial: None,
+                    fingerprint: input_fingerprint(input, answers),
+                    turn_id: active,
+                    command_sent: false,
+                    in_flight: true,
+                    reported: BTreeSet::new(),
+                    conditional: None,
+                },
+            );
+            active
         };
         let SessionIo::Managed(managed) = &self.shared.io else {
             return Ok(None);
         };
-        managed.steer(
+        let outcome = managed.steer(
             AgentInput {
                 model: None,
                 turn_id: active,
@@ -275,19 +480,35 @@ impl SessionHandle {
                 skills: Vec::new(),
             },
             answers.cloned(),
-        )?;
-        // Recorded as sent, so the same key repeated is answered and not sent
-        // twice. The running turn stays the session's active one.
-        self.shared.lock().pending_inputs.insert(
-            input.idempotency_key,
-            PendingSubmission {
-                fingerprint: input_fingerprint(input, answers),
-                turn_id: active,
-                command_sent: true,
-                in_flight: false,
-                reported: BTreeSet::new(),
-            },
         );
+        // The reservation precedes native dispatch, including the legacy path:
+        // a racing conditional command cannot dispatch under this same key.
+        let mut state = self.shared.lock();
+        let reserved = state
+            .pending_inputs
+            .get(&input.idempotency_key)
+            .ok_or(ErrorCode::IdempotencyConflict)?;
+        if reserved.conditional.is_some()
+            || reserved.fingerprint != input_fingerprint(input, answers)
+        {
+            return Err(ErrorCode::IdempotencyConflict);
+        }
+        if let Err(error) = outcome {
+            // Preserve ordinary retry-after-refusal behavior. Only strict
+            // conditional failures retain uncertainty until session retirement.
+            if state.failed_ordinary_steers.len() < 4096 {
+                state.failed_ordinary_steers.insert(input.idempotency_key);
+            }
+            state.pending_inputs.remove(&input.idempotency_key);
+            return Err(error);
+        }
+        let reserved = state
+            .pending_inputs
+            .get_mut(&input.idempotency_key)
+            .expect("checked reservation");
+        reserved.command_sent = true;
+        reserved.in_flight = false;
+        drop(state);
         let event = InputSubmittedFact {
             session_id: self.shared.id,
             input_kind: input_kind(input, answers.is_some()),
@@ -300,20 +521,70 @@ impl SessionHandle {
         }))
     }
 
-    fn begin_pending_input(
+    fn reserve_pending_input(
         &self,
         lease: ControllerLeaseToken,
         input: &PendingInput,
         answers: Option<&QuestionsReply>,
-    ) -> Result<(AgentTurnId, bool), ErrorCode> {
+        initial: bool,
+    ) -> Result<
+        (
+            AgentTurnId,
+            bool,
+            Option<Result<SendPendingInputResult, ErrorCode>>,
+        ),
+        ErrorCode,
+    > {
         let mut state = self.shared.lock();
         require_lease(&state, lease)?;
+        if initial && !matches!(state.summary.mode, SessionMode::Managed { .. }) {
+            return Err(ErrorCode::DeliveryUnsupported);
+        }
+        let fingerprint = if initial {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"koru-begin-pending-input-v1");
+            hash.update(self.shared.id.as_uuid().as_bytes());
+            hash.update(&serde_json::to_vec(input).map_err(|_| ErrorCode::InvalidRequest)?);
+            hash.finalize()
+        } else {
+            input_fingerprint(input, answers)
+        };
+        if initial {
+            if let Some(previous) = state.pending_inputs.get(&input.idempotency_key) {
+                if previous.fingerprint != fingerprint {
+                    return Err(ErrorCode::IdempotencyConflict);
+                }
+                return match &previous.initial {
+                    Some(InitialOutcome::Finished(outcome)) => {
+                        Ok((previous.turn_id, false, Some(outcome.clone())))
+                    }
+                    Some(InitialOutcome::InFlight) => Err(ErrorCode::Backpressure),
+                    None => Err(ErrorCode::IdempotencyConflict),
+                };
+            }
+            if state
+                .failed_ordinary_steers
+                .contains(&input.idempotency_key)
+            {
+                return Err(ErrorCode::IdempotencyConflict);
+            }
+            if state
+                .pending_inputs
+                .len()
+                .saturating_add(state.failed_ordinary_steers.len())
+                >= 4096
+            {
+                return Err(ErrorCode::Backpressure);
+            }
+        }
         if state.summary.process != koru_session_protocol::ProcessState::Running {
             return Err(ErrorCode::SessionExited);
         }
-        let fingerprint = input_fingerprint(input, answers);
         if let Some(submission) = state.pending_inputs.get_mut(&input.idempotency_key) {
-            if submission.fingerprint != fingerprint {
+            if submission.initial.is_some()
+                || submission.conditional.is_some()
+                || submission.fingerprint != fingerprint
+            {
                 return Err(ErrorCode::IdempotencyConflict);
             }
             if submission.in_flight {
@@ -332,7 +603,7 @@ impl SessionHandle {
                 state.summary.active_turn_id = Some(turn_id);
             }
             submission_mut(&mut state, input.idempotency_key)?.in_flight = true;
-            return Ok((turn_id, false));
+            return Ok((turn_id, false, None));
         }
 
         if matches!(state.summary.mode, SessionMode::Managed { .. })
@@ -355,6 +626,11 @@ impl SessionHandle {
             }
         }
 
+        if answers.is_none() {
+            state
+                .orientation
+                .preflight(input.idempotency_key, &input.text)?;
+        }
         let turn_id = AgentTurnId::mint();
         for attachment_id in &input.attachment_ids {
             let attachment = state
@@ -368,14 +644,16 @@ impl SessionHandle {
         state.pending_inputs.insert(
             input.idempotency_key,
             PendingSubmission {
+                initial: initial.then_some(InitialOutcome::InFlight),
                 fingerprint,
                 turn_id,
                 command_sent: false,
                 in_flight: true,
                 reported: BTreeSet::new(),
+                conditional: None,
             },
         );
-        Ok((turn_id, true))
+        Ok((turn_id, true, None))
     }
 
     fn deliver_raw(
@@ -510,7 +788,10 @@ impl SessionHandle {
         provider: ProviderKind,
         answers: Option<QuestionsReply>,
     ) -> Result<(), ErrorCode> {
-        let candidates = {
+        let SessionIo::Managed(managed) = &self.shared.io else {
+            return Err(ErrorCode::CapabilityNotNegotiated);
+        };
+        let (candidates, text) = {
             let mut state = self.shared.lock();
             require_lease(&state, lease)?;
             if !matches!(
@@ -527,7 +808,7 @@ impl SessionHandle {
             for attachment_id in &input.attachment_ids {
                 let attachment = state
                     .attachments
-                    .get_mut(attachment_id)
+                    .get(attachment_id)
                     .ok_or(ErrorCode::AttachmentNotFound)?;
                 if attachment.delivery_mode == DeliveryMode::NativeStructured
                     && matches!(
@@ -535,7 +816,6 @@ impl SessionHandle {
                         DeliveryState::Pending | DeliveryState::Failed { .. }
                     )
                 {
-                    attachment.delivery = DeliveryState::Delivering { turn_id };
                     candidates.push(AgentAttachment {
                         id: *attachment_id,
                         kind: attachment.kind,
@@ -543,18 +823,28 @@ impl SessionHandle {
                     });
                 }
             }
-            candidates
-        };
-
-        let SessionIo::Managed(managed) = &self.shared.io else {
-            return Err(ErrorCode::CapabilityNotNegotiated);
+            let text = if answers.is_none() {
+                state
+                    .orientation
+                    .reserve(input.idempotency_key, &input.text)?
+            } else {
+                input.text.clone()
+            };
+            // Every local fallible check precedes the carrier reservation.
+            // The lock also keeps these validated attachments present.
+            for candidate in &candidates {
+                if let Some(attachment) = state.attachments.get_mut(&candidate.id) {
+                    attachment.delivery = DeliveryState::Delivering { turn_id };
+                }
+            }
+            (candidates, text)
         };
         let answered = answers.is_some();
         let response = managed.submit(
             AgentInput {
                 model: input.model.clone(),
                 turn_id,
-                text: input.text.clone(),
+                text,
                 attachments: candidates.clone(),
                 references: input.references.clone(),
                 mode: input.mode.clone(),
@@ -567,9 +857,13 @@ impl SessionHandle {
         let mut state = self.shared.lock();
         // The request was lease-authorized before dispatch. Losing that lease
         // after provider acceptance cannot undo the accepted command.
-        match response {
+        let mut notice = None;
+        let result = match response {
             Ok(()) => {
                 submission_mut(&mut state, input.idempotency_key)?.command_sent = true;
+                if !answered {
+                    notice = state.orientation.accepted(input.idempotency_key);
+                }
                 // The adapter moved the session to the turn's model: it is
                 // the one the session asks for now, and the one last
                 // reported was the old model's until the agent names one.
@@ -582,7 +876,13 @@ impl SessionHandle {
                 }
                 Ok(())
             }
-            Err(code) => {
+            Err(error) => {
+                if !answered {
+                    state
+                        .orientation
+                        .failed(input.idempotency_key, error.known_unsent);
+                }
+                let code = error.code;
                 for candidate in candidates {
                     if let Some(attachment) = state.attachments.get_mut(&candidate.id) {
                         attachment.delivery = DeliveryState::Failed {
@@ -591,13 +891,26 @@ impl SessionHandle {
                         };
                     }
                 }
-                if answered || !input.text.is_empty() || input.attachment_ids.is_empty() {
+                if submission(&state, input.idempotency_key)?.initial.is_some()
+                    || answered
+                    || !input.text.is_empty()
+                    || input.attachment_ids.is_empty()
+                {
                     Err(code)
                 } else {
                     Ok(())
                 }
             }
+        };
+        drop(state);
+        if let Some(notice) = notice {
+            self.shared
+                .apply_agent_event(koru_session_protocol::AgentEvent::Notice {
+                    turn_id,
+                    text: notice.message(koru_i18n::Lang::En),
+                });
         }
+        result
     }
 
     fn finish_pending_input(
@@ -639,6 +952,7 @@ impl SessionHandle {
                 }
             }
             if !command_sent
+                && submission.initial.is_none()
                 && matches!(state.summary.mode, SessionMode::Managed { .. })
                 && state.summary.active_turn_id == Some(turn_id)
             {

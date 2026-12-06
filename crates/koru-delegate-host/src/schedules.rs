@@ -408,6 +408,9 @@ fn discover_catalog(client: &Client) -> PortResult<ScheduleCatalog> {
                     continue;
                 }
             };
+            if header.definition.routine.is_some() {
+                continue;
+            }
             schedules.push(ListedSchedule {
                 workspace: *workspace,
                 document: entry.id,
@@ -677,6 +680,7 @@ mod tests {
             created_at_ms: 10,
             initial_owner: koru_delegate_core::DeviceId::new(),
             definition: koru_delegate_schedule::ScheduleDefinition {
+                routine: None,
                 revision: 1,
                 effective_at_ms: 10,
                 template: koru_delegate_schedule::DelegationTemplate {

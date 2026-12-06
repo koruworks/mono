@@ -9,8 +9,10 @@
 //!
 //! ```text
 //! run       LoroMap   last-writer-wins; written by the executing device (D15)
-//!             schema         i64      RUN_DOCUMENT_SCHEMA_VERSION — the run's OWN gate,
-//!                                     never `meta.schema_version` (proposal F3)
+//!             schema         i64      ordinary 3; Bot (Manual or Routine) 6; earlier
+//!                                     Bot Runs 5, or 3 (Manual) and 4 (Routine); reader
+//!                                     maximum RUN_DOCUMENT_SCHEMA_VERSION — the run's OWN
+//!                                     gate, never `meta.schema_version` (proposal F3)
 //!             id             RunId as text
 //!             created_at_ms  i64
 //!             requested_by   ActorRef
@@ -83,11 +85,33 @@ pub const SCHEDULE_KIND: &str = "koru-schedule";
 /// The Run document's own version, written to `run.schema`. Gated with
 /// `koru_store_core::version::Compatibility::against(found, this)`: a run
 /// written by a newer build opens read-only here, never refused, and never
-/// through the node model's `meta.schema_version` (proposal F3).
-pub const RUN_DOCUMENT_SCHEMA_VERSION: i64 = 2;
+/// through the node model's `meta.schema_version` (proposal F3). This is the
+/// reader maximum: retained Bot format 6 remains decodable for exclusion only.
+pub const RUN_DOCUMENT_SCHEMA_VERSION: i64 = 6;
+/// Retained Bot format. Format 6
+/// is the first that can hold a parent (`bot.parent`), a pinned result
+/// (`native_results[].version_id`) and the `waiting_for_bot` marker and step.
+/// It carries Bot provenance and never an ordinary Run.
+///
+/// **A build that knows only format 5** opens a format 6 Run read-only. If the
+/// Run holds any of those three facts, that build cannot decode the header and
+/// reports it malformed; it never reads the Run as an ordinary one.
+pub const RUN_BOT_DOCUMENT_SCHEMA_VERSION: i64 = 6;
+/// Retained earlier Bot format; legacy documents are never written here.
+pub const RUN_BOT_PREVIOUS_DOCUMENT_SCHEMA_VERSION: i64 = 5;
+/// Ordinary (non-Bot) creation keeps writing this format. Manual Bot Runs
+/// created by an earlier build also carry it; their marker prevents writes.
+pub const RUN_INTERACTIVE_DOCUMENT_SCHEMA_VERSION: i64 = 3;
+/// Routine Runs created by an earlier build: this format requires coherent
+/// scheduled Bot provenance. It is retained for exclusion only.
+pub const RUN_ROUTINE_DOCUMENT_SCHEMA_VERSION: i64 = 4;
 
 /// The schedule document's own local gate, stored at `schedule.schema`.
-pub const SCHEDULE_DOCUMENT_SCHEMA_VERSION: i64 = 1;
+pub const SCHEDULE_DOCUMENT_SCHEMA_VERSION: i64 = 2;
+/// Ordinary schedules keep writing their original compatible format.
+pub const ORDINARY_SCHEDULE_DOCUMENT_SCHEMA_VERSION: i64 = 1;
+/// Bot association is mandatory in this format; ordinary execution refuses it.
+pub const BOT_SCHEDULE_DOCUMENT_SCHEMA_VERSION: i64 = 2;
 
 #[cfg(test)]
 mod tests;

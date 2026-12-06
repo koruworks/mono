@@ -308,6 +308,16 @@ pub fn replication_protocol() -> koru_network_edge::ProtocolToken {
     .expect("the static replication ALPN is a valid protocol token")
 }
 
+/// Every ALPN an endpoint of this build accepts: replication, pairing,
+/// and enrollment. [`IrohNetworkConfig::alpns`] starts as this.
+pub fn default_alpns() -> Vec<Vec<u8>> {
+    vec![
+        REPLICATION_ALPN_V1.to_vec(),
+        PAIRING_ALPN_V1.to_vec(),
+        ENROLLMENT_ALPN_V1.to_vec(),
+    ]
+}
+
 /// The exact Cloud content token, `koru-cloud-content-v1` (HOST-CONTROL §2).
 ///
 /// It is a **local dispatch identifier only**. It does not change the frozen
@@ -386,6 +396,11 @@ pub struct IrohNetworkConfig {
     pub relay_provider: RelayProviderConfig,
     pub address_lookup: AddressLookupConfig,
     pub direct_paths: DirectPathPolicy,
+    /// The ALPNs the endpoint accepts, [`default_alpns`] in every shipped
+    /// configuration. A value rather than a constant so a test can bind an
+    /// endpoint that lacks one, which is what a build from before that ALPN
+    /// existed looks like to its peers.
+    pub alpns: Vec<Vec<u8>>,
 }
 
 impl Default for IrohNetworkConfig {
@@ -400,6 +415,7 @@ impl Default for IrohNetworkConfig {
             relay_provider: RelayProviderConfig::DefaultNetwork,
             address_lookup: AddressLookupConfig::DefaultNetwork,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: default_alpns(),
         }
     }
 }
@@ -411,7 +427,15 @@ impl IrohNetworkConfig {
             relay_provider: RelayProviderConfig::Disabled,
             address_lookup: AddressLookupConfig::Disabled,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: default_alpns(),
         }
+    }
+
+    /// This configuration with `alpn` left out of the endpoint's list: a
+    /// peer that dials it is refused at the handshake.
+    pub fn without_alpn(mut self, alpn: &[u8]) -> Self {
+        self.alpns.retain(|listed| listed != alpn);
+        self
     }
 }
 
@@ -531,6 +555,7 @@ pub fn resolve_network_config(
             relay_provider: RelayProviderConfig::Disabled, // replaced below
             address_lookup: AddressLookupConfig::DefaultNetwork,
             direct_paths: DirectPathPolicy::Prefer,
+            alpns: default_alpns(),
         }
     };
     config.relay_provider = resolve_relay_provider(
@@ -3444,6 +3469,7 @@ impl RuntimeState {
             .secret_key(key)
             .transport_config(collaborator::endpoint_transport())
             .alpns(collaborator::endpoint_alpns(
+                self.config.alpns.clone(),
                 self.collaborators.is_listening(),
             ));
         #[cfg(feature = "test-support")]
@@ -4030,7 +4056,7 @@ impl RuntimeState {
     }
 
     fn open_product_session(
-        &self,
+        &mut self,
         target: koru_network_edge::NetworkTarget,
         requested_protocol: koru_network_edge::ProtocolToken,
         answer: oneshot::Sender<Result<TransportSession, koru_network_edge::EdgeError>>,
@@ -4180,7 +4206,10 @@ impl RuntimeState {
         if before != after
             && let Some(endpoint) = self.endpoint.as_ref()
         {
-            endpoint.set_alpns(collaborator::endpoint_alpns(after));
+            endpoint.set_alpns(collaborator::endpoint_alpns(
+                self.config.alpns.clone(),
+                after,
+            ));
         }
         if listening && !after {
             return Err(koru_network_edge::EdgeError::Closed);

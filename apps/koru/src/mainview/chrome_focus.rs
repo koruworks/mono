@@ -10,7 +10,13 @@
 //! over what is *standing* rather than a chord per surface: "a stop that is
 //! not there is never a dead press". The stops here follow that rule:
 //! the lane is always there (its toggle is, in the pane or in the caption's
-//! chain), and the rail is reachable only while the pane is open.
+//! chain), and the rail is reachable only while the pane is open, and after
+//! it the column's own list (the documents tree, the Chats list, the Bots
+//! roster), landed on as `Ctrl+Shift+E` lands, so its keys answer. Last, the
+//! header of the tab in front, while it has a control of its own — today a
+//! Bot tab's *Settings* (Bots P1.8): a tab answers its own keys, so this stop
+//! hands it the keyboard (`BotView::focus_header`) and takes it back when
+//! `F6` moves on or a press lands outside it.
 //!
 //! **One key contract**, written in
 //! `docs/features/koruui/CONTRIBUTING.md`: ← and → move between the stop's
@@ -29,6 +35,7 @@
 
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use super::tab::TabView;
 use super::{MainView, WorkspaceDoc};
 use crate::panes::explore::ExploreChromeFocus;
 
@@ -58,9 +65,10 @@ pub(super) enum LaneControl {
 }
 
 /// The rotation's order, as the eye reads the chrome: the reminder pill and
-/// the bell (when reminders are shown), then the lane and the visible rail.
-/// A toast with a line to answer comes first while it is up: it is the one
-/// stop that goes away on its own.
+/// the bell (when reminders are shown), then the lane, the visible rail and
+/// the column's list, then the header of the tab in front when it has
+/// controls of its own. A toast with a line to answer comes first while it is
+/// up: it is the one stop that goes away on its own.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Stop {
     Toast,
@@ -68,11 +76,35 @@ enum Stop {
     Bell,
     Lane,
     Apps,
+    /// **The navigator's own list**, beside the rail: the documents tree, the
+    /// Chats list, the Bots roster — whatever the column shows, landed on as
+    /// `Ctrl+Shift+E` and the view chords land (`ExploreView::focus_tree`),
+    /// so its own keys — the arrows, Enter, Escape — answer from there.
+    ///
+    /// **Why it is a stop** (the second window run, Bots finding 3c): Enter
+    /// on a rail view shows its list and puts the keyboard in it, but the
+    /// rail keeps `F6`'s focus (`retain_rail_focus`), and a stop on the
+    /// chrome answers the arrows first — so the arrows walked the rail, and
+    /// the roster's Retry and Abandon, walked by its own keys in every unit
+    /// test, could not be reached from a real keyboard at all. Standing
+    /// while the column is open; a list with nothing to land on is skipped
+    /// rather than made a dead press.
+    Column,
+    /// **The tab's header** (Bots P1.8): a Bot tab's *Settings*, which
+    /// otherwise only the pointer and an assistive technology reach, because
+    /// with the settings closed every key is the conversation's. The tab
+    /// keeps its own keyboard state and draws its own ring; this stop only
+    /// hands the keyboard to it and takes it back.
+    Tab,
+    Library,
     MiniApp,
 }
 
 impl MainView {
     fn standing_stops(&self) -> Vec<Stop> {
+        if self.bot_context_current() && self.bot_context.floating {
+            return vec![Stop::Library];
+        }
         let mut out = Vec::with_capacity(6);
         if self.toast_line_count() > 0 {
             out.push(Stop::Toast);
@@ -86,6 +118,13 @@ impl MainView {
         out.push(Stop::Lane);
         if self.sidebar.is_open() {
             out.push(Stop::Apps);
+            out.push(Stop::Column);
+        }
+        if self.tab_header_stands() {
+            out.push(Stop::Tab);
+        }
+        if self.bot_context_stands() {
+            out.push(Stop::Library);
         }
         if matches!(self.tabs().active_tab().view, super::TabView::MiniApp(_)) {
             out.push(Stop::MiniApp);
@@ -94,6 +133,9 @@ impl MainView {
     }
 
     fn current_stop(&self) -> Option<Stop> {
+        if self.bot_context_current() && self.bot_context.focus.is_some() {
+            return Some(Stop::Library);
+        }
         if let super::TabView::MiniApp(app) = &self.tabs().active_tab().view
             && app.header_focused()
         {
@@ -105,34 +147,109 @@ impl MainView {
         if self.reminder_shell.bell_is_focused() {
             return Some(Stop::Bell);
         }
-        self.chrome_focus.map(|stop| match stop {
-            ChromeStop::Lane(_) => Stop::Lane,
-            ChromeStop::Apps(_) => Stop::Apps,
-            ChromeStop::Toast(_) => Stop::Toast,
-        })
+        if let Some(stop) = self.chrome_focus {
+            return Some(match stop {
+                ChromeStop::Lane(_) => Stop::Lane,
+                ChromeStop::Apps(_) => Stop::Apps,
+                ChromeStop::Toast(_) => Stop::Toast,
+            });
+        }
+        if self.sidebar.is_open() && self.explore.has_focus() {
+            return Some(Stop::Column);
+        }
+        self.tab_holds_keyboard().then_some(Stop::Tab)
+    }
+
+    /// The tab in front has a header control the rotation can land on.
+    fn tab_header_stands(&self) -> bool {
+        matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.header_stop())
+    }
+
+    /// One of the front tab's own header or settings controls has the
+    /// keyboard — what [`Stop::Tab`] is, read from the tab's own state.
+    pub(super) fn tab_holds_keyboard(&self) -> bool {
+        matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.holds_keyboard())
+    }
+
+    /// Take the keyboard back from the front tab's own controls. `true` when
+    /// they had it.
+    pub(super) fn release_tab_keyboard(&mut self) -> bool {
+        match self.active_view() {
+            TabView::Bot(view) => view.release_keyboard(),
+            _ => false,
+        }
     }
 
     /// `F6`: move the keyboard to the next standing stop. Returns whether
     /// anything moved.
     pub(super) fn focus_chrome(&mut self) -> bool {
+        self.rotate_chrome(true)
+    }
+
+    /// `Shift+F6`: the same stops the other way — from nowhere, the last.
+    pub(super) fn focus_chrome_back(&mut self) -> bool {
+        self.rotate_chrome(false)
+    }
+
+    fn rotate_chrome(&mut self, forward: bool) -> bool {
         let stops = self.standing_stops();
-        let next = match self
+        let n = stops.len();
+        let here = self
             .current_stop()
-            .and_then(|s| stops.iter().position(|x| *x == s))
-        {
-            Some(i) => stops[(i + 1) % stops.len()],
-            None => stops[0],
+            .and_then(|s| stops.iter().position(|x| *x == s));
+        let first = match (here, forward) {
+            (Some(i), true) => i + 1,
+            (None, true) => 0,
+            (Some(i), false) => i + n - 1,
+            (None, false) => n - 1,
+        };
+        // The `step`th stop from `first`, in the direction asked.
+        let at = |step: usize| {
+            if forward {
+                (first + step) % n
+            } else {
+                (first + n - step) % n
+            }
         };
         let was = self.current_stop();
+        if was == Some(Stop::Tab) {
+            let tab = self.tabs().active_tab();
+            if let TabView::Bot(view) = &tab.view {
+                self.context_return_tab = view
+                    .context_library_data(tab.id)
+                    .map(|data| (tab.id, data.instance, view.focus()));
+            }
+        }
         // Leave whichever stop had the keyboard, so two rings are never
         // painted at once.
         let mut moved = self.reminder_shell.blur_bell();
         moved |= self.reminder_creation.blur_pill();
         moved |= self.chrome_focus.take().is_some();
+        moved |= self.release_tab_keyboard();
+        moved |= self.blur_bot_context();
+        moved |= self.explore.clear_focus();
         if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
             app.blur_header();
         }
+        // **The navigator's list, when it has something to land on**: one
+        // that has not is passed over, never a dead press.
+        let mut next = stops[at(0)];
+        for step in 0..n {
+            next = stops[at(step)];
+            if next != Stop::Column {
+                break;
+            }
+            let area = self.explore_area();
+            if self.explore.focus_tree(area) {
+                self.ai_focused = false;
+                moved = true;
+                break;
+            }
+        }
         match next {
+            Stop::Library => moved |= self.focus_bot_context(),
+            // Landed above, as the loop found it.
+            Stop::Column => {}
             Stop::MiniApp => {
                 if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
                     app.focus_header();
@@ -163,6 +280,15 @@ impl MainView {
                     .unwrap_or(0);
                 self.chrome_focus = Some(ChromeStop::Apps(i));
                 moved = true;
+            }
+            Stop::Tab => {
+                // The keys go to the tab, which answers them from its own
+                // focus: nothing in front of it may claim them first.
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                if let TabView::Bot(view) = self.active_view() {
+                    moved |= view.focus_header();
+                }
             }
         }
         super::chrome_debug::chrome_debug!(

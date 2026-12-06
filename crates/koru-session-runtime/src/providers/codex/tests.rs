@@ -1785,6 +1785,7 @@ fn live_codex_reaches_a_stub_mcp_endpoint_when_opted_in() {
         )
         .unwrap(),
         resume: None,
+        children_allowed: false,
     };
     // The installed CLI is the one under test: probe its version rather than
     // assuming a pin, and let the adapter's own gate say whether it is one
@@ -2548,6 +2549,7 @@ fn steering_adds_text_to_the_running_turn_with_its_native_id_and_only_then() {
     frames.push(json!({ "id": 4, "result": { "turn": { "id": "native-turn-1" } } }));
     frames.push(json!({ "id": 5, "result": { "turnId": "native-turn-1" } }));
     let (mut control, state) = replay_control(frames, Arc::new(NoopAttachmentPathResolver));
+    assert!(control.submission_known_unsent(AgentTurnId::mint()));
     control
         .start(AgentStart {
             session_id: SessionId::mint(),
@@ -2609,6 +2611,10 @@ fn steering_adds_text_to_the_running_turn_with_its_native_id_and_only_then() {
         .unwrap_err();
     assert_eq!(stranger.code, ErrorCode::InvalidTransition);
     control.turns.get_mut(&turn_id).unwrap().terminal = true;
+    assert!(
+        !control.submission_known_unsent(turn_id),
+        "completed identities must never be forgotten by the unsent proof"
+    );
     let finished = control
         .steer(AgentInput {
             model: None,
@@ -3123,4 +3129,55 @@ fn a_refused_codex_names_both_versions_and_a_crash_did_not_start() {
             ..
         }
     ));
+}
+
+#[test]
+fn conditional_native_turn_race_is_refused_without_starting_another_turn() {
+    let mut frames = initialize_frames(false);
+    frames.push(json!({"id":4,"result":{"turn":{"id":"native-turn-1"}}}));
+    frames.push(
+        json!({"id":5,"error":{"code":-32600,"message":"expected turn is no longer active"}}),
+    );
+    let (mut control, state) = replay_control(frames, Arc::new(NoopAttachmentPathResolver));
+    let capabilities = control
+        .start(AgentStart {
+            session_id: SessionId::mint(),
+            parent_session_id: None,
+            resume: None,
+        })
+        .unwrap();
+    assert!(
+        capabilities
+            .capabilities
+            .supports(capability::CONDITIONAL_TURN_STEERING)
+    );
+    let input = AgentInput {
+        turn_id: AgentTurnId::mint(),
+        text: "first".into(),
+        attachments: vec![],
+        references: vec![],
+        mode: None,
+        fast: None,
+        reasoning: None,
+        skills: vec![],
+        model: None,
+    };
+    control.submit(input.clone()).unwrap();
+    // Native completion wins after local admission; expectedTurnId remains the
+    // native arbiter. The error must not become another turn/start request.
+    assert!(control.steer(input).is_err());
+    let state = state.lock().unwrap();
+    let starts = state
+        .sent
+        .iter()
+        .filter(|v| v["method"] == "turn/start")
+        .count();
+    let steers: Vec<_> = state
+        .sent
+        .iter()
+        .filter(|v| v["method"] == "turn/steer")
+        .collect();
+    assert_eq!(starts, 1);
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["params"]["expectedTurnId"], "native-turn-1");
 }

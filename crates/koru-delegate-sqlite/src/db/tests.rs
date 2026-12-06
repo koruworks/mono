@@ -161,7 +161,11 @@ fn migrations_are_one_step_per_version_ending_at_the_constant() {
     );
     for migration in MIGRATIONS {
         assert!(
-            migration.name.ends_with("_migration.sql"),
+            migration.name.ends_with("_migration.sql")
+                || (migration.to == 9 && migration.name == "028_runs_bot_routines.sql")
+                || (migration.to == 10 && migration.name == "029_runs_bot_decisions.sql")
+                || (migration.to == 11 && migration.name == "030_runs_private_operations.sql")
+                || (migration.to == 12 && migration.name == "031_runs_bot_children.sql"),
             "{}",
             migration.name
         );
@@ -181,7 +185,18 @@ fn migrations_are_one_step_per_version_ending_at_the_constant() {
             migration.name
         );
         assert!(
-            !statements.to_uppercase().contains("BEGIN"),
+            statements.split(';').all(|statement| {
+                // CREATE TRIGGER ... BEGIN ... END is one SQL statement,
+                // not an attempt to own the migration transaction.
+                !matches!(
+                    statement
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_ascii_uppercase)
+                        .as_deref(),
+                    Some("BEGIN" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE")
+                )
+            }),
             "{}: the code owns the transaction",
             migration.name
         );

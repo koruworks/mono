@@ -70,16 +70,17 @@ const REQUESTABLE: &[&str] = &[
     CONTROL_SCOPE,
 ];
 
-/// **`workspace.destroy`, `workspace.migrate` and `workspace.sharing` are in
-/// neither list above, and that is the split.** Every other narrow scope is
-/// reachable by naming it; these three are reachable only by naming one
-/// *and* having been vouched for. A caller that asks without a grant is
+/// **`workspace.destroy`, `workspace.migrate`, `workspace.sharing` and
+/// `bots.manage` are in neither list above, and that is the split.** Every
+/// other narrow scope is reachable by naming it; these four are reachable
+/// only by naming one *and* having been vouched for. A caller that asks without a grant is
 /// admitted without the scope, and an empty request never holds one: a
 /// destructive permission is never something nobody asked for.
 const VOUCHED: &[&str] = &[
     WORKSPACE_DESTROY_SCOPE,
     WORKSPACE_MIGRATE_SCOPE,
     WORKSPACE_SHARING_SCOPE,
+    "bots.manage",
 ];
 
 /// The gateway's scope catalog, as auth reads it. The process-session family

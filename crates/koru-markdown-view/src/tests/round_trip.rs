@@ -288,11 +288,11 @@ fn what_is_rewritten_and_into_what() {
             "![alt text](https://example.test/pic.png)\n",
             "[alt text](https://example.test/pic.png)\n",
         ),
-        // A footnote is not a node: the marker is escaped into literal text
-        // and the definition becomes a paragraph.
+        // A footnote is rendered as `[label]` inline and `[label] ...` in its
+        // definition paragraph; re-export escapes the literal brackets.
         (
             "Text with a footnote[^1].\n\n[^1]: The note.\n",
-            "Text with a footnote\\[^1\\].\n\n\\[^1\\]: The note.\n",
+            "Text with a footnote\\[1\\].\n\n\\[1\\] The note.\n",
         ),
         // Neither is a hand-written `[1]` reference list, and its lines join.
         (

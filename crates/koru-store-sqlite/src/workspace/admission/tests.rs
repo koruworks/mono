@@ -1240,16 +1240,28 @@ fn admission_rows_refuse_update_delete_replace_and_second_delivery() {
 }
 
 #[test]
-fn schema_seventeen_upgrade_creates_empty_admission_tables_only() {
+fn schema_eighteen_upgrade_creates_empty_admission_tables_only() {
     let mut connection = crate::db::open_in_memory().unwrap();
-    let sixteen = MIGRATIONS
+    let seventeen = MIGRATIONS
         .iter()
-        .position(|migration| migration.to == 17)
+        .position(|migration| migration.to == 18)
         .unwrap();
-    crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..sixteen], 16).unwrap();
-    crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..=sixteen], 17).unwrap();
+    crate::db::migrate(
+        &mut connection,
+        "workspace.db",
+        &MIGRATIONS[..seventeen],
+        17,
+    )
+    .unwrap();
+    crate::db::migrate(
+        &mut connection,
+        "workspace.db",
+        &MIGRATIONS[..=seventeen],
+        18,
+    )
+    .unwrap();
     let repo = SqliteWorkspace { connection };
-    assert_eq!(repo.schema_version().unwrap(), 17);
+    assert_eq!(repo.schema_version().unwrap(), 18);
     for table in [
         "admission_resource_fence",
         "admission_results",

@@ -143,11 +143,13 @@ pub enum Command {
     /// One update from a run's session, pumped in.
     Update {
         run: RunId,
+        epoch: uuid::Uuid,
         update: SessionUpdate,
     },
     /// A run's pump ended.
     PumpEnded {
         run: RunId,
+        epoch: uuid::Uuid,
     },
 }
 
@@ -165,6 +167,7 @@ struct Watcher {
 
 struct Pump {
     stop: Arc<AtomicBool>,
+    epoch: uuid::Uuid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -885,7 +888,10 @@ impl Actor {
                 });
                 self.notify(run);
             }
-            Command::Update { run, update } => {
+            Command::Update { run, epoch, update } => {
+                if self.pumps.get(&run).is_none_or(|pump| pump.epoch != epoch) {
+                    return;
+                }
                 match self.orchestrator.handle(run, update) {
                     Ok(HandleOutcome::Continue) => {}
                     Ok(HandleOutcome::Ended) => self.stop_pump(run),
@@ -895,7 +901,10 @@ impl Actor {
                 }
                 self.notify(run);
             }
-            Command::PumpEnded { run } => {
+            Command::PumpEnded { run, epoch } => {
+                if self.pumps.get(&run).is_none_or(|pump| pump.epoch != epoch) {
+                    return;
+                }
                 self.pumps.remove(&run);
                 self.count_active();
             }
@@ -903,11 +912,18 @@ impl Actor {
     }
 
     fn publications_pending(&self) -> bool {
-        self.orchestrator
+        match self
+            .orchestrator
             .ports()
             .store
-            .open_publications(1)
-            .is_ok_and(|pending| !pending.is_empty())
+            .pending_publication_run_anchor()
+        {
+            Ok(anchor) => anchor.is_some(),
+            Err(error) => {
+                tracing::warn!(target: "koru::delegate", %error, "publication debt could not be observed");
+                true
+            }
+        }
     }
 
     fn drain_deferred_starts(&mut self) {
@@ -1171,6 +1187,7 @@ impl Actor {
         self.stop_pump(run);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let epoch = uuid::Uuid::new_v4();
         let commands = self.commands.clone();
         let spawned = std::thread::Builder::new()
             .name("koru-delegate pump".into())
@@ -1181,15 +1198,19 @@ impl Actor {
                         continue;
                     };
                     let closed = matches!(update, SessionUpdate::Closed { .. });
-                    if commands.send(Command::Update { run, update }).is_err() || closed {
+                    if commands
+                        .send(Command::Update { run, epoch, update })
+                        .is_err()
+                        || closed
+                    {
                         break;
                     }
                 }
-                let _ = commands.send(Command::PumpEnded { run });
+                let _ = commands.send(Command::PumpEnded { run, epoch });
             });
         match spawned {
             Ok(_) => {
-                self.pumps.insert(run, Pump { stop });
+                self.pumps.insert(run, Pump { stop, epoch });
             }
             Err(error) => {
                 tracing::error!(target: "koru::delegate", run = ?run, %error, "the run's stream could not be pumped");

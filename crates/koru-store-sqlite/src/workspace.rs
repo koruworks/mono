@@ -59,8 +59,9 @@ use koru_store_core::errors::{Code, Error, Result};
 use koru_store_core::ids::{ClientId, DocumentId, DocumentVersionId, HistoryEntryId};
 use koru_store_core::model::{Blob, BlobHash, DocumentKind, Timestamp};
 use koru_store_core::ports::{
-    Checkpoint, CheckpointHeader, DocumentState, DocumentVersion, HistoryCapture, HistoryEntry,
-    HistoryReason, JournalSince, SeedDocument, SeededDocument, StoredUpdate, UpdateBatch,
+    Checkpoint, CheckpointHeader, CreationOrigin, CreationOriginLookup, DocumentState,
+    DocumentVersion, DocumentVersionRevision, HistoryCapture, HistoryEntry, HistoryReason,
+    JournalSince, ProvenSeededDocument, SeedDocument, SeededDocument, StoredUpdate, UpdateBatch,
     UpdateOrigin, WorkspaceRepo,
 };
 use koru_store_core::version::WORKSPACE_SCHEMA_VERSION;
@@ -279,54 +280,60 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         to: 13,
+        name: "durable document creation origins",
+        columns: &[],
+        sql: include_str!("../migrations/013_workspace_creation_origins_migration.sql"),
+    },
+    Migration {
+        to: 14,
         name: "026_workspace_collaboration_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/026_workspace_collaboration_migration.sql"),
     },
     Migration {
-        to: 14,
+        to: 15,
         name: "027_workspace_shared_content_origin_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/027_workspace_shared_content_origin_migration.sql"),
     },
     Migration {
-        to: 15,
+        to: 16,
         name: "029_workspace_shared_attachments_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/029_workspace_shared_attachments_migration.sql"),
     },
     Migration {
-        to: 16,
+        to: 17,
         name: "030_workspace_creation_custody_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/030_workspace_creation_custody_migration.sql"),
     },
     Migration {
-        to: 17,
+        to: 18,
         name: "031_workspace_admission_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/031_workspace_admission_migration.sql"),
     },
     Migration {
-        to: 18,
+        to: 19,
         name: "032_workspace_local_pending_branches.sql",
         columns: &[],
         sql: include_str!("../migrations/032_workspace_local_pending_branches.sql"),
     },
     Migration {
-        to: 19,
+        to: 20,
         name: "033_workspace_collaborator_origin_migration.sql",
         columns: &[],
         sql: include_str!("../migrations/033_workspace_collaborator_origin_migration.sql"),
     },
     Migration {
-        to: 20,
+        to: 21,
         name: "034_workspace_local_attachment_provenance.sql",
         columns: &[],
         sql: include_str!("../migrations/034_workspace_local_attachment_provenance.sql"),
     },
     Migration {
-        to: 21,
+        to: 22,
         name: "035_workspace_local_unavailable_resources.sql",
         columns: &[],
         sql: include_str!("../migrations/035_workspace_local_unavailable_resources.sql"),
@@ -361,11 +368,11 @@ mod inspection;
 impl SqliteWorkspace {
     /// Existing owned stage only: no schema creation or migration on reopen.
     pub(crate) fn read_adoption(connection: Connection) -> Result<Self> {
-        // Admission/attachment tables used by this read already exist at17.
+        // Admission/attachment tables used by this read already exist at 18.
         // A newer supported build may label an older owned stage without
         // stamping its compatibility version or running forward migrations.
         let version = db::user_version(&connection)?;
-        if !(17..=WORKSPACE_SCHEMA_VERSION).contains(&version) {
+        if !(18..=WORKSPACE_SCHEMA_VERSION).contains(&version) {
             return Err(Error::bare(Code::SharedWorkspaceUnsupported));
         }
         Ok(Self { connection })
@@ -1043,130 +1050,36 @@ impl WorkspaceRepo for SqliteWorkspace {
     }
 
     fn seed_document(&mut self, seed: &SeedDocument) -> Result<SeededDocument> {
-        // Acquire the writer before reading activation: upgrading a deferred
-        // read transaction can fail immediately despite the busy timeout.
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql_failed)?;
-        if collaboration::activation(&tx)?.is_some() {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        tx.execute(
-            "DELETE FROM document_creations WHERE created_at < ?1",
-            params![seed.expires_before.millis()],
-        )
-        .map_err(sql_failed)?;
-
-        // A v2 caller-minted candidate is the create identity. Content was
-        // committed before manifest publication, so finding this row can mean
-        // the earlier call died in that safe gap. Reuse its original first
-        // update and let Store finish publication; never replace those bytes
-        // with a later retry body. This deliberately precedes receipt/hash
-        // lookup because the transport receipt is allowed to expire while the
-        // document identity is not.
-        if seed.recover_candidate {
-            let existing: Option<(String, Vec<u8>)> = tx
-                .query_row(
-                    "SELECT d.kind, u.update_bytes
-                       FROM loro_documents d
-                       JOIN loro_updates u ON u.document_id = d.id AND u.seq = 1
-                      WHERE d.id = ?1",
-                    params![seed.candidate.to_storage()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(sql_failed)?;
-            if let Some((kind, initial_update)) = existing {
-                if kind != DocumentKind::Document.as_str() {
-                    return Err(Error::new(
-                        Code::IdempotencyConflict,
-                        "the candidate identity belongs to another document kind",
-                    ));
-                }
-                tx.commit().map_err(sql_failed)?;
-                return Ok(SeededDocument {
-                    document: seed.candidate,
-                    initial_update,
-                    replayed: true,
-                });
-            }
-        }
-
-        let existing: Option<(String, String, Vec<u8>)> = tx
-            .query_row(
-                "SELECT request_hash, document_id, initial_update
-                   FROM document_creations
-                  WHERE scope = ?1 AND request_key = ?2",
-                params![seed.scope, seed.key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(sql_failed)?;
-        if let Some((request_hash, document, initial_update)) = existing {
-            let document = DocumentId::parse(&document).ok_or_else(|| {
-                Error::new(
-                    Code::CorruptState,
-                    "an idempotency record contains an invalid document id",
-                )
-            })?;
-            if request_hash != seed.request_hash {
-                return Err(Error::new(
-                    Code::IdempotencyConflict,
-                    "that idempotency key was already used for a different request",
-                ));
-            }
-            tx.commit().map_err(sql_failed)?;
-            return Ok(SeededDocument {
-                document,
-                initial_update,
-                replayed: true,
-            });
-        }
-
-        let document = seed.candidate.to_storage();
-        tx.execute(
-            "INSERT INTO loro_documents
-               (id, kind, latest_checkpoint_seq, version_vector, frontiers, updated_at)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
-            params![
-                document,
-                DocumentKind::Document.as_str(),
-                seed.version_vector,
-                seed.frontiers,
-                seed.created_at.millis()
-            ],
-        )
-        .map_err(sql_failed)?;
-        tx.execute(
-            "INSERT INTO loro_updates
-               (document_id, seq, update_bytes, received_at, from_client)
-             VALUES (?1, 1, ?2, ?3, NULL)",
-            params![document, seed.initial_update, seed.created_at.millis()],
-        )
-        .map_err(sql_failed)?;
-        tx.execute(
-            "INSERT INTO document_creations
-               (scope, request_key, request_hash, document_id, initial_update, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                seed.scope,
-                seed.key,
-                seed.request_hash,
-                document,
-                seed.initial_update,
-                seed.created_at.millis()
-            ],
-        )
-        .map_err(sql_failed)?;
-        tx.commit().map_err(sql_failed)?;
-        Ok(SeededDocument {
-            document: seed.candidate,
-            initial_update: seed.initial_update.clone(),
-            replayed: false,
-        })
+        self.seed_document_inner(seed, false)
     }
-
+    fn seed_document_with_origin(&mut self, seed: &SeedDocument) -> Result<ProvenSeededDocument> {
+        if !seed.recover_candidate
+            || seed.scope.is_empty()
+            || seed.scope.len() > 256
+            || seed.key.is_empty()
+            || seed.key.len() > 128
+            || seed.request_hash.is_empty()
+            || seed.request_hash.len() > 128
+            || seed.initial_update.is_empty()
+            || seed.initial_update.len() > 16 * 1024 * 1024
+        {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "invalid strict creation input",
+            ));
+        }
+        let seeded = self.seed_document_inner(seed, true)?;
+        let CreationOriginLookup::Known(origin) = self.creation_origin(seeded.document)? else {
+            return Err(Error::new(
+                Code::CorruptState,
+                "strict creation lost origin evidence",
+            ));
+        };
+        Ok(ProvenSeededDocument { seeded, origin })
+    }
+    fn creation_origin(&self, document: DocumentId) -> Result<CreationOriginLookup> {
+        creation::origin_at(&self.connection, document)
+    }
     fn drop_document(&mut self, id: DocumentId) -> Result<()> {
         let tx = self
             .connection
@@ -1461,75 +1374,14 @@ impl WorkspaceRepo for SqliteWorkspace {
     // --------------------------------------------------------------- history
 
     fn capture_history(&mut self, capture: &HistoryCapture<'_>) -> Result<HistoryEntry> {
-        self.require_document(capture.document)?;
-        if checksum(capture.snapshot) != capture.checksum {
-            return Err(Error::new(
-                Code::CorruptState,
-                "the history version checksum does not match its bytes",
-            ));
-        }
-        let document = capture.document.to_storage();
-        let tx = self.connection.transaction().map_err(sql_failed)?;
-        let existing: Option<String> = tx
-            .query_row(
-                "SELECT id FROM document_versions WHERE document_id = ?1 AND frontiers = ?2",
-                params![document, capture.frontiers],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql_failed)?;
-        let version = match existing.as_deref().and_then(DocumentVersionId::parse) {
-            Some(id) => id,
-            None => {
-                let id = DocumentVersionId::new();
-                tx.execute(
-                    "INSERT INTO document_versions
-                       (id, document_id, snapshot, version_vector, frontiers, checksum, captured_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        id.to_storage(),
-                        document,
-                        capture.snapshot,
-                        capture.version_vector,
-                        capture.frontiers,
-                        capture.checksum,
-                        capture.recorded_at.millis()
-                    ],
-                )
-                .map_err(sql_failed)?;
-                id
-            }
-        };
-        let entry = HistoryEntry {
-            id: HistoryEntryId::new(),
-            document: capture.document,
-            version,
-            reason: capture.reason,
-            recorded_at: capture.recorded_at,
-            label: capture.label.map(str::to_owned),
-            message: capture.message.map(str::to_owned),
-            boundary: capture.boundary.map(str::to_owned),
-            pinned: capture.reason.pinned(),
-        };
-        tx.execute(
-            "INSERT INTO document_history
-               (id, document_id, version_id, reason, recorded_at, label, message, boundary, pinned)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                entry.id.to_storage(),
-                document,
-                entry.version.to_storage(),
-                entry.reason.as_str(),
-                entry.recorded_at.millis(),
-                entry.label,
-                entry.message,
-                entry.boundary,
-                i64::from(entry.pinned)
-            ],
-        )
-        .map_err(sql_failed)?;
-        tx.commit().map_err(sql_failed)?;
-        Ok(entry)
+        self.capture_history_inner(capture, None)
+    }
+    fn capture_history_once(
+        &mut self,
+        capture: &HistoryCapture<'_>,
+        identity: HistoryEntryId,
+    ) -> Result<HistoryEntry> {
+        self.capture_history_inner(capture, Some(identity))
     }
 
     fn history_entries(
@@ -1635,6 +1487,72 @@ impl WorkspaceRepo for SqliteWorkspace {
             )),
             other => Ok(other),
         }
+    }
+
+    fn bounded_document_version(
+        &self,
+        id: DocumentVersionId,
+    ) -> Result<Option<koru_store_core::ports::BoundedDocumentVersion>> {
+        bounded::document_version(&self.connection, id)
+    }
+
+    fn bounded_creation_origin(&self, document: DocumentId) -> Result<CreationOriginLookup> {
+        bounded::creation_origin(&self.connection, document)
+    }
+
+    fn document_version_revision(
+        &self,
+        id: DocumentVersionId,
+        max_bytes: u32,
+    ) -> Result<Option<DocumentVersionRevision>> {
+        if max_bytes == 0 || max_bytes > koru_store_core::ports::MAX_HISTORY_REVISION_BYTES {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "invalid history revision budget",
+            ));
+        }
+        // CASE bounds the returned blob before rusqlite allocates it. Snapshot
+        // bytes are deliberately absent from this metadata projection.
+        let row: Option<(String, String, i64, Option<Vec<u8>>)> = self
+            .connection
+            .query_row(
+                "SELECT id,document_id,length(version_vector),
+                    CASE WHEN length(version_vector)<=?2 THEN version_vector ELSE NULL END
+                 FROM document_versions WHERE id=?1",
+                params![id.to_storage(), max_bytes],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|error| match error {
+                rusqlite::Error::InvalidColumnType(..)
+                | rusqlite::Error::FromSqlConversionFailure(..)
+                | rusqlite::Error::IntegralValueOutOfRange(..) => {
+                    Error::new(Code::CorruptState, "invalid history revision metadata type")
+                }
+                other => sql_failed(other),
+            })?;
+        let Some((version, document, length, bytes)) = row else {
+            return Ok(None);
+        };
+        if length > i64::from(max_bytes) {
+            return Err(Error::new(
+                Code::PayloadTooLarge,
+                "history revision exceeds the context budget",
+            ));
+        }
+        let corrupt = || Error::new(Code::CorruptState, "invalid history revision metadata");
+        let version = DocumentVersionId::parse(&version).ok_or_else(corrupt)?;
+        let document = DocumentId::parse(&document).ok_or_else(corrupt)?;
+        let bytes = bytes.ok_or_else(corrupt)?;
+        if version != id || usize::try_from(length).ok() != Some(bytes.len()) {
+            return Err(corrupt());
+        }
+        loro::VersionVector::decode(&bytes).map_err(|_| corrupt())?;
+        Ok(Some(DocumentVersionRevision {
+            id: version,
+            document,
+            version_vector: bytes,
+        }))
     }
 
     // ----------------------------------------------------------------- blobs
@@ -1865,3 +1783,5 @@ fn unavailable_resource_ids(
     })
     .collect()
 }
+mod bounded;
+mod history;

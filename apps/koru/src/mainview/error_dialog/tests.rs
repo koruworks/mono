@@ -287,7 +287,7 @@ fn attachment_progress_through_the_window_wrapper_stays_until_finished() {
     use koru_workspace_host::View;
     use std::time::{Duration, Instant};
     let (view, _) = crate::mainview::harness::container();
-    let mut window = ManagerView::Container(view);
+    let mut window = ManagerView::Container(Box::new(view));
     assert!(window.begin_attachment_download(7, "Waiting for download".into()));
     let later = Instant::now() + Duration::from_secs(3600);
     let ManagerView::Container(view) = &window else {
@@ -333,7 +333,7 @@ fn busy_file_action_without_a_transfer_still_explains_why_it_did_not_start() {
     use crate::manager_view::ManagerView;
     use koru_workspace_host::View;
     let (view, _) = crate::mainview::harness::container();
-    let mut window = ManagerView::Container(view);
+    let mut window = ManagerView::Container(Box::new(view));
     assert!(window.show_file_action_busy("Another file action is already running".into()));
     let ManagerView::Container(view) = &window else {
         unreachable!()

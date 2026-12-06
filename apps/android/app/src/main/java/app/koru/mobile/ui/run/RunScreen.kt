@@ -50,7 +50,7 @@ fun RunScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+                navigationIcon = { app.koru.mobile.ui.BackButton(onBack) },
             )
         },
     ) { padding ->

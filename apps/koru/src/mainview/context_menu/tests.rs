@@ -76,10 +76,10 @@ fn schedule_menu_tracks_lifecycle_and_keeps_irreversible_delete_last() {
 fn remote_schedule_rows_name_the_device_that_can_manage_them() {
     use koru_ui::MenuItem as _;
 
-    set_schedule_manage_refusal(Some("Manage this schedule on Studio PC.".to_owned()));
+    set_schedule_manage_refusal(Some("Manage this routine on Studio PC.".to_owned()));
     assert_eq!(
         MenuAction::ScheduleEdit.disabled_reason().as_deref(),
-        Some("Manage this schedule on Studio PC.")
+        Some("Manage this routine on Studio PC.")
     );
     set_schedule_manage_refusal(None);
     assert_eq!(MenuAction::ScheduleEdit.disabled_reason(), None);
@@ -277,6 +277,7 @@ fn a_document_tab_adds_rename_and_trash_without_changing_other_tabs() {
             MenuAction::CloseAll,
             MenuAction::Divider,
             MenuAction::RevealInExplore,
+            MenuAction::CopyUrl,
             MenuAction::Rename,
             MenuAction::MoveToTrash,
             MenuAction::NewSocialPost,
@@ -913,6 +914,7 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
             MenuAction::MoveNodesTo(4),
             MenuAction::OpenInNewTab,
             MenuAction::OpenDocumentInNewWindow,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveNodesToTrash(4),
@@ -923,8 +925,10 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     assert_eq!(node_items(4)[2].label(), "Move to\u{2026}");
     assert_eq!(node_items(4)[3].label(), "Open in new tabs");
     assert_eq!(node_items(4)[4].label(), "Open in a new window");
-    assert_eq!(node_items(4)[5].label(), "Export");
-    assert_eq!(node_items(4)[7].label(), "Move to trash");
+    assert_eq!(node_items(4)[5].label(), "Copy URL");
+    assert_eq!(node_items(4)[5].icon(), Some(koru_draw::icons::LINK));
+    assert_eq!(node_items(4)[6].label(), "Export");
+    assert_eq!(node_items(4)[8].label(), "Move to trash");
     assert_eq!(
         node_items(1),
         vec![
@@ -933,6 +937,7 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
             MenuAction::Rename,
             MenuAction::Attributes,
             MenuAction::MoveTo,
+            MenuAction::CopyUrl,
             MenuAction::ExportAs,
             MenuAction::Divider,
             MenuAction::MoveToTrash,
@@ -946,7 +951,9 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     assert_eq!(node_items(1)[3].label(), "Attributes");
     assert_eq!(node_items(1)[4].label(), "Move to\u{2026}");
     assert!(node_items(1)[4].shortcut().is_some());
-    assert_eq!(node_items(1)[7].label(), "Move to trash");
+    assert_eq!(node_items(1)[5].label(), "Copy URL");
+    assert_eq!(node_items(1)[5].icon(), Some(koru_draw::icons::LINK));
+    assert_eq!(node_items(1)[8].label(), "Move to trash");
     // Attributes is a submenu parent, and its flyout holds the four pickers
     // R0 ships — A2's two, then A3/A4's.
     assert_eq!(
@@ -1718,4 +1725,18 @@ fn standalone_files_are_available_in_shared_workspaces() {
         false
     ));
     assert!(closed_shared_feature(MenuAction::AddNote, true, true));
+}
+
+/// **A Bot to forward to keeps room for its face** (2026-12-01), the size
+/// of its row's text so the row keeps the menu's height; a chat does not.
+#[test]
+fn a_forward_menus_bot_row_keeps_room_for_its_face() {
+    use koru_ui::MenuItem;
+    let bot = MenuAction::ForwardToBot(koru_ai_core::bots::BotId::from_uuid(
+        uuid::Uuid::from_u128(7),
+    ));
+    let chat = MenuAction::ForwardToChat(koru_ai_ui::ChatId::from_uuid(uuid::Uuid::from_u128(8)));
+    assert_eq!(bot.reserved_lead(), forward_face_side());
+    assert!(forward_face_side() > 0.0 && forward_face_side() <= bot.height());
+    assert_eq!(chat.reserved_lead(), 0.0);
 }

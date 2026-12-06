@@ -47,6 +47,8 @@ pub(crate) struct Rows<'a> {
     pub(crate) spelling_language: &'a LanguageChoice,
     pub(crate) spelling_languages: &'a [(LanguageChoice, String)],
     pub(crate) spelling_note: Option<&'a str>,
+    /// *Link previews* in chat replies.
+    pub(crate) link_previews: bool,
     pub(crate) dictionary: Option<&'a DictionaryRow>,
     /// The *Recognize text and images in PDFs* card; `None` draws none.
     pub(crate) reader: Option<&'a crate::ReaderRow>,
@@ -222,6 +224,17 @@ fn app_font_rows(b: &mut Builder<'_>, lang: Lang) {
         FontRole::App,
         Some(koru_i18n::t(lang, Key::SettingsMenusSidebarAndControls)),
     );
+    // **The app's text size, beside its font** (Steven, 2026-12-01: "let the
+    // user change the font base size from 14px to 16px so 110% doesn't get
+    // fractionalized … Same as the editor").
+    size_row(
+        b,
+        lang,
+        &koru_settings::AppTextSize::ALL,
+        koru_settings::AppTextSize::DEFAULT.px(),
+        theme::chosen_app_text_size(),
+        Action::AppTextSize,
+    );
     let zoom = theme::zoom();
     let zoom_hint = crate::shortcuts::zoom_hint(lang);
     b.row_stepper(
@@ -364,17 +377,34 @@ fn accent_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
 }
 
 /// The document body size in *Document fonts*, labelled in px.
-///
-/// Ticks the size in force — the choice, or the default while there is none —
-/// never the one being previewed.
 fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
-    let default = koru_settings::DocTextSize::DEFAULT.px();
-    let current = theme::chosen_doc_text_size().unwrap_or(default);
+    size_row(
+        b,
+        lang,
+        &koru_settings::DocTextSize::ALL,
+        koru_settings::DocTextSize::DEFAULT.px(),
+        theme::chosen_doc_text_size(),
+        Action::DocTextSize,
+    );
+}
+
+/// A text size row: every size in `all`, labelled in px, the default named.
+///
+/// Ticks the size in force — `chosen`, or the default while there is none —
+/// never the one being previewed.
+fn size_row(
+    b: &mut Builder<'_>,
+    lang: Lang,
+    all: &[u8],
+    default: u8,
+    chosen: Option<u8>,
+    action: fn(u8) -> Action,
+) {
+    let current = chosen.unwrap_or(default);
     b.row_dropdown(
         koru_i18n::t(lang, Key::SettingsDocumentTextSize),
         None,
-        koru_settings::DocTextSize::ALL
-            .iter()
+        all.iter()
             .map(|&px| {
                 let size = koru_i18n::t(lang, Key::SettingsSizePx).replace("{}", &px.to_string());
                 let label = if px == default {
@@ -382,10 +412,7 @@ fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
                 } else {
                     size
                 };
-                (
-                    Action::DocTextSize(px),
-                    DropdownOption::new(label, px == current),
-                )
+                (action(px), DropdownOption::new(label, px == current))
             })
             .collect(),
     );
@@ -393,24 +420,43 @@ fn doc_size_row(b: &mut Builder<'_>, lang: Lang) {
 
 /// One font role: a dropdown of every family, each set in its own face.
 ///
-/// The chat's list starts with *Follow app*: its default is the app font,
+/// The chat's list starts with *Same as documents*: its default is the
+/// documents' body font (2026-12-01; the app font before),
 /// followed rather than copied, so following is a choice of its own — ticked
 /// instead of the face it happens to draw, and the way back once a family
-/// was chosen.
+/// was chosen. The documents' Body and Headings lists start with *Same as
+/// app* the same way (Steven, 2026-12-02): followed, so an App font change
+/// carries them along.
 fn font_row(b: &mut Builder<'_>, lang: Lang, role: FontRole, hint: Option<&str>) {
     use koru_settings::FontSetting;
     let current = role.current();
-    let follows =
-        role == FontRole::Chat && theme::font_setting(role.slot()) == FontSetting::FollowDefault;
+    let setting = theme::font_setting(role.slot());
+    // The state a role may follow instead of naming a face: the chat follows
+    // the documents' body font, a document's text the app font.
+    let follow = match role {
+        FontRole::Chat => Some((
+            FontSetting::FollowDefault,
+            Key::SettingsFollowDocuments,
+            theme::chosen_font(theme::FontSlot::Body),
+        )),
+        FontRole::Body | FontRole::Headings => Some((
+            FontSetting::FollowApp,
+            Key::SettingsSameAsApp,
+            theme::chosen_font(theme::FontSlot::Ui),
+        )),
+        _ => None,
+    };
+    let follows = follow
+        .as_ref()
+        .is_some_and(|(state, _, _)| *state == setting);
     // An installed family set for this role but not installed here: the
     // default draws, and the row says why rather than ticking the default.
     let missing = theme::missing_font(role.slot());
     let mut options: Vec<(Action, DropdownOption)> = Vec::new();
-    if role == FontRole::Chat {
+    if let Some((state, label, face)) = follow {
         options.push((
-            Action::FontSetting(role, FontSetting::FollowDefault),
-            DropdownOption::new(koru_i18n::t(lang, Key::SettingsFollowApp), follows)
-                .in_face(theme::chosen_font(theme::FontSlot::Ui).stack()),
+            Action::FontSetting(role, state),
+            DropdownOption::new(koru_i18n::t(lang, label), follows).in_face(face.stack()),
         ));
     }
     // Promote the Windows face through the existing installed-family setting;
@@ -469,6 +515,7 @@ pub(crate) fn editor(b: &mut Builder<'_>, rows: &Rows<'_>) {
     document_font_rows(b, rows);
     documents(b, lang, rows.layout_applied);
     spelling(b, rows);
+    links(b, rows);
     voice(b, rows);
     // Beside the other downloads — the dictionaries and voice's model
     // (OCR EXPERIENCE §4).
@@ -531,6 +578,20 @@ fn documents(b: &mut Builder<'_>, lang: Lang, applied: bool) {
                 .collect(),
         );
     }
+}
+
+/// *Link previews* in Bot and AI replies, beside spelling: the other
+/// setting about what Koru does to text it shows. The hint says what turning
+/// it on costs — the linked sites see this computer's address.
+fn links(b: &mut Builder<'_>, rows: &Rows<'_>) {
+    let lang = rows.lang;
+    b.card(None);
+    b.row_toggle(
+        koru_i18n::t(lang, Key::SettingsLinkPreviews),
+        Some(koru_i18n::t(lang, Key::SettingsLinkPreviewsHint)),
+        rows.link_previews,
+        Action::LinkPreviews(!rows.link_previews),
+    );
 }
 
 /// Spell-check. Keyed wording, because it had none to carry across.
@@ -706,6 +767,32 @@ fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
 }
 
 // ----------------------------------------------------------------- System
+
+pub(crate) fn bots(b: &mut Builder<'_>, rows: &Rows<'_>) {
+    let lang = rows.lang;
+    let selected = rows.section.bots_session_capacity;
+    b.card(None);
+    b.row_toggle(
+        koru_i18n::t(lang, Key::BotsEngineCapacityAutomatic),
+        Some(koru_i18n::t(lang, Key::BotsEngineCapacityDefault)),
+        selected.is_none(),
+        // Starting a manual limit at one is safe on any host. The adjacent
+        // stepper offers every positive integer, without assuming its RAM.
+        Action::BotsCapacity(if selected.is_none() { Some(1) } else { None }),
+    );
+    if let Some(value) = selected {
+        b.row_stepper(
+            koru_i18n::t(lang, Key::BotsEngineCapacityLabel),
+            Some(koru_i18n::t(lang, Key::BotsEngineCapacityHint)),
+            value.to_string(),
+            &value.max(999).to_string(),
+            (value > 1).then(|| Action::BotsCapacity(Some(value - 1))),
+            value
+                .checked_add(1)
+                .map(|value| Action::BotsCapacity(Some(value))),
+        );
+    }
+}
 
 pub(crate) fn system(b: &mut Builder<'_>, rows: &Rows<'_>) {
     let lang = rows.lang;

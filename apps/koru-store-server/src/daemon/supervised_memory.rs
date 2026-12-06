@@ -39,6 +39,9 @@ pub struct SupervisedMemoryStore {
     client: StoreWorkerClient,
     replication: ReplicationRuntime,
     inspections: Arc<InspectionHub>,
+    /// The Bot admission port a control session's authorizations feed, as
+    /// the daemon's worker holds one.
+    bot_peers: crate::bot_peers::BotPeers,
     worker: tokio::task::JoinHandle<()>,
 }
 
@@ -93,6 +96,7 @@ impl SupervisedMemoryStore {
             client,
             replication,
             inspections: InspectionHub::new(tokio::runtime::Handle::current()),
+            bot_peers: crate::bot_peers::BotPeers::new(),
             worker,
         })
     }
@@ -123,6 +127,7 @@ impl SupervisedMemoryStore {
             &self.client,
             Some(&self.local),
             &self.inspections,
+            &self.bot_peers,
             request,
             0,
         )

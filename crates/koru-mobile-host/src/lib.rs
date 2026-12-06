@@ -46,6 +46,7 @@ mod openability;
 pub mod protobuf;
 use openability::{WorkspaceOpenability, require_private};
 mod run_view;
+pub mod tasks;
 
 use run_view::{DeviceNames, RUN_PILL_ROLE, RunView, TimelineWindow};
 
@@ -577,6 +578,9 @@ struct MobileHost {
     /// scope-checked here before touching the embedded domain state.
     gateway: koru_api_gateway_core::MobileGateway,
     _runtime: tokio::runtime::Runtime,
+    /// The Cloud-vouched time per Workspace the 30-day trash sweep trusts,
+    /// recorded by the in-process Cloud host (`account::cloud`).
+    trash_times: Arc<koru_store_server::trash_sweep::TrustedTimes>,
     network: koru_network_iroh::RuntimeHandle,
     signing_key: koru_device::DeviceSigningKey,
     /// `None` when the on-disk identity is inconsistent: the local Store must
@@ -612,9 +616,6 @@ struct MobileHost {
     /// them — ten windows after one open move neither.
     run_forks: AtomicU64,
     store_calls: AtomicU64,
-    // Reused across body edits; one fresh CRDT peer per keystroke would grow
-    // every document's version vector without bound during a typing session.
-    document_edit_peer: u64,
     linking: AtomicBool,
     pairing: Mutex<Option<koru_pairing::InvitationSession>>,
     account: Mutex<Option<Arc<account::MobileAccount>>>,
@@ -790,6 +791,7 @@ impl MobileHost {
         let host = Arc::new(Self {
             gateway: koru_api_gateway_core::MobileGateway::platform_local(device_name),
             _runtime: runtime,
+            trash_times: Arc::default(),
             network,
             signing_key,
             root: root.clone(),
@@ -806,7 +808,6 @@ impl MobileHost {
             run_views: Mutex::new(Vec::new()),
             run_forks: AtomicU64::new(0),
             store_calls: AtomicU64::new(0),
-            document_edit_peer: loro::LoroDoc::new().peer_id(),
             linking: AtomicBool::new(false),
             pairing: Mutex::new(None),
             account: Mutex::new(None),
@@ -815,6 +816,21 @@ impl MobileHost {
         });
         host.refresh_authorization();
         host.start_maintenance();
+        // The 30-day trash sweep, the desktop Store's own module over this
+        // host's Store worker. Open notes re-read by Store revision, so what
+        // the sweep removed only has to wake this phone's sync.
+        let told = Arc::downgrade(&host);
+        koru_store_server::trash_sweep::install(
+            &host.tokio(),
+            host.store.clone(),
+            Arc::clone(&host.trash_times),
+            Arc::new(move |_| {
+                if let Some(host) = told.upgrade() {
+                    host.network.notify_local_change();
+                    host.wake_cloud();
+                }
+            }),
+        );
         Ok(host)
     }
 
@@ -858,6 +874,10 @@ impl MobileHost {
 
     pub(crate) fn store(&self) -> &koru_store_server::StoreWorkerClient {
         &self.store
+    }
+
+    pub(crate) fn trash_times(&self) -> &koru_store_server::trash_sweep::TrustedTimes {
+        &self.trash_times
     }
 
     /// The blob transfer engine, or `None` on a device whose read model did
@@ -2628,6 +2648,9 @@ impl MobileHost {
                     via: peer.via,
                     display_name: view.display_name_of(peer.device_id),
                     build: view.build_of(peer.device_id),
+                    // A phone has no Bot route in M8: it serves no Bots and
+                    // reads none, so it admits no peer to the Bot protocol.
+                    own_device: false,
                 }
             })
             .collect::<Vec<_>>();
@@ -5643,6 +5666,49 @@ mod tests {
         pair
     }
 
+    /// Every purge used to commit on a fresh random Loro peer, so the system
+    /// document's version vector grew by one peer per deletion until Cloud
+    /// refused to answer for it. Deleting more must add no peer but the Store's.
+    #[test]
+    fn mobile_permanent_deletes_write_the_system_document_on_the_store_peer() {
+        let directory = tempfile::tempdir().unwrap();
+        let host =
+            MobileHost::open(directory.path().to_path_buf(), [83; 64], "Test", true).unwrap();
+        let (workspace, first) = document_removal_fixture(&host);
+        let more = with_test_store(&host, move |store| {
+            (0..3)
+                .map(|n| {
+                    let model =
+                        koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Document")
+                            .unwrap();
+                    store
+                        .import_document(
+                            workspace,
+                            &format!("More {n}"),
+                            koru_core::explore::KIND_DOCUMENT,
+                            None,
+                            model.export_snapshot().unwrap(),
+                            Timestamp::from_millis(10 + n),
+                        )
+                        .unwrap()
+                        .0
+                })
+                .collect::<Vec<_>>()
+        });
+        for document in std::iter::once(first).chain(more) {
+            host.mutate_document(&document.to_storage(), "delete_permanently", "")
+                .unwrap();
+        }
+        with_test_store(&host, move |store| {
+            let system = koru_replication::cloud::client_store::removal::load(store, workspace)
+                .unwrap()
+                .unwrap();
+            assert_eq!(system.content.purge_events().unwrap().len(), 4);
+            let peers: Vec<u64> = system.content.version().iter().map(|(p, _)| *p).collect();
+            assert_eq!(peers, vec![store.peer_id()], "four purges, one writer");
+        });
+    }
+
     #[test]
     fn mobile_permanent_delete_persists_coverage_before_releasing_source() {
         let directory = tempfile::tempdir().unwrap();
@@ -5812,6 +5878,57 @@ mod tests {
             .locate(document)
             .unwrap()
             .is_none()));
+    }
+
+    #[test]
+    fn mobile_body_edits_write_on_the_store_peer_across_relaunches() {
+        use koru_contract::mobile_proto::DocumentTextEdit;
+        let directory = tempfile::tempdir().unwrap();
+        let peers = |host: &MobileHost, workspace, document| {
+            with_test_store(host, move |store| {
+                let mut peers: Vec<u64> = store
+                    .version(workspace, document)
+                    .unwrap()
+                    .iter()
+                    .map(|(peer, _)| *peer)
+                    .collect();
+                peers.sort();
+                (peers, store.peer_id())
+            })
+        };
+        let edit = |host: &MobileHost, document: &str, text: &str| {
+            host.edit_document_text(
+                document,
+                DocumentTextEdit {
+                    block_id: koru_core::NodeId::new().to_storage(),
+                    before: String::new(),
+                    after: text.into(),
+                    create_paragraph: true,
+                    split: None,
+                },
+            )
+            .unwrap();
+        };
+        let host =
+            MobileHost::open(directory.path().to_path_buf(), [85; 64], "Test", true).unwrap();
+        let (workspace, document) = document_removal_fixture(&host);
+        let (before, store_peer) = peers(&host, workspace, document);
+        for n in 0..3 {
+            edit(&host, &document.to_storage(), &format!("edit {n}"));
+        }
+        drop(host);
+        // A relaunch is not a new writer: the Store's peer is persisted.
+        let host =
+            MobileHost::open(directory.path().to_path_buf(), [85; 64], "Test", true).unwrap();
+        edit(&host, &document.to_storage(), "after a relaunch");
+        let (after, relaunched) = peers(&host, workspace, document);
+        assert_eq!(relaunched, store_peer);
+        let mut expected = before.clone();
+        if !expected.contains(&store_peer) {
+            expected.push(store_peer);
+            expected.sort();
+        }
+        assert_eq!(after, expected, "four edits over two launches, one writer");
     }
 
     #[test]
@@ -6320,6 +6437,7 @@ mod tests {
                     peer_protocol: Some(koru_sync_control::PEER_PROTOCOL_VERSION),
                     ..Default::default()
                 }),
+                own_device: false,
             }],
             local_build: None,
         });
@@ -6341,6 +6459,7 @@ mod tests {
                     peer_protocol: Some(koru_sync_control::PEER_PROTOCOL_VERSION),
                     ..Default::default()
                 }),
+                own_device: false,
             }],
             local_build: None,
         });

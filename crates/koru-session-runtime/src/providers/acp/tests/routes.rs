@@ -575,6 +575,15 @@ fn a_refused_print_names_both_versions_and_a_crash_did_not_start() {
         opencode.read_print(true, b"1.18.30\n").unwrap().as_str(),
         "1.18.30"
     );
+    // OpenCode 2 names itself before its number (2026-11-23).
+    assert_eq!(
+        opencode
+            .read_print(true, b"opencode v2.4.1\n")
+            .unwrap()
+            .as_str(),
+        "2.4.1"
+    );
+    assert!(opencode.read_print(true, b"kimi v2.4.1\n").is_err());
     // A print with no number to read: refused, with nothing found.
     assert_eq!(
         classify_failure(
@@ -603,5 +612,43 @@ fn a_refused_print_names_both_versions_and_a_crash_did_not_start() {
     assert_eq!(
         AcpRoute::antigravity().need(),
         Some(VersionNeed::Reviewed("1.2.1".into()))
+    );
+}
+
+/// **Claude's adapter runs the Claude Code the person installed**
+/// (2026-11-23): a program it can start directly is named in
+/// `CLAUDE_CODE_EXECUTABLE`; a `.cmd` shim, a route that already names one,
+/// and every other agent keep the adapter's own copy.
+#[test]
+fn claude_runs_the_installed_claude_code() {
+    use std::path::PathBuf;
+    let claude = AcpRoute::claude_code();
+    let exe = PathBuf::from(r"C:\Users\x\.local\bin\claude.exe");
+    assert_eq!(
+        claude.installed_claude(|program| {
+            assert_eq!(program, "claude");
+            Some(exe.clone())
+        }),
+        Some((
+            "CLAUDE_CODE_EXECUTABLE".into(),
+            exe.clone().into_os_string()
+        ))
+    );
+    assert_eq!(claude.installed_claude(|_| None), None, "none installed");
+    for shim in [r"C:\npm\claude.cmd", r"C:\npm\claude.BAT"] {
+        assert_eq!(
+            claude.installed_claude(|_| Some(PathBuf::from(shim))),
+            None,
+            "{shim}: the adapter cannot start it"
+        );
+    }
+    let mut named = AcpRoute::claude_code();
+    named
+        .environment
+        .push(("claude_code_executable".into(), "elsewhere".into()));
+    assert_eq!(named.installed_claude(|_| Some(exe.clone())), None);
+    assert_eq!(
+        AcpRoute::opencode().installed_claude(|_| Some(exe.clone())),
+        None
     );
 }

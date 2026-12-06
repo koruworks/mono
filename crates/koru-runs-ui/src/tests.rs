@@ -67,6 +67,9 @@ const STARTED: i64 = 1_700_000_000_000;
 
 fn header(status: RunStatus) -> RunHeader {
     RunHeader {
+        bot: None,
+        native_results: Vec::new(),
+        chat_delivery: None,
         run: run_id(),
         created_at_ms: STARTED,
         requested_by: ActorRef::Person { profile: profile() },
@@ -473,6 +476,47 @@ fn a_gap_is_rendered_as_a_gap_and_an_unknown_step_keeps_its_place() {
     );
 }
 
+/// Cohort `m6_ui_roster_waiting` (piece U, replacing the sweep's inert
+/// arms): a Bot Run waiting for another Bot says so in its own words — the
+/// marker one sentence, the step one line — and borrows no other marker's
+/// or step's words, in every language.
+#[test]
+fn m6_ui_roster_waiting_a_run_waiting_for_a_bot_says_so_in_its_own_words() {
+    // Retained headers may still decode this marker; no runtime produces it.
+    let waiting = RunStatus::Running {
+        attention: koru_delegate_core::AttentionSet::new([
+            koru_delegate_core::Attention::WaitingForBot,
+        ]),
+        control: koru_delegate_core::ControlState::Orchestrator,
+    };
+    assert_eq!(
+        words::attention(Lang::En, &waiting),
+        [t(Lang::En, Key::RunNeedsOtherBot).to_owned()]
+    );
+    let both = RunStatus::Running {
+        attention: koru_delegate_core::AttentionSet::new([
+            koru_delegate_core::Attention::WaitingForBot,
+            koru_delegate_core::Attention::WaitingForInput,
+        ]),
+        control: koru_delegate_core::ControlState::Orchestrator,
+    };
+    let said = words::attention(Lang::En, &both);
+    assert_eq!(said.len(), 2, "one sentence per marker");
+    assert!(said.contains(&t(Lang::En, Key::RunNeedsInput).to_owned()));
+    assert!(said.contains(&t(Lang::En, Key::RunNeedsOtherBot).to_owned()));
+    for lang in Lang::ALL {
+        let step = words::step(lang, StepKind::WaitingForBot);
+        assert_eq!(step, t(lang, Key::RunStepWaitingForBot));
+        assert_ne!(step, t(lang, Key::RunStepUnknown), "never the unknown step");
+        assert_ne!(step, t(lang, Key::RunStepWaitingForInput));
+        assert_ne!(
+            t(lang, Key::RunNeedsOtherBot),
+            t(lang, Key::RunNeedsInput),
+            "never the waiting-for-you sentence"
+        );
+    }
+}
+
 // ------------------------------------------------------ UC7 provenance
 
 #[test]
@@ -534,9 +578,7 @@ fn manual_activity_never_invents_schedule_provenance() {
     f.surface.set_tab(Tab::Activity);
     assert!(f.shows(t(Lang::En, Key::RunActivityEmpty)));
     assert!(
-        !f.lines()
-            .iter()
-            .any(|line| line.contains("Scheduled firing")),
+        !f.lines().iter().any(|line| line.contains("Routine run")),
         "manual is a stored origin, not absence to guess through"
     );
 }
@@ -650,7 +692,9 @@ fn scheduled_provenance_uses_the_full_locale_and_all_eight_translations() {
             lang.tag()
         );
         if lang != Lang::En {
-            for english in ["Scheduled firing", "schedule ", "revision "] {
+            // French legitimately shares the noun "routine". Check complete
+            // English phrasing, not a noun common to both languages.
+            for english in ["Routine run", "revision "] {
                 assert!(
                     !expected.contains(english),
                     "{} leaked English {english:?}: {expected:?}",

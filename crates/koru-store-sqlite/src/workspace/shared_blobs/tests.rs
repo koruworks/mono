@@ -792,13 +792,13 @@ fn local_scoped_blob_error_fills_only_an_authorized_ready_slot_and_catalog_chang
 }
 
 #[test]
-fn workspace_fourteen_upgrades_empty_grants_and_older_or_future_readers_refuse() {
+fn workspace_fifteen_upgrades_empty_grants_and_older_or_future_readers_refuse() {
     let mut connection = db::open_in_memory().unwrap();
     let old = &MIGRATIONS[..MIGRATIONS
         .iter()
-        .position(|migration| migration.to == 15)
+        .position(|migration| migration.to == 16)
         .unwrap()];
-    db::migrate(&mut connection, "workspace.db", old, 14).unwrap();
+    db::migrate(&mut connection, "workspace.db", old, 15).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
     assert_eq!(repo.schema_version().unwrap(), WORKSPACE_SCHEMA_VERSION);
     for table in ["shared_attachment_seal", "shared_attachment_grants"] {
@@ -810,7 +810,7 @@ fn workspace_fourteen_upgrades_empty_grants_and_older_or_future_readers_refuse()
             0
         );
     }
-    assert!(db::migrate(&mut repo.connection, "workspace.db", old, 14).is_err());
+    assert!(db::migrate(&mut repo.connection, "workspace.db", old, 15).is_err());
     repo.connection
         .pragma_update(None, "user_version", WORKSPACE_SCHEMA_VERSION + 1)
         .unwrap();
@@ -842,7 +842,7 @@ fn orphan_attachment_rows_and_incomplete_tables_never_become_private_custody() {
         assert!(f.repo.inspect_retention(f.basis.workspace).is_err());
     }
     let f = fixture();
-    f.repo.connection.execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=15;").unwrap();
     assert!(!SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
     assert!(matches!(
         f.repo.inspect_retention(f.basis.workspace).unwrap(),
@@ -868,7 +868,7 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
         .unwrap();
     // Reconstruct schema14, including absence of the later creation table;
     // relabeling a current schema alone is not an old-database fixture.
-    f.repo.connection.execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=15;").unwrap();
     db::migrate(
         &mut f.repo.connection,
         "workspace.db",
@@ -1138,13 +1138,13 @@ fn reference_witness_cache_is_reused_and_final_publication_rechecks_both_cuts() 
 }
 
 #[test]
-fn v19_migration_preserves_existing_seal_and_never_backfills_provenance() {
+fn v20_migration_preserves_existing_seal_and_never_backfills_provenance() {
     let (mut f, _) = local_fixture();
     let receipt = f.repo.shared_activation().unwrap().unwrap();
     assert_eq!(count(&f, "shared_attachment_local"), 1);
     f.repo
         .connection
-        .execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; PRAGMA user_version=19;")
+        .execute_batch("DROP TABLE shared_unavailable_resources; DROP TABLE shared_attachment_local; PRAGMA user_version=20;")
         .unwrap();
     db::migrate(
         &mut f.repo.connection,

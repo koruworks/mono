@@ -72,8 +72,42 @@ impl fmt::Debug for SessionLifecycleAuthority {
     }
 }
 
+/// Separate per-Agent-run capability for ordinary Run authority lookup.
+/// It is neither bridge ingress nor session lifecycle authority.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAuthorityCredential(String);
+impl RunAuthorityCredential {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for RunAuthorityCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RunAuthorityCredential([REDACTED])")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchBootstrap {
+    /// Agent-owned device identity. Older Agents omit it; Bots remain unavailable.
+    /// This is launch metadata, not part of the bridge handshake identity.
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub run_authority: Option<RunAuthorityCredential>,
+    /// Separate engine/gateway control capability. Never handed to providers
+    /// or Bot workers; absent only in an unsupervised gateway.
+    #[serde(default)]
+    pub bots_engine: Option<BotEngineAuthority>,
+    /// Separate per-Agent-lifetime capability authorizing the sibling
+    /// supervised `mcp_worker` to call the gateway's closed Person-Bot service
+    /// (`MCP_BOTS`). Distinct from `bots_engine` and never handed to stdio
+    /// relay clients, providers, or public HTTP callers.
+    #[serde(default)]
+    pub mcp_bots_service: Option<McpBotsServiceAuthority>,
     pub launch_id: String,
     pub bridge_version: u32,
     pub channel: String,
@@ -85,6 +119,40 @@ pub struct LaunchBootstrap {
     /// workspace-lifecycle operation rather than guessing a secret.
     #[serde(default)]
     pub session_lifecycle: Option<SessionLifecycleAuthority>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotEngineAuthority(String);
+impl BotEngineAuthority {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for BotEngineAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BotEngineAuthority([REDACTED])")
+    }
+}
+
+/// Separate per-Agent-lifetime capability authorizing the sibling supervised
+/// `mcp_worker` to call the gateway's closed Person-Bot service (`MCP_BOTS`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpBotsServiceAuthority(String);
+impl McpBotsServiceAuthority {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for McpBotsServiceAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("McpBotsServiceAuthority([REDACTED])")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +272,10 @@ mod tests {
 
     fn bootstrap() -> LaunchBootstrap {
         LaunchBootstrap {
+            device_id: None,
+            run_authority: None,
+            bots_engine: None,
+            mcp_bots_service: None,
             launch_id: uuid::Uuid::new_v4().to_string(),
             bridge_version: BRIDGE_VERSION,
             channel: "internal-debug".into(),
@@ -214,6 +286,30 @@ mod tests {
                 uuid::Uuid::new_v4().to_string(),
             )),
         }
+    }
+
+    #[test]
+    fn old_bootstrap_omits_bot_identity_without_changing_bridge_identity() {
+        let original = bootstrap();
+        let mut encoded = serde_json::to_value(&original).unwrap();
+        encoded.as_object_mut().unwrap().remove("device_id");
+        let legacy: LaunchBootstrap = serde_json::from_value(encoded).unwrap();
+        assert_eq!(legacy.device_id, None);
+        let mut current = legacy.clone();
+        current.device_id = Some(uuid::Uuid::new_v4().to_string());
+        assert_eq!(legacy.identity(), current.identity());
+    }
+
+    #[test]
+    fn engine_control_authority_is_optional_redacted_and_not_bridge_identity() {
+        let mut current = bootstrap();
+        current.bots_engine = Some(BotEngineAuthority::new("private-engine-capability".into()));
+        assert!(!format!("{current:?}").contains("private-engine-capability"));
+        let mut encoded = serde_json::to_value(&current).unwrap();
+        encoded.as_object_mut().unwrap().remove("bots_engine");
+        let old: LaunchBootstrap = serde_json::from_value(encoded).unwrap();
+        assert!(old.bots_engine.is_none());
+        assert_eq!(old.identity(), current.identity());
     }
 
     fn principal() -> NetworkPrincipal {

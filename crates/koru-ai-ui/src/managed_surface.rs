@@ -1,0 +1,826 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The shared surface's adapter for engine-owned conversations.
+use super::*;
+use koru_ai_wire::bot_threads::{Command as C, Response as R};
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+/// How soon a handoff is asked again while it waits.
+const HANDOFF_RESEND: Duration = Duration::from_secs(3);
+
+impl ChatSurface {
+    /// **A refused switch to another agent**: while the conversation works
+    /// it is sent again shortly; any other refusal ends it, said as the
+    /// chat says refusals.
+    fn failed_handoff(
+        &mut self,
+        thread: ChatId,
+        command: &C,
+        failure: &koru_ai_wire::Failure,
+    ) -> bool {
+        let C::Settings {
+            id,
+            handoff: Some(_),
+            ..
+        } = command
+        else {
+            return false;
+        };
+        let words = self.failure_words(failure);
+        let Some(state) = self
+            .managed
+            .as_mut()
+            .filter(|state| state.thread() == thread)
+        else {
+            return false;
+        };
+        let Some(handoff) = state.handoff.as_mut().filter(|h| h.id() == Some(*id)) else {
+            return true;
+        };
+        if failure.code == "bot_working" || failure.retryable {
+            handoff.resend_at = Some(Instant::now() + HANDOFF_RESEND);
+        } else {
+            state.handoff = None;
+            self.status = Some(words);
+        }
+        self.refresh_handoff_line();
+        true
+    }
+
+    /// The footer's words for a switch on its way, kept as the switch
+    /// changes ([`Self::managed_line`]).
+    pub(crate) fn refresh_handoff_line(&mut self) {
+        self.handoff_line = self.managed.as_ref().and_then(|state| {
+            let handoff = state.handoff.as_ref()?;
+            let (from, to) = handoff.names();
+            Some(if handoff.writing {
+                koru_i18n::fill(
+                    koru_i18n::t(self.lang, koru_i18n::Key::BotsHandoffWriting),
+                    &[from, to],
+                )
+            } else {
+                koru_i18n::fill(
+                    koru_i18n::t(self.lang, koru_i18n::Key::BotsHandoffWaiting),
+                    &[to],
+                )
+            })
+        });
+    }
+
+    pub(crate) fn managed_line(&self) -> Option<&str> {
+        let state = self.managed.as_ref()?;
+        // **A switch on its way** (2026-12-01): what it waits for.
+        if let Some(line) = &self.handoff_line {
+            return Some(line);
+        }
+        // A turn that could not start comes first: its line carries the
+        // only way on (Retry, Start new, Stop), and a turn that never
+        // started has no live reply for the gap line to speak of.
+        let key = if self.memory_in_trash_start().is_some() {
+            koru_i18n::Key::BotsEngineMemoryInTrash
+        } else if self.failed_start().is_some() {
+            koru_i18n::Key::BotsEngineCouldNotStart
+        } else if self.unsupported_start().is_some() {
+            koru_i18n::Key::BotsEngineAgentUnsupported
+        } else if state.retry_send {
+            koru_i18n::Key::BotsEngineSendUncertain
+        } else if state.gap {
+            koru_i18n::Key::BotsEngineLiveGap
+        } else if state.snapshot.team_paused {
+            koru_i18n::Key::BotsTeamPausedLine
+        } else if state.snapshot.paused {
+            koru_i18n::Key::BotsPaused
+        } else if self.managed_waiting() && self.waiting_line_fresh(Instant::now()) {
+            koru_i18n::Key::BotsEngineWaiting
+        } else {
+            return None;
+        };
+        Some(koru_i18n::t(self.lang, key))
+    }
+
+    /// Whether the Bot has words of the person's it has not started on.
+    fn managed_waiting(&self) -> bool {
+        self.managed
+            .as_ref()
+            .is_some_and(|state| state.snapshot.waiting_messages > 0 && !state.running())
+    }
+
+    /// Whether *Waiting to start…* is still news: it has not been up for
+    /// [`WAITING_LINE_FOR`] yet. A wait the clock has not seen yet is news.
+    fn waiting_line_fresh(&self, now: Instant) -> bool {
+        self.managed_waiting_since
+            .is_none_or(|since| now.saturating_duration_since(since) < WAITING_LINE_FOR)
+    }
+
+    /// Start the waiting line's clock when a wait begins, and clear it when
+    /// the wait ends, so the next wait says so again. `true` when the line
+    /// changed: shown, or gone at the end of its time.
+    pub(crate) fn maintain_waiting_line(&mut self, now: Instant) -> bool {
+        if !self.managed_waiting() {
+            return self
+                .managed_waiting_since
+                .take()
+                .is_some_and(|since| now.saturating_duration_since(since) < WAITING_LINE_FOR);
+        }
+        match self.managed_waiting_since {
+            None => {
+                self.managed_waiting_since = Some(now);
+                true
+            }
+            Some(since) => {
+                let elapsed = now.saturating_duration_since(since);
+                // The one tick that takes it down.
+                elapsed >= WAITING_LINE_FOR
+                    && elapsed < WAITING_LINE_FOR + std::time::Duration::from_secs(1)
+            }
+        }
+    }
+
+    /// **Send `text` to the Bot as the person's message**, as the composer
+    /// would, leaving whatever is drafted in the composer where it is: the
+    /// quick setup's role, after its Save (2026-11-23), so the Bot answers
+    /// it. `false` outside a Bot's own conversation, or for nothing to send.
+    pub fn send_to_bot(&mut self, text: &str) -> bool {
+        let Some(state) = &self.managed else {
+            return false;
+        };
+        if text.trim().is_empty() || self.observing_bot_thread() {
+            return false;
+        }
+        let thread = state.thread();
+        let bot = state.snapshot.conversation.label.bot_id;
+        self.queue_command(Command::Engine {
+            thread,
+            command: C::Send {
+                id: uuid::Uuid::new_v4(),
+                bot,
+                thread,
+                body: text.to_owned(),
+                in_reply_to: None,
+                attachments: vec![],
+                references: vec![],
+            },
+        })
+    }
+
+    pub(crate) fn leave_managed(&mut self) {
+        self.review = Default::default();
+        self.close_bot_work();
+        self.managed_cards.clear();
+        if let Some(mut state) = self.managed.take() {
+            let thread = state.thread();
+            if let Some(command) = state.pending_send.take() {
+                self.managed_outbox
+                    .insert(thread, (command, self.sent_message.take()));
+            }
+            self.pending_user = None;
+            self.pending_user_tiles.clear();
+            self.transcript = None;
+            self.messages_dirty = true;
+        }
+        self.handoff_line = None;
+        self.handoff_choice = None;
+    }
+
+    pub(crate) fn managed_command(&mut self, command: Command) -> Option<Command> {
+        let Some(state) = &self.managed else {
+            return Some(command);
+        };
+        let thread = state.thread();
+        let bot = state.snapshot.conversation.label.bot_id;
+        let chat = &state.snapshot.conversation.chat;
+        let command = match command {
+            Command::Branch(..)
+            | Command::Engine {
+                command: C::Branch { .. },
+                ..
+            } => return None,
+            Command::Send(request) => {
+                // These inputs need their engine carrier before they can be
+                // admitted. Never silently discard part of a person's send.
+                if request.chat_id != thread
+                    || request.answers.is_some()
+                    || request.system_prompt_override.is_some()
+                {
+                    self.status = Some(
+                        koru_i18n::t(self.lang, koru_i18n::Key::BotsConversationUnavailable).into(),
+                    );
+                    return None;
+                }
+                let mut references = request
+                    .explicit_refs
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                references.extend(
+                    request
+                        .skills
+                        .into_iter()
+                        .map(|name| serde_json::json!({"kind": "skill", "name": name})),
+                );
+                C::Send {
+                    id: request.operation_id,
+                    bot,
+                    thread,
+                    body: request.markdown,
+                    in_reply_to: self
+                        .sent_message
+                        .as_ref()
+                        .filter(|sent| sent.chat == thread)
+                        .and_then(|sent| sent.routine_context.as_ref())
+                        .map(|context| context.detail.item.card),
+                    attachments: request
+                        .attachment_ids
+                        .into_iter()
+                        .map(|id| serde_json::json!(id.as_uuid()))
+                        .collect(),
+                    references,
+                }
+            }
+            // **Another agent's model: a handoff** (2026-12-01): the old
+            // agent writes its note, then the conversation moves.
+            Command::UpdateModel(id, request)
+                if id == thread && request.model.provider != chat.current_model.provider =>
+            {
+                C::Settings {
+                    id: uuid::Uuid::new_v4(),
+                    bot,
+                    thread,
+                    revision: state.snapshot.settings_revision,
+                    handoff: Some(koru_ai_wire::bot_threads::Handoff {
+                        from: self.model_name(&chat.current_model),
+                        to: self.model_name(&request.model),
+                        // The picker's note toggle, turned off.
+                        skip_note: self
+                            .handoff_choice
+                            .as_ref()
+                            .is_some_and(|choice| !choice.note),
+                    }),
+                    model: request.model,
+                    // Mode and Fast are the old agent's: the gateway gives
+                    // the new one its own.
+                    mode: None,
+                    fast: None,
+                }
+            }
+            Command::UpdateModel(id, request) if id == thread => C::Settings {
+                id: uuid::Uuid::new_v4(),
+                bot,
+                thread,
+                revision: state.snapshot.settings_revision,
+                model: request.model,
+                mode: chat.agent_mode.clone(),
+                fast: chat.agent_fast,
+                handoff: None,
+            },
+            Command::UpdateAgentSettings(id, request) if id == thread => C::Settings {
+                id: uuid::Uuid::new_v4(),
+                bot,
+                thread,
+                revision: state.snapshot.settings_revision,
+                model: chat.current_model.clone(),
+                mode: request.mode.or_else(|| chat.agent_mode.clone()),
+                fast: request.fast.or(chat.agent_fast),
+                handoff: None,
+            },
+            Command::Retry(id, request) if id == thread => {
+                let turn = state.snapshot.turns.iter().find(|turn| {
+                    turn.reply_message == Some(request.message_id.as_uuid())
+                        && turn.state == "needs_you"
+                        && turn.details.get("setup_failure").is_some()
+                })?;
+                C::Retry {
+                    fresh: false,
+                    id: request.operation_id,
+                    thread,
+                    turn: turn.id,
+                }
+            }
+            other => return Some(other),
+        };
+        // A new choice replaces a switch on its way; a handoff is kept to
+        // be sent again until the conversation has moved.
+        if let (Some(state), C::Settings { handoff, .. }) = (&mut self.managed, &command) {
+            state.handoff = handoff.as_ref().map(|_| crate::managed::Handoff {
+                command: command.clone(),
+                writing: false,
+                resend_at: None,
+            });
+            self.refresh_handoff_line();
+        }
+        Some(Command::Engine { thread, command })
+    }
+
+    /// **A model as the chip names it**: its agent and its listed name.
+    pub(crate) fn model_name(&self, model: &ModelSelection) -> String {
+        if agents::is_agent_provider(&model.provider) {
+            let agents = self
+                .settings
+                .as_ref()
+                .map(|settings| settings.agents.as_slice())
+                .unwrap_or_default();
+            agents::agent_chip_label(
+                agents,
+                &model.provider,
+                &model.requested_model,
+                self.listed_agent_models(&model.provider),
+            )
+        } else {
+            model.requested_model.clone()
+        }
+    }
+
+    pub(crate) fn managed_opened(&mut self, mut opened: managed::Opened) -> bool {
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.chat != opened.snapshot.conversation.chat.id)
+        {
+            return false;
+        }
+        let now = Instant::now();
+        let mut state = managed::State::new(&mut opened, now);
+        if let Some(old) = self
+            .managed
+            .take()
+            .filter(|old| old.thread() == state.thread())
+        {
+            state.pending_send = old.pending_send;
+            state.retry_send = state.pending_send.is_some();
+            if old.navigation.pending.is_some() {
+                state.navigation.pending = old.navigation.pending;
+                state.navigation.retry = Some(now);
+            }
+            if old.attention.pending.is_some() {
+                state.attention = old.attention;
+                state.attention.retry = Some(now);
+            }
+        }
+        if let Some((command, sent)) = self.managed_outbox.remove(&state.thread()) {
+            state.pending_send = Some(command);
+            state.retry_send = true;
+            self.sent_message = sent;
+        }
+        let transcript = state.transcript();
+        self.managed = Some(state);
+        self.unavailable = None;
+        let pending_user = self.pending_user.take();
+        let changed = if let Some(settings) = opened.settings {
+            self.apply_update(Update::Boot {
+                settings,
+                chats: vec![],
+                transcript: Some(transcript),
+                link_missing: false,
+                destinations: vec![],
+                destination_error: None,
+            })
+        } else {
+            self.apply_update(Update::Transcript(transcript))
+        };
+        if self
+            .managed
+            .as_ref()
+            .is_some_and(|s| s.pending_send.is_some())
+        {
+            self.pending_user =
+                pending_user.or_else(|| self.sent_message.as_ref().map(|s| s.markdown.clone()));
+        }
+        self.resume_reviews();
+        changed
+    }
+
+    pub(crate) fn managed_refreshed(&mut self, update: managed::Refreshed) -> bool {
+        let previous_status = self.chat_status(false);
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if update.snapshot.conversation.chat.id != state.thread() {
+            return false;
+        }
+        let arrivals = update
+            .messages
+            .iter()
+            .filter(|message| {
+                message.sequence > state.after
+                    && message.kind == "words"
+                    && message.sender.parse::<uuid::Uuid>().is_ok()
+            })
+            .count() as u32;
+        let changed = state.refresh(update, Instant::now());
+        if let Some(notice) = state.notice.take() {
+            self.status = Some(notice);
+        }
+        if !changed {
+            self.refresh_reviews();
+            return false;
+        }
+        let history_changed = state.history_changed;
+        if history_changed {
+            let mut next = state.transcript();
+            if let Some(old) = &self.transcript
+                && old.chat.current_model == next.chat.current_model
+            {
+                next.reasoning_control = old.reasoning_control.clone();
+                next.agent_commands = old.agent_commands.clone();
+            }
+            self.sent_inputs.retain(|sent| {
+                sent.chat != next.chat.id
+                    || sent
+                        .message_id
+                        .is_none_or(|id| !next.messages.iter().any(|m| m.id == id))
+            });
+            self.transcript = Some(next);
+        } else if let Some(transcript) = &mut self.transcript {
+            transcript.chat = state.snapshot.conversation.chat.clone();
+        }
+        self.replies_finished = self.replies_finished.saturating_add(arrivals);
+        // The host refreshes the roster on activity, including a fast reply
+        // whose start and finish both happened between two observations.
+        if history_changed || previous_status != self.chat_status(false) {
+            self.note_activity();
+        }
+        self.messages_dirty = true;
+        self.refresh_reviews();
+        true
+    }
+
+    pub(crate) fn managed_reply(&mut self, thread: ChatId, reply: R) -> bool {
+        if matches!(reply, R::Saved { .. }) {
+            return self.saved_bot_reply(thread, &reply);
+        }
+        self.settle_managed_attention(thread, &reply);
+        self.settle_managed_request(thread, &reply);
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if state.thread() != thread {
+            return false;
+        }
+        let accepted = matches!(reply, R::Accepted { .. });
+        let mut accepted_context = None;
+        let receipt = match &reply {
+            R::Changed { request, .. }
+            | R::Branched { request, .. }
+            | R::Stopped { request, .. } => Some(*request),
+            _ => None,
+        };
+        let pending = match &state.navigation.pending {
+            Some(C::Join { id, .. } | C::Branch { id, .. } | C::Stop { id, .. }) => Some(*id),
+            _ => None,
+        };
+        if matches!(&reply, R::Branched { .. }) && receipt != pending {
+            return false;
+        }
+        if receipt.is_some() && receipt == pending {
+            state.navigation.pending = None;
+            state.navigation.retry = None;
+        }
+        match reply {
+            R::Branched { thread: branch, .. } => {
+                let label = &state.snapshot.conversation.label;
+                state.navigation.open = Some((label.bot_id, label.bot_name.clone(), branch));
+            }
+            R::History {
+                messages, before, ..
+            } => {
+                if !state.history_pending {
+                    return false;
+                }
+                state.history_pending = false;
+                state.before = before;
+                for message in messages {
+                    state.ingest(message);
+                }
+                let mut transcript = state.transcript();
+                if let Some(old) = &self.transcript {
+                    transcript.reasoning_control = old.reasoning_control.clone();
+                    transcript.agent_commands = old.agent_commands.clone();
+                }
+                self.transcript = Some(transcript);
+            }
+            R::Accepted {
+                request,
+                message,
+                thread: accepted_thread,
+                ..
+            } => {
+                if accepted_thread != thread.as_uuid()
+                    || !matches!(&state.pending_send,
+                    Some(C::Send { id, .. }) if *id == request)
+                {
+                    return false;
+                }
+                state.pending_send = None;
+                state.retry_send = false;
+                if let Some(sent) = self
+                    .sent_inputs
+                    .iter_mut()
+                    .rev()
+                    .find(|sent| sent.chat == thread && sent.message_id.is_none())
+                {
+                    sent.message_id = Some(MessageId::from_uuid(message));
+                }
+                accepted_context = self
+                    .sent_message
+                    .take()
+                    .and_then(|sent| sent.routine_context);
+                self.pending_user = None;
+                self.pending_user_tiles.clear();
+                self.pulse = None;
+                // An accepted input is not evidence that any worker runs.
+                self.attempt = None;
+                self.pending_assistant_message_id = None;
+            }
+            // The old agent writes its note: ask again shortly.
+            R::HandoffWriting { request } => {
+                let Some(handoff) = state.handoff.as_mut().filter(|h| h.id() == Some(request))
+                else {
+                    return false;
+                };
+                handoff.writing = true;
+                handoff.resend_at = Some(Instant::now() + HANDOFF_RESEND);
+            }
+            R::Settings {
+                request,
+                revision,
+                model,
+                mode,
+                fast,
+                ..
+            } => {
+                if state
+                    .handoff
+                    .as_ref()
+                    .is_some_and(|handoff| handoff.id() == Some(request))
+                {
+                    state.handoff = None;
+                }
+                if revision >= state.snapshot.settings_revision {
+                    state.snapshot.settings_revision = revision;
+                    let chat = &mut state.snapshot.conversation.chat;
+                    chat.current_model = model;
+                    chat.agent_mode = mode;
+                    chat.agent_fast = fast;
+                    if let Some(transcript) = &mut self.transcript {
+                        transcript.chat = chat.clone();
+                    }
+                }
+            }
+            R::Stopped { .. } => self.queues.pause(thread),
+            R::Answered { .. } | R::Changed { .. } | R::Continued { .. } => {}
+            _ => return false,
+        }
+        state.poll_at = Instant::now();
+        self.waiting = false;
+        self.status = None;
+        self.messages_dirty = true;
+        self.refresh_handoff_line();
+        if accepted {
+            if let Some(context) = accepted_context {
+                self.accepted_review_context(&context);
+            }
+            self.note_activity();
+            if !self.reply_busy() && !self.queues.is_paused(thread) {
+                self.send_queue_head();
+            }
+        }
+        true
+    }
+
+    pub(crate) fn managed_failed(
+        &mut self,
+        thread: ChatId,
+        command: C,
+        failure: koru_ai_wire::Failure,
+    ) -> bool {
+        if self.failed_bot_save(thread, &command, &failure) {
+            return true;
+        }
+        if self.failed_handoff(thread, &command, &failure) {
+            return true;
+        }
+        if self.failed_managed_attention(thread, &command, &failure) {
+            return true;
+        }
+        if self.failed_managed_request(thread, &command, &failure) {
+            return true;
+        }
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if state.thread() != thread {
+            return false;
+        }
+        let navigation_id = |c: &C| match c {
+            C::Join { id, .. } | C::Branch { id, .. } | C::Stop { id, .. } => Some(*id),
+            _ => None,
+        };
+        if navigation_id(&command).is_some()
+            && state.navigation.pending.as_ref().and_then(navigation_id) == navigation_id(&command)
+        {
+            if failure.retryable
+                || matches!(
+                    failure.code.as_str(),
+                    "ai_unavailable"
+                        | "gateway_unavailable"
+                        | "engine_unavailable"
+                        | "storage_unavailable"
+                        | "invalid_response"
+                )
+            {
+                state.navigation.retry = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                state.navigation.pending = None;
+                state.navigation.retry = None;
+            }
+        }
+        if matches!(command, C::History { .. }) {
+            state.history_pending = false;
+            state.history_anchor = None;
+        }
+        if let C::Send { id, .. } = command {
+            if !matches!(&state.pending_send, Some(C::Send { id: pending, .. }) if *pending == id) {
+                return false;
+            }
+            if failure.retryable
+                || matches!(
+                    failure.code.as_str(),
+                    "ai_unavailable"
+                        | "gateway_unavailable"
+                        | "engine_unavailable"
+                        | "storage_unavailable"
+                        | "invalid_response"
+                )
+            {
+                // Preserve the exact id AND payload across an uncertain reply.
+                state.retry_send = true;
+                state.retry_at = Instant::now() + Duration::from_secs(2);
+            } else {
+                state.pending_send = None;
+                state.retry_send = false;
+                self.give_back_sent(Some(&failure));
+            }
+        }
+        self.waiting = false;
+        self.status = Some(self.failure_words(&failure));
+        true
+    }
+
+    pub(crate) fn maintain_managed(&mut self, now: Instant) -> bool {
+        self.maintain_managed_attention(now);
+        self.maintain_managed_requests(now);
+        let Some(reader) = &self.reader else {
+            return false;
+        };
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if let Some(handoff) = state.handoff.as_mut()
+            && handoff.resend_at.is_some_and(|at| now >= at)
+            && reader
+                .send(Command::Engine {
+                    thread: state.snapshot.conversation.chat.id,
+                    command: handoff.command.clone(),
+                })
+                .is_ok()
+        {
+            handoff.resend_at = None;
+        }
+        if state.navigation.retry.is_some_and(|at| now >= at)
+            && let Some(command) = state.navigation.pending.clone()
+        {
+            if reader
+                .send(Command::Engine {
+                    thread: state.thread(),
+                    command,
+                })
+                .is_ok()
+            {
+                state.navigation.retry = None;
+            }
+        }
+        if !self.follow_tail
+            && self.conversation_scroll <= 1.0
+            && !state.history_pending
+            && let Some(before) = state.before
+        {
+            let command = C::History {
+                thread: state.thread(),
+                before: Some(before),
+            };
+            if reader
+                .send(Command::Engine {
+                    thread: state.thread(),
+                    command,
+                })
+                .is_ok()
+            {
+                state.history_pending = true;
+                state.history_anchor = self.message_layouts.iter().find_map(|message| {
+                    message
+                        .id
+                        .map(|id| (id, message.top - self.conversation_scroll))
+                });
+            }
+        }
+        if state.retry_send && now >= state.retry_at {
+            if let Some(command) = state.pending_send.clone() {
+                if reader
+                    .send(Command::Engine {
+                        thread: state.thread(),
+                        command,
+                    })
+                    .is_ok()
+                {
+                    state.retry_send = false;
+                }
+                state.retry_at = now + Duration::from_secs(2);
+            }
+        }
+        if let Some(poll) = state.poll(now) {
+            if reader.send(Command::EnginePoll(poll)).is_err() {
+                state.settled(now);
+            }
+        }
+        false
+    }
+
+    pub(crate) fn stop_managed(&mut self) -> bool {
+        let Some(state) = &self.managed else {
+            return false;
+        };
+        let Some(turn) = state.primary_turn() else {
+            return false;
+        };
+        self.queue_command(Command::Engine {
+            thread: state.thread(),
+            command: C::Stop {
+                id: uuid::Uuid::new_v4(),
+                turn,
+            },
+        })
+    }
+
+    pub(crate) fn append_managed_live(
+        &mut self,
+        messages: &mut Vec<MessageLayout>,
+        old: Vec<MessageLayout>,
+        width: f32,
+    ) {
+        if self.managed.is_none() {
+            return;
+        }
+        if let Some(markdown) = self.pending_user.clone() {
+            messages.push(self.user_card(&markdown, self.pending_user_tiles.clone(), width));
+        }
+        let state = self.managed.as_mut().expect("checked above");
+        let mut old = old;
+        for turn in &state.snapshot.turns {
+            let Some(live) = state.live.get_mut(&turn.id) else {
+                continue;
+            };
+            if live.bot != turn.bot {
+                continue;
+            }
+            let blocks = live.markdown.blocks(live.reply, 0, &live.text);
+            let tail = live.markdown.tail_id();
+            let cached = old
+                .iter()
+                .position(|m| m.id == Some(live.reply))
+                .map(|i| old.swap_remove(i));
+            let (laid, stats) = layout_cache::reconcile(
+                &mut self.engine,
+                cached.into_iter().collect(),
+                vec![layout_cache::MessageInput {
+                    id: live.reply,
+                    role: ChatRole::Assistant,
+                    state: if turn.state == "running" {
+                        MessageState::Pending
+                    } else {
+                        MessageState::Interrupted
+                    },
+                    markdown: live.text.clone(),
+                    display: live.text.clone(),
+                    links: vec![],
+                    wrap_width: bot_presentation::wrap_width(ChatRole::Assistant, width, true),
+                    external_sender_text: None,
+                    usage_text: None,
+                    sources: vec![],
+                    blocks,
+                    attachments: vec![],
+                }],
+                |engine, block, markdown, width| {
+                    if block == tail {
+                        live_markdown::plain_block(engine, block, markdown, width)
+                    } else {
+                        render_chat_block(engine, block, markdown, width)
+                    }
+                },
+            );
+            self.last_rebuild_stats += stats;
+            messages.extend(laid);
+        }
+    }
+}

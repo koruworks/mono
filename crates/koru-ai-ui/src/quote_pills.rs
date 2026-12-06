@@ -40,9 +40,89 @@ const CAP_GAP: f32 = 8.0;
 /// How far the pill keeps from the transcript's edges.
 const ADD_MARGIN: f32 = 4.0;
 
-/// The bar a quoted line wears in the person's own card: the one a reply's
-/// blockquote is drawn with (`koru_markdown`).
+/// The marker a quoted line carries in the person's own card's text. It is
+/// laid out hidden (`layout_cache::display_layout_with_faces`); the bar the
+/// person sees is drawn ([`draw_quote_bars`]).
 pub(crate) const QUOTE_BAR: &str = "\u{2502} ";
+
+/// The byte range of each quoted line of a card's display text — each line
+/// [`quote_bars`] marked — without its line break.
+pub(crate) fn quoted_lines(display: &str) -> Vec<std::ops::Range<usize>> {
+    let marker = QUOTE_BAR.trim_end();
+    let mut quoted = Vec::new();
+    let mut start = 0;
+    for line in display.split_inclusive('\n') {
+        if line.starts_with(marker) {
+            quoted.push(start..start + line.trim_end_matches('\n').len());
+        }
+        start += line.len();
+    }
+    quoted
+}
+
+/// **One bar down each quoted passage** of the person's card, `x` being
+/// the card's left edge and `(text_x, text_y)` where its text is drawn: from
+/// the top of the passage's first line to the foot of its last, wrapped
+/// lines and the blank lines inside it included, in the card's own ink,
+/// faded — continuous, as a reply's quote bar is (Steven, 2026-11-25).
+pub(crate) fn draw_quote_bars(
+    canvas: &mut vello::Scene,
+    root: vello::kurbo::Affine,
+    display: &str,
+    layout: &parley::Layout<koru_draw::theme::Brush>,
+    x: f32,
+    text_y: f32,
+    ink: vello::peniko::Color,
+) {
+    for (top, bottom) in quote_bar_spans(display, layout) {
+        koru_draw::scene::fill(
+            canvas,
+            root,
+            ink,
+            &koru_draw::scene::rrect(
+                x + QUOTE_BAR_X,
+                text_y + top,
+                koru_markdown::QUOTE_BAR_W,
+                bottom - top,
+                koru_markdown::QUOTE_BAR_W * 0.5,
+            ),
+        );
+    }
+}
+
+/// Where each bar of [`draw_quote_bars`] runs, top and bottom, measured
+/// from the layout's top: one span per quoted passage, over every line it
+/// was laid out in.
+pub(crate) fn quote_bar_spans(
+    display: &str,
+    layout: &parley::Layout<koru_draw::theme::Brush>,
+) -> Vec<(f32, f32)> {
+    let quoted = quoted_lines(display);
+    if quoted.is_empty() {
+        return Vec::new();
+    }
+    let mut run: Option<(f32, f32)> = None;
+    let mut bars = Vec::new();
+    for line in layout.lines() {
+        let at = line.text_range().start;
+        let metrics = line.metrics();
+        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+        if quoted
+            .iter()
+            .any(|range| range.start <= at && at <= range.end)
+        {
+            run = Some(run.map_or((top, bottom), |(start, _)| (start, bottom)));
+        } else if let Some(done) = run.take() {
+            bars.push(done);
+        }
+    }
+    bars.extend(run);
+    bars
+}
+
+/// The bar's distance from the card's edge: inside the card's padding,
+/// clear of the text.
+const QUOTE_BAR_X: f32 = 3.0;
 
 #[derive(Copy, Clone)]
 pub(crate) enum ResponseMenuItem {
@@ -139,7 +219,10 @@ impl ChatSurface {
     pub(crate) fn copy_response_selection(&mut self) -> bool {
         self.response_menu = None;
         self.response_menu_anchor = None;
-        let Some(text) = self.selected_response_text() else {
+        let Some(text) = self
+            .selected_response_text()
+            .or_else(|| self.review_selected_text())
+        else {
             return true;
         };
         koru_ui::clipboard::put_plain(&text);
@@ -157,13 +240,17 @@ impl ChatSurface {
         self.response_menu = None;
         self.response_menu_anchor = None;
         self.add_pill.hide();
-        let Some(passage) = self.selected_response_text() else {
+        let Some(passage) = self
+            .selected_response_text()
+            .or_else(|| self.review_selected_text())
+        else {
             return false;
         };
         if !self.composer.insert_quote(&passage) {
             return false;
         }
         self.response_selection = None;
+        self.clear_review_selection();
         self.focus = Focus::Composer;
         self.composer.set_focused(true);
         true
@@ -171,7 +258,12 @@ impl ChatSurface {
 
     /// A selection gesture ended: the pill shows if it left text selected.
     pub(crate) fn show_add_pill(&mut self) {
-        let selected = self.selected_response_text().is_some();
+        if self.observing_bot_thread() {
+            self.add_pill.hide();
+            return;
+        }
+        let selected =
+            self.selected_response_text().is_some() || self.review_selected_text().is_some();
         if selected {
             self.add_pill.shown = true;
         } else {
@@ -186,7 +278,8 @@ impl ChatSurface {
     /// there, and only a document editor outside the chat keeps the chord
     /// as Align left (`koru_keys::ShortcutId::AddSelectionToChat`).
     pub(crate) fn add_to_chat_key_is_ours(&self) -> bool {
-        self.add_pill.shown() && self.selected_response_text().is_some()
+        (self.add_pill.shown() && self.selected_response_text().is_some())
+            || self.review_selected_text().is_some()
     }
 
     pub(crate) fn add_pill_mouse_move(&mut self, x: f32, y: f32) -> bool {
@@ -226,8 +319,15 @@ impl ChatSurface {
     /// lift, fully round; *Add to chat* and the chord in a key cap. Just
     /// above the selection's first line, below it where there is no room,
     /// always inside the transcript.
-    pub(crate) fn draw_add_pill(&mut self, canvas: &mut Scene, root: Affine) {
-        self.add_pill.rect = None;
+    ///
+    /// Painted twice a frame: over the transcript for a reply's selection
+    /// (`card` false, which also forgets last frame's place), and over the
+    /// review card for a selection in its result (`card` true), so the
+    /// card never hides the pill offered for its own words.
+    pub(crate) fn draw_add_pill(&mut self, canvas: &mut Scene, root: Affine, card: bool) {
+        if !card {
+            self.add_pill.rect = None;
+        }
         // Under anything that floats over the transcript it is neither drawn
         // nor pressed: the menu, a picker, a confirmation.
         let covered = self.response_menu.is_some()
@@ -241,10 +341,14 @@ impl ChatSurface {
         if !self.add_pill.shown || covered {
             return;
         }
-        let Some((left, top, bottom)) = self.selection_start() else {
+        let (start, area) = if card {
+            (self.review_selection_start(), self.viewport)
+        } else {
+            (self.selection_start(), self.conversation_hit_rect)
+        };
+        let Some((left, top, bottom)) = start else {
             return;
         };
-        let area = self.conversation_hit_rect;
         let label_text = koru_i18n::t(self.lang, koru_i18n::Key::AiAddToChat);
         let label = self.engine.simple_layout(label_text, role::meta());
         let hint = koru_keys::show_hint(
@@ -403,6 +507,9 @@ impl ChatSurface {
     /// response text. Hosts call this from their ordinary `View::context_menu`
     /// path, so the context pane and a chat tab behave alike.
     pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.viewer_context_menu(x, y) {
+            return true;
+        }
         self.pointer = (x, y);
         if !self.response_selection_contains(x, y) {
             self.response_menu_anchor = None;
@@ -452,6 +559,7 @@ impl ChatSurface {
         let chat_id = ChatId::new();
         let message_id = MessageId::new();
         self.transcript = Some(koru_ai_wire::ChatTranscript {
+            active_attempt: None,
             sources: Vec::new(),
             chat: Chat {
                 id: chat_id,
@@ -468,6 +576,7 @@ impl ChatSurface {
                 agent_fast: None,
                 pinned_at: None,
                 profile_id: None,
+                bot: None,
                 created_at: now,
                 updated_at: now,
             },

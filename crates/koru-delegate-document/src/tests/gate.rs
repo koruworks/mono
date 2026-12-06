@@ -29,8 +29,8 @@ fn a_run_written_by_a_newer_build_opens_read_only() {
     assert_eq!(
         run.compatibility(),
         Compatibility::TooNew {
-            found: 3,
-            understood: 2
+            found: RUN_DOCUMENT_SCHEMA_VERSION + 1,
+            understood: RUN_DOCUMENT_SCHEMA_VERSION
         }
     );
     assert_eq!(run.header().unwrap().status, RunStatus::running());
@@ -38,8 +38,8 @@ fn a_run_written_by_a_newer_build_opens_read_only() {
     assert_eq!(run.timeline_window(0, 10).len(), 2);
 
     let refused = RunDocumentError::ReadOnly {
-        found: 3,
-        understood: 2,
+        found: RUN_DOCUMENT_SCHEMA_VERSION + 1,
+        understood: RUN_DOCUMENT_SCHEMA_VERSION,
     };
     assert_eq!(
         run.append_step(&step(StepKind::Completed, 5)).err(),
@@ -92,10 +92,44 @@ fn a_run_written_by_a_newer_build_opens_read_only() {
 /// This build's own run is writable, and the version it stamps is the one
 /// the gate compares against.
 #[test]
+fn retired_bot_formats_decode_but_refuse_writes() {
+    for format in [
+        RUN_BOT_PREVIOUS_DOCUMENT_SCHEMA_VERSION,
+        RUN_BOT_DOCUMENT_SCHEMA_VERSION,
+    ] {
+        let mut header = super::retirement::bot_header();
+        header.status = RunStatus::running();
+        assert!(RunDocument::create(&header).is_err());
+        let bot = super::retirement::retained_run(&header);
+        bot.doc().get_map("run").insert("schema", format).unwrap();
+        bot.doc().commit();
+        assert!(bot.compatibility().writable());
+        assert_eq!(bot.header().unwrap().bot, header.bot);
+        let version = bot.doc().oplog_vv();
+        assert!(bot.set_status(&RunStatus::Completed).is_err());
+        assert_eq!(bot.doc().oplog_vv(), version);
+        let ordinary = a_run_with(1);
+        ordinary
+            .doc()
+            .get_map("run")
+            .insert("schema", format)
+            .unwrap();
+        ordinary.doc().commit();
+        assert!(
+            ordinary.header().is_err(),
+            "schemas 5 and 6 never hold an ordinary Run"
+        );
+    }
+}
+
+#[test]
 fn a_run_this_build_wrote_is_writable() {
     let run = a_run_with(1);
     assert_eq!(run.compatibility(), Compatibility::Writable);
-    assert_eq!(run.schema_version(), Some(RUN_DOCUMENT_SCHEMA_VERSION));
+    assert_eq!(
+        run.schema_version(),
+        Some(RUN_INTERACTIVE_DOCUMENT_SCHEMA_VERSION)
+    );
     let reopened = RunDocument::from_snapshot(&run.export_snapshot().unwrap()).unwrap();
     assert!(reopened.compatibility().writable());
 }

@@ -20,6 +20,7 @@ name = "koru-agent"
 path = "src/main.rs"
 
 [features]
+default = []
 # `network::test_support`: the creation issuer and the bridge accept loop, so
 # the gateway process suites' stand-in Agent serves a supervised gateway's
 # creation requests with the Agent's own code. Off in every product build; this
@@ -27,6 +28,7 @@ path = "src/main.rs"
 test-support = []
 
 [dependencies]
+koru-bots-engine = { path = "../../crates/koru-bots-engine", features = ["provider-runtime"] }
 koru-store-wire = { path = "../../crates/koru-store-wire" }
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher" }
 koru-features = { path = "../../crates/koru-features" }
@@ -38,6 +40,7 @@ koru-env = { path = "../../crates/koru-env" }
 koru-url-scheme = { path = "../../crates/koru-url-scheme" }
 koru-link = { path = "../../crates/koru-link" }
 koru-ipc = { path = "../../crates/koru-ipc", features = ["tokio"] }
+koru-mcp-server = { path = "../../crates/koru-mcp-server" }
 koru-i18n = { path = "../../crates/koru-i18n" }
 # Every message the IPC carries, and the one number that says how to read them.
 koru-agent-wire = { path = "../../crates/koru-agent-wire" }
@@ -51,7 +54,7 @@ koru-session-client = { path = "../../crates/koru-session-client" }
 koru-session-wire = { path = "../../crates/koru-session-wire" }
 # The mechanism for running a role of this same executable as a supervised
 # child; the roles themselves (which one, what bootstrap) are named here.
-koru-agent-worker = { path = "../../crates/koru-agent-worker" }
+koru-agent-worker = { path = "../../crates/koru-agent-worker", features = ["read-image-client"] }
 # The sessions role's whole composition: `--worker sessions` calls straight
 # into the same run_supervised the standalone binary uses, so the two launch
 # paths cannot drift while both exist.
@@ -265,6 +268,11 @@ windows-sys = { workspace = true, features = [
 # dev-dependency on self is the only way a test target can enable a feature of
 # the library it tests; resolver 2+ keeps it out of the shipped binary.
 koru-agent = { path = ".", features = ["test-support"] }
+# Layered native Bot acceptance composes the existing owners in-process.
+koru-ai-server = { path = "../koru-ai-server" }
+koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite" }
+koru-artifact-api = { path = "../../crates/koru-artifact-api" }
+loro.workspace = true
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher", features = ["no-network"] }
 # Every surface on by default in tests; `koru_features::testing::with` opts
 # one test into the simplified product.
@@ -364,3 +372,7 @@ tower = { version = "0.5", features = ["util"] }
 [build-dependencies]
 koru-channel = { path = "../../crates/koru-channel" }
 koru-winres = { path = "../../crates/koru-winres" }
+
+[[test]]
+name = "bots_engine_process"
+harness = false

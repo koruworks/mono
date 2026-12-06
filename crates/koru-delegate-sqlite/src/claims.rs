@@ -92,6 +92,12 @@ impl RunsDb {
         if revision == 0 {
             return Err(LedgerError::RevisionZero);
         }
+        if matches!(
+            request.scope,
+            koru_delegate_core::WorkspaceScope::BotFolder { .. }
+        ) {
+            return Err(LedgerError::IntentConflict);
+        }
         let payload =
             serde_json::to_string(request).map_err(|_| LedgerError::PayloadUnencodable)?;
         self.write(WriteOp::ClaimScheduledRun, |tx, _now| {
@@ -260,6 +266,12 @@ impl RunsDb {
     ) -> Result<ClaimedSlot, LedgerError> {
         if revision == 0 {
             return Err(LedgerError::RevisionZero);
+        }
+        if matches!(
+            request.scope,
+            koru_delegate_core::WorkspaceScope::BotFolder { .. }
+        ) {
+            return Err(LedgerError::IntentConflict);
         }
         let payload =
             serde_json::to_string(request).map_err(|_| LedgerError::PayloadUnencodable)?;
@@ -497,7 +509,7 @@ impl RunsDb {
     /// Claims whose pending intents must be completed forward after restart.
     pub fn unsettled_claims(&self) -> Result<Vec<SlotClaim>, LedgerError> {
         self.read_slots(
-            "WHERE outcome = 'claimed' ORDER BY claimed_at_ms, schedule_id, occurrence_ms",
+            "WHERE outcome = 'claimed' AND EXISTS(SELECT 1 FROM run_intents i WHERE i.run_id=schedule_claims.run_id AND CASE WHEN json_valid(i.payload_json) THEN coalesce(json_extract(i.payload_json, '$.scope.kind') != 'bot_folder', 1) ELSE 1 END) ORDER BY claimed_at_ms, schedule_id, occurrence_ms",
             [],
         )
     }

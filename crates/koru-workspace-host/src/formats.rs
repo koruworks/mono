@@ -158,6 +158,7 @@ pub fn import_warning_key(code: ImportWarningCode) -> Option<Key> {
         ImportWarningCode::EvernoteMimeMismatch => Key::ImportWarningEvernoteMimeMismatch,
         ImportWarningCode::EvernoteUnknownElement => Key::ImportWarningEvernoteUnknownElement,
         ImportWarningCode::EvernoteMergedTableCells => Key::ImportWarningEvernoteMergedTableCells,
+        ImportWarningCode::EvernoteNoteOmitted => Key::ImportWarningEvernoteNoteOmitted,
     })
 }
 
@@ -223,6 +224,51 @@ pub fn dropped_content_format(path: &Path) -> Option<&'static str> {
         }
     }
     zip_fallback
+}
+
+/// Formats whose files a person also keeps *as files*. Added through a file
+/// picker, a `.md` is a file like any other: it is stored and offered as a
+/// node to link to, which is what the picker's own words promise. Only a drop
+/// converts one, as it always has.
+const KEPT_WHEN_ADDED: &[&str] = &["markdown"];
+
+/// Import format for a path somebody *added as a file*: the file picker, the
+/// Import Files menu row, a paste of copied files.
+///
+/// **A source an importer reads is never stored as a blob by accident.** The
+/// file importer keeps a file as it is, one blob under the Store's size
+/// ceiling for one stored file. Handing it another app's export stores an
+/// archive nobody can open in Koru, and refuses it outright once it is large:
+/// a 31,000-note export picked this way was answered with "larger than the
+/// 2 GiB file limit", a limit that was never about exports. So a path is
+/// routed exactly as a drop routes it, with two differences that keep the
+/// picker's promise that what was chosen is kept:
+///
+/// - a format in [`KEPT_WHEN_ADDED`] stays a file;
+/// - a `.zip` goes to an importer only when its sniffer *claims* it. A drop
+///   lets an unclaimed zip fall to the importer that advertises `zip`; here it
+///   is somebody's archive and is stored as one.
+///
+/// `None` is the file importer.
+pub fn added_file_format(path: &Path) -> Option<&'static str> {
+    let format = dropped_content_format(path)?;
+    if KEPT_WHEN_ADDED.contains(&format) {
+        return None;
+    }
+    let is_zip = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+    if is_zip {
+        let names = zip_entry_names(path);
+        let claimed = import_descriptor(format)
+            .and_then(|descriptor| descriptor.claims_zip)
+            .is_some_and(|claims| claims(&names));
+        if !claimed {
+            return None;
+        }
+    }
+    Some(format)
 }
 
 /// Entry names of a dropped archive, for the `claims_zip` sniffers. An
@@ -363,6 +409,7 @@ mod tests {
             EvernoteMimeMismatch,
             EvernoteUnknownElement,
             EvernoteMergedTableCells,
+            EvernoteNoteOmitted,
         ] {
             assert!(import_warning_key(code).is_some(), "{}", code.as_str());
         }
@@ -400,6 +447,51 @@ mod tests {
             Some("evernote")
         );
         assert_eq!(dropped_content_format(Path::new("notes.txt")), None);
+    }
+
+    /// The report this exists for: an export chosen through *Choose files…*
+    /// reached the file importer and was refused for its size.
+    #[test]
+    fn an_added_export_goes_to_its_importer_and_never_to_the_file_importer() {
+        assert_eq!(
+            added_file_format(Path::new("Default (31211 notes).enex")),
+            Some("evernote")
+        );
+        assert_eq!(
+            added_file_format(Path::new("Archive.ENEX")),
+            Some("evernote")
+        );
+        assert_eq!(added_file_format(Path::new("book.onepkg")), Some("onenote"));
+        assert_eq!(
+            added_file_format(Path::new("craft.textpack")),
+            Some("textbundle")
+        );
+    }
+
+    #[test]
+    fn an_added_file_that_is_only_a_file_stays_one() {
+        assert_eq!(added_file_format(Path::new("report.pdf")), None);
+        assert_eq!(added_file_format(Path::new("no-extension")), None);
+        // Kept as a file when added; only a drop converts it.
+        assert_eq!(added_file_format(Path::new("note.md")), None);
+        assert_eq!(
+            dropped_content_format(Path::new("note.md")),
+            Some("markdown")
+        );
+    }
+
+    #[test]
+    fn an_added_zip_is_imported_only_when_an_importer_claims_it() {
+        let (_dir, export) = zip_with(&["Workspace 11111111111111111111111111111111.md"]);
+        assert_eq!(added_file_format(&export), Some("notion"));
+        let (_dir, notebook) = zip_with(&["Notebook/Section.one"]);
+        assert_eq!(added_file_format(&notebook), Some("onenote"));
+        // Somebody's archive: a drop would hand it to the zip fallback, the
+        // picker stores it.
+        let (_dir, archive) = zip_with(&["text.md", "assets/logo.png"]);
+        assert_eq!(dropped_content_format(&archive), Some("textbundle"));
+        assert_eq!(added_file_format(&archive), None);
+        assert_eq!(added_file_format(Path::new("missing.zip")), None);
     }
 
     #[test]

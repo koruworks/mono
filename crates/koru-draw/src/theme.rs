@@ -21,6 +21,11 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb8(r, g, b)
 }
 
+/// Authored chat bubbles keep their black/white contrast in every app theme.
+pub fn chat_user_colors() -> (Color, Color) {
+    (rgb(0, 0, 0), rgb(255, 255, 255))
+}
+
 /// Fixed colors for the acquisition-style welcome split and its external
 /// Google mark. These are chrome, never document data, and deliberately do not
 /// become palette fields: the dark introduction panel and provider trademark
@@ -299,11 +304,11 @@ pub struct TerminalPalette {
 
 static LIGHT_TERMINAL: TerminalPalette = TerminalPalette {
     background: rgb(0xFF, 0xFF, 0xFF),
-    foreground: rgb(0x19, 0x19, 0x19),
-    cursor: rgb(0x19, 0x19, 0x19),
+    foreground: rgb(0x00, 0x00, 0x00),
+    cursor: rgb(0x00, 0x00, 0x00),
     selection: rgb(0xCF, 0xDD, 0xEE),
     ansi: [
-        rgb(0x19, 0x19, 0x19),
+        rgb(0x00, 0x00, 0x00),
         rgb(0x9F, 0x31, 0x2B),
         rgb(0x2F, 0x6B, 0x38),
         rgb(0x6B, 0x60, 0x1F),
@@ -318,7 +323,7 @@ static LIGHT_TERMINAL: TerminalPalette = TerminalPalette {
         rgb(0x2F, 0x6F, 0xB5),
         rgb(0xA8, 0x3C, 0x77),
         rgb(0x1F, 0x7D, 0x75),
-        rgb(0x19, 0x19, 0x19),
+        rgb(0x00, 0x00, 0x00),
     ],
 };
 
@@ -357,7 +362,7 @@ static DARK_TERMINAL: TerminalPalette = TerminalPalette {
 const LIGHT_TABLE: Palette = Palette {
     bg: rgb(0xFF, 0xFF, 0xFF),
     canvas: rgb(0xED, 0xEE, 0xF0),
-    text: rgb(0x19, 0x19, 0x19),
+    text: rgb(0x00, 0x00, 0x00),
     // 4.9:1 on a #F6F6F6 pane, past WCAG AA's 4.5:1 for 13 px text. The
     // #8A8A8A it replaces was 3.2:1, and vello's greyscale coverage (no gamma,
     // no contrast boost, stems at fractional x) made that pale grey read as blur.
@@ -367,7 +372,7 @@ const LIGHT_TABLE: Palette = Palette {
     // A separate field that happens to match `text`. It will not follow it —
     // moving one without the other leaves the caret a different colour from the
     // line it sits in.
-    caret: rgb(0x19, 0x19, 0x19),
+    caret: rgb(0x00, 0x00, 0x00),
     checkbox: rgb(0x8A, 0x8A, 0x8A),
     checkbox_done: rgb(0x45, 0x45, 0x45),
     // The notch punched out of a ticked box. It exists to match `bg`, so it
@@ -1319,6 +1324,7 @@ fn previewed(slot: FontSlot) -> Option<FontChoice> {
 /// what its lists tick.
 pub fn chosen_font(slot: FontSlot) -> FontChoice {
     match role_global(slot).load(Ordering::Relaxed) {
+        FOLLOWS_BODY => chosen_font(FontSlot::Body),
         FOLLOWS_APP => chosen_font(FontSlot::Ui),
         ROLE_DEFAULT => role_default(slot),
         value => font_of_value(value).unwrap_or_else(|| role_default(slot)),
@@ -1392,6 +1398,8 @@ pub fn resolve_font(slot: FontSlot, setting: &koru_settings::FontSetting) -> Fon
     use koru_settings::FontSetting;
     match setting {
         FontSetting::FollowDefault => role_default(slot),
+        FontSetting::FollowApp if slot == FontSlot::Ui => role_default(slot),
+        FontSetting::FollowApp => chosen_font(FontSlot::Ui),
         FontSetting::Chosen(family) => FontChoice::parse(family.token()),
         FontSetting::Installed(name) => match crate::installed_fonts::resolve(name.as_str()) {
             Some(id) => FontChoice::Installed(id),
@@ -1425,18 +1433,23 @@ fn note_missing(slot: FontSlot, name: &str) {
 /// Callers must invalidate laid-out text afterwards.
 pub fn set_font_setting(slot: FontSlot, setting: koru_settings::FontSetting) {
     let face = resolve_font(slot, &setting);
-    // A chat that draws its default draws the app font as it is *now*, so
-    // it holds the mark rather than a copy that the next App font change
-    // would leave behind.
-    let follows_app = slot == FontSlot::Chat
+    // A chat that draws its default draws the documents' body font as it
+    // is *now*, so it holds the mark rather than a copy that the next Body
+    // font change would leave behind.
+    let follows_body = slot == FontSlot::Chat
         && match &setting {
             koru_settings::FontSetting::FollowDefault => true,
             koru_settings::FontSetting::Installed(_) => !matches!(face, FontChoice::Installed(_)),
-            koru_settings::FontSetting::Chosen(_) => false,
+            koru_settings::FontSetting::Chosen(_) | koru_settings::FontSetting::FollowApp => false,
         };
-    let value = if follows_app {
+    let follows_app = slot != FontSlot::Ui && setting == koru_settings::FontSetting::FollowApp;
+    let value = if follows_body {
+        FOLLOWS_BODY
+    } else if follows_app {
         FOLLOWS_APP
-    } else if setting == koru_settings::FontSetting::FollowDefault {
+    } else if setting == koru_settings::FontSetting::FollowDefault
+        || setting == koru_settings::FontSetting::FollowApp
+    {
         ROLE_DEFAULT
     } else {
         font_preview_value(face)
@@ -1477,6 +1490,30 @@ pub fn missing_font(slot: FontSlot) -> Option<String> {
 /// [`role_default`], allowing runtime-resolved defaults such as installed
 /// `Segoe UI` on Windows without duplicating index tables.
 const ROLE_DEFAULT: u16 = u16::MAX - 1;
+
+/// A role global that follows the app font ([`FontSetting::FollowApp`]):
+/// resolved through the app font each time it is read, so an App font change
+/// carries the role with it.
+///
+/// [`FontSetting::FollowApp`]: koru_settings::FontSetting::FollowApp
+const FOLLOWS_APP: u16 = u16::MAX - 2;
+
+/// Whether `slot` follows the app font now.
+fn follows_app(slot: FontSlot) -> bool {
+    role_global(slot).load(Ordering::Relaxed) == FOLLOWS_APP
+}
+
+/// The face a document role draws: its own preview, else — while it follows
+/// the app font — the app font as drawn, preview included, else its choice.
+fn document_font(slot: FontSlot) -> FontChoice {
+    previewed(slot).unwrap_or_else(|| {
+        if follows_app(slot) {
+            ui_font()
+        } else {
+            chosen_font(slot)
+        }
+    })
+}
 
 static BODY_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
 static HEADINGS_FONT: AtomicU16 = AtomicU16::new(ROLE_DEFAULT);
@@ -1535,13 +1572,13 @@ pub fn default_code_font() -> FontChoice {
 }
 
 pub fn body_font() -> FontChoice {
-    previewed(FontSlot::Body).unwrap_or_else(|| chosen_font(FontSlot::Body))
+    document_font(FontSlot::Body)
 }
 pub fn headings_font() -> FontChoice {
-    previewed(FontSlot::Headings).unwrap_or_else(|| chosen_font(FontSlot::Headings))
+    document_font(FontSlot::Headings)
 }
 pub fn code_font() -> FontChoice {
-    previewed(FontSlot::Code).unwrap_or_else(|| chosen_font(FontSlot::Code))
+    document_font(FontSlot::Code)
 }
 
 /// Callers must invalidate laid-out text afterwards.
@@ -1557,25 +1594,27 @@ pub fn set_code_font(font: FontChoice) {
 
 // ------------------------------------------------------------ the chat font
 //
-// The AI chat's messages and composer (koru-ai D79). Not a document role and
-// not the chrome: a person may want to read answers in a serif and keep the
-// menus in a sans. **Until chosen it is the app font, followed rather than
-// copied** — so a person who never touches it sees no change, and an App
-// font change, or a preview of one, carries the chat with it.
+// The AI chat's messages and composer (koru-ai D79). Not the chrome: a person
+// may want to read answers in a serif and keep the menus in a sans. **Until
+// chosen it is the documents' body font, followed rather than copied**
+// (Steven, 2026-12-01: "the font rendering sizes, etc should be consistent
+// across chats and documents"; it followed the app font before) — so a reply
+// and the page it becomes read alike, and a Body font change, or a preview of
+// one, carries the chat with it.
 
-/// The chat's role global while it follows the app font: a mark past every
+/// The chat's role global while it follows the body font: a mark past every
 /// face [`font_preview_value`] can produce, not a face of its own.
-const FOLLOWS_APP: u16 = u16::MAX;
+const FOLLOWS_BODY: u16 = u16::MAX;
 
-static CHAT_FONT: AtomicU16 = AtomicU16::new(FOLLOWS_APP);
+static CHAT_FONT: AtomicU16 = AtomicU16::new(FOLLOWS_BODY);
 
 /// The typeface the AI chat's messages and composer are set in: a preview
-/// of it, the person's choice, or — while it follows — [`ui_font`], preview
-/// included. A code block or inline code keeps the code font.
+/// of it, the person's choice, or — while it follows — [`body_font`],
+/// preview included. A code block or inline code keeps the code font.
 pub fn chat_font() -> FontChoice {
     previewed(FontSlot::Chat).unwrap_or_else(|| {
-        if CHAT_FONT.load(Ordering::Relaxed) == FOLLOWS_APP {
-            ui_font()
+        if CHAT_FONT.load(Ordering::Relaxed) == FOLLOWS_BODY {
+            body_font()
         } else {
             chosen_font(FontSlot::Chat)
         }
@@ -2482,6 +2521,57 @@ pub fn doc_scale() -> f32 {
     doc_text_size() / FONT_SIZE
 }
 
+// -------------------------------------------------------- the app text size
+//
+// The person's size for the app's own text — menus, the sidebar, controls,
+// chats — a process global for the reason the document's is. Every chrome
+// role steps from it, each to a whole pixel size, so larger text stays on the
+// pixel grid where zooming to 110 % set every size between pixels (Steven,
+// 2026-12-01). Documents keep their own size; the window's layout does not
+// move. It is not previewed: a list that grows its own rows under the
+// pointer as the light moves cannot be read.
+
+/// The size the person chose, in px; `0` while it follows the default.
+static APP_TEXT_SIZE: AtomicU8 = AtomicU8::new(0);
+
+/// Set the chosen size, or `None` to follow the default.
+pub fn set_app_text_size(px: Option<u8>) {
+    APP_TEXT_SIZE.store(px.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The person's choice, or `None` while the default applies.
+pub fn chosen_app_text_size() -> Option<u8> {
+    match APP_TEXT_SIZE.load(Ordering::Relaxed) {
+        0 => None,
+        px => Some(px),
+    }
+}
+
+/// The app's text size now: the choice, or the default.
+pub fn app_text_size() -> f32 {
+    chosen_app_text_size().map_or(koru_settings::AppTextSize::DEFAULT.px() as f32, f32::from)
+}
+
+/// `metrics`, a chrome step drawn for the default 14 px, at the app's text
+/// size: size and leading grow by the same factor, each rounded to a whole
+/// pixel. At the default it is `metrics` exactly.
+pub fn app_metrics(metrics: TextMetrics) -> TextMetrics {
+    app_metrics_at(metrics, app_text_size())
+}
+
+/// [`app_metrics`] at an app text size of `px`.
+pub fn app_metrics_at(metrics: TextMetrics, px: f32) -> TextMetrics {
+    let base = koru_settings::AppTextSize::DEFAULT.px() as f32;
+    if px == base {
+        return metrics;
+    }
+    let factor = px / base;
+    TextMetrics::new(
+        (metrics.size * factor).round(),
+        (metrics.line_height * factor).round(),
+    )
+}
+
 /// The document measurements that grow with its text.
 ///
 /// Whose font an editor's text is set in.
@@ -2490,7 +2580,7 @@ pub enum TextFace {
     /// The document font roles: body, headings, code.
     #[default]
     Document,
-    /// The chat font ([`chat_font`]), which is the app font until chosen; a
+    /// The chat font ([`chat_font`]), which is the body font until chosen; a
     /// code block keeps the code font.
     Chat,
 }
@@ -2544,10 +2634,11 @@ impl DocMetrics {
         }
     }
 
-    /// **The chat's own text**, for an editor that is part of the app rather
-    /// than a document — the chat composer: the chat font, at the size the
-    /// app's text is set at for the current density ([`role::ui`]), so what
-    /// is typed reads like the messages above it.
+    /// **The chat's own text**, for the chat composer: the chat font, at
+    /// the app's text size for the current density ([`role::ui`]), so what
+    /// is typed reads like the messages above it. The face follows the
+    /// document body font; the size stays the app's (Steven, 2026-12-01:
+    /// "it should be 14px like the app does").
     pub fn chat() -> Self {
         Self {
             face: TextFace::Chat,
@@ -2573,7 +2664,8 @@ impl DocMetrics {
 // receives a bare `f32` size or a `weight_bold: bool`.
 //
 // `role::ui()` and `role::body()` are density-aware (they read `density()`);
-// the rest are stable. See `docs/features/design/TYPOGRAPHY.md` for the full reference.
+// every chrome role — all but `body`, `terminal` and `page_title` — is set
+// from the app text size ([`app_metrics`]); the rest are stable. See `docs/features/design/TYPOGRAPHY.md` for the full reference.
 
 /// A size and an absolute line height, the way Tailwind pairs `text-sm` with
 /// `leading`. A tier is a value of this type, not a bare `f32`.
@@ -2675,15 +2767,15 @@ pub mod role {
 
     /// Keyboard hints, counts, timestamps, status indicators. 11/14.
     pub fn hint() -> TextStyle {
-        TextStyle::new(text_metrics::MICRO, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::MICRO), MEDIUM)
     }
     /// Metadata, breadcrumbs, secondary labels. 12/16.
     pub fn meta() -> TextStyle {
-        TextStyle::new(text_metrics::XS, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::XS), MEDIUM)
     }
     /// Sidebar rows, menus, buttons, tabs, compact inputs. 13/18.
-    pub const fn row() -> TextStyle {
-        TextStyle::new(text_metrics::SM, MEDIUM)
+    pub fn row() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::SM), MEDIUM)
     }
     /// **A row of somebody's own words, shown in a list**: a task's title on
     /// the Tasks page. The row's size (13/18) at the *document body's*
@@ -2699,11 +2791,11 @@ pub mod role {
             Appearance::Light => FontWeight::Regular,
             Appearance::Dark => FontWeight::Medium,
         };
-        TextStyle::new(text_metrics::SM, weight)
+        TextStyle::new(app_metrics(text_metrics::SM), weight)
     }
     /// Large body, document subtitle. 18/26.
     pub fn subtitle() -> TextStyle {
-        TextStyle::new(text_metrics::LG, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::LG), MEDIUM)
     }
     /// **A page's own name, at the size a document's title is**: 24/31, bold
     /// — the type ramp's second step ([`TITLE_LEVEL`]), which is what a
@@ -2716,27 +2808,27 @@ pub mod role {
     /// A screen's title — *Welcome to Koru*. 24/32. Drawn through
     /// `koru_ui::KoruTextTitle`, so every title is this one size.
     pub fn title() -> TextStyle {
-        TextStyle::new(text_metrics::_2XL, MEDIUM)
+        TextStyle::new(app_metrics(text_metrics::_2XL), MEDIUM)
     }
     /// A section heading: 14/20 at [`FontWeight::SemiBold`]. Defined so the
     /// hierarchy is explicit (meta → row → section heading → subtitle); the
     /// welcome-tab headers are pointed at it in a follow-up, not by the
     /// migration.
-    pub const fn section_heading() -> TextStyle {
-        TextStyle::new(text_metrics::UI_BODY, FontWeight::SemiBold)
+    pub fn section_heading() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_BODY), FontWeight::SemiBold)
     }
     /// The explore pane's title — the app's name over its nav, level with
     /// the rail's Home square: `UI_TITLE` 18/24, Medium (the review's notes,
     /// E72, E74 and E77, after ChatGPT's sidebar title). Drawn in the rows'
     /// ink, `text_dim`, so the name and its rows read as one column.
-    pub const fn pane_title() -> TextStyle {
-        TextStyle::new(text_metrics::UI_TITLE, MEDIUM)
+    pub fn pane_title() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_TITLE), MEDIUM)
     }
     /// A popover page's heading — *WORKSPACES · n*, *SWITCH TO · n*:
     /// `UI_HEADING` 16/22, Medium (the review's notes, E73 and E74; it was
     /// `hint`, 11 px).
-    pub const fn popover_heading() -> TextStyle {
-        TextStyle::new(text_metrics::UI_HEADING, MEDIUM)
+    pub fn popover_heading() -> TextStyle {
+        TextStyle::new(app_metrics(text_metrics::UI_HEADING), MEDIUM)
     }
     /// The default application UI — dialogs, settings, prominent controls.
     /// Compact steps it down to `SM` (13/18); Normal and Comfortable keep
@@ -2746,7 +2838,7 @@ pub mod role {
             Density::Compact => text_metrics::SM,
             Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
         };
-        TextStyle::new(m, MEDIUM)
+        TextStyle::new(app_metrics(m), MEDIUM)
     }
     /// Fixed-grid terminal cells. It follows application density but remains
     /// regular weight; SGR owns the four typed face combinations.
@@ -3105,9 +3197,10 @@ pub const SCROLLBAR_W: f32 = 4.0;
 pub const SCROLLBAR_GUTTER_W: f32 = 10.0;
 /// Gap between the drawn thumb and the viewport's right edge. Small on purpose
 /// so the bar sits close to the window frame; the hit gutter still opens
-/// *inward*. The shell's resize band is 6px and wins only the outermost pixels
-/// — a 2px clear leaves almost no empty stripe beside the thumb.
-pub const SCROLLBAR_EDGE_CLEAR: f32 = 2.0;
+/// *inward*. The shell's resize band is 6px and wins only the outermost pixels.
+/// Halved from 2px (Steven, 2026-12-03: "move the scroll a bit to the right,
+/// between current position and edge").
+pub const SCROLLBAR_EDGE_CLEAR: f32 = 1.0;
 pub const SCROLLBAR_MIN_THUMB: f32 = 28.0;
 
 /// Scrollbar thumb colour: at rest, or clearly stronger while hovered/dragged.
@@ -3175,17 +3268,21 @@ pub const SIDEBAR_W: f32 = 256.0;
 /// How far the sidebar may be dragged, both ends. **One owner.** These were
 /// written twice — once in `koru-app-shell`'s panel and once in the
 /// workspace window's layout, both 190/500 — and a clamp applied in two
-/// places is two clamps. The canvas's range is 256–600: past 600 the pane
-/// competes with the document rather than serving it, and `regions::solve`
-/// would start eating into `CONTENT_MIN_W` on an ordinary laptop screen.
+/// places is two clamps. The range is 256–450 (2026-11-24: the explore
+/// pane and the context pane both widen to 450; it was 600): past that the
+/// pane competes with the document rather than serving it.
 pub const SIDEBAR_MIN_W: f32 = 256.0;
-pub const SIDEBAR_MAX_W: f32 = 600.0;
+pub const SIDEBAR_MAX_W: f32 = 450.0;
 /// The rail at the sidebar's left edge — the apps, and at its foot Settings,
 /// Help and the profile (the review's artboard 11). The pane and its widths
 /// above are what sits after it; the sidebar as a whole is the two together.
 /// A 36 px square keeps six pixels of air either side.
 pub const RAIL_W: f32 = 48.0;
 pub const CONTEXT_W: f32 = 268.0;
+/// The widest the context column may be dragged (2026-11-24: "Allow the
+/// user to expand the context pane up to 450px"); [`CONTEXT_W`] is both its
+/// starting width and its narrowest.
+pub const CONTEXT_MAX_W: f32 = 450.0;
 /// The narrowest the active view may become before a side column is dropped.
 /// Content is what the window is for; the panels give way first.
 pub const CONTENT_MIN_W: f32 = 320.0;
@@ -3372,7 +3469,7 @@ mod tests {
     #[test]
     fn defaults_and_indices_agree() {
         assert!(
-            (FontChoice::ALL.len() as u16) < ROLE_DEFAULT && ROLE_DEFAULT < FOLLOWS_APP,
+            (FontChoice::ALL.len() as u16) < ROLE_DEFAULT && ROLE_DEFAULT < FOLLOWS_BODY,
             "sentinel values sit past bundled indices"
         );
         assert_eq!(default_code_font(), FontChoice::JetBrainsMono);

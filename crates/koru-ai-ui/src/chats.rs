@@ -16,6 +16,8 @@ use winit::keyboard::{Key, ModifiersState};
 
 use crate::ChatSurface;
 use crate::reader::Command;
+#[cfg(feature = "test-support")]
+use crate::reader::Update;
 
 /// **A chat of another profile this surface was asked to show** (AI schema
 /// 13), and the block it was to open at. A host opens it in a window of the
@@ -56,7 +58,7 @@ impl ChatSurface {
             self.messages_dirty = true;
             self.start_new_chat();
         }
-        if self.reader.is_some() {
+        if self.reader.is_some() && self.owned.is_none() {
             self.send_command(Command::ListChats(profile));
         }
         true
@@ -103,7 +105,11 @@ impl ChatSurface {
             self.pending_link_chat = None;
         }
         self.chats.retain(|listed| listed.id != chat);
-        if self.transcript.is_none() {
+        // An owned conversation is not shown here either, and nothing takes
+        // its place (`owned`).
+        if self.owned.as_ref().is_some_and(|owned| owned.chat == chat) {
+            self.owned_unavailable(crate::owned::Unavailable::Elsewhere);
+        } else if self.transcript.is_none() && self.owned.is_none() {
             self.fresh_chat_wanted = true;
         }
         if let Some(profile) = profile {
@@ -121,6 +127,33 @@ impl ChatSurface {
     /// on its maintain pass and refreshes its Chats view; nothing polls.
     pub fn take_chat_list_changed(&mut self) -> bool {
         std::mem::take(&mut self.chat_list_changed)
+    }
+
+    /// **The last rename the service refused**, and the failure's stable
+    /// code, taken once: a host that renames from a list of its own says
+    /// why under that list, in its own words, rather than only in a status
+    /// line the list may be covering. Folded in by the surface's drain, as
+    /// every answer is.
+    pub fn take_rename_refused(&mut self) -> Option<(ChatId, String)> {
+        self.rename_refused
+            .take()
+            .map(|(chat, failure)| (chat, failure.code))
+    }
+
+    /// The service refused a rename with `code`, as the reader hands its
+    /// answer on (`client.ai().rename_chat`'s failure): a host's tests arm
+    /// what only the service could otherwise say.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_rename_refused(&mut self, chat: ChatId, code: &str, message: &str) {
+        self.apply_update(Update::RenameFailed(
+            chat,
+            koru_ai_wire::Failure {
+                code: code.to_owned(),
+                message: message.to_owned(),
+                retryable: false,
+                details: Default::default(),
+            },
+        ));
     }
 
     /// **Rename a chat** through the reader's rename command — the one a
@@ -213,6 +246,7 @@ mod tests {
             agent_fast: None,
             pinned_at: None,
             profile_id: None,
+            bot: None,
             created_at: Timestamp::from_millis(1),
             updated_at: Timestamp::from_millis(1),
         }
@@ -241,6 +275,31 @@ mod tests {
         assert!(surface.take_chat_list_changed());
         surface.apply_update(Update::Failure("nope".into()));
         assert!(!surface.take_chat_list_changed());
+    }
+
+    /// **A refused rename is said, and its code is handed to the host once**
+    /// — a host renaming from a list of its own says why under that list —
+    /// and the chat list is not changed by it.
+    #[test]
+    fn a_refused_rename_is_said_and_handed_to_the_host_once() {
+        let mut surface = ready();
+        let about = ChatId::new();
+        surface.apply_update(Update::RenameFailed(
+            about,
+            koru_ai_wire::Failure {
+                code: "not_found".into(),
+                message: "Chat not found.".into(),
+                retryable: false,
+                details: Default::default(),
+            },
+        ));
+        assert!(surface.status.is_some(), "said in the status line");
+        assert!(!surface.take_chat_list_changed());
+        assert_eq!(
+            surface.take_rename_refused(),
+            Some((about, "not_found".to_owned()))
+        );
+        assert_eq!(surface.take_rename_refused(), None, "taken once");
     }
 
     /// **A renamed chat keeps its place** in the list: a rename is not
@@ -349,6 +408,7 @@ mod tests {
 
     fn transcript_of(chat: Chat) -> koru_ai_wire::ChatTranscript {
         koru_ai_wire::ChatTranscript {
+            active_attempt: None,
             tool_policy: koru_ai_core::ChatToolPolicy {
                 chat_id: chat.id,
                 mode: koru_ai_core::ToolMode::Manual,

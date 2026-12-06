@@ -32,9 +32,13 @@
 
 mod actor;
 mod attempt;
+mod bots;
+mod connections;
 mod context;
+pub mod decisions;
 mod deletion;
 mod economics;
+mod facts;
 mod failure;
 mod header;
 mod ids;
@@ -48,11 +52,24 @@ mod text;
 mod timeline;
 mod tool_failures;
 mod turn;
+mod view;
 
 pub use actor::ActorRef;
 pub use attempt::{
     AttemptState, HostInstanceId, PendingPublication, ProcessFacts, ProviderSessionKey,
     PublicationKind, StaleAttempt,
+};
+pub use bots::{
+    BotAccess, BotDeliveryReceipt, BotInputRefusal, BotOwner, BotProvenance, BotRoutineCloseReason,
+    BotWorkingFolder, CapturedBotPolicy, ChildParent, NativeResultKind, NativeResultReference,
+    RoutineControlLifecycle, RoutineControlOutcome, RoutineDefinitionIdentity, RoutineDigest32,
+    RoutineDigestError, RoutineProvenance, routine_digest_json,
+};
+pub use connections::{
+    CONNECTION_GRANT_LIMIT, ConnectionGrantRef, PrivateEffectDisposition, PrivateEffectKey,
+    PrivateEffectRefusal, PrivateEffectStage, PrivateEffectTransition, PrivateEffectView,
+    PrivateOperationKind, PrivateOperationProposal, PrivateRoutineBinding,
+    private_request_fingerprint,
 };
 pub use context::{BlobKind, RunContextItem};
 pub use deletion::{ArtifactDisposition, FolderOutcome};
@@ -61,10 +78,12 @@ pub use economics::{
     ModelIdentity, ModelName, ModelReport, TokenTotal, TurnKey, UsageFact, elapsed_ms,
     interventions, replay,
 };
+pub use facts::{RunFact, UsageReport};
 pub use failure::RunFailureReason;
 pub use header::{DelegatedRun, Rating, ResultReference, RunHeader, RunRating};
 pub use ids::{
-    ArtifactVersionId, AttemptGeneration, BlockNodeId, HandoffId, IdParseError, ModelRef,
+    ArtifactVersionId, AttemptGeneration, BlockNodeId, BotId, BotRequestId, ChildRequestId,
+    ConnectionId, ConnectionItemId, HandoffId, IdParseError, ModelRef, PrivateDispatcherId,
     RunAttemptId, RunId, ScheduleId, TimelineEntryId, UsageFactId,
 };
 pub use name::RunName;
@@ -89,14 +108,17 @@ pub use tool_failures::{
     ToolKind,
 };
 pub use turn::{TurnIdentity, TurnOriginator};
+pub use view::{RunExecution, RunView, TimelineItem, TimelineWindow};
 
 // The vocabulary this crate speaks but does not own, re-exported so a
 // dependant names one crate for a run and its parts.
 pub use koru_device::DeviceId;
 pub use koru_events::EventId;
 pub use koru_session_protocol::{
-    AgentTurnId, ApprovalId, AttachmentId, IdempotencyKey, ProjectId, ProviderKind, SessionId,
-    SessionProfileKey,
+    AGENT_EVENT_FIRST_SEQUENCE, AGENT_EVENT_INITIAL_CURSOR, AgentEventObservation, AgentTurnId,
+    ApprovalChoiceId, ApprovalDecision, ApprovalId, Attachment, AttachmentId, AttachmentSource,
+    IdempotencyKey, PendingInput, ProjectId, ProviderKind, QuestionAnswer, QuestionRequestId,
+    SequencedAgentEvent, SessionId, SessionProfileKey, StreamSequence,
 };
 pub use koru_store_core::ids::DocumentVersionId;
 pub use koru_store_core::{BlobHash, DocumentId, ProfileId, WorkspaceId};

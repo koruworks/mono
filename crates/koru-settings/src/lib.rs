@@ -58,13 +58,13 @@ pub use sections::{
 pub mod text_rendering;
 pub use text_rendering::{TextAntialiasing, TextRendering, TextRenderingPreferences};
 pub use values::{
-    AgentPermission, AiProvider, CanvasBackground, CaretColorChoice, CaretHeightChoice,
-    CaretWidthChoice, CloseBehaviorChoice, DensityChoice, DictationGesture, DictationInput,
-    DictationLanguage, DictationShortcut, DictationTier, DocTextSize, DocTextSizeSetting,
-    FamilyName, Field, FontFamily, FontSetting, GlobalShortcut, IconPackChoice, LanguageChoice,
-    PopoutCloseChoice, ReasoningChoice, RgbColor, ScrollSpeedChoice, TerminalCursorBlink,
-    TerminalCursorHeight, TerminalCursorWidth, ThemeChoice, ViewModeChoice, Zoom,
-    is_storable_family_name,
+    AgentPermission, AiProvider, AppTextSize, AppTextSizeSetting, CanvasBackground,
+    CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
+    DictationGesture, DictationInput, DictationLanguage, DictationShortcut, DictationTier,
+    DocTextSize, DocTextSizeSetting, FamilyName, Field, FontFamily, FontSetting, GlobalShortcut,
+    IconPackChoice, LanguageChoice, PopoutCloseChoice, ReasoningChoice, RgbColor,
+    ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight, TerminalCursorWidth, ThemeChoice,
+    ViewModeChoice, Zoom, is_storable_family_name,
 };
 
 /// The bounded wait a window gives the Gateway at startup, in milliseconds.

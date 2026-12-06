@@ -263,10 +263,10 @@ fn invalid_or_partial_manifest_never_receives_a_custody_row() {
 }
 
 #[test]
-fn version_fifteen_migrates_without_backfilling_custody_and_old_reader_refuses() {
+fn version_sixteen_migrates_without_backfilling_custody_and_old_reader_refuses() {
     let mut connection = db::open_in_memory().unwrap();
-    let old = &MIGRATIONS[..MIGRATIONS.iter().position(|m| m.to == 16).unwrap()];
-    db::migrate(&mut connection, "workspace.db", old, 15).unwrap();
+    let old = &MIGRATIONS[..MIGRATIONS.iter().position(|m| m.to == 17).unwrap()];
+    db::migrate(&mut connection, "workspace.db", old, 16).unwrap();
     connection.execute("INSERT INTO blob_origins(hash,origin_device,recorded_at) VALUES('retained','origin',1)", []).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
     assert_eq!(
@@ -276,7 +276,7 @@ fn version_fifteen_migrates_without_backfilling_custody_and_old_reader_refuses()
     assert_eq!(count(&repo, "blob_origins"), 1);
     assert_eq!(count(&repo, "workspace_creation_custody"), 0);
     assert_eq!(
-        db::migrate(&mut repo.connection, "workspace.db", old, 15)
+        db::migrate(&mut repo.connection, "workspace.db", old, 16)
             .unwrap_err()
             .code,
         Code::SchemaTooNew

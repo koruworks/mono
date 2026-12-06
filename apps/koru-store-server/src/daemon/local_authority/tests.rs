@@ -295,6 +295,7 @@ struct Control {
     /// The control loop hands every request the Cloud inspection hub. These
     /// tests start no inspection; the hub only needs a runtime to exist on.
     inspections: Arc<crate::cloud_inspection_host::InspectionHub>,
+    bot_peers: crate::bot_peers::BotPeers,
     inspection_runtime: Option<tokio::runtime::Runtime>,
 }
 impl Drop for Control {
@@ -341,6 +342,7 @@ impl Control {
             session: Mutex::new(None),
             sequence: AtomicU64::new(0),
             inspections,
+            bot_peers: crate::bot_peers::BotPeers::new(),
             inspection_runtime: Some(inspection_runtime),
         })
     }
@@ -398,6 +400,7 @@ impl Control {
             &self.store,
             self.fence(),
             &self.inspections,
+            &self.bot_peers,
             ControlRequest::ReplaceAuthorization {
                 snapshot: self.snapshot(session, sequence, fingerprint),
             },
@@ -438,6 +441,7 @@ impl Control {
             &self.store,
             self.fence(),
             &self.inspections,
+            &self.bot_peers,
             ControlRequest::ReplaceLocalBindings {
                 snapshot: LocalBindingsSnapshot {
                     session_id: session,

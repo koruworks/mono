@@ -437,6 +437,9 @@ pub struct TextBlock {
     pub kind: TextKind,
     pub runs: Vec<TextRun>,
     pub links: Vec<TextLink>,
+    /// Byte ranges inside [`text`](Self::text) that came from inline footnote
+    /// references (`[^label]`), rendered as `[label]`.
+    pub footnote_refs: Vec<std::ops::Range<usize>>,
     pub task: Option<bool>,
     /// Where the line sits in a callout box — between its
     /// [`Block::CalloutStart`] and [`Block::CalloutEnd`] — or `None` outside
@@ -444,6 +447,12 @@ pub struct TextBlock {
     /// for a renderer that sees one block at a time and still has to draw
     /// the line as inside the box, with the icon on the first.
     pub callout: Option<CalloutLine>,
+    /// **The item this block begins** (2026-12-01: the chat draws lists as
+    /// a document does): `Some` on a list item's first block — its number
+    /// in a numbered list, `0` in any other — and `None` on the item's later
+    /// paragraphs and outside a list. A renderer of one block at a time
+    /// draws the marker only where an item begins, and numbers it.
+    pub item: Option<u64>,
 }
 
 /// A text line's place inside a callout box.
@@ -551,6 +560,11 @@ struct Adapter {
     blocks: Vec<Block>,
     current: Option<TextBlock>,
     lists: Vec<ListStyle>,
+    /// Each open list's next item number, beside [`Self::lists`].
+    numbers: Vec<u64>,
+    /// An item has begun and its first block has not: that block carries
+    /// its number ([`TextBlock::item`]).
+    item_pending: Option<u64>,
     item_depth: u16,
     quote_depth: u16,
     callout: Option<OpenCallout>,
@@ -560,6 +574,9 @@ struct Adapter {
     marks: MarkDepth,
     open_links: Vec<(usize, String)>,
     image: Option<ImageBlock>,
+    /// A footnote definition (`[^label]: ...`) opened and its first block has
+    /// not yet been started; that block leads with `[label] `.
+    footnote_pending: Option<String>,
 }
 
 impl Adapter {
@@ -568,6 +585,8 @@ impl Adapter {
             blocks: Vec::new(),
             current: None,
             lists: Vec::new(),
+            numbers: Vec::new(),
+            item_pending: None,
             item_depth: 0,
             quote_depth: 0,
             callout: None,
@@ -575,11 +594,12 @@ impl Adapter {
             marks: MarkDepth::default(),
             open_links: Vec::new(),
             image: None,
+            footnote_pending: None,
         }
     }
     fn begin(&mut self, heading: Option<Heading>, kind: TextKind) {
         self.flush();
-        self.current = Some(TextBlock {
+        let mut block = TextBlock {
             list: (self.item_depth > 0 && !matches!(kind, TextKind::Code { .. })).then(|| {
                 ListSpec {
                     style: self.lists.last().copied().unwrap_or(ListStyle::Bullet),
@@ -587,9 +607,20 @@ impl Adapter {
                 }
             }),
             heading,
+            item: if self.item_depth > 0 && !matches!(kind, TextKind::Code { .. }) {
+                self.item_pending.take()
+            } else {
+                None
+            },
             kind,
             ..Default::default()
-        });
+        };
+        if let Some(label) = self.footnote_pending.take() {
+            block.text.push('[');
+            block.text.push_str(&label);
+            block.text.push_str("] ");
+        }
+        self.current = Some(block);
     }
     fn ensure(&mut self) {
         if self.current.is_none() {
@@ -834,6 +865,9 @@ fn strip_front(block: &mut TextBlock, cut: usize) {
     block
         .links
         .retain_mut(|link| shift_span(&mut link.start, &mut link.end, cut));
+    block
+        .footnote_refs
+        .retain_mut(|span| shift_span(&mut span.start, &mut span.end, cut));
 }
 
 /// Move a `start..end` byte span left by `cut`, the first `cut` bytes of its
@@ -940,6 +974,9 @@ pub fn parse(text: &str) -> Vec<Block> {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_TABLES);
+    // Old footnotes enables both `[^label]: ...` definitions and standalone
+    // `[^label]` references — required when chat renders each block on its own.
+    options.insert(Options::ENABLE_OLD_FOOTNOTES);
     let mut out = Adapter::new();
     let mut in_table = false;
     let mut table_references = std::collections::HashSet::new();
@@ -1019,10 +1056,20 @@ pub fn parse(text: &str) -> Vec<Block> {
                     } else {
                         ListStyle::Bullet
                     });
+                    out.numbers.push(start.unwrap_or(1));
                 }
                 Tag::Item => {
                     out.flush();
                     out.item_depth = out.item_depth.saturating_add(1);
+                    let number = match (out.lists.last(), out.numbers.last_mut()) {
+                        (Some(ListStyle::Numbered), Some(next)) => {
+                            let number = *next;
+                            *next = next.saturating_add(1);
+                            number
+                        }
+                        _ => 0,
+                    };
+                    out.item_pending = Some(number);
                     out.ensure();
                 }
                 Tag::Emphasis => out.marks.change(Mark::Italic, true),
@@ -1036,10 +1083,18 @@ pub fn parse(text: &str) -> Vec<Block> {
                         destination: dest_url.into_string(),
                     });
                 }
+                Tag::FootnoteDefinition(label) => {
+                    out.flush();
+                    out.footnote_pending = Some(label.into_string());
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => out.flush(),
+                TagEnd::FootnoteDefinition => {
+                    out.flush();
+                    out.footnote_pending = None;
+                }
                 TagEnd::HtmlBlock => out.flush_raw(),
                 TagEnd::BlockQuote(_) => {
                     if out
@@ -1057,6 +1112,7 @@ pub fn parse(text: &str) -> Vec<Block> {
                 TagEnd::List(_) => {
                     out.flush();
                     out.lists.pop();
+                    out.numbers.pop();
                 }
                 TagEnd::Item => {
                     out.flush();
@@ -1082,7 +1138,17 @@ pub fn parse(text: &str) -> Vec<Block> {
                 out.flush();
             }
             Event::Html(value) | Event::InlineHtml(value) => out.html(&value),
-            Event::FootnoteReference(label) => out.append(&format!("[{label}]"), None),
+            Event::FootnoteReference(label) => {
+                out.ensure();
+                let start = out.current.as_ref().map_or(0, |block| block.text.len());
+                out.append(&format!("[{label}]"), None);
+                if let Some(block) = out.current.as_mut() {
+                    let end = block.text.len();
+                    if start < end {
+                        block.footnote_refs.push(start..end);
+                    }
+                }
+            }
             Event::SoftBreak | Event::HardBreak => {
                 let separator = if out
                     .current
@@ -1599,9 +1665,12 @@ fn koru_link_spans(text: &str) -> Vec<(usize, usize, Attr)> {
             koru_link::KoruLink::Chat { .. } => {
                 Attr::labelled("link", AttrValue::Url(inner.to_owned()), "Koru AI chat")
             }
+            // A mention of a Bot means something only in a message to a
+            // Bot: in a document it stays the text it was written as.
             koru_link::KoruLink::Node(_)
             | koru_link::KoruLink::Skill { .. }
-            | koru_link::KoruLink::Command { .. } => continue,
+            | koru_link::KoruLink::Command { .. }
+            | koru_link::KoruLink::Bot { .. } => continue,
         };
         spans.push((open, end, attr));
     }
@@ -1781,6 +1850,44 @@ fn import_failed(error: impl std::fmt::Display) -> ImportError {
 
 #[cfg(test)]
 mod tests {
+
+    /// **Each item knows its number and where it begins** (2026-12-01): a
+    /// numbered list counts from its start; a bullet item is `0`; an item's
+    /// later paragraph begins nothing.
+    #[test]
+    fn a_list_item_carries_its_number_where_it_begins() {
+        let items = |source: &str| -> Vec<(String, Option<u64>)> {
+            parse(source)
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Text(block) if block.list.is_some() => Some((block.text, block.item)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            items(
+                "3. three
+4. four
+
+   more of four
+"
+            ),
+            vec![
+                ("three".into(), Some(3)),
+                ("four".into(), Some(4)),
+                ("more of four".into(), None),
+            ]
+        );
+        assert_eq!(
+            items(
+                "- a
+- b
+"
+            ),
+            vec![("a".into(), Some(0)), ("b".into(), Some(0))]
+        );
+    }
     use super::*;
     use koru_import::{BlobSink, Importer, StoredBlob};
 
@@ -2527,5 +2634,42 @@ mod tests {
                 "an importer is a faithful restore, so `{name}` is not on its path"
             );
         }
+    }
+
+    #[test]
+    fn footnotes_parse_together_and_as_independent_chat_blocks() {
+        let combined = parse("Footnote-style reference[^1].\n\n[^1]: This is the footnote text.");
+        assert_eq!(combined.len(), 2);
+        let Block::Text(ref_block) = &combined[0] else {
+            panic!("ref paragraph")
+        };
+        assert_eq!(ref_block.text, "Footnote-style reference[1].");
+        assert_eq!(ref_block.footnote_refs.len(), 1);
+        assert_eq!(&ref_block.text[ref_block.footnote_refs[0].clone()], "[1]");
+        let Block::Text(def_block) = &combined[1] else {
+            panic!("def paragraph")
+        };
+        assert_eq!(def_block.text, "[1] This is the footnote text.");
+
+        // Independent single-block parsing (how chat renders MessageBlocks).
+        let solo_ref = parse("Footnote-style reference[^1].");
+        assert_eq!(solo_ref.len(), 1);
+        let Block::Text(solo_ref) = &solo_ref[0] else {
+            panic!("solo ref")
+        };
+        assert_eq!(solo_ref.text, "Footnote-style reference[1].");
+        assert_eq!(solo_ref.footnote_refs.len(), 1);
+
+        let solo_def = parse("[^1]: This is the **footnote** text.");
+        assert_eq!(solo_def.len(), 1);
+        let Block::Text(solo_def) = &solo_def[0] else {
+            panic!("solo def")
+        };
+        assert_eq!(solo_def.text, "[1] This is the footnote text.");
+        assert_eq!(solo_def.runs.len(), 1);
+        assert_eq!(
+            &solo_def.text[solo_def.runs[0].start..solo_def.runs[0].end],
+            "footnote"
+        );
     }
 }

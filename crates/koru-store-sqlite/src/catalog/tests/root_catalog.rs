@@ -136,7 +136,7 @@ fn a_workspace(c: &mut SqliteCatalog, owner: ProfileId) -> WorkspaceId {
 fn a_fresh_catalog_has_the_root_tables_one_scope_and_no_legacy_personal_tables() {
     let c = catalog();
     assert_eq!(c.schema_version().unwrap(), CATALOG_SCHEMA_VERSION);
-    assert_eq!(CATALOG_SCHEMA_VERSION, 14);
+    assert_eq!(CATALOG_SCHEMA_VERSION, 15);
     for table in [
         "root_catalog_units",
         "root_catalog_overlays",

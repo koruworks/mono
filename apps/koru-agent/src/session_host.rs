@@ -79,6 +79,10 @@ pub enum PrepareResult {
 }
 
 impl Lifecycle {
+    pub fn status(&self) -> worker::StatusReport {
+        self.shared.handle.status()
+    }
+
     fn current(&self) -> Result<worker::CurrentChild<SessionsChild>, String> {
         self.shared
             .handle

@@ -271,6 +271,63 @@ impl MainView {
         true
     }
 
+    /// ***Sign in to …*** for an agent Koru keeps no accounts for (Steven,
+    /// 2026-12-02: "If the user has no account, show the sign in method"):
+    /// its own sign-in command — `kimi login`, a device code to enter in the
+    /// browser — run in a terminal tab the way *Install* runs an installer,
+    /// so the person sees the code, and its end reads the agents' status
+    /// again. A tab already signing that agent in comes forward instead.
+    /// Answers whether anything changed; an agent with no sign-in command
+    /// changes nothing.
+    pub(super) fn run_agent_sign_in(&mut self, key: &str) -> bool {
+        let Some(command) = koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS
+            .iter()
+            .find(|registration| registration.kind == key)
+            .and_then(|registration| registration.sign_in_command)
+        else {
+            return false;
+        };
+        let tracked = format!("sign-in:{key}");
+        if let Some(tab) = self
+            .agent_installs
+            .iter()
+            .find(|install| install.key == tracked)
+            .map(|install| install.tab)
+            && self.bring_tab_forward(tab)
+        {
+            return true;
+        }
+        let name = self
+            .agent_provider_rows()
+            .into_iter()
+            .find(|row| row.key == key)
+            .map_or_else(|| key.to_owned(), |row| row.name);
+        let lang = crate::format::lang();
+        let argv = install_argv(
+            Installer {
+                cli: InstallStep::Script {
+                    posix: command,
+                    powershell: command,
+                },
+                adapter: None,
+            },
+            Shell::this_machine(),
+            std::env::var("SHELL").ok().as_deref(),
+            &InstallWords::new(lang, &name),
+        );
+        let title = fill(t(lang, Key::AiPickerSignInButton), &[&name]);
+        let profile =
+            koru_session_profiles::LaunchProfile::custom(SessionProfileId::mint(), title, argv);
+        let tab = self.open_launch_tab(profile, None, None);
+        self.agent_installs.retain(|install| install.key != tracked);
+        self.agent_installs.push(AgentInstall {
+            key: tracked,
+            tab,
+            session: None,
+        });
+        true
+    }
+
     /// Bring the tab `id` forward, wherever it is. Answers whether it was
     /// found.
     fn bring_tab_forward(&mut self, id: u64) -> bool {

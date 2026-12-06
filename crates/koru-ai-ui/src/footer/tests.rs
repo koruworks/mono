@@ -88,6 +88,7 @@ fn notice_can_reappear_for_a_new_retry() {
             reasoning_override: None,
             web_search: false,
             replace_pinned_documents: false,
+            destination_workspace: None,
             mini_app_host: None,
             mini_app_refinement: None,
         },

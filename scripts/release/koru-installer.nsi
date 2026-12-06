@@ -73,15 +73,32 @@ VIAddVersionKey "LegalCopyright" "Koru Works, Inc. Mozilla Public License 2.0."
 ; **Nothing happens until the person says Install** (rev2 §12): a page
 ; that says what Setup does, then the folder, whose button reads Install
 ; because it is the last page before the files.
+Var WelcomeTitle
+Var WelcomeIntro
+Var InstalledVersion
 Var Situation
-!define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCT}"
-!define MUI_WELCOMEPAGE_TEXT "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this.$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose where it goes."
+!define MUI_WELCOMEPAGE_TITLE "$WelcomeTitle"
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeIntro$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose where it goes."
 
 Function .onInit
+  ReadRegStr $InstalledVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"
   ${If} ${FileExists} "$INSTDIR\koru.exe"
-    StrCpy $Situation "${PRODUCT} is already installed in $INSTDIR, so Setup will upgrade it. If it is running, Setup closes it first; your workspaces are not touched."
+    ${If} $InstalledVersion == "${VERSION}"
+      StrCpy $WelcomeTitle "${PRODUCT} is already installed"
+      StrCpy $WelcomeIntro "${PRODUCT} ${VERSION} is already installed in $INSTDIR. Setup can reinstall it for you only; no administrator rights are needed."
+    ${Else}
+      StrCpy $WelcomeTitle "Upgrade ${PRODUCT}"
+      ${If} $InstalledVersion != ""
+        StrCpy $WelcomeIntro "${PRODUCT} $InstalledVersion is already installed in $INSTDIR. Setup will upgrade it to ${VERSION} for you only; no administrator rights are needed."
+      ${Else}
+        StrCpy $WelcomeIntro "${PRODUCT} is already installed in $INSTDIR. Setup will upgrade it to ${VERSION} for you only; no administrator rights are needed."
+      ${EndIf}
+    ${EndIf}
+    StrCpy $Situation "Setup stops all running ${PRODUCT} apps and background services (including MCP) first; your workspaces are not touched."
   ${Else}
-    StrCpy $Situation "If ${PRODUCT} is running from somewhere else, Setup closes it first; your workspaces are not touched."
+    StrCpy $WelcomeTitle "Install ${PRODUCT}"
+    StrCpy $WelcomeIntro "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this."
+    StrCpy $Situation "If ${PRODUCT} is running from somewhere else, Setup stops it and its background services first; your workspaces are not touched."
   ${EndIf}
 FunctionEnd
 
@@ -188,16 +205,25 @@ UninstPage custom un.FeedbackPage un.FeedbackLeave
 
 ; **Every Koru process running from the install directory, ended.** The
 ; agent is asked first, as the updater asks it (`koru-agent.exe stop`), so
-; the Store closes cleanly; what is still running from the directory after
-; fifteen seconds — a window, a worker — is ended, because files in use cannot
-; be replaced or deleted. The directory reaches PowerShell through the
-; environment, never inside the command, so no path needs quoting.
+; the Store closes cleanly; then stop-koru-install-dir.ps1 waits for
+; koru.exe/koru-agent.exe to exit, force-stops any remaining processes from
+; $INSTDIR (including koru-mcp.exe started by external assistants and
+; workers), and waits for Windows to release their file locks. Uses Sysnative
+; 64-bit PowerShell when running under WOW64 (NSIS is 32-bit) plus CIM so
+; 64-bit executable paths are always visible.
 !macro STOP_KORU AGENT
   ${If} ${FileExists} "${AGENT}"
     ExecWait '"${AGENT}" stop'
   ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\stop-koru-install-dir.ps1" "${__FILEDIR__}\stop-koru-install-dir.ps1"
   System::Call 'Kernel32::SetEnvironmentVariable(t "KORU_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:KORU_INSTALL_DIR.TrimEnd('\') + '\'; $$deadline = (Get-Date).AddSeconds(15); do { $$running = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) }); if (-not $$running) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$deadline); $$running | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $0 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ${Else}
+    StrCpy $0 "powershell.exe"
+  ${EndIf}
+  nsExec::Exec /TIMEOUT=20000 '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-koru-install-dir.ps1"'
   Pop $0
 !macroend
 

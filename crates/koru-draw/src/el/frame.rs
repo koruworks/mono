@@ -505,7 +505,10 @@ impl Frame {
                         ),
                         // One line, centred on its line box in the height it
                         // was given.
-                        TextMode::Single | TextMode::Truncate | TextMode::Clip => {
+                        TextMode::Single
+                        | TextMode::Truncate
+                        | TextMode::TruncateMiddle
+                        | TextMode::Clip => {
                             let y = if t.ink_centred {
                                 scene::centre_y_in(layout, inner)
                             } else {
@@ -563,15 +566,18 @@ impl Frame {
                 // The shared thumb over its rows, lit while the pointer is
                 // in its gutter or it is dragged.
                 if let Some(bar) = node.scrollbar {
-                    scrollbar::draw_thumb_in(
-                        scene,
-                        transform,
-                        bar.thumb(),
-                        crate::theme::scrollbar_thumb_color_in(
-                            palette,
-                            node.state.hovered || node.state.pressed,
-                        ),
-                    );
+                    let active = node.state.hovered || node.state.pressed;
+                    // Shown while the pointer moves over the viewport.
+                    let shown = scrollbar::reveal::reveal(transform, bar.area, active);
+                    if shown > 0.0 {
+                        scrollbar::draw_thumb_in(
+                            scene,
+                            transform,
+                            bar.thumb(),
+                            crate::theme::scrollbar_thumb_color_in(palette, active)
+                                .multiply_alpha(shown),
+                        );
+                    }
                 }
                 scene.pop_layer();
                 return;

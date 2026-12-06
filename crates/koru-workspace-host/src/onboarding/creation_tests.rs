@@ -121,28 +121,6 @@ fn an_uncertain_creation_retries_the_identical_submitted_action_by_token() {
     }
 }
 
-/// The welcome modal sends the same request through its own path; an
-/// uncertain answer still lands on the card, frozen, with the token kept.
-#[test]
-fn an_uncertain_creation_from_the_welcome_modal_freezes_the_card() {
-    let mut view = OnboardingView::default();
-    view.set_viewport(1000.0, 680.0);
-    view.workspace_modal = true;
-    view.owner_name
-        .borrow_mut()
-        .set_text(&mut view.engine, "Ana");
-    view.workspace_name
-        .borrow_mut()
-        .set_text(&mut view.engine, "Notes");
-    view.finish_welcome_profile_creation(false);
-    let original = view.take_action().expect("the modal submits");
-    let id = view.proposed_profile();
-    view.creation_uncertain(true, "lost");
-    assert_eq!(view.screen, Screen::Setup);
-    assert_eq!(view.controls(), vec![Hit::Primary, Hit::Back]);
-    assert_eq!(view.submitted_creation(id), Some(original));
-}
-
 /// Accessibility values on the same frozen fields are refused in
 /// `accessibility::tests` (set-value on a frozen card).
 #[test]

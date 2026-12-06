@@ -89,10 +89,7 @@ impl Policy {
         // that a bug waiting rather than a latent one, so the predicate now
         // asks the catalog's own vouched-only set, the one auth's scope rules
         // gate on.
-        let asks = hello
-            .requested_scopes
-            .iter()
-            .any(|scope| SCOPE_POLICY.is_vouched(scope));
+        let asks = asks_vouched_scope(&hello.requested_scopes);
         let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
         else {
             return Admission::Ordinary;
@@ -112,3 +109,11 @@ impl Policy {
 pub(crate) fn instance_id() -> String {
     format!("{}-{}", std::process::id(), now_millis())
 }
+
+/// Whether a hello asks for a scope only a vouched caller can hold: the
+/// catalog's own vouched set, the one auth's scope rules gate on.
+fn asks_vouched_scope(scopes: &[String]) -> bool {
+    scopes.iter().any(|scope| SCOPE_POLICY.is_vouched(scope))
+}
+#[cfg(test)]
+mod tests;

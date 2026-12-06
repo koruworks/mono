@@ -10,7 +10,9 @@ use super::*;
 const OWNER: &str = "koru-ai-ui";
 
 const AGENTS: &str = "crates/koru-ai-ui/src/agents.rs";
-const APPROVAL_MODES: &str = "crates/koru-ai-ui/src/approval_modes.rs";
+/// Where the approval modes' vocabulary moved (Bots P1.8 S2c); `koru_ai_ui`
+/// re-exports it under its old path.
+const AGENT_CONFIG_MODES: &str = "crates/koru-agent-config-ui/src/modes.rs";
 const ATTACHMENTS: &str = "crates/koru-ai-ui/src/attachments.rs";
 const CHAT_STATUS: &str = "crates/koru-ai-ui/src/chat_status.rs";
 const COMPOSER: &str = "crates/koru-ai-ui/src/composer.rs";
@@ -456,7 +458,7 @@ pub(super) const RECORDS: &[Entry] = &[
                 &[values(
                     Key::UiLabControlMode,
                     "koru_ai_ui::NewChatPermission",
-                    APPROVAL_MODES,
+                    AGENT_CONFIG_MODES,
                     Declared::Enum,
                     &[literal("Manual"), literal("Auto"), literal("Yolo")],
                 )],

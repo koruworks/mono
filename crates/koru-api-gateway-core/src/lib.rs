@@ -4,6 +4,8 @@
 
 mod ai;
 mod artifacts;
+mod bots_engine;
+pub mod bots_workspace;
 mod run_mcp;
 mod runs;
 mod schedules;
@@ -219,6 +221,30 @@ pub const MOBILE_UNAVAILABLE_OPERATIONS: &[MobileUnavailableOperation] = &[
         client: "client.ai().cancel_ollama_pull",
         http: "POST /v1/ai/providers/ollama/pulls/cancel",
         reason: "Desktop-local Ollama lifecycle is unavailable on mobile",
+    },
+    MobileUnavailableOperation {
+        id: "ai.bot_command",
+        client: "client.ai().bots",
+        http: "POST /v1/ai/bots",
+        reason: "Bot configuration and Knowledge Library commands require the vouched desktop owner",
+    },
+    MobileUnavailableOperation {
+        id: "ai.bot_engine_command",
+        client: "client.ai().bot_engine",
+        http: "POST /v1/ai/bots/engine",
+        reason: "Bot engine commands require the vouched desktop owner",
+    },
+    MobileUnavailableOperation {
+        id: "ai.bot_thread_command",
+        client: "client.ai().bot_thread",
+        http: "POST /v1/ai/bots/threads",
+        reason: "Bot conversations require the vouched desktop owner",
+    },
+    MobileUnavailableOperation {
+        id: "ai.bot_routine_command",
+        client: "client.ai().bot_routine",
+        http: "POST /v1/ai/bots/routines",
+        reason: "Native Routine history and controls require the vouched desktop owner",
     },
     MobileUnavailableOperation {
         id: "ai.create_chat",
@@ -628,6 +654,15 @@ pub const MOBILE_OPERATIONS: &[MobileOperation] = &[
         response: "RunTimelineWindow",
     },
     MobileOperation {
+        id: "store.tasks",
+        client: "client.store().tasks",
+        http: None,
+        ffi: "koru_api_store_tasks",
+        scope: Some("store.read_documents"),
+        request: "TasksRequest",
+        response: "TasksView",
+    },
+    MobileOperation {
         id: "store.mutate_workspace",
         client: "client.store().mutate_workspace",
         http: None,
@@ -652,6 +687,15 @@ pub const MOBILE_OPERATIONS: &[MobileOperation] = &[
         ffi: "koru_api_store_mutate_document",
         scope: Some("store.edit_documents"),
         request: "DocumentMutation",
+        response: "MutationResult",
+    },
+    MobileOperation {
+        id: "store.mutate_task",
+        client: "client.store().mutate_task",
+        http: None,
+        ffi: "koru_api_store_mutate_task",
+        scope: Some("store.edit_documents"),
+        request: "TaskMutation",
         response: "MutationResult",
     },
     MobileOperation {
@@ -852,6 +896,7 @@ pub struct GatewayState {
     pub sessions: Arc<SessionAuthority>,
     store: WorkerHandle,
     ai: Option<AiDomain>,
+    bots_engine: std::sync::OnceLock<Arc<bots_engine::Gateway>>,
     /// The embedded events worker — the same worker-beside-the-gateway shape
     /// as the Store. `None` only in hosts that did not open one (older tests);
     /// its routes then answer 503 rather than 404, because the API exists.
@@ -883,6 +928,8 @@ pub struct GatewayState {
     /// `LocalDelegate` over the delegate worker's private IPC, or a cloud
     /// worker's transport later. Empty means `/v1/runs/*` answers 503.
     delegate: std::sync::OnceLock<Arc<dyn koru_delegate_api::DelegatePort>>,
+    /// Private bootstrap capability, never a provider or public request principal.
+    run_authority: std::sync::OnceLock<Arc<dyn koru_delegate_api::authority::RunAuthorityPort>>,
     artifacts: std::sync::OnceLock<Arc<dyn koru_artifact_api::ArtifactDomain>>,
     /// `http://127.0.0.1:<port>`, handed down by the host once its listener
     /// is bound: the base of the endpoint URL a run's authority names. Empty
@@ -928,7 +975,8 @@ impl GatewayState {
         events: Option<koru_events_server::EventsHandle>,
         session_bridge: Option<SessionBridge>,
     ) -> Arc<Self> {
-        let client = koru_ai_client::Client::new(Arc::new(ai_worker.client()));
+        let local: Arc<dyn koru_ai_api::AiServerPort> = Arc::new(ai_worker.client());
+        let client = koru_ai_client::Client::new(local);
         Self::build(
             channel,
             store,
@@ -972,6 +1020,7 @@ impl GatewayState {
             sessions: Arc::new(SessionAuthority::default()),
             store,
             ai,
+            bots_engine: std::sync::OnceLock::new(),
             events,
             session_bridge,
             confirmations: workspaces::Ledger::default(),
@@ -979,6 +1028,7 @@ impl GatewayState {
             settings_write_fault: settings::SettingsWriteFault::default(),
             artifacts: std::sync::OnceLock::new(),
             delegate: std::sync::OnceLock::new(),
+            run_authority: std::sync::OnceLock::new(),
             public_endpoint: std::sync::OnceLock::new(),
             openapi: public_openapi(),
             asyncapi: public_asyncapi(),
@@ -1031,6 +1081,20 @@ impl GatewayState {
 
     fn delegate_port(&self) -> Option<Arc<dyn koru_delegate_api::DelegatePort>> {
         self.delegate.get().cloned()
+    }
+
+    /// Compose positive ordinary-Run authority before serving Run tools.
+    pub fn set_run_authority_port(
+        &self,
+        port: Arc<dyn koru_delegate_api::authority::RunAuthorityPort>,
+    ) -> bool {
+        self.run_authority.set(port).is_ok()
+    }
+
+    fn run_authority_port(
+        &self,
+    ) -> Option<Arc<dyn koru_delegate_api::authority::RunAuthorityPort>> {
+        self.run_authority.get().cloned()
     }
 
     /// Tell the state where it is listening, once, so an issued run
@@ -3047,6 +3111,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bot_route_requires_vouch_and_rejects_unknown_fields_before_owner_dispatch() {
+        let (_root, state, _) = state_with_ai();
+        let (ordinary, _) =
+            state
+                .sessions
+                .mint("claimed-owner", &["bots.manage".into()], now_millis());
+        let (owner, _) = state.sessions.mint_admitted(
+            "owner",
+            &["bots.manage".into()],
+            Admission::Vouched,
+            now_millis(),
+        );
+        for (token, extra, expected) in [
+            (ordinary, false, StatusCode::FORBIDDEN),
+            (owner, true, StatusCode::BAD_REQUEST),
+        ] {
+            let mut body =
+                serde_json::json!({"command":"list","workspace":koru_ai_core::WorkspaceId::new()});
+            if extra {
+                body["owner_device"] = serde_json::json!("caller-controlled");
+            }
+            let response = router(Arc::clone(&state))
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/ai/bots")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn ai_requests_are_strict_and_scope_checked_before_dispatch() {
         let (_root, state, _) = state_with_ai();
         let (read_only, _) =
@@ -3535,7 +3637,9 @@ mod tests {
                 .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            let body = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            // The page embeds the whole contract, which passed 2 MiB as the
+            // catalog grew (2026-12-01); this is only how much the test reads.
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
                 .await
                 .unwrap();
             let body = std::str::from_utf8(&body).unwrap();
@@ -4776,3 +4880,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod bot_scope_tests;

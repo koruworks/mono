@@ -124,10 +124,10 @@ impl SqliteWorkspace {
         let authority_tables: i64 = connection.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('shared_activation', 'resource_descriptors')", [], |row| row.get(0)
         ).map_err(sql_failed)?;
-        if authority_tables != if version >= 13 { 2 } else { 0 } {
+        if authority_tables != if version >= 14 { 2 } else { 0 } {
             return Err(Error::bare(Code::CorruptState));
         }
-        // Every supported pre-13 schema has this same type metadata. Unknown
+        // Every supported pre-14 schema has this same type metadata. Unknown
         // kinds and orphan governance cannot establish private custody.
         let manifests: i64 = connection
             .query_row(
@@ -141,7 +141,7 @@ impl SqliteWorkspace {
         let foreign: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM loro_documents WHERE kind < 'document' OR (kind > 'document' AND kind < 'manifest') OR kind > 'manifest')", [], |row| row.get(0)
         ).map_err(sql_failed)?;
-        if version >= 13 {
+        if version >= 14 {
             if let Some(receipt) = super::collaboration::activation(&connection)? {
                 if receipt.genesis.body.basis.workspace != workspace {
                     return Err(Error::bare(Code::CorruptState));
@@ -294,7 +294,7 @@ impl SqliteWorkspace {
 }
 
 /// A seal without a receipt is corruption, never private custody. Existing
-/// pre-15 repositories legitimately lack both tables; no migration is run.
+/// pre-16 repositories legitimately lack both tables; no migration is run.
 fn attachment_remnants(connection: &Connection) -> Result<bool> {
     let version = db::user_version(connection)?;
     let unavailable_marks: bool = connection.query_row(
@@ -302,7 +302,7 @@ fn attachment_remnants(connection: &Connection) -> Result<bool> {
         [],
         |row| row.get(0),
     ).map_err(sql_failed)?;
-    if unavailable_marks != (version >= 21) {
+    if unavailable_marks != (version >= 22) {
         return Err(Error::bare(Code::CorruptState));
     }
     if unavailable_marks
@@ -316,9 +316,9 @@ fn attachment_remnants(connection: &Connection) -> Result<bool> {
     {
         return Ok(true);
     }
-    // Admission rows exist only beside a shared activation (schema 17).
+    // Admission rows exist only beside a shared activation (schema 18).
     let admission: i64 = connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('admission_resource_fence','admission_fence_history','admission_results','admission_outbox')", [], |r| r.get(0)).map_err(sql_failed)?;
-    if admission != if version >= 17 { 4 } else { 0 } {
+    if admission != if version >= 18 { 4 } else { 0 } {
         return Err(Error::bare(Code::CorruptState));
     }
     if admission != 0
@@ -327,7 +327,7 @@ fn attachment_remnants(connection: &Connection) -> Result<bool> {
         return Ok(true);
     }
     let tables:i64=connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('shared_attachment_seal','shared_attachment_grants')",[],|r|r.get(0)).map_err(sql_failed)?;
-    if tables != if version >= 15 { 2 } else { 0 } {
+    if tables != if version >= 16 { 2 } else { 0 } {
         return Err(Error::bare(Code::CorruptState));
     }
     if tables == 0 {

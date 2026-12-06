@@ -62,9 +62,12 @@ pub const API_VERSION: u32 = 1;
 /// and drops `profile_personal_crdts` and `profile_reminder_due` — all in one
 /// transaction, so a failure leaves a 12 that the next open retries
 /// (migration 025, part SQL and part Rust).
-/// `14` adds the retained resource-neutral admission journal and coordinator
-/// fences. New authority starts inactive; migration never admits a participant.
-pub const CATALOG_SCHEMA_VERSION: i64 = 14;
+/// `14` adds local native effect deny/drain fences, retained across content purge
+/// (migration 026), after the special root-catalog conversion to 13.
+/// `15` adds the retained resource-neutral admission journal and coordinator
+/// fences (migration 028). New authority starts inactive; migration never
+/// admits a participant.
+pub const CATALOG_SCHEMA_VERSION: i64 = 15;
 
 /// `workspace.db`, held in SQLite's `PRAGMA user_version`.
 ///
@@ -101,20 +104,25 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 /// `documents.note_doc`, the derived projection of a file's attached note.
 /// `12` admits Cloud provenance in the existing journal JSON. Its empty
 /// structural migration fences older writers that would silently lose it.
-/// `13` adds immutable shared-resource descriptors and an atomic activation receipt.
-/// `14` admits strict shared-content delivery provenance in existing journal JSON;
+/// `13` retains immutable local creation-origin evidence independently of
+/// expiring transport receipts and checkpoint-pruned seed updates.
+/// `14` adds immutable shared-resource descriptors and an atomic activation receipt.
+/// `15` admits strict shared-content delivery provenance in existing journal JSON;
 /// the structural no-op migration fences older readers, including private DBs.
 /// Merely upgrading the database does not activate a workspace.
-/// `15` stores immutable initial attachment seals/grants; migration grants nothing.
-/// `16` retains locally issued creation custody beside the initial manifest.
+/// `16` stores immutable initial attachment seals/grants; migration grants nothing.
+/// `17` retains locally issued creation custody beside the initial manifest.
 /// Existing workspaces receive no seal or new authority from migration.
-/// `17` adds workspace-owned admission: the resource authority fence, immutable
+/// `18` adds workspace-owned admission: the resource authority fence, immutable
 /// logical results/closures and their outbox. Migration creates empty tables:
 /// no fence, no result, no grant. Governance stays the membership truth.
-/// `18` adds private local pending-branch identity and terminal Hold status.
-/// `19` admits authenticated collaborator delivery in journal provenance. Its
+/// `19` adds private local pending-branch identity and terminal Hold status.
+/// `20` admits authenticated collaborator delivery in journal provenance. Its
 /// structural no-op migration fences older readers, including private DBs.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 21;
+/// `21` keeps local proof of complete shared attachment bytes, and `22` the
+/// local marker for a shared resource this device could not materialize;
+/// neither edits the replicated manifest.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 22;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///

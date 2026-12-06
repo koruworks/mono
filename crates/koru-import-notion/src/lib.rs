@@ -45,7 +45,8 @@ use tempfile::TempDir;
 
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// One stored attachment; the Store's ceiling, by name.
+const MAX_FILE_BYTES: u64 = koru_import::MAX_IMPORT_BLOB_BYTES;
 
 pub static DESCRIPTOR: ImporterDescriptor = ImporterDescriptor {
     id: "notion",

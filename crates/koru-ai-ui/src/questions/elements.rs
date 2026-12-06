@@ -87,6 +87,7 @@ pub(crate) struct BlockSpec {
 }
 
 /// *Skip* or *Submit*.
+#[derive(Clone)]
 pub(crate) struct ButtonSpec {
     pub(crate) key: Key,
     pub(crate) label: String,
@@ -94,8 +95,17 @@ pub(crate) struct ButtonSpec {
     /// without one.
     pub(crate) width: f32,
     pub(crate) primary: bool,
+    /// No resting frame: the quiet action beside the others, the review
+    /// card's *Skip* and its tools (2026-11-29). Ignored for a primary.
+    pub(crate) ghost: bool,
     pub(crate) disabled: bool,
     pub(crate) focused: bool,
+    /// The letter of the button's access key, underlined in its label
+    /// when the label has it: *Skip*'s S for Alt+S.
+    pub(crate) mnemonic: Option<char>,
+    /// A glyph after the label: *OK*'s Enter key, which answers it from an
+    /// empty composer (2026-11-25).
+    pub(crate) icon: Option<char>,
 }
 
 /// A waiting set as the card draws it.
@@ -222,15 +232,37 @@ fn block(spec: &BlockSpec) -> El {
     block
 }
 
-fn button(name: &'static str, spec: &ButtonSpec) -> El {
+pub(crate) fn button(name: &'static str, spec: &ButtonSpec) -> El {
+    action(name, spec, spec.label.clone(), spec.icon)
+}
+
+/// **An icon-only action**: the same shared button, square at its height,
+/// the glyph alone in it — `spec.label` is its accessible name, not
+/// painted. A card's copy and save beside *OK*.
+pub(crate) fn icon_button(name: &'static str, spec: &ButtonSpec, glyph: char) -> El {
+    action(
+        name,
+        &ButtonSpec {
+            width: ActionButton::H,
+            ..spec.clone()
+        },
+        String::new(),
+        Some(glyph),
+    )
+}
+
+fn action(name: &'static str, spec: &ButtonSpec, painted: String, icon: Option<char>) -> El {
     leaf(
         name,
         ButtonLeaf {
-            label: spec.label.clone(),
+            label: painted,
             width: spec.width,
             primary: spec.primary,
+            ghost: spec.ghost,
             disabled: spec.disabled,
             focused: spec.focused,
+            mnemonic: spec.mnemonic,
+            icon,
         },
     )
     .semantic()
@@ -277,6 +309,39 @@ pub(crate) fn tree(spec: &CardSpec) -> El {
         .children(spec.blocks.iter().map(block))
         .child(actions);
     col(SLOT).child(card)
+}
+
+/// A request with immediate actions uses the same card and button leaves as
+/// the question form. Its owner supplies labels and handles the chosen key.
+pub(crate) fn actions_tree(heading: &str, body: &str, buttons: &[ButtonSpec]) -> El {
+    col(SLOT).child(
+        col(CARD)
+            .pad(CARD_INSET)
+            .gap(CARD_GAP)
+            .bg(Surface::Hover)
+            .radius(Radius::L)
+            .semantics(Role::Group)
+            .child(
+                text(heading.to_owned())
+                    .named(HEADING_WORDS)
+                    .role(roles::ROW)
+                    .ink(Ink::Primary)
+                    .emphasis(true)
+                    .wrap(),
+            )
+            .child(
+                text(body.to_owned())
+                    .named(WORDS)
+                    .role(roles::ROW)
+                    .ink(Ink::Primary)
+                    .wrap(),
+            )
+            .child(
+                col(ACTIONS)
+                    .gap(ACTION_GAP)
+                    .children(buttons.iter().map(|spec| button("Request action", spec))),
+            ),
+    )
 }
 
 /// **An answered set as one tree**: its heading and a line a question.
@@ -373,13 +438,19 @@ pub(crate) struct ButtonLeaf {
     label: String,
     width: f32,
     primary: bool,
+    ghost: bool,
     disabled: bool,
     focused: bool,
+    mnemonic: Option<char>,
+    icon: Option<char>,
 }
 
 impl Leaf for ButtonLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (self.width, ActionButton::H)
+    fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        (
+            width.map_or(self.width, |width| self.width.min(width)),
+            ActionButton::H,
+        )
     }
 
     fn paint(
@@ -393,14 +464,28 @@ impl Leaf for ButtonLeaf {
     ) {
         let style = if self.primary {
             ActionStyle::Primary
+        } else if self.ghost {
+            ActionStyle::Ghost
         } else {
             ActionStyle::Secondary
         };
-        let button = ActionButton::new(&self.label, style, None);
+        // The label gives way before a trailing glyph does.
+        let glyph_w = self.icon.map_or(0.0, |glyph| {
+            engine.icon_layout(glyph, ActionButton::ICON_SIZE).width() + ActionButton::GAP
+        });
+        let shown = engine.elided(
+            &self.label,
+            koru_draw::theme::role::row(),
+            (at.w - ActionButton::PAD_X * 2.0 - glyph_w).max(0.0),
+        );
+        let button = ActionButton::new(&shown, style, self.icon);
         if self.disabled {
             button.draw_disabled(scene, root, engine, at);
         } else {
             button.draw_focused(scene, root, engine, at, state.hovered, self.focused);
+        }
+        if let Some(letter) = self.mnemonic {
+            button.underline_mnemonic(scene, root, engine, at, letter, !self.disabled);
         }
     }
 }

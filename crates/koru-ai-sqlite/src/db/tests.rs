@@ -3,6 +3,16 @@
 use rusqlite::Connection;
 
 use super::*;
+mod avatar;
+mod children;
+mod client_copies;
+mod connections;
+mod decisions;
+mod library;
+mod memory_identity;
+mod routine_controls;
+mod routines;
+mod team_pause;
 
 #[test]
 fn fresh_database_applies_all_numbered_ai_migrations() {
@@ -677,13 +687,21 @@ fn a_v9_database_keeps_its_tool_rows_with_no_text_offset() {
     assert_eq!(user_version(&connection).unwrap(), 9);
     connection
         .execute_batch(
-            "PRAGMA foreign_keys = OFF;
+            // The row's chat and attempt exist: the bot migrations refuse a
+            // database with foreign-key violations (019/021 guards), and this
+            // test is about text_offset, not about orphan rows.
+            "INSERT INTO chats (id, title, current_provider, current_model, created_at_ms, updated_at_ms)
+             VALUES ('chat', 't', 'agent-codex', 'default', 1, 1);
+             INSERT INTO inference_attempts (
+                 id, operation_id, chat_id, surface, provider, requested_model,
+                 prompt_template_version, status, queued_at_ms
+             ) VALUES ('attempt', 'operation', 'chat', 'standalone', 'agent-codex',
+                       'default', 'v1', 'pending', 1);
              INSERT INTO tool_invocations (
                  id, attempt_id, chat_id, tool_name, read_only, status, approval,
                  proposed_at_ms, started_at_ms, completed_at_ms, agent_label
              ) VALUES ('row', 'attempt', 'chat', 'agent.other', 0, 'complete',
-                       'not_required', 1, 1, 2, 'Read a.txt');
-             PRAGMA foreign_keys = ON;",
+                       'not_required', 1, 1, 2, 'Read a.txt');",
         )
         .unwrap();
 
@@ -969,4 +987,44 @@ fn a_v12_database_keeps_its_chats_with_no_profile_yet() {
     // Reopened, it is already current and nothing runs again.
     prepare(&mut connection).unwrap();
     assert_eq!(user_version(&connection).unwrap(), SCHEMA_VERSION);
+}
+
+#[test]
+fn populated_v15_survives_bot_migration_and_repeated_open_unchanged() {
+    const V15: Schema = Schema {
+        database: crate::DATABASE_FILE,
+        understood: 15,
+        migrations: MIGRATIONS.split_at(15).0,
+    };
+    let mut c = koru_sqlite::open_in_memory(&V15).unwrap();
+    c.execute_batch("INSERT INTO chats(id,title,current_provider,current_model,created_at_ms,updated_at_ms) VALUES('chat','kept','mock','fixture',1,2);
+ INSERT INTO messages(id,chat_id,ordinal,role,state,markdown,created_at_ms,completed_at_ms) VALUES('message','chat',0,'user','complete','kept body',1,1);
+ INSERT INTO inference_attempts(id,operation_id,chat_id,surface,provider,requested_model,prompt_template_version,status,queued_at_ms,context_used_tokens) VALUES('attempt','operation','chat','standalone','mock','fixture','v1','pending',1,42);").unwrap();
+    for _ in 0..2 {
+        prepare(&mut c).unwrap();
+        assert_eq!(user_version(&c).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            c.query_row(
+                "SELECT markdown FROM messages WHERE id='message'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "kept body"
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT context_used_tokens FROM inference_attempts WHERE id='attempt'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            42
+        );
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM bots", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 }

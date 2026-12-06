@@ -13,12 +13,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::values::{
-    AgentPermission, AiProvider, CanvasBackground, CaretColorChoice, CaretHeightChoice,
-    CaretWidthChoice, CloseBehaviorChoice, DensityChoice, DictationGesture, DictationInput,
-    DictationLanguage, DictationShortcut, DictationTier, DocTextSizeSetting, Field, FontSetting,
-    GlobalShortcut, IconPackChoice, LanguageChoice, PopoutCloseChoice, ReasoningChoice, RgbColor,
-    ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight, TerminalCursorWidth, ThemeChoice,
-    ViewModeChoice, Zoom, validate_endpoint, validate_model, validate_skin_tone,
+    AgentPermission, AiProvider, AppTextSizeSetting, CanvasBackground, CaretColorChoice,
+    CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice, DictationGesture,
+    DictationInput, DictationLanguage, DictationShortcut, DictationTier, DocTextSizeSetting, Field,
+    FontSetting, GlobalShortcut, IconPackChoice, LanguageChoice, PopoutCloseChoice,
+    ReasoningChoice, RgbColor, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
+    TerminalCursorWidth, ThemeChoice, ViewModeChoice, Zoom, validate_endpoint, validate_model,
+    validate_skin_tone,
 };
 
 #[cfg(test)]
@@ -187,6 +188,9 @@ pub struct GlobalSettings {
     /// The document body size. Follows the build's default until chosen.
     #[serde(default)]
     pub document_text_size: DocTextSizeSetting,
+    /// The app's own text size. Follows the build's default until chosen.
+    #[serde(default)]
+    pub app_text_size: AppTextSizeSetting,
     /// The window's base color — the frame around the panes — for the light
     /// theme, as `#rrggbb`. `null` follows the theme, now and later, and is
     /// persisted as no key, like a font role that follows the app.
@@ -241,6 +245,14 @@ pub struct GlobalSettings {
     /// service without the field reads as on.
     #[serde(default = "shared_by_default")]
     pub share_pointer: bool,
+    /// **Link previews in chat replies**: a web link in a Bot or AI reply
+    /// shows the linked page's title and site icon, and a hover card with
+    /// its image and description. Koru fetches those pages from this
+    /// computer, so the site sees the person's IP address; off fetches
+    /// nothing and links read as written. On by default. Absent from a
+    /// section written before it existed, which reads as on.
+    #[serde(default = "default_link_previews")]
+    pub link_previews: bool,
     // Device-local — `desktop-v1.json`.
     pub close_behavior: CloseBehaviorChoice,
     pub global_shortcut: GlobalShortcut,
@@ -253,6 +265,9 @@ pub struct GlobalSettings {
     /// registered fallback separately; this is intent, not availability.
     pub global_dictation_shortcut: DictationShortcut,
     pub start_on_login: bool,
+    /// Live Bot agent sessions on this device; None uses installed RAM / 2 GB.
+    #[serde(default)]
+    pub bots_session_capacity: Option<u32>,
     pub reminder_start_on_login_explained: bool,
     pub automatic_update_checks: bool,
     /// **Where Koru makes a folder for a delegated run that belongs to no
@@ -350,6 +365,7 @@ impl Default for GlobalSettings {
             text_gamma_dark: crate::TextRendering::DARK_DEFAULT.gamma,
             text_cutoff_dark: crate::TextRendering::DARK_DEFAULT.cutoff,
             document_text_size: DocTextSizeSetting::FollowDefault,
+            app_text_size: AppTextSizeSetting::FollowDefault,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -377,11 +393,13 @@ impl Default for GlobalSettings {
             // **On** (roadmap P08: "global mouse preference default on").
             share_pointer: true,
             follow_notice_explained: false,
+            link_previews: true,
             close_behavior: CloseBehaviorChoice::default(),
             global_shortcut: GlobalShortcut::default(),
             global_dictation_enabled: None,
             global_dictation_shortcut: DictationShortcut::default(),
             start_on_login: false,
+            bots_session_capacity: None,
             reminder_start_on_login_explained: false,
             // **True, not `false`.** `koru-update`'s own default is `true`,
             // and a bool that defaulted the other way here would silently stop
@@ -458,6 +476,8 @@ pub struct GlobalPatch {
     pub text_cutoff_dark: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_text_size: Option<DocTextSizeSetting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_text_size: Option<AppTextSizeSetting>,
     /// `#rrggbb` sets the light theme's base color; `null` puts the theme's
     /// own back. Settings offers that as its first swatch, so unlike the text
     /// size this choice can be taken back — which is why this is a [`Field`]
@@ -510,6 +530,7 @@ pub struct GlobalPatch {
     pub favorite_models: Option<Vec<FavoriteModel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_pointer: Option<bool>,
+    pub link_previews: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close_behavior: Option<CloseBehaviorChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -520,6 +541,8 @@ pub struct GlobalPatch {
     pub global_dictation_shortcut: Option<DictationShortcut>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_on_login: Option<bool>,
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub bots_session_capacity: Field<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reminder_start_on_login_explained: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -586,6 +609,7 @@ impl GlobalPatch {
             || self.text_gamma_dark.is_some()
             || self.text_cutoff_dark.is_some()
             || self.document_text_size.is_some()
+            || self.app_text_size.is_some()
             || !self.base_color_light.is_unchanged()
             || !self.base_color_dark.is_unchanged()
             || !self.accent_color_light.is_unchanged()
@@ -607,6 +631,7 @@ impl GlobalPatch {
             || self.spellcheck_language.is_some()
             || self.favorite_models.is_some()
             || self.share_pointer.is_some()
+            || self.link_previews.is_some()
     }
 
     /// Whether this patch touches anything in `desktop-v1.json`.
@@ -616,6 +641,7 @@ impl GlobalPatch {
             || self.global_dictation_enabled.is_some()
             || self.global_dictation_shortcut.is_some()
             || self.start_on_login.is_some()
+            || !self.bots_session_capacity.is_unchanged()
             || self.reminder_start_on_login_explained.is_some()
             || self.automatic_update_checks.is_some()
             || !self.delegate_temporary_root.is_unchanged()
@@ -637,6 +663,12 @@ impl GlobalPatch {
     /// Validation runs before a single byte is staged, so a rejected patch
     /// leaves the disk exactly as it was.
     pub fn validate(&self) -> Result<(), Invalid> {
+        if matches!(self.bots_session_capacity, Field::Set(0)) {
+            return Err(Invalid::new(
+                "bots_session_capacity",
+                "capacity must be at least one, or null for automatic",
+            ));
+        }
         if self
             .heading_weight
             .is_some_and(|value| ![500, 600].contains(&value))
@@ -648,10 +680,10 @@ impl GlobalPatch {
         }
         for (field, value, min, max) in [
             ("text_offset", self.text_offset, 0.0, 1.0),
-            ("text_gamma", self.text_gamma, 0.5, 3.0),
+            ("text_gamma", self.text_gamma, 0.0, 3.0),
             ("text_cutoff", self.text_cutoff, 0.0, 0.5),
             ("text_offset_dark", self.text_offset_dark, 0.0, 1.0),
-            ("text_gamma_dark", self.text_gamma_dark, 0.5, 3.0),
+            ("text_gamma_dark", self.text_gamma_dark, 0.0, 3.0),
             ("text_cutoff_dark", self.text_cutoff_dark, 0.0, 0.5),
         ] {
             if value.is_some_and(|value| !value.is_finite() || !(min..=max).contains(&value)) {
@@ -820,6 +852,7 @@ impl GlobalPatch {
             text_gamma_dark,
             text_cutoff_dark,
             document_text_size,
+            app_text_size,
             density,
             scroll_speed,
             default_view_mode,
@@ -831,6 +864,7 @@ impl GlobalPatch {
             dictation_tier,
             spellcheck_enabled,
             share_pointer,
+            link_previews,
             close_behavior,
             start_on_login,
             reminder_start_on_login_explained,
@@ -840,6 +874,8 @@ impl GlobalPatch {
             default_permission_other,
         );
         self.base_color_light.apply(&mut current.base_color_light);
+        self.bots_session_capacity
+            .apply(&mut current.bots_session_capacity);
         self.base_color_dark.apply(&mut current.base_color_dark);
         self.accent_color_light
             .apply(&mut current.accent_color_light);
@@ -884,6 +920,11 @@ impl GlobalPatch {
             current.favorite_models = ordered_favorites(favorites);
         }
     }
+}
+
+/// What a section without `link_previews` reads as: on.
+fn default_link_previews() -> bool {
+    true
 }
 
 /// Favorites as they are kept: each pair once, at its first place.

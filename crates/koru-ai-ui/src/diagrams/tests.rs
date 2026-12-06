@@ -20,6 +20,7 @@ fn rebuild(surface: &mut ChatSurface, id: MessageBlockId, markdown: &str, width:
         display: markdown.into(),
         links: Vec::new(),
         wrap_width: width,
+        external_sender_text: None,
         usage_text: None,
         sources: Vec::new(),
         blocks: vec![(id, markdown.into())],

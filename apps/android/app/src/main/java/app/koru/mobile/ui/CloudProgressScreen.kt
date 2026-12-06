@@ -71,7 +71,7 @@ fun CloudProgressScreen(
                     }
                 }
             },
-            navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } },
+            navigationIcon = { BackButton(onBack) },
         )
     }) { padding ->
         when (state) {

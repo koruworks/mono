@@ -891,7 +891,7 @@ fn button(
             &scene::rrect(r.x, r.y, r.w, r.h, 6.0),
         );
     }
-    if focused {
+    if focused && koru_draw::focus::shown() {
         scene::stroke(
             scene,
             root,
