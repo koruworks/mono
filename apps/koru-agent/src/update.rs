@@ -705,6 +705,10 @@ impl WhatsNew {
 ///
 /// Blocking. Called from the update handoff's own thread, never from the loop.
 pub fn hold_and_stop_gateway_for_update() -> Result<crate::gateway_host::GatewayStop, String> {
+    // Park and stop the supervised MCP worker first so `koru-agent.exe --worker mcp`
+    // cannot respawn during the image swap and releases its image lock before
+    // the updater's swap window, while preserving Store confirmed-shutdown below.
+    crate::mcp_host::hold_and_stop_for_update();
     let supervisor = crate::gateway_host::current()
         .ok_or_else(|| "the Agent gateway supervisor is not running".to_owned())?;
     let report = supervisor.hold_and_stop_for_update();
@@ -728,6 +732,7 @@ pub fn resume_gateway_after_abort() {
     if let Some(supervisor) = crate::gateway_host::current() {
         supervisor.resume();
     }
+    crate::mcp_host::resume_after_abort();
 }
 
 /// Kill every process running this installation's own MCP bridge, and answer

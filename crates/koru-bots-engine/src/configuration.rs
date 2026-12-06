@@ -166,6 +166,10 @@ pub enum SetupFailure {
     /// sub-agents Koru cannot switch off (2026-11-24), which Bots now run
     /// (2026-12-01). No retry changes it; another model or agent can.
     Unsupported,
+    /// **The Bot's bound Memory page is in the Trash.** The Bot stops rather
+    /// than running without memory, so the person can restore the page or
+    /// choose another.
+    MemoryInTrash,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {

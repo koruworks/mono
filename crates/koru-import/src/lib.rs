@@ -143,6 +143,8 @@ pub enum ImportWarningCode {
     EvernoteMimeMismatch,
     EvernoteUnknownElement,
     EvernoteMergedTableCells,
+    /// One note could not be imported and was left out; the rest were kept.
+    EvernoteNoteOmitted,
 }
 
 impl ImportWarningCode {
@@ -160,6 +162,7 @@ impl ImportWarningCode {
             Self::EvernoteMimeMismatch => "evernote_mime_mismatch",
             Self::EvernoteUnknownElement => "evernote_unknown_element",
             Self::EvernoteMergedTableCells => "evernote_merged_table_cells",
+            Self::EvernoteNoteOmitted => "evernote_note_omitted",
         }
     }
 }
@@ -172,10 +175,16 @@ pub struct StoredBlob {
 
 /// Maximum decoded size of one resource accepted by an importer.
 ///
-/// This matches the Store upload boundary. Keeping the limit at the format
-/// seam lets a streaming decoder stop before it creates a body the Store must
-/// reject.
-pub const MAX_IMPORT_BLOB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// **This is the Store's ceiling for one stored file, by name and not by
+/// value.** Keeping the limit at the format seam lets a streaming decoder stop
+/// before it creates a body the Store must reject.
+///
+/// It bounds what an importer *stores*, never what it *reads*. A source an
+/// importer parses (an export archive, a notebook) is not a blob and has no
+/// business meeting this number; it met it once, when a notes export picked
+/// through the file picker was handed to the generic file importer and refused
+/// for being a large file.
+pub const MAX_IMPORT_BLOB_BYTES: u64 = koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT;
 
 /// The storage edge a format uses for local media. Keeping this beside the
 /// importer mirrors export's `BlobSource` and keeps format crates independent

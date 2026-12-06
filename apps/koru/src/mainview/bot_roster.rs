@@ -24,6 +24,8 @@ impl MainView {
                 | MenuAction::MoveBotFolder
                 | MenuAction::SwitchBotModel
                 | MenuAction::BotSettings
+                | MenuAction::PauseBot
+                | MenuAction::ResumeBot
                 | MenuAction::BotNewConversation
                 | MenuAction::ArchiveBot
                 | MenuAction::TrashBot
@@ -90,6 +92,11 @@ impl MainView {
                         self.bot_roster_action = None;
                         return changed;
                     }
+                    if matches!(action, MenuAction::PauseBot | MenuAction::ResumeBot) {
+                        changed |= view.set_paused(action == MenuAction::PauseBot);
+                        self.bot_roster_action = None;
+                        return changed;
+                    }
                     self.bot_roster_action = None;
                     changed |= self.choose_bot_lifecycle(bot, tab, action);
                 }
@@ -98,26 +105,27 @@ impl MainView {
         }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {
-                let archived = self
-                    .explore
-                    .bots()
-                    .menu_row(bot)
-                    .is_some_and(|row| row.archived);
-                // **Settings, and the Bot's lifecycle** (Steven, 2026-12-03:
-                // "only show settings, everything else is inside the
-                // settings page"): name, face, role, model and folder are
-                // all edited there. Archive and Trash are not on that page,
-                // so they stay here.
-                vec![
-                    MenuAction::BotSettings,
-                    MenuAction::Divider,
-                    if archived {
-                        MenuAction::UnarchiveBot
+                let row = self.explore.bots().menu_row(bot);
+                let archived = row.as_ref().is_some_and(|row| row.archived);
+                let paused = row.is_some_and(|row| row.paused);
+                // Settings, per-Bot Pause/Resume, and the Bot's lifecycle
+                // (Archive / Unarchive and Trash).
+                let mut items = vec![MenuAction::BotSettings];
+                if !archived {
+                    items.push(if paused {
+                        MenuAction::ResumeBot
                     } else {
-                        MenuAction::ArchiveBot
-                    },
-                    MenuAction::TrashBot,
-                ]
+                        MenuAction::PauseBot
+                    });
+                }
+                items.push(MenuAction::Divider);
+                items.push(if archived {
+                    MenuAction::UnarchiveBot
+                } else {
+                    MenuAction::ArchiveBot
+                });
+                items.push(MenuAction::TrashBot);
+                items
             } else {
                 let mut items = Vec::new();
                 if let Some(control) = self.explore.bots().team().control() {

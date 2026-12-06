@@ -99,6 +99,12 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
     match query {
         Query::SeenLists { bot } => value(db.seen_lists(who, bot)?),
         Query::SeenItems { bot, list } => value(db.seen_items(who, bot, &list)?),
+        Query::SeenPage {
+            bot,
+            list,
+            prefix,
+            after,
+        } => value(db.seen_page(who, bot, &list, &prefix, after.as_deref())?),
         Query::RoutineReviews {
             bot,
             before,

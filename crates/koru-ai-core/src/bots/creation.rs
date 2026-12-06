@@ -412,5 +412,67 @@ impl BotRoleProof {
     }
 }
 
+/// One registered coding-agent runtime candidate for Bot default selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCandidate {
+    pub id: crate::AiProviderId,
+    /// The agent key (`claude`, `codex`, ...) used by preference lists.
+    pub key: Option<String>,
+    pub ready: bool,
+}
+
+/// The person's coding-agent ordering, default and hidden preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AgentPreferences<'a> {
+    pub default_agent: Option<&'a str>,
+    pub order: &'a [String],
+    pub hidden: &'a [String],
+}
+
+/// Extract the agent key (`claude`, `codex`, ...) from a provider id (`agent-<key>`).
+pub fn agent_key(provider: &crate::AiProviderId) -> Option<&str> {
+    provider.as_str().strip_prefix("agent-")
+}
+
+/// Select the preferred non-hidden coding agent for a new Bot:
+/// 1. Order registered candidates by `prefs.order` (keeping their input order for unlisted keys).
+/// 2. Drop candidates whose key appears in `prefs.hidden`.
+/// 3. Pick `prefs.default_agent` when present, else the first `ready` candidate, else the first.
+///
+/// Shared between the Bots UI catalog and headless MCP Bot creation so both
+/// follow the same person preference rule without pulling UI crates into the gateway.
+pub fn select_preferred_agent(
+    candidates: &[AgentCandidate],
+    prefs: AgentPreferences<'_>,
+) -> Option<crate::AiProviderId> {
+    let mut ordered: Vec<&AgentCandidate> = candidates.iter().collect();
+    ordered.sort_by_key(|candidate| {
+        candidate
+            .key
+            .as_deref()
+            .and_then(|key| prefs.order.iter().position(|known| known == key))
+            .unwrap_or(usize::MAX)
+    });
+    let shown: Vec<&AgentCandidate> = ordered
+        .into_iter()
+        .filter(|candidate| {
+            !candidate
+                .key
+                .as_deref()
+                .is_some_and(|key| prefs.hidden.iter().any(|off| off == key))
+        })
+        .collect();
+    prefs
+        .default_agent
+        .and_then(|key| {
+            shown
+                .iter()
+                .find(|candidate| candidate.key.as_deref() == Some(key))
+        })
+        .or_else(|| shown.iter().find(|candidate| candidate.ready))
+        .or_else(|| shown.first())
+        .map(|candidate| candidate.id.clone())
+}
+
 #[cfg(test)]
 mod tests;

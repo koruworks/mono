@@ -67,6 +67,8 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+pub use managed_failure::MemoryTrashAction;
+
 /// One line of the composer's text: the app's text line at the current
 /// density ([`theme::DocMetrics::chat`]), as the messages above it are.
 pub(crate) fn chat_line_height() -> f32 {
@@ -207,6 +209,15 @@ const MIN_COMPOSER_W: f32 = 80.0;
 const MODEL_VISIBLE_ROWS: usize = 8;
 const ACTION_H: f32 = 28.0;
 const BLOCK_GAP: f32 = 8.0;
+/// Spacing below headings in chat replies: 30% more than [`BLOCK_GAP`].
+const HEADING_BLOCK_GAP: f32 = BLOCK_GAP * 1.3;
+/// Band height reserved for a horizontal divider (`---`) in chat replies.
+const CHAT_RULE_HEIGHT: f32 = 12.0;
+/// Thickness of a horizontal divider in chat replies: half of `theme::BORDER_W`.
+const CHAT_RULE_THICKNESS: f32 = (theme::BORDER_W as f32) * 0.5;
+/// Inner padding for a fenced or indented code block panel in chat replies.
+const CODE_BLOCK_PAD_X: f32 = 12.0;
+const CODE_BLOCK_PAD_Y: f32 = 8.0;
 /// How long a Bot's *Waiting to start…* stays above the composer.
 const WAITING_LINE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 /// How deep the band inside the transcript's top and bottom edges is where
@@ -989,6 +1000,7 @@ pub struct ChatSurface {
     stored_open_link: Option<Rect>,
     /// The failed-start line's actions, where they were last drawn.
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
+    pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
@@ -1530,6 +1542,7 @@ impl ChatSurface {
             handoff_choice: None,
             stored_open_link: None,
             failure_links: Vec::new(),
+            pending_memory_trash_action: None,
             footer: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
@@ -2796,6 +2809,18 @@ impl ChatSurface {
         if self.stored_open_document().is_some() {
             return vec![FooterLink::Open];
         }
+        if self.memory_in_trash_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineMemoryInTrash,
+                ))
+        {
+            return managed_failure::FailureAction::MEMORY_IN_TRASH
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
         let failed = self.failed_start().is_some()
             && self.footer_line()
                 == Some(koru_i18n::t(
@@ -2873,11 +2898,18 @@ impl ChatSurface {
 
     /// The failed-start action under `(x, y)`, as last drawn.
     fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
-        self.failed_start()?;
+        self.memory_in_trash_start()
+            .or_else(|| self.failed_start())
+            .or_else(|| self.unsupported_start())?;
         self.failure_links
             .iter()
             .find(|(_, rect)| rect.contains(x, y))
             .map(|(action, _)| *action)
+    }
+
+    /// Action requested from the trashed-Memory failure bar, taken once.
+    pub fn take_memory_trash_action(&mut self) -> Option<managed_failure::MemoryTrashAction> {
+        self.pending_memory_trash_action.take()
     }
 
     /// *Open* pressed (D78): the stored document opens as a tab, the way a
@@ -3484,11 +3516,11 @@ impl ChatSurface {
                                 (x, y),
                             ));
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 ChatRole::User if !message.links.is_empty() => {
-                    let origin = (card.x + message.padding(), card.y + message.padding());
+                    let origin = (card.x + message.padding(), message.text_top(card.y));
                     if let Some(hit) = koru_markdown::link_at(
                         &message.display,
                         &message.layout,
@@ -3561,7 +3593,7 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            let origin = (card.x + message.padding(), card.y + message.padding());
+            let origin = (card.x + message.padding(), message.text_top(card.y));
             let Some(index) = layout_cache::byte_at(&message.layout, x - origin.0, y - origin.1)
             else {
                 continue;
@@ -9014,6 +9046,9 @@ impl ChatSurface {
                         display,
                         links,
                         wrap_width,
+                        external_sender_text: self.managed.as_ref().and_then(|session| {
+                            session.external_sender(message.id).map(str::to_owned)
+                        }),
                         usage_text,
                         sources: transcript
                             .sources
@@ -9252,6 +9287,8 @@ impl ChatSurface {
                 links: Vec::new(),
                 wrap_width: (width - PAD * 2.0).max(1.0),
                 layout: chat_text_layout(&mut self.engine, &markdown, (width - PAD * 2.0).max(1.0)),
+                external_sender_text: None,
+                external_sender: None,
                 usage_text: None,
                 usage: None,
                 sources: None,
@@ -9305,6 +9342,7 @@ impl ChatSurface {
                         display: display.clone(),
                         links: Vec::new(),
                         wrap_width: assistant_width,
+                        external_sender_text: None,
                         usage_text: usage_text.clone(),
                         sources: self.live_sources.clone(),
                         blocks,
@@ -9333,6 +9371,8 @@ impl ChatSurface {
                 wrap_width: assistant_width,
                 layout: chat_text_layout(&mut self.engine, &display, assistant_width),
                 display,
+                external_sender_text: None,
+                external_sender: None,
                 usage: usage_text.as_ref().map(|line| {
                     self.engine
                         .simple_layout_wrapped(line, role::hint(), assistant_width)
@@ -9465,6 +9505,8 @@ impl ChatSurface {
             display,
             links,
             wrap_width: user_width,
+            external_sender_text: None,
+            external_sender: None,
             usage_text: None,
             usage: None,
             sources: None,
@@ -9750,21 +9792,33 @@ impl ChatSurface {
                     bot_presentation::draw_bubble(canvas, root, card, message);
                 }
                 if message.role == ChatRole::User {
-                    scene::fill(
-                        canvas,
-                        root,
-                        theme::chat_user_colors().0,
-                        &scene::rrect(card.x, card.y, card.w, card.h, 8.0),
-                    );
+                    let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
+                    if message.is_external_sender() {
+                        // Outside MCP clients render as a left-aligned neutral
+                        // bordered card with a quiet sender label, distinct
+                        // from both the user's dark bubble and Bot replies.
+                        scene::fill(canvas, root, p.panel_bg, &bubble);
+                        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
+                        if let Some(header) = &message.external_sender {
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                header,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                Some(p.text_dim),
+                            );
+                        }
+                    } else {
+                        scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
+                    }
                     // Its attachment pills under its words, drawn once the cards are.
                     if !message.attachments.is_empty() {
+                        let text_y = message.text_top(card.y);
                         let top = if message.display.trim().is_empty() {
-                            card.y + message.padding()
+                            text_y
                         } else {
-                            card.y
-                                + message.padding()
-                                + message.layout.height()
-                                + attachments::TILE_GAP
+                            text_y + message.layout.height() + attachments::TILE_GAP
                         };
                         let (rects, _) =
                             attachments::card_tiles(&message.attachments, message.wrap_width);
@@ -9830,13 +9884,14 @@ impl ChatSurface {
                             );
                         }
                     } else {
+                        let text_y = message.text_top(card.y);
                         self.draw_response_selection(
                             canvas,
                             root,
                             message_index,
                             None,
                             card.x + message.padding(),
-                            card.y + message.padding(),
+                            text_y,
                         );
                         self.draw_find_matches(
                             canvas,
@@ -9844,7 +9899,7 @@ impl ChatSurface {
                             message_index,
                             None,
                             card.x + message.padding(),
-                            card.y + message.padding(),
+                            text_y,
                         );
                         if message.role == ChatRole::User {
                             draw_user_bot_chip_outlines(
@@ -9852,12 +9907,12 @@ impl ChatSurface {
                                 root,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 &self.bot_faces,
                                 self.pointer,
                             );
                         }
-                        if message.role == ChatRole::User {
+                        if message.role == ChatRole::User && !message.is_external_sender() {
                             // The card's own ink, white on black: a quote in
                             // it faded, its hidden `│` markers not at all, and
                             // one bar down each quoted passage instead.
@@ -9870,7 +9925,7 @@ impl ChatSurface {
                                 &message.display,
                                 &message.layout,
                                 card.x,
-                                card.y + message.padding(),
+                                text_y,
                                 words.with_alpha(QUOTE_BAR_ALPHA),
                             );
                             scene::draw_layout_inked(
@@ -9878,7 +9933,7 @@ impl ChatSurface {
                                 root,
                                 &message.layout,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 |ink| {
                                     if ink.components[3] == 0.0 {
                                         ink
@@ -9894,8 +9949,36 @@ impl ChatSurface {
                                 root,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 words.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else if message.role == ChatRole::User {
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                text_y,
+                                p.text_dim.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                text_y,
+                                None,
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                text_y,
+                                p.accent.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
                             );
                         } else {
                             scene::draw_layout(
@@ -9903,7 +9986,7 @@ impl ChatSurface {
                                 root,
                                 &message.layout,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 None,
                             );
                         }
@@ -9914,7 +9997,7 @@ impl ChatSurface {
                                 &mut self.engine,
                                 message,
                                 card.x + message.padding(),
-                                card.y + message.padding(),
+                                text_y,
                                 &self.bot_faces,
                             );
                         }
@@ -9927,11 +10010,13 @@ impl ChatSurface {
                         // a run to the last, the way a document draws it.
                         if block.quote && (index == 0 || !message.blocks[index - 1].quote) {
                             let mut h = block.height();
+                            let mut prev = block;
                             for next in message.blocks[index + 1..]
                                 .iter()
                                 .take_while(|next| next.quote)
                             {
-                                h += BLOCK_GAP + next.height();
+                                h += prev.gap_after() + next.height();
+                                prev = next;
                             }
                             koru_markdown::draw_quote_bar(
                                 canvas,
@@ -9986,7 +10071,7 @@ impl ChatSurface {
                                     )
                                 })
                                 .map(|range| TableSelection { table, range });
-                            koru_markdown::table::draw_grid(
+                            koru_markdown::table::draw_grid_styled(
                                 canvas,
                                 root,
                                 table,
@@ -9996,14 +10081,23 @@ impl ChatSurface {
                                 selected.as_ref().map(|overlay| {
                                     overlay as &dyn koru_markdown::table::CellOverlay
                                 }),
+                                koru_markdown::table::TableStyle::HorizontalRules,
                             );
-                            // Over the grid, which fills its header row.
-                            self.draw_response_link_hover(
+                            self.draw_response_link_hover_underline(
                                 canvas,
                                 root,
                                 block,
                                 card.x + message.padding(),
                                 block_y,
+                            );
+                        } else if block.rule {
+                            draw_chat_rule(
+                                canvas,
+                                root,
+                                card.x + message.padding(),
+                                block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
                         } else if let Some(image) = &block.image {
                             self.draw_remote_image(
@@ -10025,14 +10119,42 @@ impl ChatSurface {
                                 )
                                 .contains(self.pointer.0, self.pointer.1),
                             );
-                        } else {
-                            self.draw_response_link_hover(
+                        } else if block.code {
+                            let ox = card.x + message.padding();
+                            draw_code_panel(
                                 canvas,
                                 root,
-                                block,
-                                card.x + message.padding(),
+                                ox,
                                 block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
+                            let (dx, dy) = block.text_offset();
+                            self.draw_response_selection(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            self.draw_find_matches(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &block.layout,
+                                ox + dx,
+                                block_y + dy,
+                                None,
+                            );
+                        } else {
                             self.draw_response_selection(
                                 canvas,
                                 root,
@@ -10057,6 +10179,13 @@ impl ChatSurface {
                                 block_y,
                                 Some(if block.quote { p.text_dim } else { p.text }),
                             );
+                            self.draw_response_link_hover_underline(
+                                canvas,
+                                root,
+                                block,
+                                card.x + message.padding(),
+                                block_y,
+                            );
                             if self.link_previews {
                                 draw_link_icons(
                                     canvas,
@@ -10069,7 +10198,7 @@ impl ChatSurface {
                                 );
                             }
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 if let Some(usage) = &message.usage {
@@ -10537,9 +10666,17 @@ impl ChatSurface {
                                 });
                             }
                         }
-                        if block.table.is_none() && !block.diagram_drawn() && rect.contains(x, y) {
-                            let selection =
-                                Selection::from_point(&block.layout, x - origin.0, y - origin.1);
+                        if block.table.is_none()
+                            && !block.diagram_drawn()
+                            && !block.rule
+                            && rect.contains(x, y)
+                        {
+                            let (dx, dy) = block.text_offset();
+                            let selection = Selection::from_point(
+                                &block.layout,
+                                x - origin.0 - dx,
+                                y - origin.1 - dy,
+                            );
                             let link = block
                                 .link_at(x - origin.0, y - origin.1)
                                 .map(|link| link.url.to_owned());
@@ -10554,7 +10691,7 @@ impl ChatSurface {
                                 link,
                             });
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
             }
@@ -10578,20 +10715,22 @@ impl ChatSurface {
         match block_index {
             None => Some((
                 &message.layout,
-                (card.x + message.padding(), card.y + message.padding()),
+                (card.x + message.padding(), message.text_top(card.y)),
             )),
             Some(index) => {
+                let block = message.blocks.get(index)?;
                 let block_y = card.y
                     + message.padding()
                     + message
                         .blocks
                         .get(..index)?
                         .iter()
-                        .map(|block| block.height() + BLOCK_GAP)
+                        .map(|block| block.height() + block.gap_after())
                         .sum::<f32>();
+                let (dx, dy) = block.text_offset();
                 Some((
-                    &message.blocks.get(index)?.layout,
-                    (card.x + message.padding(), block_y),
+                    &block.layout,
+                    (card.x + message.padding() + dx, block_y + dy),
                 ))
             }
         }
@@ -11025,7 +11164,9 @@ impl ChatSurface {
         )
     }
 
-    fn draw_response_link_hover(
+    /// Raise a hovered link's underline from its quiet default back to full
+    /// accent contrast at Parley's exact decoration metrics.
+    fn draw_response_link_hover_underline(
         &self,
         canvas: &mut Scene,
         root: Affine,
@@ -11033,30 +11174,19 @@ impl ChatSurface {
         ox: f32,
         oy: f32,
     ) {
-        // Every block is asked, so the pointer must be on this one.
         let Some(link) = block.link_at(self.pointer.0 - ox, self.pointer.1 - oy) else {
             return;
         };
-        // A link in a table's cell is drawn in that cell's layout.
         let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
-        let selection = Selection::new(
-            Cursor::from_byte_index(link.layout, link.range.start, Affinity::Downstream),
-            Cursor::from_byte_index(link.layout, link.range.end, Affinity::Upstream),
+        draw_link_underline(
+            canvas,
+            root,
+            link.layout,
+            link.range,
+            ox,
+            oy,
+            theme::p().accent,
         );
-        selection.geometry_with(link.layout, |bb, _| {
-            scene::fill(
-                canvas,
-                root,
-                theme::p().hover_tint,
-                &scene::rrect(
-                    ox + bb.x0 as f32 - 1.0,
-                    oy + bb.y0 as f32,
-                    (bb.x1 - bb.x0) as f32 + 2.0,
-                    (bb.y1 - bb.y0) as f32,
-                    2.0,
-                ),
-            );
-        });
     }
 
     fn ensure_remote_image(&mut self, url: &str) {
@@ -11921,7 +12051,11 @@ fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
 }
 
 fn message_content_width(message: &MessageLayout) -> f32 {
-    if !message.attachments.is_empty() {
+    let header = message
+        .external_sender
+        .as_ref()
+        .map_or(0.0, |layout| layout.width());
+    let body = if !message.attachments.is_empty() {
         let (rects, _) = attachments::card_tiles(&message.attachments, message.wrap_width);
         let tiles = rects.iter().map(|rect| rect.x + rect.w).fold(0.0, f32::max);
         let text = if message.display.trim().is_empty() {
@@ -11929,9 +12063,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         } else {
             message.layout.width()
         };
-        return tiles.max(text);
-    }
-    if message.blocks.is_empty() {
+        tiles.max(text)
+    } else if message.blocks.is_empty() {
         message.layout.width()
     } else {
         message
@@ -11939,7 +12072,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
             .iter()
             .map(BlockLayout::width)
             .fold(0.0, f32::max)
-    }
+    };
+    body.max(header)
 }
 
 fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
@@ -11954,7 +12088,7 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
             )
             .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
         let width = (content + message.padding() * 2.0).clamp(1.0, max_width);
-        let x = if message.role == ChatRole::User {
+        let x = if message.role == ChatRole::User && !message.is_external_sender() {
             area.x + area.w - width
         } else {
             area.x
@@ -11967,7 +12101,80 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
     let width = (message_content_width(message) + message.padding() * 2.0)
         .clamp(72.0_f32.min(max_width), max_width);
-    Rect::new(area.x + area.w - width, y, width, h)
+    let x = if message.is_external_sender() {
+        area.x
+    } else {
+        area.x + area.w - width
+    };
+    Rect::new(x, y, width, h)
+}
+
+/// Draw a full-width, half-thickness horizontal divider in a chat reply.
+pub(crate) fn draw_chat_rule(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let line_y = y + (height - CHAT_RULE_THICKNESS) * 0.5;
+    scene::fill(
+        canvas,
+        root,
+        theme::p().panel_border,
+        &scene::rect(x, line_y, width.max(1.0), CHAT_RULE_THICKNESS),
+    );
+}
+
+/// Draw the rounded `code_bg` container behind a fenced/indented code block.
+pub(crate) fn draw_code_panel(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let p = theme::p();
+    let panel = scene::rrect(x, y, width.max(1.0), height.max(1.0), 6.0);
+    scene::fill(canvas, root, p.code_bg, &panel);
+    scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &panel);
+}
+
+fn draw_link_underline(
+    canvas: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    range: std::ops::Range<usize>,
+    ox: f32,
+    oy: f32,
+    color: vello::peniko::Color,
+) {
+    for line in layout.lines() {
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            let run_range = gr.run().text_range();
+            if run_range.end <= range.start || run_range.start >= range.end {
+                continue;
+            }
+            let Some(decoration) = &gr.style().underline else {
+                continue;
+            };
+            let metrics = gr.run().metrics();
+            let offset = decoration.offset.unwrap_or(metrics.underline_offset);
+            let size = decoration.size.unwrap_or(metrics.underline_size).max(1.0);
+            let top = oy + gr.baseline() - offset;
+            scene::fill(
+                canvas,
+                root,
+                color,
+                &scene::rect(ox + gr.offset(), top, gr.advance(), size),
+            );
+        }
+    }
 }
 
 /// **A web address in the person's card is underlined** (2026-11-25): the
@@ -11978,9 +12185,25 @@ fn draw_user_web_link_underlines(
     message: &MessageLayout,
     ox: f32,
     oy: f32,
-    ink: vello::peniko::Color,
+    hover_ink: vello::peniko::Color,
+    pointer: (f32, f32),
 ) {
+    let hovered = koru_markdown::link_at(
+        &message.display,
+        &message.layout,
+        &message.links,
+        pointer.0 - ox,
+        pointer.1 - oy,
+    )
+    .map(|hit| hit.range);
+    let rest_ink =
+        hover_ink.with_alpha(hover_ink.components[3] * koru_markdown::CHAT_LINK_UNDERLINE_ALPHA);
     for link in message.links.iter().filter(|link| doc_links::is_web(link)) {
+        let ink = if hovered.as_ref() == Some(&link.range) {
+            hover_ink
+        } else {
+            rest_ink
+        };
         let selection = Selection::new(
             Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
             Cursor::from_byte_index(&message.layout, link.range.end, Affinity::Upstream),
@@ -12285,6 +12508,9 @@ fn render_chat_block(
             image: Some(image),
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         };
     }
     // A bare `https://…` in a reply is a link (D95): the chat follows
@@ -12313,9 +12539,20 @@ fn render_chat_block(
         }
         _ => None,
     };
+    let is_code_panel = diagram.is_none()
+        && matches!(
+            &parsed,
+            Some(koru_import_markdown::Block::Text(block))
+                if matches!(block.kind, koru_import_markdown::TextKind::Code { .. })
+        );
+    let layout_w = if is_code_panel {
+        (max_w - CODE_BLOCK_PAD_X * 2.0).max(1.0)
+    } else {
+        max_w
+    };
     let rendered = match parsed {
-        Some(block) => koru_markdown::render_parsed(engine, block, max_w, &styles),
-        None => koru_markdown::render_block(engine, "", max_w, &styles),
+        Some(block) => koru_markdown::render_parsed(engine, block, layout_w, &styles),
+        None => koru_markdown::render_block(engine, "", layout_w, &styles),
     };
     match rendered {
         koru_markdown::Rendered::Text {
@@ -12323,6 +12560,8 @@ fn render_chat_block(
             layout,
             links,
             quote,
+            heading,
+            code,
         } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
@@ -12334,6 +12573,9 @@ fn render_chat_block(
             image: None,
             diagram,
             quote,
+            heading,
+            code,
+            rule: false,
         },
         koru_markdown::Rendered::Table(table) => BlockLayout {
             id,
@@ -12347,6 +12589,9 @@ fn render_chat_block(
             image: None,
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         },
         // **A picture Koru can never read is a line, not an empty box**
         // (Steven, 2026-11-25: "I'm not able to see the image"): a Bot's
@@ -12374,6 +12619,9 @@ fn render_chat_block(
                 image: None,
                 diagram: None,
                 quote: false,
+                heading: false,
+                code: false,
+                rule: false,
             }
         }
         koru_markdown::Rendered::Image { url, alt } => BlockLayout {
@@ -12387,22 +12635,25 @@ fn render_chat_block(
             image: Some(ImageSpec { url, alt }),
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         },
-        koru_markdown::Rendered::Rule => {
-            let text = "\u{2500}".repeat(12);
-            BlockLayout {
-                id,
-                markdown: markdown.to_owned(),
-                wrap_width: max_w,
-                layout: chat_text_layout(engine, &text, max_w),
-                text,
-                links: Vec::new(),
-                table: None,
-                image: None,
-                diagram: None,
-                quote: false,
-            }
-        }
+        koru_markdown::Rendered::Rule => BlockLayout {
+            id,
+            markdown: markdown.to_owned(),
+            wrap_width: max_w,
+            layout: chat_text_layout(engine, "", max_w),
+            text: String::new(),
+            links: Vec::new(),
+            table: None,
+            image: None,
+            diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: true,
+        },
     }
 }
 
@@ -15137,6 +15388,45 @@ mod tests {
         let block = render_chat_block(&mut engine, MessageBlockId::new(), source, 300.0);
         assert!(block.table.is_none());
         assert_eq!(block.text, source);
+    }
+
+    #[test]
+    fn chat_headings_dividers_and_fenced_code_blocks_lay_out_with_improved_metrics() {
+        let mut engine = TextEngine::new();
+
+        // Headings get 30% more spacing below than ordinary blocks.
+        let heading = render_chat_block(&mut engine, MessageBlockId::new(), "## Heading 2", 420.0);
+        let paragraph = render_chat_block(&mut engine, MessageBlockId::new(), "Body text", 420.0);
+        assert!(heading.heading);
+        assert!(!paragraph.heading);
+        assert!((heading.gap_after() - BLOCK_GAP * 1.3).abs() < 0.01);
+        assert!((paragraph.gap_after() - BLOCK_GAP).abs() < 0.01);
+
+        // Dividers span full content width as drawn rules, not 12 box characters.
+        let rule = render_chat_block(&mut engine, MessageBlockId::new(), "---", 420.0);
+        assert!(rule.rule);
+        assert!(rule.text.is_empty());
+        assert_eq!(rule.width(), 420.0);
+        assert_eq!(rule.height(), CHAT_RULE_HEIGHT);
+        assert!((CHAT_RULE_THICKNESS - (theme::BORDER_W as f32) * 0.5).abs() < 0.001);
+
+        // TypeScript and PowerShell fenced code blocks render as padded code panels.
+        let ts = "```ts\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n```";
+        let ts_block = render_chat_block(&mut engine, MessageBlockId::new(), ts, 420.0);
+        assert!(ts_block.code);
+        assert!(!ts_block.rule);
+        assert_eq!(ts_block.width(), 420.0);
+        assert!(
+            (ts_block.height() - (ts_block.layout.height() + CODE_BLOCK_PAD_Y * 2.0)).abs() < 0.01
+        );
+        assert_eq!(ts_block.text_offset(), (CODE_BLOCK_PAD_X, CODE_BLOCK_PAD_Y));
+        assert!(ts_block.text.contains("export function greet"));
+
+        let ps = "```powershell\ngit fetch; git status\n```";
+        let ps_block = render_chat_block(&mut engine, MessageBlockId::new(), ps, 420.0);
+        assert!(ps_block.code);
+        assert_eq!(ps_block.width(), 420.0);
+        assert_eq!(ps_block.text, "git fetch; git status");
     }
 
     #[test]
@@ -19515,6 +19805,93 @@ mod tests {
         assert_eq!(
             surface.work_tick_deadline(),
             Some(now + Duration::from_secs(1))
+        );
+    }
+
+    /// Messages an outside MCP client sends to a Bot keep their external sender
+    /// header, render left-aligned (not as the person's right-aligned bubble),
+    /// and place their hover actions to the right of the card.
+    #[test]
+    fn external_agent_message_renders_left_aligned_with_sender_label() {
+        let mut surface = ChatSurface::new();
+        let area = Rect::new(20.0, 0.0, 560.0, 400.0);
+        let inputs = vec![
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: Some("External · Claude Code · CTO".into()),
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: None,
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+        ];
+        let (mut layouts, _) =
+            layout_cache::reconcile(&mut surface.engine, Vec::new(), inputs, render_chat_block);
+        for layout in &mut layouts {
+            layout.bot_prose = true;
+        }
+        let external = &layouts[0];
+        let own = &layouts[1];
+
+        assert!(external.is_external_sender());
+        assert_eq!(
+            external.external_sender_text.as_deref(),
+            Some("External · Claude Code · CTO")
+        );
+        assert!(external.external_sender.is_some());
+        assert!(!own.is_external_sender());
+
+        let ext_h = usage::message_height(external);
+        let own_h = usage::message_height(own);
+        assert!(
+            ext_h > own_h,
+            "external header should reserve space above body ({ext_h} vs {own_h})"
+        );
+
+        let ext_card = message_card(area, 0.0, ext_h, external);
+        let own_card = message_card(area, ext_h + 12.0, own_h, own);
+        assert!(
+            (ext_card.x - area.x).abs() < 0.5,
+            "external message must be left-aligned: ext_x={} area_x={}",
+            ext_card.x,
+            area.x
+        );
+        assert!(
+            own_card.x > area.x + 10.0,
+            "user's own message must remain right-aligned: own_x={} area_x={}",
+            own_card.x,
+            area.x
+        );
+
+        let ext_action = surface.reply_action_rect(external, ext_card, 0);
+        assert!(
+            ext_action.x >= ext_card.x + ext_card.w,
+            "left-aligned external card puts hover actions to its right"
+        );
+        let own_action = surface.reply_action_rect(own, own_card, 0);
+        assert!(
+            own_action.x + own_action.w <= own_card.x,
+            "right-aligned user card keeps hover actions to its left"
         );
     }
 }

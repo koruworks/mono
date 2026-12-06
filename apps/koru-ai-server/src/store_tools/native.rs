@@ -114,6 +114,21 @@ impl NativeStore {
             })
             .map_err(worker_error)?
     }
+    fn query_tasks_with<F>(&self, query: TaskQuery, run: F) -> Result<TaskQueryResponse, ToolError>
+    where
+        F: FnOnce(TaskQuery) -> Result<TaskQueryResponse, ToolError>,
+    {
+        let workspace = self.authority.workspace;
+        if query.workspaces.is_empty() || query.workspaces.iter().any(|id| *id != workspace) {
+            return Err(denied());
+        }
+        self.read(workspace, |_| Ok(()))?;
+        let result = run(query)?;
+        // Derived task projection is outside the Store lock. Recheck before
+        // exposing rows/definitions/cursor; this is not a cross-service atomic snapshot.
+        self.read(workspace, |_| Ok(()))?;
+        Ok(result)
+    }
     /// One native effect in one Store hop. What it commits is told to the
     /// rooms open views listen to before it answers (`Announcements`), as
     /// the Store's own routes tell them.
@@ -154,6 +169,34 @@ fn live_entry(
     Ok(entry)
 }
 
+fn live_entries(entries: Vec<DocumentEntry>) -> Vec<DocumentEntry> {
+    let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
+        .iter()
+        .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
+        .collect();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            let mut current = Some(entry.id);
+            let mut steps = 0usize;
+            while let Some(id) = current {
+                if steps > by_id.len() {
+                    return false;
+                }
+                steps += 1;
+                let Some(&(parent, trashed)) = by_id.get(&id) else {
+                    return false;
+                };
+                if trashed {
+                    return false;
+                }
+                current = parent;
+            }
+            true
+        })
+        .collect()
+}
+
 impl EmbeddedStore for NativeStore {
     fn workspaces(&self) -> Result<Vec<Workspace>, ToolError> {
         let workspace = self.authority.workspace;
@@ -168,7 +211,38 @@ impl EmbeddedStore for NativeStore {
     }
     fn documents(&self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>, ToolError> {
         self.read(workspace, move |store| {
-            store.documents(workspace).map_err(ToolError::from)
+            store
+                .documents(workspace)
+                .map(live_entries)
+                .map_err(ToolError::from)
+        })
+    }
+    fn is_trashed(&self, workspace: WorkspaceId, document: DocumentId) -> Result<bool, ToolError> {
+        self.read(workspace, move |store| {
+            let entries = store.documents(workspace).map_err(ToolError::from)?;
+            let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
+                .iter()
+                .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
+                .collect();
+            if !by_id.contains_key(&document) {
+                return Ok(false);
+            }
+            let mut current = Some(document);
+            let mut steps = 0usize;
+            while let Some(id) = current {
+                if steps > by_id.len() {
+                    return Ok(false);
+                }
+                steps += 1;
+                let Some(&(parent, trashed)) = by_id.get(&id) else {
+                    return Ok(false);
+                };
+                if trashed {
+                    return Ok(true);
+                }
+                current = parent;
+            }
+            Ok(false)
         })
     }
     fn document_entry(
@@ -314,11 +388,21 @@ impl EmbeddedStore for NativeStore {
                 .map_err(ToolError::from)
         })
     }
-    // The neutral executor cannot escape its native path through an ordinary
-    // create/update helper or introduce files, tasks or unrelated history writes.
-    fn query_tasks(&self, _: TaskQuery) -> Result<TaskQueryResponse, ToolError> {
-        Err(unsupported())
+    fn query_tasks(&self, query: TaskQuery) -> Result<TaskQueryResponse, ToolError> {
+        self.query_tasks_with(query, |query| flatten(self.client.query_tasks(query)))
     }
+    fn blobs(&self, workspace: WorkspaceId) -> Result<Vec<Blob>, ToolError> {
+        self.read(workspace, move |store| {
+            store.blobs(workspace).map_err(ToolError::from)
+        })
+    }
+    fn get_blob(&self, workspace: WorkspaceId, hash: BlobHash) -> Result<Vec<u8>, ToolError> {
+        self.read(workspace, move |store| {
+            store.get_blob(workspace, &hash).map_err(ToolError::from)
+        })
+    }
+    // The neutral executor cannot escape its native path through an ordinary
+    // create/update helper or unrelated history/write operations.
     fn create_document(
         &self,
         _: WorkspaceId,
@@ -361,12 +445,6 @@ impl EmbeddedStore for NativeStore {
         Err(unsupported())
     }
     fn history_snapshot(&self, _: WorkspaceId, _: HistoryEntryId) -> Result<Vec<u8>, ToolError> {
-        Err(unsupported())
-    }
-    fn blobs(&self, _: WorkspaceId) -> Result<Vec<Blob>, ToolError> {
-        Err(unsupported())
-    }
-    fn get_blob(&self, _: WorkspaceId, _: BlobHash) -> Result<Vec<u8>, ToolError> {
         Err(unsupported())
     }
     fn status(&self) -> Result<Status, ToolError> {

@@ -2350,6 +2350,12 @@ pub(super) const CRATES: &[Crate] = &[
                 "images",
                 Module::Excluded("io: loads image blobs off the event loop on a worker pool"),
             ),
+            (
+                "import_log",
+                Module::Excluded(
+                    "io: what a content import writes to the process log, and the guard that turns a panicking import worker into an error; draws nothing",
+                ),
+            ),
             // Private: the F12 inspector panel, a private part of the host.
             ("inspector", Module::Records(&["H-VIEW-HOST"])),
             (

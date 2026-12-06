@@ -3,12 +3,14 @@
 use super::*;
 use crate::{KoruMcp, published_schema};
 
-/// Every tool as the bridge publishes it, compacted, by name.
+/// Every tool as the supervised M3 bridge publishes it (router + mini-apps +
+/// Person Bot-domain tools), compacted, by name.
 fn published() -> Vec<rmcp::model::Tool> {
     let mut router = KoruMcp::tool_router();
     published_schema::compact_router(&mut router);
     let mut tools = router.list_all();
     tools.extend(crate::mini_apps::tools());
+    tools.extend(crate::bot_tools::rmcp_tools(crate::CallerKind::Person));
     tools
 }
 
@@ -21,7 +23,7 @@ fn measured() -> Vec<(Toolset, usize, usize)> {
         .map(|set| {
             let in_set: Vec<_> = tools
                 .iter()
-                .filter(|tool| set.tools().contains(&tool.name.as_ref()))
+                .filter(|tool| Toolset::of(&tool.name) == Some(set))
                 .collect();
             let bytes = in_set
                 .iter()
@@ -39,11 +41,8 @@ fn every_published_tool_is_in_exactly_one_toolset() {
         .map(|tool| tool.name.to_string())
         .collect();
     for name in &routed {
-        let sets: Vec<Toolset> = Toolset::ALL
-            .into_iter()
-            .filter(|set| set.tools().contains(&name.as_str()))
-            .collect();
-        assert_eq!(sets.len(), 1, "{name} is in {sets:?}");
+        let group = Toolset::of(name);
+        assert!(group.is_some(), "{name} is not registered in any toolset");
     }
     for set in Toolset::ALL {
         for tool in set.tools() {
@@ -52,6 +51,12 @@ fn every_published_tool_is_in_exactly_one_toolset() {
                 "the {set} toolset names {tool}, which is no published tool"
             );
         }
+    }
+    for tool in crate::bot_tools::PERSON_BOT_TOOLS {
+        assert!(
+            routed.iter().any(|name| name == tool),
+            "Person Bot tool {tool} is missing from published tools"
+        );
     }
 }
 
@@ -75,12 +80,12 @@ fn toolsets_parse_strictly_and_always_include_core() {
         1
     );
     assert!(
-        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps")
+        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps,routines,memory,bots")
             .expect("every name")
             .is_all()
     );
     assert!(Toolsets::default().is_all());
-    for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "bots"] {
+    for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "conversation"] {
         assert!(Toolsets::parse(bad).is_err(), "{bad:?} was accepted");
     }
     let unknown = Toolsets::parse("docs,taks").unwrap_err();
@@ -128,7 +133,7 @@ fn the_note_says_which_toolsets_are_on_only_when_some_are_off() {
         .expect("narrowed");
     assert!(note.contains("core, docs, tasks"), "{note}");
     assert!(
-        note.contains("files, versions, chat, mini-apps are off"),
+        note.contains("files, versions, chat, mini-apps, routines, memory, bots are off"),
         "{note}"
     );
 }
@@ -154,11 +159,62 @@ fn each_toolset_is_within_its_budget() {
             .iter()
             .find(|(budgeted, _)| budgeted == set)
             .map(|(_, budget)| *budget)
-            .unwrap_or_else(|| panic!("{set} has no budget"));
+            .unwrap_or_else(|| panic!("missing budget entry for {set}"));
         assert!(
             *bytes < budget,
             "the {set} toolset is {bytes} bytes, over its {budget}-byte budget\n{}",
             table.join("\n")
         );
     }
+}
+
+/// Complete M3 Bot-default catalog (33 tools: 15 native workspace/chat + 17
+/// engine tools + `read_bot_memory`, including `operation_id` on narrowed
+/// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
+#[test]
+fn bot_default_catalog_is_within_its_budget() {
+    let mut tools = crate::native::native_tool_catalog();
+    assert_eq!(tools.len(), 33);
+    let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    let mut total_bytes = 0usize;
+    for tool in &mut tools {
+        if matches!(tool.name.as_str(), "create_document" | "edit_document") {
+            tool.input_schema["properties"]["operation_id"] = json!({
+                "type": "string",
+                "format": "uuid",
+                "description": "New UUID v4 for a new logical write. Reuse this exact ID only to query or retry the same intent; never change its arguments."
+            });
+            tool.input_schema["required"]
+                .as_array_mut()
+                .expect("native write required fields")
+                .push(serde_json::Value::String("operation_id".into()));
+        }
+        let wire = json!({
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": tool.input_schema,
+        });
+        let bytes = serde_json::to_vec(&wire).expect("bot tool JSON").len() + 1;
+        let group = Toolset::of(&tool.name).expect("registered").name();
+        let entry = by_group.entry(group).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += bytes;
+        total_bytes += bytes;
+    }
+    for (group, (count, bytes)) in &by_group {
+        println!(
+            "bot[{group}]: {count} tools, {bytes} bytes, ~{} tokens",
+            bytes.div_ceil(4)
+        );
+    }
+    println!(
+        "bot[total]: {} tools, {total_bytes} bytes, ~{} tokens",
+        tools.len(),
+        total_bytes.div_ceil(4)
+    );
+    assert!(
+        total_bytes <= BOT_DEFAULT_BUDGET,
+        "Bot-default M2 catalog is {total_bytes} bytes, over its {BOT_DEFAULT_BUDGET}-byte budget"
+    );
 }

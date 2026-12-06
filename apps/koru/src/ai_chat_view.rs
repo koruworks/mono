@@ -604,6 +604,14 @@ impl AiChatView {
         self.surface.take_open_bot_conversation()
     }
 
+    pub(crate) fn take_memory_trash_action(&mut self) -> Option<koru_ai_ui::MemoryTrashAction> {
+        self.surface.take_memory_trash_action()
+    }
+
+    pub(crate) fn retry_memory_in_trash(&mut self) -> bool {
+        self.surface.retry_memory_in_trash()
+    }
+
     pub(crate) fn set_bot_faces(
         &mut self,
         faces: std::collections::HashMap<uuid::Uuid, u8>,

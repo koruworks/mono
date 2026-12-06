@@ -308,6 +308,7 @@ impl AiWorker {
 
     pub fn spawn(self) -> Result<WorkerHandle, WorkerError> {
         let (sender, receiver) = sync_channel(WORKER_COMMAND_CAPACITY);
+        let root = self.config.root.clone();
         let attachments = AttachmentStore::new(&self.config.root);
         let store_context = self.config.store_context.clone();
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -357,6 +358,7 @@ impl AiWorker {
             Ok(Ok(info)) => {
                 set_status(&status, WorkerStatus::Ready(info));
                 Ok(WorkerHandle {
+                    root,
                     sender,
                     attachments,
                     store_context,
@@ -388,6 +390,7 @@ impl AiWorker {
 }
 
 pub struct WorkerHandle {
+    root: PathBuf,
     sender: SyncSender<Envelope>,
     attachments: AttachmentStore,
     store_context: Option<Arc<dyn StoreContextPort>>,
@@ -431,6 +434,12 @@ impl WorkerHandle {
         response
             .recv_timeout(Duration::from_secs(5))
             .map_err(map_recv)
+    }
+
+    /// Root directory holding this worker's `ai.db`, for read-only adapters
+    /// such as `ChatToolAdapter` that must not call back through the worker.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     pub fn shutdown(&self) {

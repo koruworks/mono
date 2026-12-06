@@ -3,7 +3,7 @@
 //! Calling an explicitly configured internal Store transport.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use koru_store_core::ProfileAccountBinding;
 use koru_store_core::bundle::{Bundle, ImportMode};
@@ -264,6 +264,44 @@ fn now_millis() -> i64 {
     koru_store_core::model::Timestamp::now().millis()
 }
 
+/// The process's one ordinary Store HTTP adapter.
+///
+/// **One per process, not one per [`Client`].** A blocking `reqwest` client
+/// owns a thread and an event loop, which is several file descriptors before
+/// it has opened a single connection. A window builds a `Client` for every
+/// reader, link and worker it starts, and a macOS app launched from the Dock
+/// has 256 descriptors in total: built per `Client`, the adapters alone ran a
+/// fresh install out of them at first frame, and every later constructor
+/// panicked with `Too many open files`, the import worker's among them. A
+/// clone shares the thread, the event loop and the connection pool, and the
+/// credential is a header on each request, so nothing about a session is
+/// shared by sharing this.
+fn shared_http() -> reqwest::blocking::Client {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .expect("build the bounded Store HTTP client")
+        })
+        .clone()
+}
+
+/// The process's one hydration adapter; see [`shared_http`] for why it is
+/// shared and the field's own comment for why it has no request budget.
+fn shared_hydration_http() -> reqwest::blocking::Client {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .expect("build the bounded Store hydration client")
+        })
+        .clone()
+}
+
 impl Client {
     pub fn new(discovery: Discovery) -> Self {
         Self::with_renewal_option(discovery, None)
@@ -283,14 +321,8 @@ impl Client {
             current: Arc::new(RwLock::new(Current::new(discovery))),
             refresh_gate: Arc::new(Mutex::new(())),
             renewal,
-            http: reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("build the bounded Store HTTP client"),
-            hydration_http: reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .build()
-                .expect("build the bounded Store hydration client"),
+            http: shared_http(),
+            hydration_http: shared_hydration_http(),
         }
     }
 

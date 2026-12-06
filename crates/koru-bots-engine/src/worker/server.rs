@@ -34,6 +34,12 @@ enum ActorCommand {
         crate::authority::Descriptor,
         mpsc::SyncSender<Reply>,
     ),
+    ResolveBotMemory(
+        crate::authority::Secret,
+        Uuid,
+        crate::authority::Descriptor,
+        mpsc::SyncSender<Reply>,
+    ),
     WakeBot(uuid::Uuid, mpsc::SyncSender<Reply>),
     StopBot(uuid::Uuid, mpsc::SyncSender<Reply>),
     Stop,
@@ -289,6 +295,32 @@ pub(super) fn serve(
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
+            ActorCommand::ResolveBotMemory(secret, binding, descriptor, reply) => {
+                let result = database
+                    .resolve_descriptor(&secret, binding, &descriptor)
+                    .and_then(|resolution| {
+                        let raw_memory: Option<String> = database
+                            .connection
+                            .query_row(
+                                "SELECT memory_page FROM bots WHERE id=?1 AND lifecycle='active'",
+                                [resolution.bot.to_string()],
+                                |row| row.get(0),
+                            )
+                            .map_err(|_| Error::NotAllowed)?;
+                        let memory_page = raw_memory
+                            .map(|id| Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable))
+                            .transpose()?;
+                        let seen_lists =
+                            crate::seen::bot_lists(&database.connection, resolution.bot)?;
+                        Ok(Reply::BotMemory {
+                            resolution,
+                            memory_page,
+                            seen_lists,
+                        })
+                    })
+                    .unwrap_or_else(Reply::Refused);
+                let _ = reply.try_send(result);
+            }
             ActorCommand::Hello(reply) => {
                 let _ = reply.try_send(Reply::Hello { launch_id });
             }
@@ -444,6 +476,25 @@ fn handle(
                 let (reply, answer) = mpsc::sync_channel(1);
                 if actor
                     .try_send(ActorCommand::ResolveCall(
+                        secret, binding, descriptor, reply,
+                    ))
+                    .is_err()
+                {
+                    Reply::Refused(Error::EngineUnavailable)
+                } else {
+                    answer
+                        .recv_timeout(TIMEOUT)
+                        .unwrap_or(Reply::Refused(Error::EngineUnavailable))
+                }
+            }
+            Command::ResolveBotMemory {
+                secret,
+                binding,
+                descriptor,
+            } => {
+                let (reply, answer) = mpsc::sync_channel(1);
+                if actor
+                    .try_send(ActorCommand::ResolveBotMemory(
                         secret, binding, descriptor, reply,
                     ))
                     .is_err()

@@ -26,6 +26,8 @@ type CreationCall = Arc<
 pub(crate) mod attachments;
 mod capacity;
 mod creation;
+pub(crate) mod mcp_creation;
+pub(crate) mod mcp_service;
 mod window;
 pub(crate) struct Gateway {
     attachments: attachments::Call,

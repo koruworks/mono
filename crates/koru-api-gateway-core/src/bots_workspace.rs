@@ -25,6 +25,12 @@ pub struct Engine {
 trait Resolver {
     fn catalog(&self, secret: &Secret) -> Result<Value, Error>;
     fn resolve(&self, secret: &Secret, binding: Uuid, call: &Call) -> Result<Resolution, Error>;
+    fn resolve_bot_memory(
+        &self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &Call,
+    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error>;
 }
 impl Resolver for Engine {
     fn catalog(&self, secret: &Secret) -> Result<Value, Error> {
@@ -55,19 +61,82 @@ impl Resolver for Engine {
             _ => Err(Error::EngineUnavailable),
         }
     }
+    fn resolve_bot_memory(
+        &self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &Call,
+    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error> {
+        match worker::request(
+            &self.endpoint,
+            self.authority.expose(),
+            worker::Command::ResolveBotMemory {
+                secret: secret.clone(),
+                binding,
+                descriptor: call.descriptor().clone(),
+            },
+        )? {
+            worker::Reply::BotMemory {
+                resolution,
+                memory_page,
+                seen_lists,
+            } => Ok((resolution, memory_page, seen_lists)),
+            worker::Reply::Refused(error) => Err(error),
+            _ => Err(Error::EngineUnavailable),
+        }
+    }
 }
+trait ChatReader: Send + Sync {
+    fn invoke_for_profile(
+        &self,
+        profile: koru_store_core::ProfileId,
+        removed_profiles: &[koru_store_core::ProfileId],
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, koru_ai_core::AiError>;
+}
+
+impl ChatReader for koru_ai_server::ChatToolAdapter {
+    fn invoke_for_profile(
+        &self,
+        profile: koru_store_core::ProfileId,
+        removed_profiles: &[koru_store_core::ProfileId],
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, koru_ai_core::AiError> {
+        koru_ai_server::ChatToolAdapter::invoke_for_profile(
+            self,
+            profile,
+            removed_profiles,
+            tool,
+            arguments,
+        )
+    }
+}
+
 pub struct Boundary {
     attachments: Option<std::sync::Arc<crate::bots_engine::Gateway>>,
     engine: Engine,
     store: StoreWorkerClient,
+    chats: Option<std::sync::Arc<dyn ChatReader>>,
     incarnation: Uuid,
 }
 impl GatewayState {
     pub fn bots_workspace(&self, engine: Engine) -> Boundary {
+        let chats = self.ai.as_ref().and_then(|ai| {
+            ai.worker.lock().ok().and_then(|guard| {
+                guard.as_ref().map(|handle| {
+                    std::sync::Arc::new(koru_ai_server::ChatToolAdapter::new(
+                        handle.root().to_path_buf(),
+                    )) as std::sync::Arc<dyn ChatReader>
+                })
+            })
+        });
         Boundary {
             attachments: self.bots_engine.get().cloned(),
             engine,
             store: self.store.client(),
+            chats,
             incarnation: Uuid::new_v4(),
         }
     }
@@ -140,6 +209,22 @@ impl Boundary {
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
+        if request.tool == "read_bot_memory" {
+            return execute_read_bot_memory(&self.engine, request, |identity, page| {
+                let arguments = serde_json::json!({
+                    "workspace_id": identity.workspace.to_storage(),
+                    "document_id": page.to_string(),
+                });
+                let read_call = Call::parse(
+                    Uuid::new_v4(),
+                    "read_document".into(),
+                    &serde_json::to_vec(&arguments).map_err(|_| Error::InvalidRequest)?,
+                )?;
+                self.read(identity, &read_call)
+            })
+            .map(workspace::Reply::Result)
+            .unwrap_or_else(workspace::Reply::Refused);
+        }
         execute(&self.engine, request, |identity, call| {
             self.read(identity, call)
         })
@@ -147,6 +232,9 @@ impl Boundary {
         .unwrap_or_else(workspace::Reply::Refused)
     }
     fn read(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
+        if koru_mcp_server::native::NATIVE_CHAT_READ_TOOLS.contains(&call.tool()) {
+            return self.read_chat(identity, call);
+        }
         let workspace = identity.workspace;
         let backend = self.backend(identity)?;
         let context = koru_mcp_server::RequestContext::selected(
@@ -158,6 +246,26 @@ impl Boundary {
         koru_mcp_server::WorkspaceToolExecutor::new(backend)
             .invoke(&context, call.tool(), call.arguments().clone())
             .map_err(native_error)
+    }
+    fn read_chat(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
+        let pre = self.store_authority(identity)?;
+        let chats = self.chats.as_ref().ok_or(Error::StorageUnavailable)?;
+        let result = chats
+            .invoke_for_profile(
+                pre.expected_profile,
+                &[],
+                call.tool(),
+                call.arguments().clone(),
+            )
+            .map_err(chat_error)?;
+        // Recheck live owner, workspace placement and live Profile after the
+        // read: if placement changed or the Profile was removed mid-call,
+        // discard the result and refuse.
+        let post = self.store_authority(identity)?;
+        if post.expected_profile != pre.expected_profile {
+            return Err(Error::NotAllowed);
+        }
+        Ok(result)
     }
     fn store_authority(
         &self,
@@ -178,10 +286,13 @@ impl Boundary {
                 {
                     return Err(Error::NotAllowed);
                 }
-                store
+                let profile = store
                     .current_placement_profile(workspace)
                     .map_err(|_| Error::StorageUnavailable)?
-                    .ok_or(Error::NotAllowed)
+                    .ok_or(Error::NotAllowed)?;
+                store.workspace(workspace).map_err(|_| Error::NotAllowed)?;
+                store.profile(profile).map_err(|_| Error::NotAllowed)?;
+                Ok(profile)
             })
             .map_err(|_| Error::StorageUnavailable)??;
         Ok(koru_ai_server::NativeStoreAuthority {
@@ -202,8 +313,35 @@ impl Boundary {
 }
 fn native_error(error: koru_mcp_server::ToolError) -> Error {
     match error.code.as_str() {
-        "permission_denied" => Error::NotAllowed,
-        "invalid_request" => Error::InvalidRequest,
+        "permission_denied"
+        | "forbidden"
+        | "not_allowed"
+        | "tool_not_available"
+        | "native_operation_unsupported" => Error::NotAllowed,
+        "unauthorized" => Error::Unauthenticated,
+        "not_found"
+        | "document_not_found"
+        | "workspace_not_found"
+        | "blob_not_found"
+        | "chat_not_found"
+        | "node_not_found" => Error::NotFound,
+        "in_trash" => Error::InTrash,
+        "invalid_request" | "invalid_id" | "invalid_params" | "invalid_cursor"
+        | "invalid_query" | "unknown_tool" | "unknown_section" => Error::InvalidRequest,
+        "revision_conflict" => Error::RevisionConflict,
+        "conflict" | "precondition_failed" | "stale_node" => Error::Conflict,
+        _ => Error::StorageUnavailable,
+    }
+}
+fn chat_error(error: koru_ai_core::AiError) -> Error {
+    if error.public_message == "Chat not found." {
+        return Error::NotFound;
+    }
+    match error.class {
+        koru_ai_core::AiErrorClass::Authentication => Error::NotAllowed,
+        koru_ai_core::AiErrorClass::Configuration | koru_ai_core::AiErrorClass::Provider => {
+            Error::InvalidRequest
+        }
         _ => Error::StorageUnavailable,
     }
 }
@@ -257,7 +395,15 @@ fn load_context(
             .into_iter()
             .map(&mut page)
             .collect::<Result<_, _>>()?,
-        memory: sources.memory.map(page).transpose()?,
+        memory: sources
+            .memory
+            .map(|id| {
+                page(id).map_err(|error| match error {
+                    Error::InTrash => Error::MemoryInTrash,
+                    other => other,
+                })
+            })
+            .transpose()?,
     };
     if serde_json::to_vec(&context)
         .map_err(|_| Error::InvalidRequest)?
@@ -275,12 +421,62 @@ fn execute(
 ) -> Result<Value, Error> {
     let call = request.call()?;
     let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
-    if !matches!(call.tool(), "read_document" | "search_documents") {
-        // Native mutations are installed with the lease/fence composition.
+    if !koru_mcp_server::native::NATIVE_READ_TOOLS.contains(&call.tool()) {
+        // Native mutations are installed with the lease/fence composition;
+        // unsupported writes, versions, views and mini apps are refused.
         return Err(Error::NotAllowed);
     }
     let identity = read_authority(resolved)?;
     read(identity, &call)
+}
+
+/// Composite Bot self-only `read_bot_memory` handler (TECHNICAL.final Part 2
+/// closing review #1): combines engine Memory binding + seen-list summaries
+/// with the live Store `read_document` check, without giving the engine a Store
+/// dependency.
+fn execute_read_bot_memory(
+    resolver: &dyn Resolver,
+    request: workspace::Request,
+    read_page: impl FnOnce(ReadAuthority, Uuid) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Arguments {
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+    }
+    let call = request.call()?;
+    if call.tool() != "read_bot_memory" {
+        return Err(Error::NotAllowed);
+    }
+    let args: Arguments =
+        serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+    let (resolved, memory_page, seen_lists) =
+        resolver.resolve_bot_memory(&request.secret, request.binding, &call)?;
+    if args.bot_id.is_some_and(|id| id != resolved.bot) {
+        return Err(Error::NotAllowed);
+    }
+    let bot_id = resolved.bot;
+    let identity = read_authority(resolved)?;
+    let page = match memory_page {
+        None => Value::Null,
+        Some(doc_id) => read_page(identity, doc_id)?,
+    };
+    let summaries: Vec<Value> = seen_lists
+        .into_iter()
+        .map(|entry| {
+            serde_json::json!({
+                "list": entry.name,
+                "count": entry.count,
+                "updated_at_ms": entry.updated_at_ms,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "bot_id": bot_id,
+        "memory_page": page,
+        "seen_lists": summaries,
+    }))
 }
 fn read_authority(resolved: Resolution) -> Result<ReadAuthority, Error> {
     let captured: CapturedBotPolicy =

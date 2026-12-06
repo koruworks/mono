@@ -13,3 +13,33 @@ fn status_names_the_routing_log_without_disclosing_the_raw_root() {
     assert!(!line.contains(raw_root));
     assert!(!line.contains("Private Person"));
 }
+
+#[test]
+fn status_appends_supervised_worker_failure_reason_when_not_serving() {
+    let workers = vec![
+        koru_agent_wire::WorkerDiagnostic {
+            role: "mcp".into(),
+            state: "exhausted".into(),
+            last_error: Some(
+                "exit 1: model documentation check failed: documentation_missing".into(),
+            ),
+        },
+        koru_agent_wire::WorkerDiagnostic {
+            role: "bots".into(),
+            state: "exhausted".into(),
+            last_error: Some("exit 1: database locked".into()),
+        },
+    ];
+    let mcp = append_worker_reason("  mcp:       not serving".into(), &workers, "mcp");
+    assert_eq!(
+        mcp,
+        "  mcp:       not serving (exhausted: exit 1: model documentation check failed: documentation_missing)"
+    );
+    // Serving workers keep their clean line.
+    let serving = append_worker_reason("  mcp:       serving (v0.0.3)".into(), &workers, "mcp");
+    assert_eq!(serving, "  mcp:       serving (v0.0.3)");
+
+    let bots = extra_worker_status_line(&workers[1]);
+    assert!(bots.contains("bots:"), "{bots}");
+    assert!(bots.contains("database locked"), "{bots}");
+}

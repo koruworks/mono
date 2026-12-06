@@ -1337,6 +1337,7 @@ pub enum Key {
     ImportWarningEvernoteMimeMismatch,
     ImportWarningEvernoteUnknownElement,
     ImportWarningEvernoteMergedTableCells,
+    ImportWarningEvernoteNoteOmitted,
 
     // ------------------------------------------------------------ spelling
     SpellingIgnore,
@@ -1875,6 +1876,12 @@ pub enum Key {
     BotsEngineCouldNotStart,
     /// Line above a Bot's composer when its agent cannot run as a Bot: Koru cannot switch off the sub-agents that agent may start. Stop follows. Non-English columns machine-written, awaiting a native read.
     BotsEngineAgentUnsupported,
+    /// Line above a Bot's composer when its bound Memory page is in the Trash. Restore and Choose another follow. Non-English columns machine-written, awaiting a native read.
+    BotsEngineMemoryInTrash,
+    /// After a trashed Memory page stopped the Bot: restore the Memory page from Trash. Non-English columns machine-written, awaiting a native read.
+    BotsEngineRestoreMemory,
+    /// After a trashed Memory page stopped the Bot: open Bot settings to choose a different Memory page. Non-English columns machine-written, awaiting a native read.
+    BotsEngineChooseAnotherMemory,
     /// After a turn could not start: try again in a fresh agent session. Non-English columns machine-written, awaiting a native read.
     BotsEngineStartNew,
     /// After a turn could not start: give up, and cancel what waits behind it. Non-English columns machine-written, awaiting a native read.
@@ -5976,7 +5983,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4322] = [
+    pub const ALL: [Key; 4326] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6910,6 +6917,7 @@ impl Key {
         Key::ImportWarningEvernoteMimeMismatch,
         Key::ImportWarningEvernoteUnknownElement,
         Key::ImportWarningEvernoteMergedTableCells,
+        Key::ImportWarningEvernoteNoteOmitted,
         Key::SpellingIgnore,
         Key::SpellingNoSuggestions,
         Key::SpellingNoSuggestionsYet,
@@ -7302,6 +7310,9 @@ impl Key {
         Key::BotsEngineWaiting,
         Key::BotsEngineCouldNotStart,
         Key::BotsEngineAgentUnsupported,
+        Key::BotsEngineMemoryInTrash,
+        Key::BotsEngineRestoreMemory,
+        Key::BotsEngineChooseAnotherMemory,
         Key::BotsEngineStartNew,
         Key::BotsEngineStopWaiting,
         Key::BotsEngineLiveGap,
@@ -15941,6 +15952,17 @@ pub const ROWS: &[Row] = &[
     // The spelling context-menu rows. Suggestion words themselves are
     // dictionary content, not UI strings — only the furniture is translated.
     Row {
+        key: Key::ImportWarningEvernoteNoteOmitted,
+        en: "Evernote note {} (“{}”) could not be imported and was left out. The other notes were imported.",
+        es: "No se pudo importar la nota {} de Evernote («{}») y se omitió. Las demás notas se importaron.",
+        pt_br: "Não foi possível importar a nota {} do Evernote (“{}”), e ela foi deixada de fora. As outras notas foram importadas.",
+        de: "Die Evernote-Notiz {} („{}“) konnte nicht importiert werden und wurde ausgelassen. Die anderen Notizen wurden importiert.",
+        fr: "La note Evernote {} (« {} ») n’a pas pu être importée et a été ignorée. Les autres notes ont été importées.",
+        ar: "تعذّر استيراد ملاحظة Evernote رقم {} («{}») فتم تجاوزها. تم استيراد الملاحظات الأخرى.",
+        zh_hans: "无法导入 Evernote 笔记 {}（“{}”），已将其跳过。其他笔记已导入。",
+        ja: "Evernote ノート {}（「{}」）はインポートできなかったため、スキップしました。ほかのノートはインポートされました。",
+    },
+    Row {
         key: Key::SpellingIgnore,
         en: "Ignore",
         es: "Ignorar",
@@ -19634,6 +19656,9 @@ pub const ROWS: &[Row] = &[
     },
     Row { key: Key::BotsEngineCouldNotStart, en: "This Bot couldn't start.", es: "Este bot no pudo iniciarse.", pt_br: "Este bot não conseguiu iniciar.", de: "Dieser Bot konnte nicht starten.", fr: "Ce bot n'a pas pu démarrer.", ar: "تعذّر بدء هذا البوت.", zh_hans: "此机器人无法启动。", ja: "このボットを開始できませんでした。" },
     Row { key: Key::BotsEngineAgentUnsupported, en: "This agent refused to start with this chat's settings — its model, level or mode. Choose another model, or another agent.", es: "Este agente se negó a iniciar con la configuración de este chat: su modelo, nivel o modo. Elige otro modelo u otro agente.", pt_br: "Este agente se recusou a iniciar com as configurações deste chat: o modelo, o nível ou o modo. Escolha outro modelo ou outro agente.", de: "Dieser Agent hat den Start mit den Einstellungen dieses Chats abgelehnt – Modell, Stufe oder Modus. Wähle ein anderes Modell oder einen anderen Agenten.", fr: "Cet agent a refusé de démarrer avec les réglages de cette conversation : son modèle, son niveau ou son mode. Choisissez un autre modèle ou un autre agent.", ar: "رفض هذا الوكيل البدء بإعدادات هذه الدردشة: النموذج أو المستوى أو الوضع. اختر نموذجًا آخر أو وكيلًا آخر.", zh_hans: "此智能体拒绝以此对话的设置启动（模型、级别或模式）。请选择其他模型或其他智能体。", ja: "このエージェントは、このチャットの設定（モデル、レベル、モード）での起動を拒否しました。別のモデルか別のエージェントを選んでください。" },
+    Row { key: Key::BotsEngineMemoryInTrash, en: "This Bot's Memory page is in the Trash.", es: "La página de memoria de este bot está en la papelera.", pt_br: "A página de memória deste bot está na Lixeira.", de: "Die Speicher-Seite dieses Bots liegt im Papierkorb.", fr: "La page Mémoire de ce bot est dans la corbeille.", ar: "صفحة الذاكرة لهذا البوت موجودة في سلة المهملات.", zh_hans: "此机器人的记忆页面在废纸篓中。", ja: "このボットのメモリページはゴミ箱にあります。" },
+    Row { key: Key::BotsEngineRestoreMemory, en: "Restore", es: "Restaurar", pt_br: "Restaurar", de: "Wiederherstellen", fr: "Restaurer", ar: "استعادة", zh_hans: "恢复", ja: "復元" },
+    Row { key: Key::BotsEngineChooseAnotherMemory, en: "Choose another", es: "Elegir otra", pt_br: "Escolher outra", de: "Andere wählen", fr: "En choisir une autre", ar: "اختيار أخرى", zh_hans: "选择其他页面", ja: "別のページを選択" },
     Row { key: Key::BotsEngineStartNew, en: "Start new", es: "Empezar de nuevo", pt_br: "Começar de novo", de: "Neu beginnen", fr: "Recommencer", ar: "بدء جديد", zh_hans: "重新开始", ja: "新しく始める" },
     Row { key: Key::BotsEngineStopWaiting, en: "Stop", es: "Detener", pt_br: "Parar", de: "Stoppen", fr: "Arrêter", ar: "إيقاف", zh_hans: "停止", ja: "停止" },
     Row {

@@ -119,3 +119,16 @@ fn a_background_child_is_created_below_normal_and_a_normal_one_as_before() {
         CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
     );
 }
+
+#[test]
+fn summarize_stderr_tail_keeps_last_non_empty_lines_and_bounds_length() {
+    assert_eq!(summarize_stderr_tail("   \n\n  "), "");
+    assert_eq!(
+        summarize_stderr_tail("line 1\nline 2\nline 3\nline 4\n\n"),
+        "line 2 | line 3 | line 4"
+    );
+    let huge = "x".repeat(STDERR_SUMMARY_CHARS + 50);
+    let summarized = summarize_stderr_tail(&huge);
+    assert_eq!(summarized.chars().count(), STDERR_SUMMARY_CHARS);
+    assert!(summarized.ends_with('…'));
+}

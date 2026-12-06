@@ -1452,11 +1452,12 @@ struct ContentImportSummary {
     reading: Option<crate::reader_offer::ImportReading>,
 }
 
-/// Report progress to the visible import toast and existing non-Evernote
-/// diagnostics. Evernote updates at note boundaries, so its routine progress
-/// is deliberately not an unconditional per-note log.
+/// Report progress to the visible import toast and to the process log. The
+/// toast gets every update; the log gets one line when a stage is entered,
+/// because an export updates at every note and the stage a stalled import was
+/// in is the fact a report needs.
 struct ContentImportProgress {
-    format: &'static str,
+    stages: crate::import_log::StageLog,
     tx: mpsc::Sender<ImportMessage>,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     cancellation: Arc<koru_import::CancellationToken>,
@@ -1464,15 +1465,7 @@ struct ContentImportProgress {
 
 impl koru_import::ImportProgress for ContentImportProgress {
     fn update(&self, stage: koru_import::ImportStage, completed: usize, total: Option<usize>) {
-        if self.format != "evernote" {
-            let total_label = total
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".into());
-            println!(
-                "[Koru][import] format={} stage={stage:?} completed={completed} total={total_label}",
-                self.format
-            );
-        }
+        self.stages.note(stage, total);
         let _ = self.tx.send(ImportMessage::ContentProgress {
             stage,
             completed,
@@ -10504,6 +10497,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.push_entries();
                 self.invalidate_everywhere();
             }
+            PaneRequest::RestoreDocumentIn {
+                workspace,
+                document,
+            } => {
+                if let Err(e) = self
+                    .runtime
+                    .workspace
+                    .restore_document_in(workspace, document)
+                {
+                    crate::attach_debug!(
+                        "shell restore_document_in failed workspace={} id={} err={e}",
+                        workspace.to_storage(),
+                        document.to_storage()
+                    );
+                    self.report(
+                        ErrorReport::new("Couldn't restore that", "Nothing was changed.")
+                            .with_details(e),
+                    );
+                }
+                self.push_entries();
+                self.invalidate_everywhere();
+            }
             PaneRequest::PurgeDocuments(ids) => {
                 let lang = koru_i18n::Lang::for_system(
                     koru_window::system_locale::system_locale().as_deref(),
@@ -10720,7 +10735,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             PaneRequest::ImportFiles(selection) => {
-                self.import_content(source, "files", selection);
+                self.import_added_files(source, selection);
             }
             PaneRequest::ImportFileAttachments { paths, document } => {
                 if !self.import_busy
@@ -10805,6 +10820,70 @@ Nothing was written. The store starts on demand, so this usually means it could 
         true
     }
 
+    /// Files somebody *added* (the file picker, the Import Files menu row, a
+    /// paste of copied files), each sent to the importer that reads it.
+    ///
+    /// Most of what is added is only a file and goes to the file importer in
+    /// one batch, as before. A source an importer reads goes to that importer
+    /// instead ([`crate::formats::added_file_format`] says which and why), so
+    /// an export is imported and never stored whole as a blob.
+    ///
+    /// A mixed selection is several imports, and they run one after another
+    /// through the queue a multi-file drop already uses. Attaching a file to a
+    /// node or a page does not come through here: an attachment is kept as the
+    /// file it is, whatever its extension.
+    fn import_added_files(&mut self, source: WindowId, selection: crate::ImportSourceSelection) {
+        if self.import_busy {
+            return;
+        }
+        let paths = match selection {
+            crate::ImportSourceSelection::Files(paths) => paths,
+            crate::ImportSourceSelection::Picker => {
+                let Some(descriptor) = crate::formats::import_descriptor("files") else {
+                    return;
+                };
+                let Some(paths) = self.pick_import_files("files", descriptor, &[]) else {
+                    return;
+                };
+                paths
+            }
+        };
+        if paths
+            .iter()
+            .all(|path| crate::formats::added_file_format(path).is_none())
+        {
+            self.import_content(source, "files", crate::ImportSourceSelection::Files(paths));
+            return;
+        }
+        for path in paths {
+            let format = crate::formats::added_file_format(&path).unwrap_or("files");
+            tracing::info!(format, "an added file was routed to its importer");
+            queue_content_drop(&mut self.pending_content_drops, source, format, path);
+        }
+        self.start_pending_content_drop();
+    }
+
+    /// The native multi-file picker for a format that reads files.
+    fn pick_import_files(
+        &self,
+        format: &str,
+        descriptor: &'static koru_import::ImporterDescriptor,
+        extensions: &'static [&'static str],
+    ) -> Option<Vec<PathBuf>> {
+        let filter = crate::dialogs::FileFilter {
+            name: descriptor.name,
+            extensions,
+        };
+        let lang =
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+        crate::dialogs::pick_open_files(
+            crate::formats::import_picker_title(format, lang).unwrap_or(descriptor.picker_title),
+            &[filter],
+            None,
+            self.primary_window(),
+        )
+    }
+
     /// Pick/accept files, convert them off the event loop and atomically add
     /// each successful document to the current workspace.
     fn import_content(
@@ -10834,23 +10913,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 };
                 match descriptor.source {
                     koru_import::SourceRequest::File { extensions }
-                    | koru_import::SourceRequest::Files { extensions } => {
-                        let filter = crate::dialogs::FileFilter {
-                            name: descriptor.name,
-                            extensions,
-                        };
-                        let lang = koru_i18n::Lang::for_system(
-                            koru_window::system_locale::system_locale().as_deref(),
-                        );
-                        crate::dialogs::pick_open_files(
-                            crate::formats::import_picker_title(format, lang)
-                                .unwrap_or(descriptor.picker_title),
-                            &[filter],
-                            None,
-                            self.primary_window(),
-                        )
-                        .map(koru_import::ImportSource::Files)
-                    }
+                    | koru_import::SourceRequest::Files { extensions } => self
+                        .pick_import_files(format, descriptor, extensions)
+                        .map(koru_import::ImportSource::Files),
                     // Remote sources have no file dialog: the importer
                     // authenticates and opens its own picker on the worker.
                     koru_import::SourceRequest::Google => Some(koru_import::ImportSource::Google),
@@ -10899,50 +10964,54 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-import-content".into())
             .spawn(move || {
+                let started = std::time::Instant::now();
                 match &import_source {
                     koru_import::ImportSource::Files(paths) => {
-                        println!(
-                            "[Koru][import] started format={format} workspace={} sources={}",
-                            store_workspace.to_storage(),
-                            paths.len()
+                        tracing::info!(
+                            format,
+                            workspace = %store_workspace.to_storage(),
+                            sources = paths.len(),
+                            source_bytes = crate::import_log::source_bytes(paths),
+                            "import started"
                         );
                     }
                     koru_import::ImportSource::Directory(_) | koru_import::ImportSource::Google => {
-                        println!(
-                            "[Koru][import] started format={format} workspace={}",
-                            store_workspace.to_storage()
+                        tracing::info!(
+                            format,
+                            workspace = %store_workspace.to_storage(),
+                            "import started"
                         );
                     }
                 }
                 let progress = ContentImportProgress {
-                    format,
+                    stages: crate::import_log::StageLog::new(format),
                     tx: tx.clone(),
                     proxy: proxy.clone(),
                     cancellation,
                 };
-                let result: Result<ContentImportSummary, koru_import::ImportError> = (|| {
-                    let registry = koru_import::ImportRegistry::new(crate::formats::importers(oauth_credentials))
-                        .map_err(|error| error.to_string())?;
+                let work = || -> Result<ContentImportSummary, koru_import::ImportError> {
+                    let registry = koru_import::ImportRegistry::new(crate::formats::importers(
+                        oauth_credentials,
+                    ))
+                    .map_err(|error| error.to_string())?;
                     let importer = registry
                         .get(format)
                         .ok_or_else(|| format!("no importer is registered for {format}"))?;
                     let prepared = importer
-                        .inspect(
-                            import_source,
-                            &progress,
-                        )
+                        .inspect(import_source, &progress)
                         .map_err(|error| error.to_string())?;
                     if koru_import::ImportProgress::cancelled(&progress) {
                         return Err(koru_import::ImportError::cancelled());
                     }
                     let preview = prepared.preview();
                     let has_deleted = preview_contains_trashed(&preview.documents);
-                    println!(
-                        "[Koru][import] inspected format={format} documents={} nodes={} images={} warnings={}",
-                        preview.document_count,
-                        preview.node_count,
-                        preview.image_count,
-                        preview.warnings.len()
+                    tracing::info!(
+                        format,
+                        documents = preview.document_count,
+                        nodes = preview.node_count,
+                        images = preview.image_count,
+                        warnings = preview.warnings.len(),
+                        "import inspected"
                     );
                     let client = client_at(root.as_deref()).map_err(|error| error.to_string())?;
                     let store_capabilities = client
@@ -10964,11 +11033,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     // count of pictures and PDFs it brought is taken here
                     // (OCR Plan 3.3) — a number, never a name.
                     let blobs = crate::reader_offer::CountingBlobSink::new(&store_blobs);
-                    let tags = StoreTagSink::new(
-                        segment,
-                        root.clone(),
-                        store_workspace,
-                    );
+                    let tags = StoreTagSink::new(segment, root.clone(), store_workspace);
                     let context = koru_import::ImportContext {
                         target_profile: store_profile,
                         target_workspace: Some(store_workspace),
@@ -10979,14 +11044,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let product = after_deleted_import_capability_check(
                         has_deleted,
                         &store_capabilities,
-                        || prepared.build(
-                            koru_import::ImportOptions {
-                                identity: koru_import::IdentityMode::Copy,
-                                accept_warnings: true,
-                            },
-                            &context,
-                            &progress,
-                        ),
+                        || {
+                            prepared.build(
+                                koru_import::ImportOptions {
+                                    identity: koru_import::IdentityMode::Copy,
+                                    accept_warnings: true,
+                                },
+                                &context,
+                                &progress,
+                            )
+                        },
                     )?;
                     if koru_import::ImportProgress::cancelled(&progress) {
                         return Err(koru_import::ImportError::cancelled());
@@ -10996,11 +11063,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             "that importer produced a workspace instead of documents".into()
                         );
                     };
-                    println!(
-                        "[Koru][import] converted format={format} documents={} warnings={}",
-                        content.documents.len(),
-                        content.warnings.len()
+                    tracing::info!(
+                        format,
+                        documents = content.documents.len(),
+                        warnings = content.warnings.len(),
+                        "import converted"
                     );
+                    crate::import_log::warnings(format, &content.warnings);
                     // Every blob is stored by now. If any was a picture or a
                     // PDF, ask the reader's state once so the Store reads its
                     // catalog while the documents are written, and the
@@ -11063,10 +11132,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             continue;
                         }
                         if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
-                            document.snapshot = remap_imported_file_references(
-                                &document.snapshot,
-                                &file_remap,
-                            )?;
+                            document.snapshot =
+                                remap_imported_file_references(&document.snapshot, &file_remap)?;
                         }
                         let trashed_at = document.trashed.then(|| {
                             document
@@ -11107,19 +11174,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     files.push((id, document.title));
                                     if let Some((hash, node)) = file_locator {
                                         known_files.entry(hash).or_default().push(KnownFile {
-                                                document: id,
-                                                node,
-                                                title: files.last().unwrap().1.clone(),
-                                            });
+                                            document: id,
+                                            node,
+                                            title: files.last().unwrap().1.clone(),
+                                        });
                                     }
                                 }
                             }
-                            Err(error) => {
-                                warning_groups
-                                    .entry(document.source)
-                                    .or_default()
-                                    .push(error.to_string())
-                            }
+                            Err(error) => warning_groups
+                                .entry(document.source)
+                                .or_default()
+                                .push(error.to_string()),
                         }
                     }
                     if succeeded == 0 && already_known == 0 {
@@ -11143,34 +11208,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
                         for failed in failed_import_documents(
-                                store_workspace,
-                                fallback_parent,
-                                &source_roots,
-                                warning_groups,
-                                lang,
-                            ) {
+                            store_workspace,
+                            fallback_parent,
+                            &source_roots,
+                            warning_groups,
+                            lang,
+                        ) {
                             match failed {
-                            Ok(failed) => {
-                                let source = failed.source.clone();
-                                if let Err(error) = client.import_document_at_position(
-                                    store_workspace,
-                                    failed.id,
-                                    &failed.title,
-                                    &failed.kind,
-                                    None,
-                                    failed.parent,
-                                    Some(0),
-                                    failed.snapshot,
-                                ) {
-                                    warnings.push(format!(
-                                        "{}: FAILED could not be created: {error}",
-                                        source.display()
-                                    ));
+                                Ok(failed) => {
+                                    let source = failed.source.clone();
+                                    if let Err(error) = client.import_document_at_position(
+                                        store_workspace,
+                                        failed.id,
+                                        &failed.title,
+                                        &failed.kind,
+                                        None,
+                                        failed.parent,
+                                        Some(0),
+                                        failed.snapshot,
+                                    ) {
+                                        warnings.push(format!(
+                                            "{}: FAILED could not be created: {error}",
+                                            source.display()
+                                        ));
+                                    }
                                 }
-                            }
-                            Err(error) => {
-                                warnings.push(format!("FAILED could not be created: {error}"));
-                            }
+                                Err(error) => {
+                                    warnings.push(format!("FAILED could not be created: {error}"));
+                                }
                             }
                         }
                     }
@@ -11194,21 +11259,35 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         warnings,
                         reading,
                     })
-                })();
+                };
+                // Guarded: a panic in there used to end the thread without an
+                // answer, and the window waited on it for good.
+                let result = crate::import_log::guarded(work);
+                let elapsed_ms = started.elapsed().as_millis() as u64;
                 match &result {
-                    Ok(summary) => println!(
-                        "[Koru][import] completed format={format} root={} files={} imported={} already_known={} partial_failures={} pictures_and_scans={}",
-                        summary.root.id().to_storage(),
-                        summary.files.len(),
-                        summary.imported,
-                        summary.already_known,
-                        summary.had_failures,
-                        summary
+                    Ok(summary) => tracing::info!(
+                        format,
+                        root = %summary.root.id().to_storage(),
+                        files = summary.files.len(),
+                        imported = summary.imported,
+                        already_known = summary.already_known,
+                        partial_failures = summary.had_failures,
+                        warnings = summary.warnings.len(),
+                        pictures_and_scans = summary
                             .reading
                             .as_ref()
-                            .map_or(0, |reading| reading.pictures_and_scans)
+                            .map_or(0, |reading| reading.pictures_and_scans),
+                        elapsed_ms,
+                        "import completed"
                     ),
-                    Err(_) => println!("[Koru][import] failed format={format}"),
+                    Err(_) if koru_import::ImportProgress::cancelled(&progress) => {
+                        tracing::info!(format, elapsed_ms, "import cancelled")
+                    }
+                    // The reason, in the log a person sends: until now it was
+                    // only behind *Details* on their own screen.
+                    Err(error) => {
+                        tracing::error!(format, elapsed_ms, error = %error, "import failed")
+                    }
                 }
                 let _ = tx.send(ImportMessage::ContentImported(result));
                 let _ = proxy.send_event(Wake::Import);

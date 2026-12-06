@@ -108,7 +108,11 @@ pub fn run_supervised(explicit_root: Option<&Path>) -> Result<(), String> {
     );
     tracing::info!(
         target: "koru::delegate",
-        version = env!("CARGO_PKG_VERSION"),
+        // The release this build was stamped as. The Cargo package version
+        // is the same in every build and names nothing a report can use.
+        version = koru_channel::build_info().version,
+        build = koru_channel::build_info().build_number,
+        channel = koru_channel::build_info().channel,
         pid = std::process::id(),
         launch = %bootstrap.launch_id,
         "delegate worker started"

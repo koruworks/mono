@@ -84,9 +84,9 @@ option even when quoted; to name a literal directory `--mcp`, use `.\--mcp`.
 
 ## Serve fewer tools
 
-The bridge serves every Koru tool by default, which costs an agent about
-5,400 tokens of its context at the start of every session. If it only needs
-some of them, add `--toolsets` with the groups it needs after `serve --stdio`:
+The bridge serves every Koru tool by default (39 tools, about 10,600 tokens of
+context at the start of a session). If an agent only needs some of them, add
+`--toolsets` with the groups it needs after `serve --stdio`:
 
 ```bat
 claude mcp add --scope user koru -- <repo>\target\debug\koru-mcp.exe serve --stdio --toolsets docs,tasks
@@ -94,13 +94,22 @@ claude mcp add --scope user koru -- <repo>\target\debug\koru-mcp.exe serve --std
 
 The toolsets are `docs` (documents: find, read, create, edit, images,
 extraction), `files`, `versions` (saved versions), `tasks` (list tasks, and
-complete, reopen, re-date or re-prioritise one — on its own, without `docs`),
-`chat`, and `bots`; the documentation and the workspace list are always on. A tool from a group that
-is left out is not listed, and if the agent calls it anyway the call comes
-back as an error result the agent reads, naming the group and the
-`--toolsets` value that would serve it. `koru.bat mcp-add` registers every toolset; the table of
-sizes and the rules are under *Toolsets* in
-[MCP.md](../../crates/koru-mcp-server/MCP.md#toolsets).
+complete, reopen, re-date or re-prioritize one — on its own, without `docs`),
+`chat` (read-only Koru AI chats), `mini-apps` (native task and document mini
+apps), `routines` (read-only Bot routine list), `memory` (read-only Bot memory
+and seen lists), and `bots` (list, create, and message Bots, list and read
+their conversations); `core` (`get_documentation` and `list_workspaces`) is
+always on. A tool from a group that is left out is not listed, and if the agent
+calls it anyway the call comes back as an error result the agent reads, naming
+the group and the `--toolsets` value that would serve it. `koru.bat mcp-add`
+registers every toolset; the table of sizes and the rules are under *Toolsets*
+in [MCP.md](../../crates/koru-mcp-server/MCP.md#toolsets).
+
+On Windows desktop, `koru-mcp.exe` is a thin stdio relay to Koru Agent's
+supervised MCP worker (`koru-agent.exe --worker mcp`), which owns session
+isolation, gateway reconnection, image uploads, and private Bot-service calls.
+Run `koru-mcp.exe doctor` (with `--root <path>` for an isolated root) to check
+worker, gateway, and Bots service reachability.
 
 ## Configure Claude
 

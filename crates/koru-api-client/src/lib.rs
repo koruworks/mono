@@ -10,7 +10,7 @@ use std::io::Write;
 #[cfg(feature = "ai")]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bytes::Bytes;
 #[cfg(feature = "ai")]
@@ -204,25 +204,74 @@ impl GatewaySession {
     }
 }
 
-fn http_client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("build the bounded gateway HTTP client")
+/// A process-wide HTTP adapter, built on first use and cloned after.
+///
+/// **One per timeout policy for the whole process, and a failure is an
+/// answer.** Each blocking `reqwest` client owns a thread and an event loop,
+/// which costs file descriptors before any connection is open. Built once per
+/// [`Client`], a window's readers and workers spent a macOS app's 256
+/// descriptors on adapters alone, and the constructor then *panicked* with
+/// `Too many open files` on whichever thread asked next: an import worker
+/// died that way and left its progress notice up for good. A clone shares the
+/// thread, the event loop and the pool. The bearer is a header on each
+/// request, so no session is shared by sharing the adapter.
+///
+/// A build that fails is returned as [`Code::StoreUnreachable`] and is not
+/// remembered, so the next caller tries again instead of inheriting it.
+fn shared_adapter(
+    slot: &'static OnceLock<reqwest::blocking::Client>,
+    what: &str,
+    build: impl FnOnce() -> reqwest::Result<reqwest::blocking::Client>,
+) -> Result<reqwest::blocking::Client> {
+    if let Some(shared) = slot.get() {
+        return Ok(shared.clone());
+    }
+    let built = build().map_err(|error| {
+        Error::new(
+            Code::StoreUnreachable,
+            format!("could not build the {what}: {}", error_chain(&error)),
+        )
+    })?;
+    Ok(slot.get_or_init(|| built).clone())
 }
 
-fn stream_http_client() -> reqwest::blocking::Client {
+/// An error with every cause behind it. `reqwest`'s builder error prints as
+/// `builder error` and keeps the reason that matters, the operating system's,
+/// one `source()` down.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+fn http_client() -> Result<reqwest::blocking::Client> {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    shared_adapter(&SHARED, "gateway HTTP client", || {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+    })
+}
+
+fn stream_http_client() -> Result<reqwest::blocking::Client> {
     // **An explicit read limit.** A blocking client left unset reads with a
     // 30 s default, and an agent can be silent longer than that while it
     // thinks or waits on a permission: the stream was cut and the window said
     // *Connection interrupted*. The gateway now sends a keep-alive comment
     // every 15 s, so 60 s of nothing at all means the connection is gone.
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .expect("build the bounded gateway stream client")
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    shared_adapter(&SHARED, "gateway stream client", || {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+    })
 }
 
 impl Client {
@@ -432,6 +481,11 @@ impl Client {
             refresh_gate: Mutex::new(()),
             renewal,
         });
+        // Before the Store adapter, so a process that cannot build one comes
+        // back with an error here; the Store adapter's own build has no error
+        // path and would panic on the same condition.
+        let http = http_client()?;
+        let stream_http = stream_http_client()?;
         let store = match gateway.renewal.is_some() {
             true => {
                 let session = Arc::clone(&gateway);
@@ -446,8 +500,8 @@ impl Client {
             store,
             capabilities,
             gateway: Some(gateway),
-            http: Some(http_client()),
-            stream_http: Some(stream_http_client()),
+            http: Some(http),
+            stream_http: Some(stream_http),
         })
     }
 

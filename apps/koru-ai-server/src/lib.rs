@@ -26,7 +26,7 @@ pub use chat_tools::scripted_native_refinement;
 pub use chat_tools::{scripted_mcp_creation, scripted_mcp_refinement};
 mod worker;
 
-pub use chat_tools::{AiToolDispatcher, ChatToolAdapter};
+pub use chat_tools::{AiToolDispatcher, ChatToolAdapter, invoke_profile_chat_tool};
 pub use store_context::StoreContextAdapter;
 pub use store_tools::pinned::{PinnedPage, PinnedReadError, PinnedUnavailable, read_pinned_page};
 pub use store_tools::{

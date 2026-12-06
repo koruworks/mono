@@ -160,3 +160,44 @@ fn a_failed_starts_line_closes_and_the_next_failure_shows_again() {
     fail(&mut view, "needs_you");
     assert_eq!(view.footer_line(), Some(could_not_start));
 }
+
+#[test]
+fn trashed_memory_page_explains_why_and_offers_restore_and_choose_another() {
+    let (mut view, commands, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    let managed = view.managed.as_mut().unwrap();
+    managed.snapshot.turns[0].session = None;
+    managed.snapshot.turns[0].details = serde_json::json!({"setup_failure": "memory_in_trash"});
+
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(
+            view.lang,
+            koru_i18n::Key::BotsEngineMemoryInTrash
+        ))
+    );
+    assert_eq!(
+        view.footer_link_kinds(),
+        vec![
+            FooterLink::Failure(FailureAction::RestoreMemory),
+            FooterLink::Failure(FailureAction::ChooseMemory),
+        ]
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(view.run_failure_action(FailureAction::RestoreMemory));
+    assert_eq!(
+        view.take_memory_trash_action(),
+        Some(MemoryTrashAction::Restore)
+    );
+    assert!(view.run_failure_action(FailureAction::ChooseMemory));
+    assert_eq!(
+        view.take_memory_trash_action(),
+        Some(MemoryTrashAction::ChooseAnother)
+    );
+    assert!(view.retry_memory_in_trash());
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Retry { turn: retried, fresh: false, .. }, .. })
+            if retried == turn.id
+    ));
+}

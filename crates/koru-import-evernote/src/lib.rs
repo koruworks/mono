@@ -10,6 +10,7 @@
 mod debug;
 mod enex;
 mod enml;
+mod entities;
 mod resources;
 mod stage;
 
@@ -22,7 +23,7 @@ use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use enex::{ParsedSource, SourceOutcome, parse_enex, parse_enex_content};
-use enml::{EnmlError, LinkContext, NoteResource, convert_note_with_resources, validate_note};
+use enml::{LinkContext, NoteResource, convert_note_with_resources};
 use koru_core::TagId;
 use koru_core::explore::KIND_DOCUMENT;
 use koru_core::node::Node;
@@ -323,32 +324,21 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
         snapshot: title_snapshot(workspace, container_title)?,
     });
 
+    // The envelope is read to its end before anything is staged: a refusal
+    // found after the ten-thousandth note must leave nothing of the first ten
+    // thousand behind. Only the envelope can refuse the source. A note that
+    // cannot be imported is decided below, where it is left out on its own.
     let mut input = input;
-    let mut enml_security_rejected = false;
-    let security_pass = parse_enex_content(
-        &mut input,
-        &plan.path,
-        &NoExternalEntityFetcher,
-        |parsed_note, content| {
+    let security_pass =
+        parse_enex_content(&mut input, &plan.path, &NoExternalEntityFetcher, |_, _| {
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
             }
-            if enml_security_rejected {
-                return Ok(());
-            }
-            match validate_note(content) {
-                Ok(()) | Err(EnmlError::Malformed(_)) => {}
-                Err(EnmlError::Security) => enml_security_rejected = true,
-                Err(EnmlError::Build(error)) => return Err(error),
-            }
-            let _ = parsed_note;
             Ok(())
-        },
-    )?;
+        })?;
 
     if plan.outcome == SourceOutcome::SecurityRejected
         || security_pass.outcome == SourceOutcome::SecurityRejected
-        || enml_security_rejected
     {
         warnings.extend(security_pass.warnings);
         if !warnings.iter().any(|warning| {
@@ -377,7 +367,6 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
         ImportError::new(format!("could not rewind {}: {error}", plan.path.display()))
     })?;
 
-    enml_security_rejected = false;
     let parsed = parse_enex_content(
         &mut input,
         &plan.path,
@@ -392,9 +381,6 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
             }
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
-            }
-            if enml_security_rejected {
-                return Ok(());
             }
             let Some(note) = plan
                 .notes
@@ -495,19 +481,22 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                         stage.push_warning(warning);
                     }
                 }
-                Err(EnmlError::Security) => enml_security_rejected = true,
-                Err(EnmlError::Malformed(message)) => {
+                // One note, left out and named. Whatever it was, it is this
+                // note's: the notes before it are staged and the ones after it
+                // are still to come.
+                Err(error) => {
+                    debug::warning(koru_import::ImportWarningCode::EvernoteNoteOmitted);
                     stage.push_warning(koru_import::ImportWarning {
                         source: plan.path.clone(),
-                        code: Some(koru_import::ImportWarningCode::EvernoteUnknownElement),
-                        arguments: Vec::new(),
+                        code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
+                        arguments: vec![(note.ordinal + 1).to_string(), note.title.clone()],
                         message: format!(
-                            "note {} had malformed ENML and was omitted: {message}",
-                            note.ordinal + 1
+                            "note {} was left out: {}",
+                            note.ordinal + 1,
+                            error.reason()
                         ),
                     });
                 }
-                Err(EnmlError::Build(error)) => return Err(error),
             }
             Ok(())
         },
@@ -515,7 +504,6 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
 
     if plan.outcome == SourceOutcome::SecurityRejected
         || parsed.outcome == SourceOutcome::SecurityRejected
-        || enml_security_rejected
     {
         warnings.extend(parsed.warnings);
         if !warnings.iter().any(|warning| {

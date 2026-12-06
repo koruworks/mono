@@ -770,20 +770,23 @@ impl Catalog {
     /// the first — and never swaps the agent afterwards: the person sees it
     /// and its readiness (S8, `BotView::seed_agent`).
     pub(crate) fn preferred(&self, settings: &AgentSettings) -> Option<AiProviderId> {
-        let agents = self.control_agents(settings);
-        let shown: Vec<&Agent<'_, AiProviderId>> =
-            agents.iter().filter(|agent| !agent.hidden).collect();
-        settings
-            .default_agent
-            .as_deref()
-            .and_then(|key| shown.iter().find(|agent| agent.key == Some(key)))
-            .or_else(|| {
-                shown
-                    .iter()
-                    .find(|agent| agent.readiness == Some(Readiness::Ready))
+        let candidates: Vec<koru_ai_core::bots::AgentCandidate> = self
+            .agents()
+            .iter()
+            .map(|agent| koru_ai_core::bots::AgentCandidate {
+                id: agent.id.clone(),
+                key: agent.key.clone(),
+                ready: self.readiness(&agent.id) == Some(Readiness::Ready),
             })
-            .or_else(|| shown.first())
-            .map(|agent| agent.id.clone())
+            .collect();
+        koru_ai_core::bots::select_preferred_agent(
+            &candidates,
+            koru_ai_core::bots::AgentPreferences {
+                default_agent: settings.default_agent.as_deref(),
+                order: &settings.order,
+                hidden: &settings.hidden,
+            },
+        )
     }
 }
 

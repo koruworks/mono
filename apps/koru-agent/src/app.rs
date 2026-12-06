@@ -4510,6 +4510,7 @@ impl Agent {
                     owns_the_machine: self.machine_input_enabled,
                     sync: self.sync_status.clone(),
                     reminders: reminder_diagnostics(&self.reminder_report),
+                    workers: worker_diagnostics(self.session_lifecycle.as_ref()),
                 };
                 self.reply(connection, id, body);
             }
@@ -5128,6 +5129,7 @@ impl Agent {
             .spawn(move || {
                 // The delegate worker first: it reaches the gateway, and a
                 // run's last commit must not race the Store it goes to.
+                crate::mcp_host::stop();
                 crate::bots_host::stop();
                 if let Some(delegate) = crate::delegate_host::current() {
                     routing_log.event(format_args!(
@@ -6480,6 +6482,35 @@ fn merge_reminder_report(
     }
     let changed = next.failure != current.failure;
     (next, changed)
+}
+
+fn worker_diagnostics(
+    session_lifecycle: Option<&crate::session_host::Lifecycle>,
+) -> Vec<koru_agent_wire::WorkerDiagnostic> {
+    let mut out = Vec::new();
+    let mut push = |report: koru_agent_worker::supervisor::StatusReport| {
+        out.push(koru_agent_wire::WorkerDiagnostic {
+            role: report.role.to_owned(),
+            state: format!("{:?}", report.state).to_ascii_lowercase(),
+            last_error: report.last_error,
+        });
+    };
+    if let Some(supervisor) = crate::gateway_host::current() {
+        push(supervisor.status());
+    }
+    if let Some(supervisor) = crate::delegate_host::current() {
+        push(supervisor.status());
+    }
+    if let Some(report) = crate::bots_host::status() {
+        push(report);
+    }
+    if let Some(report) = crate::mcp_host::status() {
+        push(report);
+    }
+    if let Some(lifecycle) = session_lifecycle {
+        push(lifecycle.status());
+    }
+    out
 }
 
 fn reminder_diagnostics(

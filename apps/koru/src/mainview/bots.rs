@@ -1030,17 +1030,20 @@ impl MainView {
         } else {
             Vec::new()
         };
+        let have_recents = !recents.is_empty();
         let TabView::Bot(view) = self.active_view() else {
             return false;
         };
         let mut changed = view.set_picker_context(workspaces);
-        changed |= view.feed_picker_recents(recents);
-        let Some(request) = view.take_picker_search() else {
+        if have_recents {
+            changed |= view.feed_picker_recents(recents);
+        }
+        let Some(request) = view
+            .take_picker_search()
+            .and_then(|r| r.with_document_fallback(have_recents))
+        else {
             return changed;
         };
-        if request.query.trim().is_empty() {
-            return changed;
-        }
         let scope = request
             .workspaces
             .into_iter()
@@ -1102,6 +1105,7 @@ impl MainView {
         let mut created = false;
         let mut news = Vec::new();
         let mut creations = Vec::new();
+        let mut restore_memory_requests = Vec::new();
         let mut conversation_titles = Vec::new();
         for (_, group) in self.panes.iter_groups_mut() {
             let mut relabeled = false;
@@ -1161,6 +1165,9 @@ impl MainView {
                     if let Some(creation) = view.take_creation_news() {
                         creations.push(creation);
                     }
+                    if let Some((workspace, document)) = view.take_restore_memory_request() {
+                        restore_memory_requests.push((workspace, document));
+                    }
                     // Its conversations' titles, so the roster's activity
                     // rows say the same words as the list's rows.
                     conversation_titles.extend(view.conversation_titles());
@@ -1207,6 +1214,13 @@ impl MainView {
         // roster's Unfinished group says so at once, shown or not (the
         // second window run: it appeared only once the roster was shown
         // again).
+        for (workspace, document) in restore_memory_requests {
+            self.ask_pane(koru_workspace_host::PaneRequest::RestoreDocumentIn {
+                workspace,
+                document,
+            });
+            moved = true;
+        }
         for creation in creations {
             moved |= self.explore.bots_mut().know_creation(creation);
         }

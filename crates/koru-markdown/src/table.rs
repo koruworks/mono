@@ -209,11 +209,12 @@ fn layout_cell(
             );
         }
     }
+    let underline = styles.link_underline_color();
     for link in links {
         let range = link.range.clone();
         builder.push(StyleProperty::Underline(true), range.clone());
         builder.push(
-            StyleProperty::UnderlineBrush(Some(Brush(theme::p().accent))),
+            StyleProperty::UnderlineBrush(Some(Brush(underline))),
             range.clone(),
         );
         builder.push(StyleProperty::Brush(Brush(theme::p().accent)), range);
@@ -479,6 +480,15 @@ pub trait CellOverlay {
     }
 }
 
+/// Visual chrome around a laid-out Markdown table.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TableStyle {
+    /// Full cell borders and tinted header row (documents and Markdown reader).
+    Grid,
+    /// No header background and horizontal rules only (chat replies).
+    HorizontalRules,
+}
+
 pub fn draw_grid(
     scene: &mut Scene,
     root: Affine,
@@ -488,7 +498,30 @@ pub fn draw_grid(
     scroll_x: f32,
     overlay: Option<&dyn CellOverlay>,
 ) {
+    draw_grid_styled(
+        scene,
+        root,
+        grid,
+        x,
+        top,
+        scroll_x,
+        overlay,
+        TableStyle::Grid,
+    );
+}
+
+pub fn draw_grid_styled(
+    scene: &mut Scene,
+    root: Affine,
+    grid: &TableGrid,
+    x: f32,
+    top: f32,
+    scroll_x: f32,
+    overlay: Option<&dyn CellOverlay>,
+    style: TableStyle,
+) {
     let mut y = top;
+    let row_count = grid.rows.len();
     for (row_index, row) in grid.rows.iter().enumerate() {
         let height = grid.row_heights[row_index];
         let mut cell_x = x - scroll_x;
@@ -501,13 +534,15 @@ pub fn draw_grid(
                 (cell_x + width) as f64,
                 (y + height) as f64,
             );
-            if row_index == 0 {
+            if style == TableStyle::Grid && row_index == 0 {
                 fill(scene, root, theme::p().code_bg, &cell);
             }
             if let Some(overlay) = overlay {
                 overlay.background(scene, root, rect, row_index, column);
             }
-            stroke(scene, root, theme::p().panel_border, 1.0, &cell);
+            if style == TableStyle::Grid {
+                stroke(scene, root, theme::p().panel_border, 1.0, &cell);
+            }
             if let Some(overlay) = overlay {
                 overlay.under_text(scene, root, rect, row_index, column, layout);
             }
@@ -520,6 +555,15 @@ pub fn draw_grid(
                 None,
             );
             cell_x += width;
+        }
+        if style == TableStyle::HorizontalRules && (row_index == 0 || row_index + 1 < row_count) {
+            let rule_h = theme::BORDER_W as f32;
+            fill(
+                scene,
+                root,
+                theme::p().panel_border,
+                &koru_draw::scene::rect(x - scroll_x, y + height - rule_h, grid.width, rule_h),
+            );
         }
         y += height;
     }
@@ -696,5 +740,40 @@ mod tests {
         // face; requested attributes remain meaningful for every shaped run.
         assert_eq!(first_weight(&grid.rows[0][0]), 700.0);
         assert_eq!(first_weight(&grid.rows[1][0]), Styles::ui().weight());
+    }
+
+    #[test]
+    fn chat_table_links_use_20_percent_underline_and_horizontal_rules_draw() {
+        let source = "| Feature | Link |\n| :--- | :--- |\n| Site | [Koru](https://www.koru.do) |";
+        let mut engine = TextEngine::new();
+        let grid = layout(&mut engine, source, 480.0, Sizing::Fit, &Styles::chat()).unwrap();
+        assert_eq!(first_weight(&grid.rows[0][0]), 700.0);
+        let underline_alpha = grid.rows[1][1]
+            .lines()
+            .flat_map(|line| line.items())
+            .find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => run
+                    .style()
+                    .underline
+                    .as_ref()
+                    .map(|u| u.brush.0.components[3]),
+                _ => None,
+            })
+            .expect("table link underline");
+        assert!(
+            (underline_alpha - crate::CHAT_LINK_UNDERLINE_ALPHA).abs() < 0.01,
+            "table link underline alpha: {underline_alpha}"
+        );
+        let mut scene = Scene::new();
+        draw_grid_styled(
+            &mut scene,
+            Affine::IDENTITY,
+            &grid,
+            0.0,
+            0.0,
+            0.0,
+            None,
+            TableStyle::HorizontalRules,
+        );
     }
 }

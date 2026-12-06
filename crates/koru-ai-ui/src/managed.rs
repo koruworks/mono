@@ -421,23 +421,37 @@ impl State {
         changed
     }
 
+    /// Display label recorded in `content.references` when this message was
+    /// sent to the Bot by an outside MCP client rather than the user directly
+    /// in Koru.
+    pub(crate) fn external_sender(&self, id: MessageId) -> Option<&str> {
+        let target = id.as_uuid();
+        self.messages.values().find_map(|message| {
+            if message.id != target {
+                return None;
+            }
+            message.content.references.iter().find_map(|reference| {
+                (reference.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("external_sender"))
+                .then(|| {
+                    reference
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .flatten()
+            })
+        })
+    }
+
     /// This is a rendering projection. No ordinary AI repository is written,
     /// and provider/model facts absent from the engine history stay absent.
     pub fn transcript(&self) -> ChatTranscript {
         let messages = self
             .messages
             .values()
-            .filter(|m| {
-                m.kind == "words"
-                    && m.sender != "engine"
-                    && !(m.content.body.is_empty()
-                        && m.content.references.iter().any(|r| {
-                            r.get("answer").is_some()
-                                || (!m.sender.starts_with("person:")
-                                    && r.get("notice").and_then(|v| v.as_str())
-                                        == Some("turn_stopped"))
-                        }))
-            })
+            .filter(|m| is_visible_message(m))
             .enumerate()
             .map(|(index, m)| Message {
                 id: MessageId::from_uuid(m.id),
@@ -507,6 +521,24 @@ impl State {
         self.requests_dirty = true;
         true
     }
+}
+
+/// Whether `message` is rendered in [`State::transcript`] (and therefore present
+/// in `ChatSurface::message_layouts`).
+///
+/// Both transcript projection and navigation-card anchoring share this single
+/// predicate so a card or handoff can never anchor `before` a hidden message
+/// (such as an empty approval answer, a `turn_stopped` marker, or an `engine`
+/// message) and fall through to the tail of the conversation.
+pub(crate) fn is_visible_message(m: &wire::Message) -> bool {
+    m.kind == "words"
+        && m.sender != "engine"
+        && !(m.content.body.is_empty()
+            && m.content.references.iter().any(|r| {
+                r.get("answer").is_some()
+                    || (!m.sender.starts_with("person:")
+                        && r.get("notice").and_then(|v| v.as_str()) == Some("turn_stopped"))
+            }))
 }
 
 fn render_blocks(message: &wire::Message) -> Vec<koru_ai_core::MessageBlock> {

@@ -11,8 +11,8 @@ use koru_core::text::Mark;
 use koru_core::{NodeId, WorkspaceId};
 use koru_import::{ImportError, ImportWarning, ImportWarningCode, ImportedDocument};
 use koru_store_core::ids::DocumentId as StoreDocumentId;
+use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, XmlVersion};
 
 use crate::GuidIndex;
 use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_xml};
@@ -53,13 +53,34 @@ pub(crate) struct PendingResourceBinding {
     pub filename: Option<String>,
 }
 
+/// Why one note could not be converted.
+///
+/// **Every one of these leaves out that note and nothing else.** A note is
+/// parsed on its own, from its own text, so nothing a note holds can reach
+/// another note or the envelope around them. Two of these used to cost far
+/// more than the note: an unsafe one refused the whole export, and one the
+/// document model refused ended the import. One note in thirty thousand then
+/// decided whether the other thirty thousand arrived.
 #[derive(Debug)]
 pub(crate) enum EnmlError {
-    /// Rejects the complete ENEX source, including documents already staged.
-    Security,
-    /// Drops only this note; later notes in the same source continue.
+    /// The note breaks an XML safety rule or limit; the text says which.
+    Unsafe(String),
+    /// The note's markup is not well formed.
     Malformed(String),
+    /// The document model refused something the note produced.
     Build(ImportError),
+}
+
+impl EnmlError {
+    /// The reason, for the log and the warning. It names a rule or repeats a
+    /// parser message; it never quotes the note.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::Unsafe(reason) => format!("unsafe markup: {reason}"),
+            Self::Malformed(reason) => format!("malformed markup: {reason}"),
+            Self::Build(error) => format!("could not be built: {error}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -149,7 +170,9 @@ struct InlineBuffer {
 impl InlineBuffer {
     fn append(&mut self, text: &str, state: &InlineState) {
         let start = self.text.len();
-        self.text.push_str(text);
+        let at_edge =
+            self.text.is_empty() || self.text.ends_with(|last: char| last.is_ascii_whitespace());
+        self.text.push_str(&fold_line_breaks(text, at_edge));
         let end = self.text.len();
         if start == end {
             return;
@@ -169,6 +192,45 @@ impl InlineBuffer {
             });
         }
     }
+}
+
+/// Text with every line break folded into the space it stands for.
+///
+/// **A line break in note markup is whitespace, never a new line.** The format
+/// is HTML's: a new line is a `<br>` or a new block, and a newline inside a
+/// run of text is how the source happened to be wrapped. Koru's rows hold one
+/// line each and refuse a newline outright, so text copied through as it was
+/// written made the document model reject the note, and that one note ended
+/// the import of the whole export it came from.
+///
+/// A run of whitespace that contains a line break becomes one space. It
+/// becomes nothing where a space would only repeat one: at the start of a row
+/// or after whitespace already there, which is what `at_edge` says of the text
+/// this continues. Spaces and tabs with no line break in them are left exactly
+/// as they were.
+pub(crate) fn fold_line_breaks(text: &str, at_edge: bool) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\n', '\r']) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut folded = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let run_len = rest
+            .find(|character: char| !character.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(run_len);
+        if !run.contains(['\n', '\r']) {
+            folded.push_str(run);
+        } else if !(folded.is_empty() && at_edge) {
+            folded.push(' ');
+        }
+        let word_len = tail
+            .find(|character: char| character.is_ascii_whitespace())
+            .unwrap_or(tail.len());
+        folded.push_str(&tail[..word_len]);
+        rest = &tail[word_len..];
+    }
+    std::borrow::Cow::Owned(folded)
 }
 
 #[cfg(test)]
@@ -252,9 +314,9 @@ fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
     validate_xml(Cursor::new(enml.as_bytes()), &NoExternalEntityFetcher).map_err(|error| {
         match error {
             XmlSecurityError::Malformed(message) => EnmlError::Malformed(message),
-            XmlSecurityError::ForbiddenDoctype
+            unsafe_xml @ (XmlSecurityError::ForbiddenDoctype
             | XmlSecurityError::ForbiddenEntity(_)
-            | XmlSecurityError::ExternalFetch(_) => EnmlError::Security,
+            | XmlSecurityError::ExternalFetch(_)) => EnmlError::Unsafe(unsafe_xml.to_string()),
         }
     })?;
 
@@ -267,13 +329,13 @@ fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
         match reader.read_event() {
             Ok(Event::Start(start)) => {
                 if stack.len() >= MAX_ENML_DEPTH {
-                    return Err(EnmlError::Security);
+                    return Err(too_deep());
                 }
                 stack.push(element(&reader, &start)?);
             }
             Ok(Event::Empty(start)) => {
                 if stack.len() >= MAX_ENML_DEPTH {
-                    return Err(EnmlError::Security);
+                    return Err(too_deep());
                 }
                 append_element(&mut stack, &mut root, element(&reader, &start)?)?;
             }
@@ -290,7 +352,7 @@ fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
                 append_text(&mut stack, decoded.into_owned())?;
             }
             Ok(Event::GeneralRef(reference)) => {
-                let decoded = decode_reference(reference.as_ref())
+                let decoded = crate::enex::reference_text(reference.as_ref())
                     .ok_or_else(|| EnmlError::Malformed("invalid character reference".into()))?;
                 append_text(&mut stack, decoded)?;
             }
@@ -312,8 +374,8 @@ fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
     root.ok_or_else(|| EnmlError::Malformed("empty ENML".into()))
 }
 
-pub(crate) fn validate_note(enml: &str) -> Result<(), EnmlError> {
-    parse_enml(enml).map(|_| ())
+fn too_deep() -> EnmlError {
+    EnmlError::Unsafe(format!("markup nested deeper than {MAX_ENML_DEPTH} levels"))
 }
 
 fn element(reader: &Reader<&[u8]>, start: &BytesStart<'_>) -> Result<EnmlElement, EnmlError> {
@@ -322,10 +384,12 @@ fn element(reader: &Reader<&[u8]>, start: &BytesStart<'_>) -> Result<EnmlElement
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|error| EnmlError::Malformed(error.to_string()))?;
         let key = String::from_utf8_lossy(attribute.key.local_name().as_ref()).to_ascii_lowercase();
-        let value = attribute
-            .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
-            .map_err(|error| EnmlError::Malformed(error.to_string()))?
-            .into_owned();
+        let raw = reader
+            .decoder()
+            .decode(attribute.value.as_ref())
+            .map_err(|error| EnmlError::Malformed(error.to_string()))?;
+        let value = attribute_text(&raw)
+            .ok_or_else(|| EnmlError::Malformed("invalid reference in an attribute".into()))?;
         attributes.push((key, value));
     }
     Ok(EnmlElement {
@@ -333,6 +397,33 @@ fn element(reader: &Reader<&[u8]>, start: &BytesStart<'_>) -> Result<EnmlElement
         attributes,
         children: Vec::new(),
     })
+}
+
+/// An attribute's value with its references replaced by what they stand for.
+///
+/// The XML reader's own decoder knows only the five built-in names, so a
+/// `title="a&nbsp;b"` made it refuse the element. This uses the same table the
+/// text of a note does. Line breaks and tabs become spaces, as XML says an
+/// attribute's value reads.
+fn attribute_text(raw: &str) -> Option<String> {
+    let mut text = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('&') {
+        push_attribute_run(&mut text, &rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after.find(';')?;
+        text.push_str(&crate::enex::reference_text(after[..end].as_bytes())?);
+        rest = &after[end + 1..];
+    }
+    push_attribute_run(&mut text, rest);
+    Some(text)
+}
+
+fn push_attribute_run(text: &mut String, run: &str) {
+    text.extend(run.chars().map(|character| match character {
+        '\n' | '\r' | '\t' => ' ',
+        other => other,
+    }));
 }
 
 fn append_element(
@@ -359,32 +450,6 @@ fn append_text(stack: &mut [EnmlElement], text: String) -> Result<(), EnmlError>
     };
     parent.children.push(EnmlNode::Text(text));
     Ok(())
-}
-
-fn decode_reference(reference: &[u8]) -> Option<String> {
-    let builtin = match reference {
-        b"amp" => Some('&'),
-        b"lt" => Some('<'),
-        b"gt" => Some('>'),
-        b"apos" => Some('\''),
-        b"quot" => Some('"'),
-        _ => None,
-    };
-    if let Some(character) = builtin {
-        return Some(character.to_string());
-    }
-    let value = if let Some(hex) = reference
-        .strip_prefix(b"#x")
-        .or_else(|| reference.strip_prefix(b"#X"))
-    {
-        u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?
-    } else {
-        std::str::from_utf8(reference.strip_prefix(b"#")?)
-            .ok()?
-            .parse()
-            .ok()?
-    };
-    char::from_u32(value).map(|character| character.to_string())
 }
 
 struct Converter<'a> {

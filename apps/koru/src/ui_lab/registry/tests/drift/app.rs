@@ -1924,6 +1924,11 @@ pub(super) const ROOTS: &[Root] = &[
                 "launched_by",
                 Module::Excluded("support: who launched the Agent"),
             ),
+            ("mcp_host", Module::Excluded("io: the supervised MCP host")),
+            (
+                "mcp_worker",
+                Module::Excluded("io: the supervised MCP relay worker"),
+            ),
             ("network", Module::Excluded("io: networking")),
             (
                 "notification_activation",

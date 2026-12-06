@@ -142,6 +142,16 @@ pub enum Query {
         bot: Uuid,
         list: String,
     },
+    /// Bounded lexicographic page of one seen list with optional literal prefix
+    /// and `after` cursor, matching the Bot `list_seen` contract.
+    SeenPage {
+        bot: Uuid,
+        list: String,
+        #[serde(default)]
+        prefix: String,
+        #[serde(default)]
+        after: Option<String>,
+    },
     /// What the Bot has made, newest first (2026-11-24).
     Artifacts {
         bot: Uuid,

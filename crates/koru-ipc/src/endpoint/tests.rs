@@ -370,11 +370,13 @@ fn the_service_table_names_every_service_constant() {
         crate::BOTS,
         crate::BOT_WORKERS,
         crate::BOT_WORKSPACE,
+        crate::MCP,
+        crate::MCP_BOTS,
     ] {
         assert!(
             crate::SERVICES.contains(&service),
             "{service} is not in SERVICES, so no length budget covers it"
         );
     }
-    assert_eq!(crate::SERVICES.len(), 13);
+    assert_eq!(crate::SERVICES.len(), 15);
 }

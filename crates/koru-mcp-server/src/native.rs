@@ -588,17 +588,48 @@ fn bounded_title(value: &str) -> String {
     value[..end].to_owned()
 }
 
-/// The shared four-tool catalog narrowed before compaction, so discovery never
-/// advertises fields/operations this native semantic owner refuses. Transport
-/// owners may add their operation correlation field; they do not own this list.
+/// Read tools executable through the Bot native workspace boundary.
+///
+/// Versions, mini apps, views, hosted claims and unsupported writes stay
+/// outside this list until their own host adapters and approvals exist.
+pub const NATIVE_READ_TOOLS: &[&str] = &[
+    "get_documentation",
+    "list_workspaces",
+    "list_documents",
+    "search_documents",
+    "read_document",
+    "list_tasks",
+    "list_files",
+    "search_files",
+    "get_file",
+    "read_file",
+    "list_chats",
+    "search_chats",
+    "read_chat",
+];
+
+/// Subset of [`NATIVE_READ_TOOLS`] served by the Profile-scoped chat reader.
+pub const NATIVE_CHAT_READ_TOOLS: &[&str] = &["list_chats", "search_chats", "read_chat"];
+
+/// Write tools executable through the Bot native effect lease/fence path.
+pub const NATIVE_WRITE_TOOLS: &[&str] = &["create_document", "edit_document"];
+
+/// The complete Bot tool catalog (native workspace/chat reads & narrowed writes
+/// plus eligible Bot-domain tools), derived from the shared registry under
+/// [`crate::registry::CatalogSelection::bot_native`]. Write schemas are narrowed
+/// before compaction so discovery never advertises fields or operations this
+/// native semantic owner refuses. Transport owners may add their operation
+/// correlation field; they do not own this list.
 pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
+    let selection = crate::registry::CatalogSelection::bot_native();
     let mut tools = workspace_tool_catalog()
         .into_iter()
+        .chain(crate::bot_tools::definitions(
+            crate::registry::CallerKind::Bot,
+        ))
         .filter(|tool| {
-            matches!(
-                tool.name.as_str(),
-                "search_documents" | "read_document" | "create_document" | "edit_document"
-            )
+            crate::registry::spec(&tool.name)
+                .is_some_and(|entry| crate::registry::is_eligible(entry, &selection))
         })
         .collect::<Vec<_>>();
     for tool in &mut tools {

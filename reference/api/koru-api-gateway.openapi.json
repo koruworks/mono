@@ -21704,6 +21704,40 @@
           },
           {
             "additionalProperties": false,
+            "description": "Bounded lexicographic page of one seen list with optional literal prefix\nand `after` cursor, matching the Bot `list_seen` contract.",
+            "properties": {
+              "after": {
+                "default": null,
+                "nullable": true,
+                "type": "string"
+              },
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "seen_page"
+                ],
+                "type": "string"
+              },
+              "list": {
+                "type": "string"
+              },
+              "prefix": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "list"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "What the Bot has made, newest first (2026-11-24).",
             "properties": {
               "before": {

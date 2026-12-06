@@ -47,7 +47,8 @@ impl ChatSurface {
     /// fails says so again though its words are the same.
     fn footer_notice_key(&self, line: &str) -> String {
         let failed = self
-            .failed_start()
+            .memory_in_trash_start()
+            .or_else(|| self.failed_start())
             .or_else(|| self.unsupported_start())
             .filter(|_| self.managed_line() == Some(line));
         match failed {

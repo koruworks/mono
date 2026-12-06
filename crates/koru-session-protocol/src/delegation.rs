@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{SessionSummary, TokenParseError};
 
-/// The most tools one delegated launch may allow. A run gets a handful of
-/// Koru tools, never a catalogue.
-pub const MAX_MCP_TOOLS: usize = 32;
+/// The most tools one delegated launch may allow. A bounded wire allocation
+/// guard; toolsets control which tools a session receives.
+pub const MAX_MCP_TOOLS: usize = 128;
 /// The longest endpoint or resume token the wire carries. Both are opaque
 /// to Koru and neither is ever printed.
 pub const MAX_OPAQUE_LAUNCH_BYTES: usize = 512;

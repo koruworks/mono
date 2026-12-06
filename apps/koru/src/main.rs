@@ -786,7 +786,11 @@ fn main() {
                 let _ = koru_workspace::store::link::set_diagnostic_sink(store_sync_diagnostic);
                 tracing::info!(
                     target: "koru::startup",
-                    version = env!("CARGO_PKG_VERSION"),
+                    // The release this build was stamped as. The Cargo package version
+                    // is the same in every build and names nothing a report can use.
+                    version = koru_channel::build_info().version,
+                    build = koru_channel::build_info().build_number,
+                    channel = koru_channel::build_info().channel,
                     pid = std::process::id(),
                     executable = %std::env::current_exe()
                         .map(|path| path.display().to_string())

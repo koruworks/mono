@@ -103,15 +103,20 @@ impl ChatSurface {
         index: usize,
     ) -> Rect {
         let rect = action_rect(card, index);
-        // The person's own card: its actions sit to its left, level with
-        // its foot, as a message app has them.
+        // The person's own card sits on the right, so its actions sit to its
+        // left; an external-agent card sits on the left, so its actions sit
+        // to its right.
         if message.role == ChatRole::User {
             let gap = Space::S0_5.px(Profile::Desktop);
-            let count = self.reply_actions(message).count();
-            let x = card.x
-                - Space::S1_5.px(Profile::Desktop)
-                - (count - index) as f32 * (ACTION_H + gap)
-                + gap;
+            let x = if message.is_external_sender() {
+                card.x + card.w + Space::S1_5.px(Profile::Desktop) + index as f32 * (ACTION_H + gap)
+            } else {
+                let count = self.reply_actions(message).count();
+                card.x
+                    - Space::S1_5.px(Profile::Desktop)
+                    - (count - index) as f32 * (ACTION_H + gap)
+                    + gap
+            };
             return Rect::new(x, card.y + card.h - ACTION_H, ACTION_H, ACTION_H);
         }
         if self.bot_chat_flow() {

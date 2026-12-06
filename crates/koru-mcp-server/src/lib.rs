@@ -53,10 +53,14 @@ use koru_workspace::store::{StoreSession, Synced};
 pub mod access;
 pub mod apps;
 mod attribution;
+pub mod bot_service_wire;
+pub mod bot_tools;
 mod capabilities;
 mod chat_tools;
 pub mod effects;
 pub mod hosted;
+pub mod relay_session;
+pub mod relay_wire;
 pub use access::{
     AccessResolution, AccessResolver, AccessResolverSeam, AccessRevision, PendingWorkspace,
     ResolvedAccess,
@@ -72,6 +76,7 @@ mod image_upload;
 mod local_ids;
 mod peers;
 mod published_schema;
+pub mod registry;
 mod revision;
 mod shared_surface;
 pub use shared_surface::{
@@ -89,6 +94,9 @@ mod toolsets;
 pub use image_upload::{
     DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
     bind_loopback, spawn_upload_server,
+};
+pub use registry::{
+    CallerKind, Callers, CatalogSelection, HandlerFamilies, HandlerFamily, ToolSpec,
 };
 pub use toolsets::{Toolset, Toolsets};
 
@@ -556,6 +564,10 @@ pub struct RequestContext {
     /// ([`access`]): asked before each tool that needs a content scope. Empty
     /// on every local host, whose access is `All` and never moves.
     pub access_resolver: AccessResolverSeam,
+    /// Display-only label identifying the external MCP client that invoked a
+    /// Person Bot tool (for example `"External · Claude Code"`). `None` for
+    /// Koru's own in-app chat and non-relay callers.
+    pub external_sender: Option<String>,
 }
 
 /// Optional hosted claim check. `Debug` does not print the gate.
@@ -637,7 +649,16 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
+    }
+
+    /// Local desktop person context isolated to one supervised MCP relay
+    /// session so per-session upload grants cannot cross relay sessions.
+    pub fn local_for_session(session_id: uuid::Uuid) -> Self {
+        let mut ctx = Self::local();
+        ctx.principal = format!("desktop-user:{session_id}");
+        ctx
     }
 
     /// Build a context whose workspace authority is explicit and deny-by-default.
@@ -661,6 +682,7 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
     }
 
@@ -774,6 +796,15 @@ pub trait EmbeddedStore: Send + Sync {
 
     fn workspaces(&self) -> Result<Vec<Workspace>, ToolError>;
     fn documents(&self, workspace: StoreWorkspaceId) -> Result<Vec<DocumentEntry>, ToolError>;
+    /// Whether `document` exists in `workspace`'s Trash (directly or via a
+    /// trashed ancestor), used when [`Self::documents`] only returns live rows.
+    fn is_trashed(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        Ok(false)
+    }
     fn search(
         &self,
         request: SearchRequest,
@@ -916,7 +947,7 @@ pub struct EmbeddedSeededDocument {
 }
 
 /// Provider-neutral safety metadata published by the shared workspace catalog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSafety {
     pub read_only: bool,
     pub destructive: bool,
@@ -939,116 +970,7 @@ pub struct WorkspaceTool {
     pub safety: ToolSafety,
 }
 
-#[derive(Copy, Clone)]
-enum WorkspaceTarget {
-    None,
-    List,
-    One,
-    /// The tool names `workspace_ids` and the executor intersects that list with
-    /// what this principal may reach.
-    ///
-    /// **The empty answer travels with the target**, as the function that builds
-    /// one. When the intersection is empty the executor answers without calling
-    /// the backend at all, and that answer has to be *this tool's* shape — an
-    /// empty search page is not an empty task page, and a client handed the
-    /// wrong envelope reads a missing field rather than an empty list. Carrying
-    /// the builder here makes adding a third scoped tool a compile error until
-    /// somebody says what its empty page looks like.
-    Scoped(fn() -> Value),
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum ToolDomain {
-    Workspace,
-    Chat,
-}
-
-#[derive(Copy, Clone)]
-struct ToolPolicy {
-    scope: Option<Scope>,
-    workspace: WorkspaceTarget,
-    domain: ToolDomain,
-}
-
-fn tool_policy(name: &str) -> Option<ToolPolicy> {
-    let read = Some(Scope::ReadDocuments);
-    let edit = Some(Scope::EditDocuments);
-    Some(match name {
-        "get_documentation" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        "mini_app_tool" | "list_chats" | "search_chats" | "read_chat" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Chat,
-        },
-        "list_workspaces" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::List,
-            domain: ToolDomain::Workspace,
-        },
-        "search_documents" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_search_result),
-            domain: ToolDomain::Workspace,
-        },
-        // **`list_tasks` reads under the ordinary document-read boundary.**
-        // `Scope::ReadTasks` exists and is deliberately not required here: this
-        // release has one trusted user with peered devices, so a second scope
-        // in front of a list of that user's own tasks would gate nothing and
-        // would have to be granted by every host that already grants reads
-        // (roadmap rev6 §1, SPEC §10).
-        "list_tasks" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_task_page),
-            domain: ToolDomain::Workspace,
-        },
-        "list_documents"
-        | "list_files"
-        | "search_files"
-        | "get_file"
-        | "read_file"
-        | "read_document"
-        | apps::READ_IMAGE
-        | apps::WATCH_DOCUMENT
-        | "list_document_versions"
-        | "compare_document_versions" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        "create_document"
-        | "edit_document"
-        | "update_task"
-        | "create_image_upload"
-        | "add_image"
-        | "replace_image"
-        | "ensure_file_note"
-        | "extract_to_document"
-        | "save_document_version"
-        | "restore_document_version" => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        // Hosted only (`hosted`): a claim changes what other agents may do,
-        // so it needs Read & edit. Taking one names its Workspace; releasing
-        // one names only its handle, which names its document server-side.
-        hosted::CLAIM_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        hosted::RELEASE_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        _ => return None,
-    })
-}
+use registry::{ToolDomain, WorkspaceTarget, filter_workspaces, tool_policy};
 
 /// The shared authorization and execution boundary used by MCP and Koru AI.
 #[derive(Clone)]
@@ -1218,38 +1140,6 @@ impl WorkspaceToolExecutor {
     }
 }
 
-fn filter_workspaces(mut result: Value, access: &WorkspaceAccess) -> Result<Value, ToolError> {
-    let Some(selected) = access.selected_ids() else {
-        return Ok(result);
-    };
-    let workspaces = result
-        .get_mut("workspaces")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| ToolError::invalid("list_workspaces returned an invalid result"))?;
-    workspaces.retain(|entry| {
-        entry
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(StoreWorkspaceId::parse)
-            .is_some_and(|workspace| selected.contains(&workspace))
-    });
-    Ok(result)
-}
-
-fn empty_search_result() -> Value {
-    json!({
-        "hits": [],
-        "next_offset": null,
-        "updating_workspaces": [],
-        "corrected_query": null,
-    })
-}
-
-/// What `list_tasks` answers when this principal may reach no workspace at all.
-///
-/// **`restarted` is `false` and not absent.** A caller paging with a cursor
-/// branches on it, and a missing boolean is a third state nobody wrote a branch
-/// for.
 fn claim_id_list(arguments: &Value) -> Vec<String> {
     arguments
         .get("claim_ids")
@@ -1263,15 +1153,6 @@ fn claim_id_list(arguments: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn empty_task_page() -> Value {
-    json!({
-        "tasks": [],
-        "updating_workspaces": [],
-        "next_after": null,
-        "restarted": false,
-    })
-}
-
 #[derive(Debug)]
 pub struct ToolError {
     pub code: String,
@@ -1283,6 +1164,22 @@ impl ToolError {
     fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_request".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            code: "not_found".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn in_trash(message: impl Into<String>) -> Self {
+        Self {
+            code: "in_trash".into(),
             message: message.into(),
             details: None,
         }
@@ -1780,6 +1677,17 @@ impl LocalBackend {
         match &self.embedded {
             Some(store) => store.documents(workspace),
             None => self.store(|client| client.documents(workspace)),
+        }
+    }
+
+    fn is_trashed(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        match &self.embedded {
+            Some(store) => store.is_trashed(workspace, document),
+            None => Ok(false),
         }
     }
 
@@ -2349,16 +2257,49 @@ impl LocalBackend {
         document: StoreDocumentId,
         field: &str,
     ) -> Result<(), ToolError> {
-        if self
-            .documents(workspace)?
-            .into_iter()
-            .any(|entry| entry.id == document && readable_kind(&entry.kind))
-        {
-            return Ok(());
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == document) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+            }
+            if readable_kind(&entry.kind) {
+                return Ok(());
+            }
+            return Err(ToolError::invalid(format!(
+                "{field} is not a page or a note in this workspace; use get_file for files"
+            )));
         }
-        Err(ToolError::invalid(format!(
-            "{field} is not a page or a note in this workspace; use get_file for files"
+        if self.is_trashed(workspace, document)? {
+            return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+        }
+        Err(ToolError::not_found(format!(
+            "{field} was not found in this workspace"
         )))
+    }
+
+    fn ensure_file(
+        &self,
+        workspace: StoreWorkspaceId,
+        file: StoreDocumentId,
+    ) -> Result<DocumentEntry, ToolError> {
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == file) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash("file_id is in the Trash"));
+            }
+            if entry.kind == koru_core::explore::KIND_FILE {
+                return Ok(entry.clone());
+            }
+            return Err(ToolError::invalid(
+                "file_id is not a file in this workspace",
+            ));
+        }
+        if self.is_trashed(workspace, file)? {
+            return Err(ToolError::in_trash("file_id is in the Trash"));
+        }
+        Err(ToolError::not_found(
+            "file_id was not found in this workspace",
+        ))
     }
 
     fn inline_context(&self, workspace: StoreWorkspaceId) -> Result<InlineContext, ToolError> {
@@ -3421,6 +3362,28 @@ fn readable_kind(kind: &str) -> bool {
     kind == koru_core::explore::KIND_DOCUMENT || kind == koru_core::explore::KIND_NOTE
 }
 
+fn is_entry_trashed(entry: &DocumentEntry, entries: &[DocumentEntry]) -> bool {
+    if entry.trashed_at.is_some() {
+        return true;
+    }
+    let mut current = entry.parent;
+    let mut steps = 0usize;
+    while let Some(parent_id) = current {
+        if steps > entries.len() {
+            return false;
+        }
+        steps += 1;
+        let Some(parent) = entries.iter().find(|candidate| candidate.id == parent_id) else {
+            return false;
+        };
+        if parent.trashed_at.is_some() {
+            return true;
+        }
+        current = parent.parent;
+    }
+    false
+}
+
 fn stamp_image_fields(
     answer: &mut Value,
     node_id: &str,
@@ -3606,11 +3569,7 @@ impl Backend for LocalBackend {
                 let a: FileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 self.file_json(ws, entry)
             }
             "read_file" => {
@@ -3618,11 +3577,7 @@ impl Backend for LocalBackend {
                 let a: ReadFileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 let metadata = self.file_json(ws, entry)?;
                 let hash = metadata
                     .get("hash")
@@ -6852,6 +6807,112 @@ pub fn workspace_tool_catalog() -> Vec<WorkspaceTool> {
         .collect()
 }
 
+/// Maximum display length (in Unicode scalar values) of an external MCP
+/// client attribution label stored on a message sent to a Bot.
+pub const MAX_EXTERNAL_SENDER_CHARS: usize = 80;
+
+/// Format the display label shown on messages an outside MCP client sends to a
+/// Bot. Combines the MCP `client_info.name` from the initialize handshake with
+/// any explicit `--client-name` configured on `koru-mcp serve`.
+pub fn format_external_sender(
+    peer_client_name: Option<&str>,
+    client_label: Option<&str>,
+) -> String {
+    let client = peer_client_name.and_then(pretty_mcp_client_name);
+    let label = client_label.and_then(clean_sender_segment);
+    let raw = match (client, label) {
+        (Some(client), Some(label)) if !client.eq_ignore_ascii_case(&label) => {
+            format!("External · {client} · {label}")
+        }
+        (Some(client), _) => format!("External · {client}"),
+        (None, Some(label)) => format!("External · {label}"),
+        (None, None) => "External agent".to_owned(),
+    };
+    truncate_sender_label(&raw, MAX_EXTERNAL_SENDER_CHARS)
+}
+
+fn clean_sender_segment(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn pretty_mcp_client_name(raw: &str) -> Option<String> {
+    let cleaned = clean_sender_segment(raw)?;
+    let lower = cleaned.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "claude-code" | "claude code" | "claudecode" => Some("Claude Code"),
+        "claude-desktop" | "claude desktop" | "claude-ai" | "claude" => Some("Claude"),
+        "codex" | "codex-cli" | "openai-codex" | "codex-mcp-client" => Some("Codex"),
+        "cursor" | "cursor-vscode" => Some("Cursor"),
+        "windsurf" => Some("Windsurf"),
+        "antigravity" | "antigravity-cli" => Some("Antigravity"),
+        "chatgpt" | "chatgpt-desktop" => Some("ChatGPT"),
+        "opencode" | "open-code" => Some("OpenCode"),
+        "cline" => Some("Cline"),
+        "zed" => Some("Zed"),
+        "vscode" | "visual-studio-code" => Some("VS Code"),
+        "gemini-cli" | "gemini" => Some("Gemini CLI"),
+        _ => None,
+    };
+    if let Some(name) = canonical {
+        return Some(name.to_owned());
+    }
+    // Leave mixed-case brand names (e.g. "Devin", "MyAgent") intact; only
+    // title-case kebab/snake/all-lowercase identifiers.
+    let has_upper = cleaned.chars().any(|c| c.is_ascii_uppercase());
+    if has_upper && !cleaned.contains(['-', '_']) {
+        return Some(cleaned);
+    }
+    let words: Vec<String> = cleaned
+        .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) if !word.chars().any(|c| c.is_ascii_uppercase()) => {
+                    let mut titled = first.to_uppercase().to_string();
+                    titled.push_str(chars.as_str());
+                    titled
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" "))
+    }
+}
+
+fn truncate_sender_label(label: &str, max_chars: usize) -> String {
+    if label.chars().count() <= max_chars {
+        return label.to_owned();
+    }
+    let mut out: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+    let trimmed = out.trim_end().to_owned();
+    out = trimmed;
+    out.push('…');
+    out
+}
+
 #[derive(Clone)]
 pub struct KoruMcp {
     executor: WorkspaceToolExecutor,
@@ -6865,6 +6926,15 @@ pub struct KoruMcp {
     // The toolsets this bridge serves; the router has every other tool
     // disabled, so it is neither listed nor called.
     toolsets: Toolsets,
+    // Handler families implemented by this MCP server instance.
+    families: HandlerFamilies,
+    // Optional transport-free Bot-domain port for Person Bot tools (M3).
+    bot_tools: Option<Arc<dyn bot_tools::BotTools>>,
+    // True when this server is running for Koru's own in-app chat or a direct
+    // in-process host rather than an outside MCP client relay session.
+    internal_session: bool,
+    // Optional human-readable label configured via `koru-mcp --client-name`.
+    client_label: Option<String>,
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
@@ -6893,7 +6963,33 @@ impl KoruMcp {
             tool_router,
             paged_tools: PAGED_TOOLS_BY_DEFAULT,
             toolsets: Toolsets::all(),
+            families: HandlerFamilies::local_mcp_m2(),
+            bot_tools: None,
+            internal_session: true,
+            client_label: None,
         }
+    }
+
+    /// Configure whether this MCP session belongs to Koru's own in-app chat
+    /// (`internal == true`) or an outside MCP client, along with any optional
+    /// `--client-name` label.
+    pub fn with_session_origin(mut self, internal: bool, client_label: Option<String>) -> Self {
+        self.internal_session = internal;
+        self.client_label = client_label;
+        self
+    }
+
+    /// Select which handler families this MCP server exposes.
+    pub fn with_families(mut self, families: HandlerFamilies) -> Self {
+        self.families = families;
+        self
+    }
+
+    /// Attach the transport-free Bot-domain port used when
+    /// `HandlerFamily::BotDomain` is enabled.
+    pub fn with_bot_tools(mut self, bot_tools: Arc<dyn bot_tools::BotTools>) -> Self {
+        self.bot_tools = Some(bot_tools);
+        self
     }
 
     /// Serve `tools/list` in pages, or in one reply.
@@ -6933,7 +7029,8 @@ impl KoruMcp {
     }
     fn call<T: serde::Serialize>(&self, name: &str, value: T) -> CallToolResult {
         let started = Instant::now();
-        tracing::info!(tool = name, "tool started");
+        let group = Toolset::of(name).map(Toolset::name).unwrap_or("unknown");
+        tracing::debug!(tool = name, group, caller = "person", "tool started");
         let value = serde_json::to_value(value).map_err(|e| ToolError::invalid(e.to_string()));
         // rmcp dispatches this synchronous handler on its Tokio runtime. The
         // local backend deliberately uses the Store's blocking client, so run
@@ -6963,16 +7060,22 @@ impl KoruMcp {
             // named envelopes; this fallback keeps every future backend and
             // error path protocol-shaped even if one returns a scalar/array.
             Ok(value @ Value::Object(_)) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
                 CallToolResult::structured(value)
             }
             Ok(value) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
@@ -6981,9 +7084,10 @@ impl KoruMcp {
             Err(e) => {
                 tracing::warn!(
                     tool = name,
-                    code = %e.code,
+                    group,
+                    caller = "person",
+                    outcome = %e.code,
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
-                    error = %e.message,
                     "tool failed"
                 );
                 let mut error = json!({"code":e.code,"message":e.message});
@@ -7178,7 +7282,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "Edit a Koru document",
-        description = "Apply operations atomically, in order, at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. An op on an existing node sends expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. A new node_id is omitted or a local name later ops use; created maps it to the minted UUID. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling, null for first; numeric ordinals are unsupported. *_utf8 are UTF-8 byte offsets into expected, on character boundaries. highlight: yellow, green, blue, pink, null clears. Callout icon: one emoji; color: red, orange, yellow, green, teal, blue, purple, pink, gray; null restores the default, absent keeps it. Link url: http, https or mailto. set_attribute koru.due: date {value:YYYY-MM-DD} or datetime_zoned {instant_ms, timezone:IANA}; koru.priority: text low, medium, high or urgent; other keys take the shape read_document reports. add_tag/remove_tag: tag (a name) or tag_id. Rules: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
+        description = "Apply operations atomically at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. Existing-node ops send expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. New node_id is omitted or a local name mapped in created. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling or null for first (numeric ordinals are unsupported). *_utf8 are UTF-8 byte offsets on char boundaries. Value shapes & colors: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -7367,6 +7471,26 @@ impl ServerHandler for KoruMcp {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if let Some(refusal) = self.context.capabilities.refusal(&request.name) {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": refusal.code,
+                    "message": refusal.message,
+                    "details": refusal.details,
+                })),
+            ));
+        }
+        if let Some(spec) = registry::spec(&request.name)
+            && !self.families.contains(spec.family)
+        {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": "tool_not_available",
+                    "message": format!("{} is not available on this Koru host", request.name),
+                    "details": { "tool": request.name },
+                })),
+            ));
+        }
         if let Some(refusal) = self.toolsets.refusal(&request.name) {
             tracing::warn!(
                 tool = %request.name,
@@ -7375,11 +7499,92 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(refusal));
         }
-        if mini_apps::NAMES.contains(&request.name.as_ref()) {
+        if registry::is_mini_app(&request.name) {
             let result = self.mini_app_call(
                 &request.name,
                 Value::Object(request.arguments.unwrap_or_default()),
             );
+            return Ok(rmcp::model::CallToolResponse::Complete(result));
+        }
+        if registry::spec(&request.name).is_some_and(|spec| {
+            spec.family == HandlerFamily::BotDomain && spec.callers.allows(CallerKind::Person)
+        }) {
+            let Some(bot_tools) = self.bot_tools.clone() else {
+                return Ok(rmcp::model::CallToolResponse::Complete(
+                    CallToolResult::structured_error(json!({
+                        "code": "bots_unavailable",
+                        "message": "the local Bots service is not connected",
+                        "details": { "tool": request.name },
+                    })),
+                ));
+            };
+            let tool_name = request.name.to_string();
+            let group = Toolset::of(&tool_name).map(Toolset::name).unwrap_or("bots");
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let mut tool_context = self.context.clone();
+            if !self.internal_session {
+                let peer_info = context.peer.peer_info();
+                let peer_name = peer_info
+                    .as_ref()
+                    .map(|info| info.client_info.name.as_str());
+                tool_context.external_sender = Some(format_external_sender(
+                    peer_name,
+                    self.client_label.as_deref(),
+                ));
+            }
+            let started = Instant::now();
+            tracing::debug!(tool = %tool_name, group, caller = "person", "bot tool started");
+            let outcome = tokio::task::spawn_blocking(move || {
+                bot_tools.invoke(&tool_context, &tool_name, arguments)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(ToolError {
+                    code: "internal_error".into(),
+                    message: "the Koru Bot tool worker stopped unexpectedly".into(),
+                    details: None,
+                })
+            });
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            let result = match outcome {
+                Ok(value @ Value::Object(_)) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(value)
+                }
+                Ok(value) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(json!({ "result": value }))
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = %error.code,
+                        elapsed_ms,
+                        "bot tool failed"
+                    );
+                    let mut body = json!({"code": error.code, "message": error.message});
+                    if let (Value::Object(object), Some(details)) = (&mut body, error.details) {
+                        object.insert("details".into(), details);
+                    }
+                    CallToolResult::structured_error(body)
+                }
+            };
             return Ok(rmcp::model::CallToolResponse::Complete(result));
         }
         // A view tool is in no router: it runs as the tool it presents
@@ -7451,6 +7656,13 @@ impl ServerHandler for KoruMcp {
         tools.extend(apps::app_tools().into_iter().filter(|tool| {
             apps::listed_with(&tool.name).is_some_and(|with| self.toolsets.refusal(with).is_none())
         }));
+        if self.families.contains(HandlerFamily::BotDomain) {
+            tools.extend(
+                bot_tools::rmcp_tools(CallerKind::Person)
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
         tools.sort_by(|a, b| a.name.cmp(&b.name));
         let page = if self.paged_tools {
             tool_pages::page(tools, cursor.as_deref())
@@ -7466,7 +7678,7 @@ impl ServerHandler for KoruMcp {
             })
         };
         match &page {
-            Ok(page) => tracing::info!(
+            Ok(page) => tracing::debug!(
                 cursor = cursor.as_deref().unwrap_or(""),
                 tools = page.tools.len(),
                 next_cursor = page.next_cursor.as_deref().unwrap_or(""),
@@ -7531,7 +7743,7 @@ impl ServerHandler for KoruMcp {
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         let started = Instant::now();
-        tracing::info!(uri = %request.uri, "resource read started");
+        tracing::debug!(uri = %request.uri, "resource read started");
         // A desktop bridge's hosts are never a directory's: the view is
         // declared as it always was (`apps::ViewDeclaration`).
         let result = match apps::read_app_resource(&request.uri, apps::ViewDeclaration::Implicit) {
@@ -7542,7 +7754,7 @@ impl ServerHandler for KoruMcp {
         }
         .map(Into::into);
         match &result {
-            Ok(_) => tracing::info!(
+            Ok(_) => tracing::debug!(
                 uri = %request.uri,
                 elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
                 "resource read completed"
@@ -7578,6 +7790,7 @@ impl ServerHandler for KoruMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::{empty_search_result, empty_task_page};
     use rmcp::model::JsonObject;
 
     struct Fake;
@@ -8033,10 +8246,12 @@ mod tests {
             }
         }
 
-        // The whole list in one reply: the budget is on the list, whether or
-        // not it is then served in pages.
-        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local()).with_paged_tools(false);
+        // The whole list in one reply: the budget is on the complete supervised
+        // M3 list (every toolset on), whether or not it is then served in pages.
+        let (server_transport, client_transport) = tokio::io::duplex(128 * 1024);
+        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local())
+            .with_families(HandlerFamilies::local_mcp_with_bots())
+            .with_paged_tools(false);
         let server_task = tokio::spawn(async move { server.serve(server_transport).await });
         let client = ().serve(client_transport).await.expect("MCP initialize handshake");
         let listed = client
@@ -8046,8 +8261,9 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 25, three view tools and three live mini-app tools.
-        assert_eq!(listed.tools.len(), 31);
+        // The router's 25, three view tools, three live mini-app tools, and
+        // eight Person Bot-domain tools (routines: 1, memory: 2, bots: 5).
+        assert_eq!(listed.tools.len(), 39);
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");
@@ -13526,6 +13742,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.code, "invalid_request");
         assert!(refused.message.contains("get_file"), "{refused}");
+    }
+
+    #[test]
+    fn trashed_and_missing_documents_and_files_return_resource_errors() {
+        let store = MemoryStore::new();
+        let page = store.add_page("Trashed page");
+        let file = store.add_file("trashed.png", "image/png");
+        let live_page = store.add_page("Live page");
+        {
+            let mut entries = store.entries.lock().unwrap();
+            for entry in entries.iter_mut() {
+                if entry.id == page || entry.id == file {
+                    entry.trashed_at = Some(koru_store_core::model::Timestamp::from_millis(42));
+                }
+            }
+        }
+        let backend = store.backend();
+        let context = RequestContext::local();
+        let workspace_id = store.workspace.to_storage();
+        let missing_id = StoreDocumentId::new().to_storage();
+
+        let trashed_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": page.to_storage()}),
+            )
+            .unwrap_err();
+        assert_eq!(trashed_doc.code, "in_trash", "{trashed_doc}");
+        assert!(trashed_doc.message.contains("Trash"), "{trashed_doc}");
+
+        let missing_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": missing_id}),
+            )
+            .unwrap_err();
+        assert_eq!(missing_doc.code, "not_found", "{missing_doc}");
+
+        for tool in ["get_file", "read_file"] {
+            let trashed_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": file.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(trashed_file.code, "in_trash", "{tool}: {trashed_file}");
+
+            let missing_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": missing_id}),
+                )
+                .unwrap_err();
+            assert_eq!(missing_file.code, "not_found", "{tool}: {missing_file}");
+
+            let wrong_kind = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": live_page.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(wrong_kind.code, "invalid_request", "{tool}: {wrong_kind}");
+        }
     }
 
     /// Search admits note hits beside page hits; file hits stay out, and a
