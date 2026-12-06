@@ -13,19 +13,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// **A handoff to another agent** (2026-12-01), as [`Command::Settings`]
-/// carries it.
+/// Which account the Bot runs on once a handoff commits: the person's own CLI
+/// login (`SystemDefault`) or one named account (`Account`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(rename = "BotThreadHandoffAccount")]
+pub enum HandoffAccount {
+    /// The person's own CLI login (System default).
+    SystemDefault,
+    /// A managed account, by its id.
+    Account { id: String },
+}
+
+/// **A handoff to another agent or account** (2026-12-01), as
+/// [`Command::Settings`] carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "BotThreadHandoff")]
 pub struct Handoff {
-    /// The agent and model the conversation is on, as the chat names them.
+    /// The agent and model (or account) the conversation is on, as the chat
+    /// names them.
     pub from: String,
-    /// The agent and model it moves to.
+    /// The agent and model (or account) it moves to.
     pub to: String,
     /// Switch without asking the old agent for its note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_note: bool,
+    /// Account to pin the Bot to when the handoff commits (after any handoff
+    /// note finishes on the previous account). `None` keeps the Bot's current
+    /// account for the target agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<HandoffAccount>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

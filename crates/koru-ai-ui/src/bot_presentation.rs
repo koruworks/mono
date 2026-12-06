@@ -19,7 +19,8 @@ pub(crate) use activity::is_current as current_activity;
 pub(crate) use activity::opened_terminal;
 
 pub(crate) const STATUS_H: f32 = Space::S8.px(Profile::Desktop);
-pub(crate) const PROSE_PAD: f32 = Space::S2.px(Profile::Desktop);
+pub(crate) const PROSE_PAD: f32 = Space::S4.px(Profile::Desktop);
+pub(crate) const PROSE_PAD_Y: f32 = Space::S2_5.px(Profile::Desktop);
 pub(crate) const COLUMN_FRACTION: f32 = 0.8;
 pub(crate) const BUBBLE_FRACTION: f32 = 0.8;
 const FACE: f32 = Space::S5.px(Profile::Desktop);
@@ -382,12 +383,12 @@ pub(crate) fn draw_bubble(canvas: &mut Scene, root: Affine, card: Rect, message:
     if message.display.trim().is_empty() {
         return;
     }
-    let width = (message_content_width(message) + message.padding() * 2.0).min(card.w);
-    let height = message_content_height(message) + message.padding() * 2.0;
+    let width = (message_content_width(message) + message.padding_x() * 2.0).min(card.w);
+    let height = message_content_height(message) + message.padding_y() * 2.0;
     scene::fill(
         canvas,
         root,
-        theme::p().chip_bg,
+        theme::p().chip_bg.multiply_alpha(0.5),
         &scene::rrect(
             card.x,
             card.y,

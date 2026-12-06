@@ -182,13 +182,19 @@ pub enum AccountRequest {
 /// What the chat works out before it lends the picker its fields: where the
 /// picker opens, what the footer offers, whom the rail opens on, a begun
 /// chat's built-in provider, and what the choosing applies to.
-/// **Another agent's model, chosen and not yet switched to** (a Bot's
-/// chat, 2026-12-01: "there should be an explicit switch button. I also
-/// don't see the effort selection"): the picker shows it as the chat's,
-/// with its own levels, the old agent's note and *Switch*.
+/// **Another agent's model or another account, chosen and not yet switched
+/// to** (koru-ux.pen, Composer → *Account switch pending*, *Provider switch
+/// pending*): the picker shows the target's ring, caption, levels, the old
+/// agent's handoff note toggle, and *Switch to … ↵*.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HandoffChoice {
     pub model: koru_ai_core::ModelSelection,
+    /// Staged account override on `model.provider` (`Some(None)` = system
+    /// default / own login, `Some(Some(id))` = named Koru account, `None` =
+    /// keep the target provider's active account).
+    pub account: Option<Option<String>>,
+    /// Display name of the staged account for *Switch to <Account>*.
+    pub account_label: Option<String>,
     /// Ask the old agent for its note first.
     pub note: bool,
 }
@@ -267,7 +273,15 @@ fn chat_inputs<'a>(
             let key = agent.key?;
             let view = accounts.iter().find(|view| view.key == key)?;
             let mut choices = view.choices.clone();
-            if let Some(own) = pre.chat.as_ref().and_then(|chat| view.chats.get(chat)) {
+            let staged_account = staged
+                .as_ref()
+                .filter(|staged| staged.model.provider == agent.id)
+                .and_then(|staged| staged.account.as_ref());
+            if let Some(target) = staged_account {
+                for choice in &mut choices {
+                    choice.active = &choice.id == target;
+                }
+            } else if let Some(own) = pre.chat.as_ref().and_then(|chat| view.chats.get(chat)) {
                 for choice in &mut choices {
                     choice.active = &choice.id == own;
                 }
@@ -382,16 +396,32 @@ impl crate::ChatSurface {
             },
             switch: self.switch_offer(),
             footer: match &self.handoff_choice {
-                // The chosen model's own levels; its new session's Fast
-                // and window are its defaults.
-                Some(staged) => FooterOffer {
-                    levels: self
-                        .agent_model_control(&staged.model)
-                        .filter(|control| !effort::stops(control).is_empty())
-                        .and_then(effort::levels),
-                    fast: None,
-                    context: None,
-                },
+                // Staged switch: on the same provider (account switch) keep
+                // its Fast/Context toggles too; on another provider its new
+                // session starts with defaults and shows the chosen model's
+                // own effort levels.
+                Some(staged) => {
+                    let same_provider = self.transcript.as_ref().is_some_and(|transcript| {
+                        transcript.chat.current_model.provider == staged.model.provider
+                    });
+                    FooterOffer {
+                        levels: self
+                            .agent_model_control(&staged.model)
+                            .filter(|control| !effort::stops(control).is_empty())
+                            .and_then(effort::levels),
+                        fast: same_provider
+                            .then(|| self.picker_fast().map(|fast| fast.on))
+                            .flatten(),
+                        context: same_provider
+                            .then(|| {
+                                self.picker_context().map(|window| Context {
+                                    tokens: window.tokens,
+                                    long: window.chosen_long,
+                                })
+                            })
+                            .flatten(),
+                    }
+                }
                 None => FooterOffer {
                     levels: self.effort_control().and_then(effort::levels),
                     fast: self.picker_fast().map(|fast| fast.on),
@@ -468,6 +498,9 @@ impl crate::ChatSurface {
             }
             self.picker_drive(|view| view.resume());
         }
+        if !self.chat_model_open {
+            self.handoff_choice = None;
+        }
         (result, answer)
     }
 
@@ -507,15 +540,11 @@ impl crate::ChatSurface {
                 true
             }
             Outcome::Account { provider, account } => {
-                if let Some(key) = agent_key(&provider) {
-                    self.account_request = Some(AccountRequest::Switch {
-                        key: key.to_owned(),
-                        chat: self
-                            .current_chat_id()
-                            .map(|chat| chat.as_uuid().hyphenated().to_string()),
-                        account,
-                    });
-                }
+                self.choose_account(provider, account);
+                true
+            }
+            Outcome::RailAgent(agent) => {
+                self.select_handoff_rail_agent(agent);
                 true
             }
             Outcome::AddAccount(provider) => {
@@ -756,6 +785,7 @@ impl crate::ChatSurface {
     /// **Open the picker** on the chat's own entry, the query empty, the
     /// search field focused and the current model in view.
     pub(crate) fn reset_picker(&mut self) {
+        self.handoff_choice = None;
         self.picker_run(|view| view.reset());
     }
 
@@ -863,27 +893,267 @@ impl crate::ChatSurface {
         self.picker_drive(|view| view.draw(canvas, root));
     }
 
-    /// An agent's model as its row reads it — its *Default*, its name, or
-    /// its id formatted — with the longer window named when the id is that
-    /// window's (koru-ai D10): what a note about the model says.
-    /// **The switch row** while another agent's model is chosen: *Switch to
-    /// GPT-6.2-Astra*, and the old agent's note, on unless turned off.
+    /// The account currently active for `provider` on this conversation.
+    pub(crate) fn active_account_id(&self, provider: &AiProviderId) -> Option<Option<String>> {
+        let key = agent_key(provider)?;
+        let view = self.agent_accounts.iter().find(|view| view.key == key)?;
+        let chat = self
+            .current_chat_id()
+            .map(|id| id.as_uuid().hyphenated().to_string());
+        if let Some(own) = chat.as_ref().and_then(|id| view.chats.get(id)) {
+            return Some(own.clone());
+        }
+        view.choices
+            .iter()
+            .find(|choice| choice.active)
+            .map(|choice| choice.id.clone())
+    }
+
+    /// Display name for a given account choice on `provider`.
+    pub(crate) fn account_label_for(
+        &self,
+        provider: &AiProviderId,
+        account: &Option<String>,
+    ) -> Option<String> {
+        let key = agent_key(provider)?;
+        let view = self.agent_accounts.iter().find(|view| view.key == key)?;
+        view.choices
+            .iter()
+            .find(|choice| &choice.id == account)
+            .map(|choice| choice.label.clone())
+    }
+
+    /// Display name of the currently active account for `provider`.
+    pub(crate) fn active_account_label(&self, provider: &AiProviderId) -> Option<String> {
+        let active = self.active_account_id(provider)?;
+        self.account_label_for(provider, &active)
+    }
+
+    /// Display name for a provider (e.g. *Claude*, *Codex*).
+    pub(crate) fn provider_display_name(&self, provider: &AiProviderId) -> String {
+        self.settings
+            .as_ref()
+            .and_then(|settings| {
+                settings
+                    .agents
+                    .iter()
+                    .find(|agent| &agent.id == provider)
+                    .map(|agent| agent.label.clone())
+            })
+            .unwrap_or_else(|| provider_name(provider))
+    }
+
+    /// First choosable model on `agent` when switching providers from the rail.
+    fn default_handoff_model(&self, agent: &AiProviderId) -> String {
+        let models = self.listed_agent_models(agent);
+        models
+            .iter()
+            .find(|model| model.id != AGENT_DEFAULT_MODEL && !model.legacy)
+            .or_else(|| models.iter().find(|model| model.id != AGENT_DEFAULT_MODEL))
+            .map(|model| model.id.clone())
+            .unwrap_or_else(|| AGENT_DEFAULT_MODEL.to_owned())
+    }
+
+    /// Whether `agent` is ready enough to offer a provider switch when clicked
+    /// on the rail.
+    fn handoff_target_ready(&self, agent: &AiProviderId) -> bool {
+        match self.agent_status.get(agent) {
+            None | Some(AgentStatus::Ready) => true,
+            Some(AgentStatus::SignedOut) => {
+                let Some(key) = agent_key(agent) else {
+                    return false;
+                };
+                self.agent_accounts.iter().any(|view| {
+                    view.key == key
+                        && view
+                            .choices
+                            .iter()
+                            .any(|choice| choice.id.is_some() && choice.usable)
+                })
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Clicking an account tile: immediate switch before the conversation
+    /// begins; staged with confirmation footer once the conversation has begun.
+    fn choose_account(&mut self, provider: AiProviderId, account: Option<String>) {
+        let begun = self
+            .transcript
+            .as_ref()
+            .is_some_and(|transcript| !crate::agents::chat_is_empty(Some(transcript)));
+        if !begun {
+            if let Some(key) = agent_key(&provider) {
+                self.account_request = Some(AccountRequest::Switch {
+                    key: key.to_owned(),
+                    chat: self
+                        .current_chat_id()
+                        .map(|chat| chat.as_uuid().hyphenated().to_string()),
+                    account,
+                });
+            }
+            return;
+        }
+        let current = self
+            .transcript
+            .as_ref()
+            .map(|transcript| transcript.chat.current_model.clone());
+        let same_provider = current
+            .as_ref()
+            .is_some_and(|model| model.provider == provider);
+        if same_provider && Some(account.clone()) == self.active_account_id(&provider) {
+            self.handoff_choice = None;
+            return;
+        }
+        let account_label = self.account_label_for(&provider, &account);
+        let note = self
+            .handoff_choice
+            .as_ref()
+            .map_or(true, |staged| staged.note);
+        if same_provider {
+            let model = self
+                .handoff_choice
+                .as_ref()
+                .filter(|staged| staged.model.provider == provider)
+                .map(|staged| staged.model.clone())
+                .or(current)
+                .unwrap_or_else(|| koru_ai_core::ModelSelection {
+                    provider: provider.clone(),
+                    requested_model: self.default_handoff_model(&provider),
+                    default_reasoning: ReasoningChoice::Default,
+                });
+            self.handoff_choice = Some(HandoffChoice {
+                model,
+                account: Some(account),
+                account_label,
+                note,
+            });
+        } else if self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.offers.handoff)
+        {
+            let model = self
+                .handoff_choice
+                .as_ref()
+                .filter(|staged| staged.model.provider == provider)
+                .map(|staged| staged.model.clone())
+                .unwrap_or_else(|| koru_ai_core::ModelSelection {
+                    provider: provider.clone(),
+                    requested_model: self.default_handoff_model(&provider),
+                    default_reasoning: ReasoningChoice::Default,
+                });
+            self.handoff_choice = Some(HandoffChoice {
+                model,
+                account: Some(account),
+                account_label,
+                note,
+            });
+        }
+    }
+
+    /// Clicking a provider on the rail during a begun Bot conversation stages
+    /// switching to that provider immediately (Frame 3 of koru-ux.pen);
+    /// clicking back to the active provider clears a staged provider switch.
+    fn select_handoff_rail_agent(&mut self, agent: Option<AiProviderId>) {
+        let begun = self
+            .transcript
+            .as_ref()
+            .is_some_and(|transcript| !crate::agents::chat_is_empty(Some(transcript)));
+        if !begun
+            || !self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.offers.handoff)
+        {
+            return;
+        }
+        let current_provider = self
+            .transcript
+            .as_ref()
+            .map(|transcript| &transcript.chat.current_model.provider);
+        match agent {
+            Some(agent) if Some(&agent) != current_provider => {
+                if !self.handoff_target_ready(&agent) {
+                    if self
+                        .handoff_choice
+                        .as_ref()
+                        .is_some_and(|staged| Some(&staged.model.provider) != current_provider)
+                    {
+                        self.handoff_choice = None;
+                    }
+                    return;
+                }
+                if self
+                    .handoff_choice
+                    .as_ref()
+                    .is_some_and(|staged| staged.model.provider == agent)
+                {
+                    return;
+                }
+                let note = self
+                    .handoff_choice
+                    .as_ref()
+                    .map_or(true, |staged| staged.note);
+                self.handoff_choice = Some(HandoffChoice {
+                    model: koru_ai_core::ModelSelection {
+                        provider: agent.clone(),
+                        requested_model: self.default_handoff_model(&agent),
+                        default_reasoning: ReasoningChoice::Default,
+                    },
+                    account: None,
+                    account_label: None,
+                    note,
+                });
+            }
+            _ => {
+                if self
+                    .handoff_choice
+                    .as_ref()
+                    .is_some_and(|staged| Some(&staged.model.provider) != current_provider)
+                {
+                    self.handoff_choice = None;
+                }
+            }
+        }
+    }
+
+    /// **The switch row** while another account or another provider is staged:
+    /// *Switch to Koru team* (same-provider account switch) or *Switch to
+    /// Codex* (provider switch), with the old agent's handoff note toggle on
+    /// Bot conversations.
     pub(crate) fn switch_offer(&self) -> Option<cfg::SwitchOffer> {
         let staged = self.handoff_choice.as_ref()?;
-        let name = self.agent_model_name(&staged.model.provider, &staged.model.requested_model);
+        let same_provider = self.transcript.as_ref().is_some_and(|transcript| {
+            transcript.chat.current_model.provider == staged.model.provider
+        });
+        let name = if same_provider {
+            staged.account_label.clone().unwrap_or_else(|| {
+                self.agent_model_name(&staged.model.provider, &staged.model.requested_model)
+            })
+        } else {
+            self.provider_display_name(&staged.model.provider)
+        };
+        let has_handoff = self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.offers.handoff);
         Some(cfg::SwitchOffer {
             label: koru_i18n::fill(t(self.lang, Key::BotsHandoffSwitchTo), &[&name]),
-            note: Some((
-                t(self.lang, Key::BotsHandoffNoteToggle).to_owned(),
-                staged.note,
-            )),
-            note_hint: Some(t(self.lang, Key::BotsHandoffNoteHint).to_owned()),
+            note: has_handoff.then(|| {
+                (
+                    t(self.lang, Key::BotsHandoffNoteToggle).to_owned(),
+                    staged.note,
+                )
+            }),
+            note_hint: has_handoff.then(|| t(self.lang, Key::BotsHandoffNoteHint).to_owned()),
         })
     }
 
-    /// **Switch**: the chosen model is sent as the chat's, which its owner
-    /// turns into the handoff ([`Self::managed_command`]); the picker
-    /// closes.
+    /// **Switch**: confirms a staged provider or account switch and closes the
+    /// picker. On Bot conversations with handoff, sends the model/account
+    /// handoff through [`Self::managed_command`]; on ordinary begun chats with
+    /// a staged account switch, emits [`AccountRequest::Switch`].
     pub(crate) fn switch_agent(&mut self) -> bool {
         let Some(staged) = self.handoff_choice.clone() else {
             return false;
@@ -895,15 +1165,34 @@ impl crate::ChatSurface {
         else {
             return false;
         };
-        let sent = self.send_command(crate::Command::UpdateModel(
-            chat,
-            koru_ai_wire::UpdateChatModelRequest {
-                model: staged.model,
-            },
-        ));
+        let has_handoff = self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.offers.handoff);
+        if has_handoff {
+            let sent = self.send_command(crate::Command::UpdateModel(
+                chat,
+                koru_ai_wire::UpdateChatModelRequest {
+                    model: staged.model,
+                },
+            ));
+            self.handoff_choice = None;
+            self.chat_model_open = false;
+            return sent;
+        }
+        if let (Some(account), Some(key)) = (staged.account, agent_key(&staged.model.provider)) {
+            self.account_request = Some(AccountRequest::Switch {
+                key: key.to_owned(),
+                chat: Some(chat.as_uuid().hyphenated().to_string()),
+                account,
+            });
+            self.handoff_choice = None;
+            self.chat_model_open = false;
+            return true;
+        }
         self.handoff_choice = None;
         self.chat_model_open = false;
-        sent
+        false
     }
 
     pub(crate) fn agent_model_name(&self, agent: &AiProviderId, id: &str) -> String {

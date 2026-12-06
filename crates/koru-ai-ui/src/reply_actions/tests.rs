@@ -39,7 +39,7 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
         .enumerate()
         .map(|(slot, _)| surface.reply_action_rect(message, card, slot))
         .collect();
-    assert!(rects[0].y >= card.y + message.padding() + message_content_height(message));
+    assert!(rects[0].y >= card.y + message.padding_y() + message_content_height(message));
     for (slot, action) in actions.iter().enumerate() {
         let at = rects[slot];
         assert_eq!(at.y, rects[0].y);

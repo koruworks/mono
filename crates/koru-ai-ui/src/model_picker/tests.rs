@@ -3399,3 +3399,178 @@ fn the_account_strips_plus_asks_the_host_to_add_an_account() {
         Some(crate::AccountRequest::Add("claude".into()))
     );
 }
+
+#[test]
+fn clicking_another_account_row_requests_a_switch_and_updates_when_synced() {
+    use cfg::{AccountChoice, accounts::row_key};
+    let mut surface = surface();
+    on_agent(
+        &mut surface,
+        "agent-claude",
+        "default",
+        ReasoningChoice::Default,
+    );
+    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: None,
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    let views = |active_id: &str| {
+        vec![crate::AgentAccountsView {
+            key: "claude".into(),
+            choices: vec![
+                choice(Some("personal"), "Personal", active_id == "personal"),
+                choice(Some("koru"), "Koru", active_id == "koru"),
+            ],
+            chats: std::sync::Arc::new(std::collections::HashMap::new()),
+        }]
+    };
+    surface.set_agent_accounts(views("koru"));
+    open(&mut surface);
+    let rect = surface
+        .picker_read(|picker| {
+            let (_, _, frame) = picker.frame().expect("open");
+            frame.node(row_key(Some("personal"))).map(|node| node.rect)
+        })
+        .expect("Personal row drawn");
+    surface.picker_mouse_down(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    assert_eq!(
+        surface.take_account_request(),
+        Some(crate::AccountRequest::Switch {
+            key: "claude".into(),
+            chat: surface
+                .current_chat_id()
+                .map(|chat| chat.as_uuid().hyphenated().to_string()),
+            account: Some("personal".into()),
+        })
+    );
+    assert!(
+        surface.set_agent_accounts(views("personal")),
+        "open picker reports dirty on sync"
+    );
+    let selected = surface.picker_read(|picker| {
+        let (_, _, frame) = picker.frame().expect("open");
+        (
+            frame
+                .node(row_key(Some("personal")))
+                .and_then(|n| n.selected),
+            frame.node(row_key(Some("koru"))).and_then(|n| n.selected),
+        )
+    });
+    assert_eq!(selected, (Some(true), Some(false)));
+}
+
+#[test]
+fn begun_bot_conversation_stages_account_and_provider_switches_with_footer() {
+    use cfg::{AccountChoice, accounts::row_key};
+    let mut surface = surface();
+    on_agent(
+        &mut surface,
+        "agent-claude",
+        "opus",
+        ReasoningChoice::Default,
+    );
+    // Mark conversation as begun and Bot-handoff-capable.
+    let chat = surface.transcript.as_ref().expect("transcript").chat.id;
+    surface.owned = Some(crate::OwnedConversation {
+        chat,
+        destination: koru_ai_core::WorkspaceId::new(),
+        provider: AiProviderId::parse("agent-claude").unwrap(),
+        offers: crate::OwnedOffers {
+            handoff: true,
+            ..crate::OwnedOffers::default()
+        },
+        refusals: &[],
+    });
+    begin(&mut surface);
+    let choice = |id: Option<&str>, label: &str, active: bool| AccountChoice {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: Some("Max".into()),
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key: "claude".into(),
+        choices: vec![
+            choice(Some("personal"), "Personal", true),
+            choice(Some("koru"), "Koru team", false),
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    open(&mut surface);
+    assert!(
+        surface.switch_offer().is_none(),
+        "no switch footer on active account"
+    );
+
+    // Frame 2: click another account tile -> stages Switch to Koru team.
+    let koru_rect = surface
+        .picker_read(|picker| {
+            let (_, _, frame) = picker.frame().expect("open");
+            frame.node(row_key(Some("koru"))).map(|node| node.rect)
+        })
+        .expect("Koru team tile drawn");
+    surface.picker_mouse_down(
+        koru_rect.x + koru_rect.w * 0.5,
+        koru_rect.y + koru_rect.h * 0.5,
+    );
+    assert!(
+        surface.take_account_request().is_none(),
+        "begun conversation stages instead of switching immediately"
+    );
+    let offer = surface.switch_offer().expect("account switch footer");
+    assert_eq!(offer.label, "Switch to Koru team");
+    assert_eq!(offer.note.as_ref().map(|(_, on)| *on), Some(true));
+    let selected = surface.picker_read(|picker| {
+        let (_, _, frame) = picker.frame().expect("open");
+        (
+            frame
+                .node(row_key(Some("personal")))
+                .and_then(|n| n.selected),
+            frame.node(row_key(Some("koru"))).and_then(|n| n.selected),
+        )
+    });
+    assert_eq!(selected, (Some(false), Some(true)));
+
+    // Clicking back on Personal clears the staged account switch.
+    let personal_rect = surface
+        .picker_read(|picker| {
+            let (_, _, frame) = picker.frame().expect("open");
+            frame.node(row_key(Some("personal"))).map(|node| node.rect)
+        })
+        .expect("Personal tile drawn");
+    surface.picker_mouse_down(
+        personal_rect.x + personal_rect.w * 0.5,
+        personal_rect.y + personal_rect.h * 0.5,
+    );
+    assert!(
+        surface.switch_offer().is_none(),
+        "clicking active account clears staged switch"
+    );
+
+    // Frame 3: clicking OpenCode on the provider rail stages Switch to OpenCode.
+    let opencode = AiProviderId::parse("agent-opencode").unwrap();
+    surface.select_rail_entry(RailEntry::Agent(opencode));
+    let offer = surface.switch_offer().expect("provider switch footer");
+    assert_eq!(offer.label, "Switch to OpenCode");
+    assert_eq!(offer.note.as_ref().map(|(_, on)| *on), Some(true));
+
+    // Clicking back on Claude clears the staged provider switch.
+    let claude = AiProviderId::parse("agent-claude").unwrap();
+    surface.select_rail_entry(RailEntry::Agent(claude));
+    assert!(
+        surface.switch_offer().is_none(),
+        "returning to active provider clears staged provider switch"
+    );
+}

@@ -371,3 +371,53 @@ fn the_own_login_can_be_removed_once_another_is_the_default() {
     assert!(accounts.show_own(CLAUDE).unwrap());
     assert!(accounts.set_active(CLAUDE, None).unwrap());
 }
+
+#[test]
+fn claude_cleared_credentials_are_detected_and_refuse_launch_with_needs_sign_in() {
+    let (_dir, accounts) = accounts();
+    let account = ready(&accounts, CLAUDE);
+    accounts.set_active(CLAUDE, Some(&account.id)).unwrap();
+    let home = accounts.home(CLAUDE, &account.id);
+
+    // No .credentials.json (e.g. macOS Keychain): conservative false.
+    assert!(!credentials_need_sign_in(CLAUDE, &home));
+
+    // Expired access token with valid refresh token: still refreshable by CLI.
+    fs::write(
+        home.join(".credentials.json"),
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "expired-token",
+                "refreshToken": "valid-refresh",
+                "expiresAt": 0,
+                "refreshTokenExpiresAt": now_ms() + 60_000,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(!credentials_need_sign_in(CLAUDE, &home));
+
+    // Cleared access & refresh tokens: definitively needs sign-in.
+    fs::write(
+        home.join(".credentials.json"),
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "",
+                "refreshToken": "",
+                "expiresAt": 0,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(credentials_need_sign_in(CLAUDE, &home));
+    assert_eq!(
+        accounts.launch_env_for(CLAUDE, None),
+        Err(LaunchRefusal::NeedsSignIn)
+    );
+    assert_eq!(
+        accounts.read().account(&account.id).unwrap().state,
+        State::NeedsSignIn
+    );
+}

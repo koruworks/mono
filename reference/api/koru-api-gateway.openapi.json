@@ -10189,10 +10189,24 @@
       },
       "BotThreadHandoff": {
         "additionalProperties": false,
-        "description": "**A handoff to another agent** (2026-12-01), as [`Command::Settings`]\ncarries it.",
+        "description": "**A handoff to another agent or account** (2026-12-01), as\n[`Command::Settings`] carries it.",
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadHandoffAccount"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Account to pin the Bot to when the handoff commits (after any handoff\nnote finishes on the previous account). `None` keeps the Bot's current\naccount for the target agent."
+          },
           "from": {
-            "description": "The agent and model the conversation is on, as the chat names them.",
+            "description": "The agent and model (or account) the conversation is on, as the chat\nnames them.",
             "type": "string"
           },
           "skip_note": {
@@ -10200,7 +10214,7 @@
             "type": "boolean"
           },
           "to": {
-            "description": "The agent and model it moves to.",
+            "description": "The agent and model (or account) it moves to.",
             "type": "string"
           }
         },
@@ -10209,6 +10223,47 @@
           "to"
         ],
         "type": "object"
+      },
+      "BotThreadHandoffAccount": {
+        "description": "Which account the Bot runs on once a handoff commits: the person's own CLI\nlogin (`SystemDefault`) or one named account (`Account`).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The person's own CLI login (System default).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "system_default"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A managed account, by its id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "account"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "BotThreadMessage": {
         "properties": {
@@ -12017,6 +12072,10 @@
             "additionalProperties": false,
             "description": "**Move the conversation to another agent** (2026-12-01), once it is\nnot working. `handoff` is the file the gateway wrote in the Bot's\nfolder, by its full path; `note` whether it holds the old agent's\nnote.",
             "properties": {
+              "account_switch": {
+                "description": "Allow a same-provider handoff when switching accounts: writes the\nhandoff notice and resets the saved session without changing the\nprovider kind.",
+                "type": "boolean"
+              },
               "bot": {
                 "format": "uuid",
                 "type": "string"

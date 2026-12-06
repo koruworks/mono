@@ -11,6 +11,7 @@ fn entry(confirmed: bool) -> Entry {
             assignment: Uuid::new_v4(),
         },
         port: None,
+        account_id: None,
         finished: Some((Some(SetupFailure::Provider), confirmed)),
         failure_recorded: false,
         retry: Instant::now(),
@@ -71,4 +72,19 @@ fn unconfirmed_shutdown_never_releases_and_failed_failure_commit_retries() {
         .unwrap()
     );
     assert_eq!(calls, 2);
+}
+
+#[test]
+fn provider_auth_required_maps_to_authentication_required_setup_failure() {
+    let provider_failure = sessions::Failure::Provider(ProviderFailure {
+        code: koru_session_protocol::ErrorCode::ProviderUnavailable,
+        stage: ProviderStage::Initialize,
+        diagnostic: ProviderDiagnostic::AuthenticationRequired,
+        os_code: None,
+        version: None,
+    });
+    assert!(matches!(
+        failure(&provider_failure),
+        SetupFailure::AuthenticationRequired
+    ));
 }

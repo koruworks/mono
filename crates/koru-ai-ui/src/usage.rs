@@ -30,7 +30,7 @@ pub(crate) fn message_height(message: &MessageLayout) -> f32 {
         .sources
         .as_ref()
         .map_or(0.0, |sources| sources.layout.height() + USAGE_GAP);
-    message_content_height(message) + usage + sources + message.padding() * 2.0 + actions
+    message_content_height(message) + usage + sources + message.padding_y() * 2.0 + actions
 }
 
 pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {

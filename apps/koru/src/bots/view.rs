@@ -1075,12 +1075,21 @@ impl BotView {
             offers: BOT_OFFERS,
             refusals: BOT_REFUSALS,
         };
+        let bot_accounts = (!cfg!(test)).then(|| {
+            crate::agent_accounts::bot_chat_views(&facts.id.as_uuid().hyphenated().to_string())
+        });
         match &mut self.conversation {
             Some(view) => {
                 view.bind_owned(conversation);
+                if let Some(accounts) = bot_accounts {
+                    view.set_agent_accounts(accounts);
+                }
             }
             None => {
                 let mut view = AiChatView::owned(conversation);
+                if let Some(accounts) = bot_accounts {
+                    view.set_agent_accounts(accounts);
+                }
                 if let Some(block) = self.pending_block.take() {
                     view.open_link(self.chat, Some(block));
                 }

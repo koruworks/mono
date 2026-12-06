@@ -521,10 +521,14 @@ pub fn switch_bar(switch: &SwitchSpec) -> El {
     }
     bar = bar.child(boxed("Switch gap").fill());
     bar = bar.child(
-        action_button(&switch.label, koru_ui::button::ActionStyle::Primary)
-            .named(SWITCH_BUTTON)
-            .id(SWITCH_KEY)
-            .name_text(switch.label.clone()),
+        action_button_with_icon(
+            &switch.label,
+            koru_ui::button::ActionStyle::Primary,
+            Some(icons::KEY_RETURN),
+        )
+        .named(SWITCH_BUTTON)
+        .id(SWITCH_KEY)
+        .name_text(switch.label.clone()),
     );
     col("Switch band")
         .child(divider(Line::Divider))
@@ -534,15 +538,24 @@ pub fn switch_bar(switch: &SwitchSpec) -> El {
 /// **A real button** — the app's compact action, a rounded rectangle, not
 /// a chip (Steven, 2026-12-02) — as wide as its words, pressed by its key.
 pub(crate) fn action_button(label: &str, style: koru_ui::button::ActionStyle) -> El {
+    action_button_with_icon(label, style, None)
+}
+
+pub(crate) fn action_button_with_icon(
+    label: &str,
+    style: koru_ui::button::ActionStyle,
+    trailing_icon: Option<char>,
+) -> El {
     let width = MEASURE.with_borrow_mut(|slot| {
         let engine = slot.get_or_insert_with(TextEngine::new);
-        koru_ui::button::ActionButton::new(label, style, None).width(engine)
+        koru_ui::button::ActionButton::new(label, style, trailing_icon).width(engine)
     });
     leaf(
         "Action button",
         super::paint::ActionLeaf {
             label: label.to_owned(),
             style,
+            trailing_icon,
             width: Some(width),
         },
     )

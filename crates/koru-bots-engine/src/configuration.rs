@@ -170,6 +170,9 @@ pub enum SetupFailure {
     /// than running without memory, so the person can restore the page or
     /// choose another.
     MemoryInTrash,
+    /// **The Bot's selected account needs sign-in** (either cleared/expired
+    /// credentials locally or `AuthenticationRequired` from the provider).
+    AuthenticationRequired,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {

@@ -20,11 +20,12 @@ fn fail(view: &mut ChatSurface, state: &str) -> wire::ActiveTurn {
     turn
 }
 
-/// **A turn that could not start says so above the composer, with Retry,
-/// Start new and Stop** (2026-11-23) — not *Waiting to start…* with no way
-/// on — and each sends what it names.
+/// **A turn that could not start says so above the composer, with Retry
+/// and Stop** — not *Waiting to start…* with no way on — and Retry keeps the
+/// session when possible (the engine automatically falls back to a fresh
+/// provider session if resume fails), without asking the person to choose.
 #[test]
-fn a_failed_start_offers_retry_start_new_and_stop() {
+fn a_failed_start_offers_retry_and_stop() {
     let (mut view, commands, _) = surface();
     assert!(view.failed_start().is_none());
     let turn = fail(&mut view, "needs_you");
@@ -47,7 +48,7 @@ fn a_failed_start_offers_retry_start_new_and_stop() {
         let sent = commands.try_iter().last().expect("a command");
         match (action, sent) {
             (
-                FailureAction::Retry | FailureAction::StartNew,
+                FailureAction::Retry,
                 Command::Engine {
                     command:
                         C::Retry {
@@ -59,7 +60,7 @@ fn a_failed_start_offers_retry_start_new_and_stop() {
                 },
             ) => {
                 assert_eq!(retried, turn.id);
-                assert_eq!(fresh, action == FailureAction::StartNew);
+                assert!(!fresh);
             }
             (
                 FailureAction::Stop,
@@ -199,5 +200,48 @@ fn trashed_memory_page_explains_why_and_offers_restore_and_choose_another() {
         commands.try_iter().last(),
         Some(Command::Engine { command: C::Retry { turn: retried, fresh: false, .. }, .. })
             if retried == turn.id
+    ));
+}
+
+#[test]
+fn auth_required_failure_shows_needs_sign_in_banner_and_opens_settings() {
+    let (mut view, commands, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    let managed = view.managed.as_mut().unwrap();
+    managed.snapshot.turns[0].session = None;
+    managed.snapshot.turns[0].details =
+        serde_json::json!({"setup_failure": "authentication_required"});
+
+    assert!(view.failed_start().is_none());
+    assert!(view.auth_required_start().is_some());
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(
+            view.lang,
+            koru_i18n::Key::BotsEngineAuthRequired
+        ))
+    );
+    assert_eq!(
+        view.footer_link_kinds(),
+        vec![
+            FooterLink::Failure(FailureAction::SignIn),
+            FooterLink::Failure(FailureAction::Retry),
+            FooterLink::Failure(FailureAction::Stop),
+        ]
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(view.run_failure_action(FailureAction::SignIn));
+    assert!(view.take_agent_settings_request());
+    assert!(view.run_failure_action(FailureAction::Retry));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Retry { turn: retried, fresh: false, .. }, .. })
+            if retried == turn.id
+    ));
+    assert!(view.run_failure_action(FailureAction::Stop));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Stop { turn: stopped, .. }, .. })
+            if stopped.id == turn.id
     ));
 }

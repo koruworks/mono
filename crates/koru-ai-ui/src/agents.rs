@@ -1004,6 +1004,7 @@ impl crate::ChatSurface {
 
     pub(crate) fn close_picker(&mut self) {
         self.chat_model_open = false;
+        self.handoff_choice = None;
         self.picker.release_drag();
         self.picker_tooltip.clear();
     }
@@ -1116,9 +1117,10 @@ impl crate::ChatSurface {
             .transcript
             .as_ref()
             .is_some_and(|transcript| !chat_is_empty(Some(transcript)));
-        // **Another agent, where the owner takes handoffs** (2026-12-01):
-        // chosen, not sent — the picker offers its levels, the note and
-        // *Switch*. Back on the chat's own agent, the choice is let go.
+        // **Another agent (or a staged account switch), where the owner takes
+        // handoffs**: chosen, not sent — the picker offers its levels, the
+        // note and *Switch*. Back on the chat's own agent without a staged
+        // account switch, the choice is let go.
         if begun
             && self
                 .owned
@@ -1130,14 +1132,32 @@ impl crate::ChatSurface {
                 .as_ref()
                 .is_some_and(|transcript| transcript.chat.current_model.provider == agent);
             if !on {
+                let (account, account_label, note) = match &self.handoff_choice {
+                    Some(existing) if existing.model.provider == agent => (
+                        existing.account.clone(),
+                        existing.account_label.clone(),
+                        existing.note,
+                    ),
+                    Some(existing) => (None, None, existing.note),
+                    None => (None, None, true),
+                };
                 self.handoff_choice = Some(crate::model_picker::HandoffChoice {
                     model: koru_ai_core::ModelSelection {
                         provider: agent,
                         requested_model,
                         default_reasoning: koru_ai_core::ReasoningChoice::Default,
                     },
-                    note: true,
+                    account,
+                    account_label,
+                    note,
                 });
+                return true;
+            }
+            if let Some(staged) = &mut self.handoff_choice
+                && staged.model.provider == agent
+                && staged.account.is_some()
+            {
+                staged.model.requested_model = requested_model;
                 return true;
             }
             self.handoff_choice = None;

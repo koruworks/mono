@@ -1874,6 +1874,10 @@ pub enum Key {
     BotsEngineWaiting,
     /// The line above the composer when the Bot's turn could not start; Retry, Start new and Stop follow it. Non-English columns machine-written, awaiting a native read.
     BotsEngineCouldNotStart,
+    /// The line above the composer when the Bot's selected account needs sign-in; Sign in, Retry and Stop follow it. Non-English columns machine-written, awaiting a native read.
+    BotsEngineAuthRequired,
+    /// Action link after an auth-required Bot failure: open Agent providers settings to sign in again. Non-English columns machine-written, awaiting a native read.
+    BotsEngineSignIn,
     /// Line above a Bot's composer when its agent cannot run as a Bot: Koru cannot switch off the sub-agents that agent may start. Stop follows. Non-English columns machine-written, awaiting a native read.
     BotsEngineAgentUnsupported,
     /// Line above a Bot's composer when its bound Memory page is in the Trash. Restore and Choose another follow. Non-English columns machine-written, awaiting a native read.
@@ -5983,7 +5987,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4326] = [
+    pub const ALL: [Key; 4328] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7309,6 +7313,8 @@ impl Key {
         Key::BotsConversationUnavailable,
         Key::BotsEngineWaiting,
         Key::BotsEngineCouldNotStart,
+        Key::BotsEngineAuthRequired,
+        Key::BotsEngineSignIn,
         Key::BotsEngineAgentUnsupported,
         Key::BotsEngineMemoryInTrash,
         Key::BotsEngineRestoreMemory,
@@ -19655,6 +19661,8 @@ pub const ROWS: &[Row] = &[
         ja: "開始を待っています…",
     },
     Row { key: Key::BotsEngineCouldNotStart, en: "This Bot couldn't start.", es: "Este bot no pudo iniciarse.", pt_br: "Este bot não conseguiu iniciar.", de: "Dieser Bot konnte nicht starten.", fr: "Ce bot n'a pas pu démarrer.", ar: "تعذّر بدء هذا البوت.", zh_hans: "此机器人无法启动。", ja: "このボットを開始できませんでした。" },
+    Row { key: Key::BotsEngineAuthRequired, en: "This Bot's account needs sign-in.", es: "La cuenta de este bot requiere iniciar sesión.", pt_br: "A conta deste bot precisa entrar novamente.", de: "Das Konto dieses Bots erfordert eine Anmeldung.", fr: "Le compte de ce bot nécessite une connexion.", ar: "يتطلب حساب هذا البوت تسجيل الدخول.", zh_hans: "此机器人的账户需要重新登录。", ja: "このボットのアカウントはサインインが必要です。" },
+    Row { key: Key::BotsEngineSignIn, en: "Sign in", es: "Iniciar sesión", pt_br: "Entrar", de: "Anmelden", fr: "Se connecter", ar: "تسجيل الدخول", zh_hans: "登录", ja: "サインイン" },
     Row { key: Key::BotsEngineAgentUnsupported, en: "This agent refused to start with this chat's settings — its model, level or mode. Choose another model, or another agent.", es: "Este agente se negó a iniciar con la configuración de este chat: su modelo, nivel o modo. Elige otro modelo u otro agente.", pt_br: "Este agente se recusou a iniciar com as configurações deste chat: o modelo, o nível ou o modo. Escolha outro modelo ou outro agente.", de: "Dieser Agent hat den Start mit den Einstellungen dieses Chats abgelehnt – Modell, Stufe oder Modus. Wähle ein anderes Modell oder einen anderen Agenten.", fr: "Cet agent a refusé de démarrer avec les réglages de cette conversation : son modèle, son niveau ou son mode. Choisissez un autre modèle ou un autre agent.", ar: "رفض هذا الوكيل البدء بإعدادات هذه الدردشة: النموذج أو المستوى أو الوضع. اختر نموذجًا آخر أو وكيلًا آخر.", zh_hans: "此智能体拒绝以此对话的设置启动（模型、级别或模式）。请选择其他模型或其他智能体。", ja: "このエージェントは、このチャットの設定（モデル、レベル、モード）での起動を拒否しました。別のモデルか別のエージェントを選んでください。" },
     Row { key: Key::BotsEngineMemoryInTrash, en: "This Bot's Memory page is in the Trash.", es: "La página de memoria de este bot está en la papelera.", pt_br: "A página de memória deste bot está na Lixeira.", de: "Die Speicher-Seite dieses Bots liegt im Papierkorb.", fr: "La page Mémoire de ce bot est dans la corbeille.", ar: "صفحة الذاكرة لهذا البوت موجودة في سلة المهملات.", zh_hans: "此机器人的记忆页面在废纸篓中。", ja: "このボットのメモリページはゴミ箱にあります。" },
     Row { key: Key::BotsEngineRestoreMemory, en: "Restore", es: "Restaurar", pt_br: "Restaurar", de: "Wiederherstellen", fr: "Restaurer", ar: "استعادة", zh_hans: "恢复", ja: "復元" },

@@ -56,16 +56,26 @@ impl MessageLayout {
     }
 
     pub(crate) fn text_top(&self, card_y: f32) -> f32 {
-        card_y + self.padding() + self.external_header_height()
+        card_y + self.padding_y() + self.external_header_height()
     }
 
-    pub(crate) fn padding(&self) -> f32 {
+    pub(crate) fn padding_x(&self) -> f32 {
         if self.folded_empty_answer() {
             0.0
         } else if self.bot_prose {
             crate::bot_presentation::PROSE_PAD
         } else {
-            crate::message_padding(self.role)
+            crate::message_padding_x(self.role)
+        }
+    }
+
+    pub(crate) fn padding_y(&self) -> f32 {
+        if self.folded_empty_answer() {
+            0.0
+        } else if self.bot_prose {
+            crate::bot_presentation::PROSE_PAD_Y
+        } else {
+            crate::message_padding_y(self.role)
         }
     }
 

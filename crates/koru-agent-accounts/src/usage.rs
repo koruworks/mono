@@ -96,6 +96,7 @@ pub fn claude(home: &Path) -> Result<Reading, NoReading> {
     let token = oauth
         .get("accessToken")
         .and_then(|v| v.as_str())
+        .filter(|token| !token.trim().is_empty())
         .ok_or(NoReading::NotSignedIn)?;
     if oauth
         .get("expiresAt")

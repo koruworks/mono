@@ -54,6 +54,53 @@ pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
 }
 
+/// Whether `home`'s locally stored credentials for `kind` are definitively
+/// cleared or expired with no valid refresh token — meaning the agent cannot
+/// start without signing in again.
+///
+/// Conservative by design: if `.credentials.json` is absent (for example,
+/// Claude CLI storing tokens in macOS Keychain rather than on disk), returns
+/// `false` so valid accounts are never falsely locked out.
+pub fn credentials_need_sign_in(kind: &str, home: &Path) -> bool {
+    match kind {
+        CLAUDE => claude_credentials_need_sign_in(home),
+        _ => false,
+    }
+}
+
+fn claude_credentials_need_sign_in(home: &Path) -> bool {
+    let Ok(bytes) = fs::read(home.join(".credentials.json")) else {
+        return false;
+    };
+    let Ok(credentials) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    let Some(oauth) = credentials.get("claudeAiOauth") else {
+        return false;
+    };
+    let now = now_ms();
+    let access_ok = oauth
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .is_some_and(|token| !token.trim().is_empty())
+        && oauth
+            .get("expiresAt")
+            .and_then(|v| v.as_i64())
+            .is_none_or(|expires| expires > now);
+    if access_ok {
+        return false;
+    }
+    let refresh_ok = oauth
+        .get("refreshToken")
+        .and_then(|v| v.as_str())
+        .is_some_and(|token| !token.trim().is_empty())
+        && oauth
+            .get("refreshTokenExpiresAt")
+            .and_then(|v| v.as_i64())
+            .is_none_or(|expires| expires > now);
+    !refresh_ok
+}
+
 /// Where an account stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -467,6 +514,10 @@ impl Accounts {
         if !home.is_dir() {
             return Err(LaunchRefusal::Unavailable);
         }
+        if credentials_need_sign_in(kind, &home) {
+            let _ = self.mark_needs_sign_in(&account.id);
+            return Err(LaunchRefusal::NeedsSignIn);
+        }
         if let Err(error) = home::refresh_copies(kind, &home, self.person_home(kind).as_deref()) {
             tracing::warn!(target: "koru::accounts", %error, kind, "account copies not refreshed");
         }
@@ -518,6 +569,24 @@ impl Accounts {
             Some(account.clone())
         })?;
         Ok(account)
+    }
+
+    /// **Record that a previously ready account needs sign-in again** (for
+    /// example, its OAuth tokens were cleared or rejected by the provider).
+    /// Returns whether the state changed.
+    pub fn mark_needs_sign_in(&self, id: &str) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| {
+            let Some(account) = registry.account_mut(id) else {
+                return false;
+            };
+            if account.state != State::Ready {
+                return false;
+            }
+            account.state = State::NeedsSignIn;
+            registry.generation += 1;
+            true
+        })?;
+        Ok(changed)
     }
 
     /// **After a sign-in ends, however it ended**: ask the agent who the

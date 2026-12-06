@@ -122,7 +122,7 @@ impl ChatSurface {
         if self.bot_chat_flow() {
             Rect::new(
                 card.x
-                    + message.padding()
+                    + message.padding_x()
                     + index as f32 * (ACTION_H + Space::S0_5.px(Profile::Desktop)),
                 if message.folded_empty_answer() {
                     card.y

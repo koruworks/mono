@@ -255,7 +255,11 @@ impl Gateway {
                 let target = koru_ai_provider_agent::agent_kind_of(&model.provider)
                     .ok_or(Error::InvalidRequest)?
                     .kind;
-                if target != held.configuration.provider {
+                if target != held.configuration.provider
+                    || handoff
+                        .as_ref()
+                        .is_some_and(|choice| choice.account.is_some())
+                {
                     let handoff = handoff.ok_or(Error::InvalidRequest)?;
                     return self.hand_off(
                         owner,
@@ -263,6 +267,7 @@ impl Gateway {
                         HandoffAsk {
                             id,
                             current: &current,
+                            held: &held.configuration,
                             thread: thread.as_uuid(),
                             revision,
                             model,
@@ -480,6 +485,7 @@ impl Gateway {
 struct HandoffAsk<'a> {
     id: Uuid,
     current: &'a person::Bot,
+    held: &'a koru_bots_engine::configuration::Configuration,
     thread: Uuid,
     revision: u64,
     model: koru_ai_core::ModelSelection,
@@ -502,26 +508,34 @@ impl Gateway {
         let HandoffAsk {
             id,
             current,
+            held,
             thread,
             revision,
             model,
             handoff: choice,
         } = ask;
         let bot = current.id;
-        // Mode and Fast belong to an agent: the new one starts on the
-        // Bot's own when the Bot is on it, else on its defaults.
+        // Mode and Fast belong to an agent: a same-provider account switch
+        // keeps the conversation's own; another agent starts on the Bot's
+        // own when returning to the Bot's agent, else on its defaults.
+        let same_provider = koru_ai_provider_agent::agent_kind_of(&model.provider)
+            .is_some_and(|kind| kind.kind == held.provider);
         let on_bots_agent = koru_ai_provider_agent::agent_kind_of(&model.provider)
             .is_some_and(|kind| kind.kind == current.definition.configuration.provider);
-        let own = &current.definition.configuration.selection;
+        let source = if same_provider {
+            Some(&held.selection)
+        } else if on_bots_agent {
+            Some(&current.definition.configuration.selection)
+        } else {
+            None
+        };
         let configuration = configured(
             &BotCreationConfig {
                 name: current.definition.name.clone(),
                 avatar: current.definition.avatar,
                 model,
-                mode: on_bots_agent
-                    .then(|| own.mode.as_ref().map(|mode| mode.as_str().to_owned()))
-                    .flatten(),
-                fast: on_bots_agent.then_some(own.fast).flatten(),
+                mode: source.and_then(|sel| sel.mode.as_ref().map(|mode| mode.as_str().to_owned())),
+                fast: source.and_then(|sel| sel.fast),
             },
             None,
         )?;
@@ -590,6 +604,31 @@ impl Gateway {
                     .display()
                     .to_string()
             });
+        // Pin the Bot's new account atomically right before SwitchAgent runs
+        // (after any HandoffNote turn on the previous account has completed),
+        // so any interrupted stuck turn immediately re-admits on the new
+        // account rather than racing with the UI.
+        if let Some(account) = choice.account.as_ref() {
+            let target_id = match account {
+                wire::HandoffAccount::SystemDefault => None,
+                wire::HandoffAccount::Account { id } => Some(id.as_str()),
+            };
+            let accounts = koru_agent_accounts::Accounts::in_root(&self.root);
+            let bot_id = bot.hyphenated().to_string();
+            let kind = configuration.provider.as_str();
+            if koru_agent_accounts::supported(kind)
+                && let Err(error) =
+                    accounts.pin(kind, koru_agent_accounts::Holder::Bot(&bot_id), target_id)
+            {
+                tracing::warn!(
+                    target: "koru::accounts",
+                    %error,
+                    kind,
+                    "handoff account pin failed"
+                );
+            }
+        }
+        let account_switch = same_provider && choice.account.is_some();
         let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
             convert(execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-switch"),
@@ -603,6 +642,7 @@ impl Gateway {
                     to: choice.to,
                     handoff: path,
                     note: note.is_some(),
+                    account_switch,
                 },
             })?)?;
         Ok(wire::Response::Settings {

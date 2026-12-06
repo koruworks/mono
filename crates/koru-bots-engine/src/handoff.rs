@@ -302,6 +302,7 @@ pub(crate) fn switch(
     to: &str,
     handoff: Option<&str>,
     note: bool,
+    account_switch: bool,
     now: i64,
 ) -> Result<(), Error> {
     label(from)?;
@@ -310,7 +311,7 @@ pub(crate) fn switch(
         return Err(Error::InvalidRequest);
     }
     let prior = check(c, bot, thread, revision)?;
-    if prior.provider == *provider {
+    if !account_switch && prior.provider == *provider {
         return Err(Error::InvalidRequest);
     }
     if working(c, bot, thread)? {

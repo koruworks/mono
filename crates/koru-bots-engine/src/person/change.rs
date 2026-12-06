@@ -494,6 +494,7 @@ pub(super) fn apply(
             to,
             handoff,
             note,
+            account_switch,
         } => {
             crate::handoff::switch(
                 &tx,
@@ -506,6 +507,7 @@ pub(super) fn apply(
                 to,
                 handoff.as_deref(),
                 *note,
+                *account_switch,
                 now,
             )?;
             value(crate::configuration::conversation(&tx, *bot, *thread)?)?

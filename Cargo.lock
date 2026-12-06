@@ -5840,6 +5840,7 @@ dependencies = [
  "blake3",
  "bytes",
  "futures-util",
+ "koru-agent-accounts",
  "koru-ai-api",
  "koru-ai-client",
  "koru-ai-core",

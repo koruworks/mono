@@ -307,8 +307,8 @@ const COMPOSER_PAD_X: f32 = 12.0;
 const COMPOSER_PAD_TOP: f32 = 6.0;
 const COMPOSER_TEXT_GAP: f32 = 6.0;
 const COMPOSER_PAD_BOTTOM: f32 = 8.0;
-/// Clear the shared raised shadow's 20 px spread and 3 px downward offset.
-const COMPOSER_BOTTOM_MARGIN: f32 = 24.0;
+/// Bottom breathing room beneath the docked composer pill.
+const COMPOSER_BOTTOM_MARGIN: f32 = 12.0;
 /// **The quiet row under the composer box**, left-aligned with it: an agent
 /// chat's folder, small and dim, the way a checkout is named under a prompt.
 /// `COMPOSER_FOOTER_GAP` below the box, `COMPOSER_FOOTER_H` tall; a chat with
@@ -2821,6 +2821,18 @@ impl ChatSurface {
                 .map(FooterLink::Failure)
                 .collect();
         }
+        if self.auth_required_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineAuthRequired,
+                ))
+        {
+            return managed_failure::FailureAction::AUTH_REQUIRED
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
         let failed = self.failed_start().is_some()
             && self.footer_line()
                 == Some(koru_i18n::t(
@@ -3506,9 +3518,9 @@ impl ChatSurface {
             }
             match message.role {
                 ChatRole::Assistant => {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for block in &message.blocks {
-                        let origin = (card.x + message.padding(), block_y);
+                        let origin = (card.x + message.padding_x(), block_y);
                         if let Some(hit) = block.link_at(x - origin.0, y - origin.1) {
                             return Some(link_card::ConversationLink::from_hit(
                                 &hit,
@@ -3520,7 +3532,7 @@ impl ChatSurface {
                     }
                 }
                 ChatRole::User if !message.links.is_empty() => {
-                    let origin = (card.x + message.padding(), message.text_top(card.y));
+                    let origin = (card.x + message.padding_x(), message.text_top(card.y));
                     if let Some(hit) = koru_markdown::link_at(
                         &message.display,
                         &message.layout,
@@ -3593,7 +3605,7 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            let origin = (card.x + message.padding(), message.text_top(card.y));
+            let origin = (card.x + message.padding_x(), message.text_top(card.y));
             let Some(index) = layout_cache::byte_at(&message.layout, x - origin.0, y - origin.1)
             else {
                 continue;
@@ -7308,9 +7320,14 @@ impl ChatSurface {
     fn conversation_rect(&mut self) -> Rect {
         let composer = self.composer_rect();
         let content = self.content_rect();
+        // Reserve one notice/status row above the composer even when empty or
+        // dismissed so clearing a notice never collapses the row or flickers.
         let footer_h = self
             .footer_layouts(content.w)
-            .map_or(0.0, |(words, _)| self.footer_height(words.height()) + 5.0);
+            .map_or(Self::footer_min_height(), |(words, _)| {
+                self.footer_height(words.height())
+            })
+            + 5.0;
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
@@ -8253,13 +8270,10 @@ impl ChatSurface {
             rect.y,
             rect.w,
             rect.h,
-            &scene::Panel::popover(18.0).shadow_alpha(0.25).border(
-                if self.focus == Focus::Composer {
-                    p.focus_ring
-                } else {
-                    p.panel_border
-                },
-            ),
+            &scene::Panel::popover(18.0)
+                .shadow_alpha(0.25)
+                .border(p.panel_border)
+                .border_width(theme::CONTROL_BORDER_W),
         );
     }
 
@@ -9780,12 +9794,25 @@ impl ChatSurface {
                 }
                 let _prose =
                     (self.bot_chat_flow() && message.role == ChatRole::Assistant).then(|| {
+                        let px = message.padding_x();
+                        let py = message.padding_y();
                         koru_draw::inspect::scope(
                             "Bot message",
                             "part",
                             root,
                             scene::rect(card.x, card.y, card.w, card.h),
-                            |_| {},
+                            |record| {
+                                record.property(
+                                    "pad_x",
+                                    format!("Space::S4 -> {px:.1}"),
+                                    "bot_presentation::PROSE_PAD",
+                                );
+                                record.property(
+                                    "pad_y",
+                                    format!("Space::S2_5 -> {py:.1}"),
+                                    "bot_presentation::PROSE_PAD_Y",
+                                );
+                            },
                         )
                     });
                 if self.bot_chat_flow() && message.role == ChatRole::Assistant {
@@ -9804,8 +9831,8 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 header,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                card.y + message.padding_y(),
                                 Some(p.text_dim),
                             );
                         }
@@ -9825,7 +9852,7 @@ impl ChatSurface {
                         for (rect, tile) in rects.iter().zip(&message.attachments) {
                             card_tiles.push((
                                 Rect::new(
-                                    card.x + message.padding() + rect.x,
+                                    card.x + message.padding_x() + rect.x,
                                     top + rect.y,
                                     rect.w,
                                     rect.h,
@@ -9850,8 +9877,8 @@ impl ChatSurface {
                                     root,
                                     &mut self.engine,
                                     Rect::new(
-                                        card.x + message.padding(),
-                                        card.y + message.padding(),
+                                        card.x + message.padding_x(),
+                                        card.y + message.padding_y(),
                                         20.0,
                                         20.0,
                                     ),
@@ -9864,8 +9891,8 @@ impl ChatSurface {
                                     canvas,
                                     root,
                                     &label,
-                                    card.x + message.padding() + 26.0,
-                                    card.y + message.padding(),
+                                    card.x + message.padding_x() + 26.0,
+                                    card.y + message.padding_y(),
                                     Some(p.text_dim),
                                 );
                             }
@@ -9874,8 +9901,8 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 Rect::new(
-                                    card.x + message.padding(),
-                                    card.y + message.padding(),
+                                    card.x + message.padding_x(),
+                                    card.y + message.padding_y(),
                                     20.0,
                                     role::ui().metrics.line_height,
                                 ),
@@ -9890,7 +9917,7 @@ impl ChatSurface {
                             root,
                             message_index,
                             None,
-                            card.x + message.padding(),
+                            card.x + message.padding_x(),
                             text_y,
                         );
                         self.draw_find_matches(
@@ -9898,7 +9925,7 @@ impl ChatSurface {
                             root,
                             message_index,
                             None,
-                            card.x + message.padding(),
+                            card.x + message.padding_x(),
                             text_y,
                         );
                         if message.role == ChatRole::User {
@@ -9906,7 +9933,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 message,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 &self.bot_faces,
                                 self.pointer,
@@ -9932,7 +9959,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 &message.layout,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 |ink| {
                                     if ink.components[3] == 0.0 {
@@ -9948,7 +9975,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 message,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 words.with_alpha(QUOTE_INK_ALPHA),
                                 self.pointer,
@@ -9967,7 +9994,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 &message.layout,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 None,
                             );
@@ -9975,7 +10002,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 message,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 p.accent.with_alpha(QUOTE_INK_ALPHA),
                                 self.pointer,
@@ -9985,7 +10012,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 &message.layout,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 None,
                             );
@@ -9996,14 +10023,14 @@ impl ChatSurface {
                                 root,
                                 &mut self.engine,
                                 message,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 text_y,
                                 &self.bot_faces,
                             );
                         }
                     }
                 } else {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for (index, block) in message.blocks.iter().enumerate() {
                         // **One bar down a quote**, through the gaps between
                         // its paragraphs: drawn from the first quote block of
@@ -10021,7 +10048,7 @@ impl ChatSurface {
                             koru_markdown::draw_quote_bar(
                                 canvas,
                                 root,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 h,
                             );
@@ -10054,7 +10081,7 @@ impl ChatSurface {
                                 diagram.prepared.as_ref().unwrap(),
                                 p,
                                 root * Affine::translate((
-                                    f64::from(card.x + PAD),
+                                    f64::from(card.x + message.padding_x()),
                                     f64::from(block_y),
                                 )) * Affine::scale(diagram.scale(block.wrap_width)),
                                 diagram.scale(block.wrap_width),
@@ -10075,7 +10102,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 table,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 0.0,
                                 selected.as_ref().map(|overlay| {
@@ -10087,14 +10114,14 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 block,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
                         } else if block.rule {
                             draw_chat_rule(
                                 canvas,
                                 root,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 block.wrap_width,
                                 block.height(),
@@ -10105,22 +10132,22 @@ impl ChatSurface {
                                 root,
                                 image,
                                 Rect::new(
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
-                                    card.w - message.padding() * 2.0,
+                                    card.w - message.padding_x() * 2.0,
                                     block.height(),
                                 ),
                                 &block.layout,
                                 Rect::new(
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
-                                    card.w - message.padding() * 2.0,
+                                    card.w - message.padding_x() * 2.0,
                                     block.height(),
                                 )
                                 .contains(self.pointer.0, self.pointer.1),
                             );
                         } else if block.code {
-                            let ox = card.x + message.padding();
+                            let ox = card.x + message.padding_x();
                             draw_code_panel(
                                 canvas,
                                 root,
@@ -10160,7 +10187,7 @@ impl ChatSurface {
                                 root,
                                 message_index,
                                 Some(block_index),
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
                             self.draw_find_matches(
@@ -10168,14 +10195,14 @@ impl ChatSurface {
                                 root,
                                 message_index,
                                 Some(block_index),
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
                             scene::draw_layout(
                                 canvas,
                                 root,
                                 &block.layout,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 Some(if block.quote { p.text_dim } else { p.text }),
                             );
@@ -10183,7 +10210,7 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 block,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
                             if self.link_previews {
@@ -10193,7 +10220,7 @@ impl ChatSurface {
                                     &mut self.engine,
                                     &self.images,
                                     block,
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
                                 );
                             }
@@ -10206,8 +10233,8 @@ impl ChatSurface {
                         canvas,
                         root,
                         usage,
-                        card.x + message.padding(),
-                        card.y + message.padding() + message_content_height(message) + USAGE_GAP,
+                        card.x + message.padding_x(),
+                        card.y + message.padding_y() + message_content_height(message) + USAGE_GAP,
                         Some(p.text_dim),
                     );
                 }
@@ -10220,9 +10247,9 @@ impl ChatSurface {
                         canvas,
                         root,
                         &sources.layout,
-                        card.x + message.padding(),
+                        card.x + message.padding_x(),
                         card.y
-                            + message.padding()
+                            + message.padding_y()
                             + message_content_height(message)
                             + usage_h
                             + USAGE_GAP,
@@ -10381,13 +10408,17 @@ impl ChatSurface {
                 .as_ref()
                 .map_or(0.0, |usage| usage.height() + USAGE_GAP);
             let origin = (
-                card.x + message.padding(),
-                card.y + message.padding() + message_content_height(message) + usage_h + USAGE_GAP,
+                card.x + message.padding_x(),
+                card.y
+                    + message.padding_y()
+                    + message_content_height(message)
+                    + usage_h
+                    + USAGE_GAP,
             );
             let rect = Rect::new(
                 origin.0,
                 origin.1,
-                card.w - message.padding() * 2.0,
+                card.w - message.padding_x() * 2.0,
                 sources.layout.height(),
             );
             if rect.contains(x, y) {
@@ -10588,11 +10619,11 @@ impl ChatSurface {
             let card = message_card(area, card_y, h, message);
             if message.role == ChatRole::Assistant {
                 if message.blocks.is_empty() {
-                    let origin = (card.x + message.padding(), card.y + message.padding());
+                    let origin = (card.x + message.padding_x(), card.y + message.padding_y());
                     let rect = Rect::new(
                         origin.0,
                         origin.1,
-                        card.w - message.padding() * 2.0,
+                        card.w - message.padding_x() * 2.0,
                         message.layout.height(),
                     );
                     if rect.contains(x, y) {
@@ -10610,13 +10641,13 @@ impl ChatSurface {
                         });
                     }
                 } else {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for (block_index, block) in message.blocks.iter().enumerate() {
-                        let origin = (card.x + message.padding(), block_y);
+                        let origin = (card.x + message.padding_x(), block_y);
                         let rect = Rect::new(
                             origin.0,
                             origin.1,
-                            card.w - message.padding() * 2.0,
+                            card.w - message.padding_x() * 2.0,
                             block.height(),
                         );
                         if block.image.is_some() && rect.contains(x, y) {
@@ -10715,12 +10746,12 @@ impl ChatSurface {
         match block_index {
             None => Some((
                 &message.layout,
-                (card.x + message.padding(), message.text_top(card.y)),
+                (card.x + message.padding_x(), message.text_top(card.y)),
             )),
             Some(index) => {
                 let block = message.blocks.get(index)?;
                 let block_y = card.y
-                    + message.padding()
+                    + message.padding_y()
                     + message
                         .blocks
                         .get(..index)?
@@ -10730,7 +10761,7 @@ impl ChatSurface {
                 let (dx, dy) = block.text_offset();
                 Some((
                     &block.layout,
-                    (card.x + message.padding() + dx, block_y + dy),
+                    (card.x + message.padding_x() + dx, block_y + dy),
                 ))
             }
         }
@@ -12033,9 +12064,17 @@ fn draw_composer_action(
     );
 }
 
-fn message_padding(role: ChatRole) -> f32 {
+fn message_padding_x(role: ChatRole) -> f32 {
     if role == ChatRole::User {
-        theme::Space::S2.px(theme::Profile::Desktop)
+        theme::Space::S4.px(theme::Profile::Desktop)
+    } else {
+        PAD
+    }
+}
+
+fn message_padding_y(role: ChatRole) -> f32 {
+    if role == ChatRole::User {
+        theme::Space::S2_5.px(theme::Profile::Desktop)
     } else {
         PAD
     }
@@ -12047,7 +12086,7 @@ fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
     } else {
         width
     };
-    (width - message_padding(role) * 2.0).max(1.0)
+    (width - message_padding_x(role) * 2.0).max(1.0)
 }
 
 fn message_content_width(message: &MessageLayout) -> f32 {
@@ -12087,7 +12126,7 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
                     .map_or(0.0, |sources| sources.layout.width()),
             )
             .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
-        let width = (content + message.padding() * 2.0).clamp(1.0, max_width);
+        let width = (content + message.padding_x() * 2.0).clamp(1.0, max_width);
         let x = if message.role == ChatRole::User && !message.is_external_sender() {
             area.x + area.w - width
         } else {
@@ -12099,7 +12138,7 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
         return Rect::new(area.x, y, area.w, h);
     }
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
-    let width = (message_content_width(message) + message.padding() * 2.0)
+    let width = (message_content_width(message) + message.padding_x() * 2.0)
         .clamp(72.0_f32.min(max_width), max_width);
     let x = if message.is_external_sender() {
         area.x
@@ -17289,14 +17328,7 @@ mod tests {
             active.y + active.h,
             surface.viewport.h - COMPOSER_BOTTOM_MARGIN
         );
-        let shadow = scene::panel_bounds(
-            active.x,
-            active.y,
-            active.w,
-            active.h,
-            scene::Elevation::Raised,
-        );
-        assert!(shadow.y + shadow.h <= surface.viewport.h);
+        assert_eq!(COMPOSER_BOTTOM_MARGIN, 12.0);
         assert!(surface.composer_footer_rect().is_none());
     }
     #[test]

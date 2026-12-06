@@ -194,14 +194,26 @@ impl MainView {
     }
 
     /// Hand every chat — the pane's and every chat tab's, and chat tabs
-    /// opened later — the accounts.
+    /// opened later — the accounts. A Bot tab's conversation follows its
+    /// Bot's own holder (`Holder::Bot`), the same one the Bot worker runs on.
     pub(super) fn sync_chat_accounts(&mut self) -> bool {
         let views = self.chat_account_views();
         crate::ai_chat_view::set_agent_accounts(views.clone());
         let mut moved = self.ai_chat.set_agent_accounts(views.clone());
-        moved |= self.each_tab_mut(|tab| match tab.view.chat_view_mut() {
-            Some(view) => view.set_agent_accounts(views.clone()),
-            None => false,
+        moved |= self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Bot(view) => {
+                let bot_views = match view.bot() {
+                    Some(bot) => {
+                        agent_accounts::bot_chat_views(&bot.as_uuid().hyphenated().to_string())
+                    }
+                    None => views.clone(),
+                };
+                view.conversation_mut()
+                    .is_some_and(|chat| chat.set_agent_accounts(bot_views))
+            }
+            other => other
+                .chat_view_mut()
+                .is_some_and(|chat| chat.set_agent_accounts(views.clone())),
         });
         moved
     }
@@ -212,29 +224,33 @@ impl MainView {
     /// changed.
     pub(super) fn maintain_chat_accounts(&mut self) -> bool {
         let mut open = self.ai_chat.model_picker_open();
-        let mut requests = Vec::new();
+        let mut requests: Vec<(Option<String>, koru_ai_ui::AccountRequest)> = Vec::new();
         if let Some(request) = self.ai_chat.take_account_request() {
-            requests.push(request);
+            requests.push((None, request));
         }
         self.each_tab_mut(|tab| {
+            let bot = match &tab.view {
+                TabView::Bot(view) => view.bot().map(|id| id.as_uuid().hyphenated().to_string()),
+                _ => None,
+            };
             if let Some(view) = tab.view.chat_view_mut() {
                 open |= view.model_picker_open();
                 if let Some(request) = view.take_account_request() {
-                    requests.push(request);
+                    requests.push((bot, request));
                 }
             }
             // *Sign in to …* in a Bot's *Agent and model* card.
             if let TabView::Bot(view) = &mut tab.view
                 && let Some(key) = view.take_sign_in_request()
             {
-                requests.push(koru_ai_ui::AccountRequest::SignIn(key));
+                requests.push((None, koru_ai_ui::AccountRequest::SignIn(key)));
             }
             false
         });
         // **Signing in needs no accounts service**: an agent without
         // accounts signs in through its own command.
         let mut changed = false;
-        requests.retain(|request| match request {
+        requests.retain(|(_, request)| match request {
             koru_ai_ui::AccountRequest::SignIn(key) => {
                 changed |= self.sign_in_agent(key);
                 false
@@ -247,21 +263,31 @@ impl MainView {
         if open {
             want_every_usage();
         }
-        for request in requests {
-            changed |= match request {
-                // A made chat switches alone; a chat not made yet starts on
-                // the default, so that is what it changes.
-                koru_ai_ui::AccountRequest::Switch { key, chat, account } => match chat {
-                    Some(chat) => agent_accounts::switch(
-                        &key,
-                        koru_agent_accounts::Holder::Chat(&chat),
-                        account.as_deref(),
-                    ),
-                    None => agent_accounts::use_account(&key, account.as_deref()),
-                },
+        let mut switched = false;
+        for (bot, request) in requests {
+            let applied = match request {
+                // A Bot's conversation switches its Bot (`Holder::Bot`),
+                // matching the Bot worker and *Agent and model* card; a made
+                // ordinary chat switches alone (`Holder::Chat`); a chat not
+                // made yet starts on the default, so that is what it changes.
+                koru_ai_ui::AccountRequest::Switch { key, chat, account } => {
+                    match switch_holder(bot.as_deref(), chat.as_deref()) {
+                        Some(holder) => agent_accounts::switch(&key, holder, account.as_deref()),
+                        None => agent_accounts::use_account(&key, account.as_deref()),
+                    }
+                }
                 koru_ai_ui::AccountRequest::Add(key) => self.add_agent_account(&key),
                 koru_ai_ui::AccountRequest::SignIn(_) => false,
             };
+            switched |= applied;
+            changed |= applied;
+        }
+        // `maintain_agent_accounts` ran earlier in this pass: push the new
+        // selection back into the open picker (and any Settings tab) now so
+        // this frame draws the moved checkmark instead of waiting for another
+        // event.
+        if switched {
+            self.maintain_agent_accounts();
         }
         changed
     }
@@ -374,4 +400,37 @@ fn detail(active: bool, what: &str, who: &Who) -> String {
         None => {}
     }
     parts.join(" \u{b7} ")
+}
+
+/// Which account holder a picker switch targets: a Bot tab's conversation
+/// pins the Bot (`Holder::Bot`), an ordinary made chat pins the chat
+/// (`Holder::Chat`), and a chat not made yet changes the agent's default.
+fn switch_holder<'a>(
+    bot: Option<&'a str>,
+    chat: Option<&'a str>,
+) -> Option<koru_agent_accounts::Holder<'a>> {
+    if let Some(bot) = bot {
+        Some(koru_agent_accounts::Holder::Bot(bot))
+    } else {
+        chat.map(koru_agent_accounts::Holder::Chat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::switch_holder;
+    use koru_agent_accounts::Holder;
+
+    #[test]
+    fn bot_conversation_switch_targets_the_bot_holder_not_the_thread() {
+        assert_eq!(
+            switch_holder(Some("bot-1"), Some("thread-9")),
+            Some(Holder::Bot("bot-1"))
+        );
+        assert_eq!(
+            switch_holder(None, Some("chat-2")),
+            Some(Holder::Chat("chat-2"))
+        );
+        assert_eq!(switch_holder(None, None), None);
+    }
 }

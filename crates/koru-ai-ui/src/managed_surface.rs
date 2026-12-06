@@ -79,6 +79,8 @@ impl ChatSurface {
         // started has no live reply for the gap line to speak of.
         let key = if self.memory_in_trash_start().is_some() {
             koru_i18n::Key::BotsEngineMemoryInTrash
+        } else if self.auth_required_start().is_some() {
+            koru_i18n::Key::BotsEngineAuthRequired
         } else if self.failed_start().is_some() {
             koru_i18n::Key::BotsEngineCouldNotStart
         } else if self.unsupported_start().is_some() {
@@ -239,30 +241,66 @@ impl ChatSurface {
                     references,
                 }
             }
-            // **Another agent's model: a handoff** (2026-12-01): the old
-            // agent writes its note, then the conversation moves.
+            // **Another agent's model or a staged account switch: a handoff**:
+            // the old agent writes its note (unless skipped), then the
+            // conversation moves to the new agent and/or account.
             Command::UpdateModel(id, request)
-                if id == thread && request.model.provider != chat.current_model.provider =>
+                if id == thread
+                    && (request.model.provider != chat.current_model.provider
+                        || self
+                            .handoff_choice
+                            .as_ref()
+                            .is_some_and(|choice| choice.account.is_some())) =>
             {
+                let same_provider = request.model.provider == chat.current_model.provider;
+                let from = if same_provider {
+                    self.active_account_label(&chat.current_model.provider)
+                        .unwrap_or_else(|| self.model_name(&chat.current_model))
+                } else {
+                    self.model_name(&chat.current_model)
+                };
+                let to = if same_provider {
+                    self.handoff_choice
+                        .as_ref()
+                        .and_then(|choice| choice.account_label.clone())
+                        .unwrap_or_else(|| self.model_name(&request.model))
+                } else {
+                    self.model_name(&request.model)
+                };
+                let account = self
+                    .handoff_choice
+                    .as_ref()
+                    .and_then(|choice| choice.account.as_ref())
+                    .map(|account| match account {
+                        Some(id) => {
+                            koru_ai_wire::bot_threads::HandoffAccount::Account { id: id.clone() }
+                        }
+                        None => koru_ai_wire::bot_threads::HandoffAccount::SystemDefault,
+                    });
                 C::Settings {
                     id: uuid::Uuid::new_v4(),
                     bot,
                     thread,
                     revision: state.snapshot.settings_revision,
                     handoff: Some(koru_ai_wire::bot_threads::Handoff {
-                        from: self.model_name(&chat.current_model),
-                        to: self.model_name(&request.model),
+                        from,
+                        to,
                         // The picker's note toggle, turned off.
                         skip_note: self
                             .handoff_choice
                             .as_ref()
                             .is_some_and(|choice| !choice.note),
+                        account,
                     }),
                     model: request.model,
-                    // Mode and Fast are the old agent's: the gateway gives
-                    // the new one its own.
-                    mode: None,
-                    fast: None,
+                    // Mode and Fast are the old agent's on a provider switch;
+                    // preserved on a same-provider account switch.
+                    mode: if same_provider {
+                        chat.agent_mode.clone()
+                    } else {
+                        None
+                    },
+                    fast: if same_provider { chat.agent_fast } else { None },
                 }
             }
             Command::UpdateModel(id, request) if id == thread => C::Settings {

@@ -671,6 +671,76 @@ fn another_agents_model_waits_for_switch_with_its_level_and_note() {
 }
 
 #[test]
+fn same_provider_account_switch_sends_handoff_with_account() {
+    use koru_agent_config_ui::picker::{AccountChoice, Outcome};
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_mut().unwrap();
+    state.ingest(crate::managed::tests::message(90, uuid::Uuid::new_v4()));
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    let provider = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .provider
+        .clone();
+    let key = crate::agents::agent_key(&provider)
+        .expect("agent key")
+        .to_owned();
+    let choice = |id: &str, label: &str, active: bool| AccountChoice {
+        id: Some(id.into()),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: Some("Max".into()),
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key,
+        choices: vec![
+            choice("personal", "Personal", true),
+            choice("koru", "Koru team", false),
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    assert!(surface.open_model_choice());
+    surface.apply_picker_outcome(Outcome::Account {
+        provider: provider.clone(),
+        account: Some("koru".into()),
+    });
+    let offer = surface.switch_offer().expect("account switch footer");
+    assert_eq!(offer.label, "Switch to Koru team");
+    assert_eq!(surface.apply_picker_outcome(Outcome::Switch), Some(true));
+    let Some(C::Settings {
+        model,
+        handoff: Some(handoff),
+        ..
+    }) = commands.try_iter().find_map(|c| match c {
+        Command::Engine {
+            command: settings @ C::Settings { .. },
+            ..
+        } => Some(settings),
+        _ => None,
+    })
+    else {
+        panic!("expected account switch handoff settings command");
+    };
+    assert_eq!(model.provider, provider);
+    assert_eq!(handoff.from, "Personal");
+    assert_eq!(handoff.to, "Koru team");
+    assert!(!handoff.skip_note);
+    assert_eq!(
+        handoff.account,
+        Some(koru_ai_wire::bot_threads::HandoffAccount::Account { id: "koru".into() })
+    );
+}
+
+#[test]
 fn an_image_alone_is_sent_and_leaves_the_composer_empty() {
     let (mut surface, commands, _) = surface();
     let thread = surface.managed.as_ref().unwrap().thread();

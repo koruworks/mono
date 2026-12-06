@@ -201,14 +201,22 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
     let _ = std::thread::Builder::new()
         .name("koru-account-usage".into())
         .spawn(move || {
-            let result = match home_of(&who) {
-                Some(home) => koru_agent_accounts::usage::read(&who.0, &home),
+            let home = home_of(&who);
+            let result = match &home {
+                Some(home) => koru_agent_accounts::usage::read(&who.0, home),
                 None => Err(NoReading::NotSignedIn),
             };
             let usage = match result {
                 Ok(reading) => Usage::Read(reading),
                 Err(why) => {
                     tracing::info!(target: "koru::accounts", kind = %who.0, %why, "no usage reading");
+                    if matches!(why, NoReading::NotSignedIn)
+                        && let (Some(id), Some(home), Some(accounts)) =
+                            (who.1.as_deref(), home.as_deref(), service().accounts.as_ref())
+                        && koru_agent_accounts::credentials_need_sign_in(&who.0, home)
+                    {
+                        let _ = accounts.mark_needs_sign_in(id);
+                    }
                     Usage::Failed
                 }
             };
@@ -730,11 +738,19 @@ pub(crate) fn picker_choices(
         }
         let label = account_label(account);
         let (found, mut note) = limits(&(kind.to_owned(), Some(account.id.clone())));
-        if account.state != State::Ready {
+        let creds_signed_out = account.state == State::Ready
+            && home_of(&(kind.to_owned(), Some(account.id.clone())))
+                .is_some_and(|home| koru_agent_accounts::credentials_need_sign_in(kind, &home));
+        let effective_state = if creds_signed_out {
+            State::NeedsSignIn
+        } else {
+            account.state
+        };
+        if effective_state != State::Ready {
             note = Some(
                 koru_i18n::t(
                     lang,
-                    match account.state {
+                    match effective_state {
                         State::NeedsSignIn => koru_i18n::Key::AgentAccountNeedsSignIn,
                         _ => koru_i18n::Key::AgentAccountSigningIn,
                     },
@@ -758,12 +774,33 @@ pub(crate) fn picker_choices(
             detail: (!detail.is_empty()).then(|| detail.join(" \u{b7} ")),
             label,
             active: chosen == Some(account.id.as_str()),
-            usable: account.state == State::Ready,
+            usable: effective_state == State::Ready,
             limits: found.into_iter().map(limit).collect(),
             note,
         });
     }
     choices
+}
+
+/// **Each agent's accounts for a Bot tab's conversation picker**: keyed by
+/// the Bot's own holder (`Holder::Bot`), matching what the Bot worker runs
+/// on and what the Bot's *Agent and model* card shows.
+pub(crate) fn bot_chat_views(bot_id: &str) -> Vec<koru_ai_ui::AgentAccountsView> {
+    if !available() {
+        return Vec::new();
+    }
+    let holder = koru_agent_accounts::Holder::Bot(bot_id);
+    koru_agent_accounts::KINDS
+        .iter()
+        .map(|kind| {
+            let chosen = chosen_for(kind, holder);
+            koru_ai_ui::AgentAccountsView {
+                key: (*kind).to_owned(),
+                choices: picker_choices(kind, chosen.as_deref()),
+                chats: std::sync::Arc::new(HashMap::new()),
+            }
+        })
+        .collect()
 }
 
 /// Open the page `id`'s running sign-in sends the person to, in the

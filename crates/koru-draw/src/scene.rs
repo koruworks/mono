@@ -844,6 +844,8 @@ pub struct Panel {
     /// `None` for a surface whose own colour separates it: the bubble, the
     /// tear pill, every tooltip.
     pub border: Option<Color>,
+    /// Border stroke width in logical pixels; defaults to [`theme::BORDER_W`].
+    pub border_width: f64,
     pub radius: f32,
     pub elevation: Elevation,
     /// Multiplies only the shadow's opacity, independently of the body and border.
@@ -863,6 +865,7 @@ impl Panel {
         Self {
             fill: p.panel_bg,
             border: Some(p.panel_border),
+            border_width: theme::BORDER_W,
             radius,
             elevation: Elevation::Raised,
             shadow_alpha: 1.0,
@@ -875,6 +878,7 @@ impl Panel {
         Self {
             fill: theme::p().bubble_bg,
             border: None,
+            border_width: theme::BORDER_W,
             radius,
             elevation: Elevation::Flat,
             shadow_alpha: 1.0,
@@ -894,6 +898,11 @@ impl Panel {
 
     pub fn border(mut self, color: Color) -> Self {
         self.border = Some(color);
+        self
+    }
+
+    pub fn border_width(mut self, width: f64) -> Self {
+        self.border_width = width;
         self
     }
 
@@ -967,6 +976,13 @@ pub fn floating_panel_scope(
             if shadow_alpha < 1.0 {
                 record.property("shadow_alpha", shadow_alpha, "scene::Panel::shadow_alpha");
             }
+            if (panel.border_width - theme::BORDER_W).abs() > f64::EPSILON {
+                record.property(
+                    "border_width",
+                    panel.border_width,
+                    "scene::Panel::border_width",
+                );
+            }
         });
     let a = panel.alpha.clamp(0.0, 1.0);
     let dim = |c: Color| c.multiply_alpha(a);
@@ -985,7 +1001,7 @@ pub fn floating_panel_scope(
     let shape = rrect(x, y, w, h, panel.radius);
     fill(scene, root, dim(panel.fill), &shape);
     if let Some(border) = panel.border {
-        stroke(scene, root, dim(border), theme::BORDER_W, &shape);
+        stroke(scene, root, dim(border), panel.border_width, &shape);
     }
     _panelled
 }

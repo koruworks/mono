@@ -367,10 +367,14 @@ pub enum Outcome<P> {
     /// *Compact now* on the context page: the host asks the agent to
     /// compact the conversation (2026-12-02).
     Compact,
-    /// **Switch**: the conversation moves to the chosen agent's model.
+    /// **Switch**: the conversation moves to the chosen agent's model or account.
     Switch,
     /// The switch's note toggle, to on or off.
     SwitchNote(bool),
+    /// The rail selection moved to `Some(agent)` (or `None` for Favorites /
+    /// built-in provider), so a host that stages cross-agent handoffs can
+    /// offer *Switch to <Agent>* immediately.
+    RailAgent(Option<P>),
 }
 
 impl<P> Outcome<P> {

@@ -431,7 +431,8 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
     // Legitimate usage survives, without empty body padding or action reserve.
     view.message_layouts[0].usage = Some(view.engine.simple_layout("1k tokens", role::hint()));
     assert_eq!(message_content_height(&view.message_layouts[0]), 0.0);
-    assert_eq!(view.message_layouts[0].padding(), 0.0);
+    assert_eq!(view.message_layouts[0].padding_x(), 0.0);
+    assert_eq!(view.message_layouts[0].padding_y(), 0.0);
     assert_eq!(
         message_height(&view.message_layouts[0]),
         role::hint().metrics.line_height + USAGE_GAP

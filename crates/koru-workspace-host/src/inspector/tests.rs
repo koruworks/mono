@@ -1244,3 +1244,148 @@ fn choosing_an_ancestor_is_a_step_back_returns_from() {
     assert!(inspector.go(false));
     assert_eq!(inspector.selected, Some(0));
 }
+
+/// **Padding resolves from declared tokens, inherits onto a background `fill`,
+/// and falls back to measuring child content bounds when no tokens exist.**
+#[test]
+fn padding_resolves_declared_inherited_and_measured_boxes() {
+    let frame = inspect::Frame::begin(
+        1,
+        Affine::IDENTITY,
+        vello::kurbo::Rect::new(0.0, 0.0, 900.0, 700.0),
+    );
+    {
+        // 0: Declared padding container (like Bot message)
+        let _msg = inspect::scope(
+            "Bot message",
+            "part",
+            Affine::IDENTITY,
+            vello::kurbo::Rect::new(20.0, 20.0, 420.0, 220.0),
+            |r| {
+                r.property("pad_x", "Space::S4 -> 16.0", "bot_presentation::PROSE_PAD");
+                r.property(
+                    "pad_y",
+                    "Space::S2_5 -> 10.0",
+                    "bot_presentation::PROSE_PAD_Y",
+                );
+            },
+        );
+        // 1: Background fill primitive inside Bot message
+        inspect::leaf(
+            "fill",
+            Affine::IDENTITY,
+            vello::kurbo::Rect::new(20.0, 20.0, 420.0, 184.0),
+            |_| {},
+        );
+    }
+    {
+        // 2: Hand-drawn container with no pad* tokens, a full-bleed background fill,
+        // and an inset child text block.
+        let _card = inspect::scope(
+            "Legacy card",
+            "part",
+            Affine::IDENTITY,
+            vello::kurbo::Rect::new(20.0, 260.0, 320.0, 360.0),
+            |_| {},
+        );
+        // 3: Full-bleed background fill (must be ignored when measuring children)
+        inspect::leaf(
+            "fill",
+            Affine::IDENTITY,
+            vello::kurbo::Rect::new(20.0, 260.0, 320.0, 360.0),
+            |_| {},
+        );
+        // 4: Inset content child (16 left/right, 10 top/bottom)
+        inspect::leaf(
+            "text",
+            Affine::IDENTITY,
+            vello::kurbo::Rect::new(36.0, 270.0, 304.0, 350.0),
+            |_| {},
+        );
+    }
+    let snapshot = frame.finish();
+
+    // 1. Declared tokens on container
+    let msg_pad = details::padding(&snapshot, 0).expect("declared padding");
+    assert!(msg_pad.declared);
+    assert_eq!(msg_pad.left.px, 16.0);
+    assert_eq!(msg_pad.top.px, 10.0);
+    assert_eq!(msg_pad.left.short, "S4");
+    assert_eq!(msg_pad.top.short, "S2_5");
+    assert_eq!(msg_pad.summary(), "pad 10.0 × 16.0 px (S2_5 · S4)");
+
+    // 2. Background fill inside padded container inherits declared padding onto its own rect
+    let fill_pad = details::padding(&snapshot, 1).expect("fill inherits parent padding");
+    assert!(fill_pad.declared);
+    let fill_content = fill_pad.content_rect(snapshot.records[1].rect());
+    assert_eq!(fill_content.width(), 400.0 - 32.0);
+    assert_eq!(fill_content.height(), 164.0 - 20.0);
+    let bands = spacing::padding_bands(snapshot.records[1].rect(), fill_content);
+    assert_eq!(bands[0].1.height(), 10.0); // top
+    assert_eq!(bands[1].1.width(), 16.0); // right
+    assert_eq!(bands[2].1.height(), 10.0); // bottom
+    assert_eq!(bands[3].1.width(), 16.0); // left
+
+    // 3. Hand-drawn container measures from non-background children
+    let measured = details::padding(&snapshot, 2).expect("measured padding from children");
+    assert!(!measured.declared);
+    assert_eq!(measured.left.px, 16.0);
+    assert_eq!(measured.right.px, 16.0);
+    assert_eq!(measured.top.px, 10.0);
+    assert_eq!(measured.bottom.px, 10.0);
+    assert!(measured.summary().contains("measured"));
+
+    // 4. Leaf text node has no inner padding
+    assert!(details::padding(&snapshot, 4).is_none());
+}
+
+/// **The nested Details box diagram exposes interactive padding + content
+/// regions whose hover maps to the matching canvas overlay band.**
+#[test]
+fn details_nested_box_diagram_tracks_hovered_padding_and_content_parts() {
+    let mut inspector = Inspector::new(900.0, 700.0);
+    inspector.snapshot = plate_snapshot();
+    inspector.select(Some(0)); // Workspace plate has pad_x
+    inspector.show_hierarchy = false;
+    let mut scene = Scene::new();
+    inspector.draw(&mut scene, Affine::IDENTITY);
+
+    assert_eq!(inspector.details_top(), DETAILS_TOP_PADDED);
+    assert_eq!(inspector.box_targets.len(), 5);
+
+    // Hover the left padding band in Details -> hovered_box_part returns PaddingLeft.
+    let left_rect = inspector
+        .box_targets
+        .iter()
+        .find(|(_, part)| *part == details::BoxPart::PaddingLeft)
+        .unwrap()
+        .0;
+    inspector.pointer = (
+        left_rect.x + left_rect.w * 0.5,
+        left_rect.y + left_rect.h * 0.5,
+    );
+    assert_eq!(
+        inspector.hovered_box_part(),
+        Some(details::BoxPart::PaddingLeft)
+    );
+
+    // Hover the inner content box -> hovered_box_part returns Content.
+    let content_rect = inspector
+        .box_targets
+        .iter()
+        .find(|(_, part)| *part == details::BoxPart::Content)
+        .unwrap()
+        .0;
+    inspector.pointer = (
+        content_rect.x + content_rect.w * 0.5,
+        content_rect.y + content_rect.h * 0.5,
+    );
+    assert_eq!(
+        inspector.hovered_box_part(),
+        Some(details::BoxPart::Content)
+    );
+
+    // Overlay renders cleanly with the active hover highlight.
+    let mut overlay = Scene::new();
+    inspector.draw_overlay(&mut overlay, Affine::IDENTITY);
+}

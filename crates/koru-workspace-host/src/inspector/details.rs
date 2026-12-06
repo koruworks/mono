@@ -509,6 +509,211 @@ pub(super) fn edges(snapshot: &Snapshot, index: usize) -> Option<[Edge; 4]> {
     }))
 }
 
+/// One side of a container's inner padding (declared via `pad*` tokens, or
+/// measured from the bounding box of its non-background children).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PaddingSide {
+    pub px: f64,
+    /// Compact label for the box diagram (e.g. `"S4"` or `"16"`).
+    pub short: String,
+    /// Full hover breakdown.
+    pub full: String,
+    pub token: bool,
+}
+
+/// Inner padding around a container's content box.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PaddingBox {
+    pub left: PaddingSide,
+    pub top: PaddingSide,
+    pub right: PaddingSide,
+    pub bottom: PaddingSide,
+    /// True when read from recorded `pad*` properties; false when inferred
+    /// from child content bounds.
+    pub declared: bool,
+}
+
+/// Which region of the Details box-model diagram is hovered, so the matching
+/// band lights up on the inspected canvas.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum BoxPart {
+    Content,
+    PaddingTop,
+    PaddingRight,
+    PaddingBottom,
+    PaddingLeft,
+}
+
+impl PaddingBox {
+    /// The inner content box after subtracting padding on all four sides.
+    pub fn content_rect(&self, outer: vello::kurbo::Rect) -> vello::kurbo::Rect {
+        let x0 = (outer.x0 + self.left.px).min(outer.x1);
+        let y0 = (outer.y0 + self.top.px).min(outer.y1);
+        let x1 = (outer.x1 - self.right.px).max(x0);
+        let y1 = (outer.y1 - self.bottom.px).max(y0);
+        vello::kurbo::Rect::new(x0, y0, x1, y1)
+    }
+
+    pub fn has_any(&self) -> bool {
+        self.left.px >= 0.5 || self.top.px >= 0.5 || self.right.px >= 0.5 || self.bottom.px >= 0.5
+    }
+
+    /// Compact CSS-style summary for the on-canvas floating tooltip.
+    pub fn summary(&self) -> String {
+        let (t, r, b, l) = (self.top.px, self.right.px, self.bottom.px, self.left.px);
+        let suffix = if self.declared { "" } else { " · measured" };
+        let numbers = if (t - r).abs() < 0.5 && (t - b).abs() < 0.5 && (t - l).abs() < 0.5 {
+            if self.top.token {
+                format!("pad {} ({t:.1} px)", self.top.short)
+            } else {
+                format!("pad {t:.1} px")
+            }
+        } else if (t - b).abs() < 0.5 && (l - r).abs() < 0.5 {
+            if self.top.token && self.left.token {
+                format!(
+                    "pad {t:.1} × {l:.1} px ({} · {})",
+                    self.top.short, self.left.short
+                )
+            } else {
+                format!("pad {t:.1} × {l:.1} px")
+            }
+        } else {
+            format!("pad {t:.1} {r:.1} {b:.1} {l:.1} px")
+        };
+        format!("{numbers}{suffix}")
+    }
+}
+
+fn format_compact_px(px: f64) -> String {
+    if (px - px.round()).abs() < 0.05 {
+        format!("{:.0}", px.round())
+    } else {
+        format!("{px:.1}")
+    }
+}
+
+fn declared_padding_of(record: &inspect::Record, outer: vello::kurbo::Rect) -> Option<PaddingBox> {
+    let specs: [([&str; 3], &str); 4] = [
+        (["pad_start", "pad_x", "pad"], "left"),
+        (["pad_top", "pad_y", "pad"], "top"),
+        (["pad_end", "pad_x", "pad"], "right"),
+        (["pad_bottom", "pad_y", "pad"], "bottom"),
+    ];
+    let mut found_any = false;
+    let sides = specs.map(|(names, side_name)| match side_pad(record, names) {
+        Some(sp) => {
+            found_any = true;
+            PaddingSide {
+                px: sp.px.max(0.0),
+                short: sp.short,
+                full: sp.full,
+                token: true,
+            }
+        }
+        None => PaddingSide {
+            px: 0.0,
+            short: "0".into(),
+            full: format!("{side_name}: 0 px"),
+            token: false,
+        },
+    });
+    if !found_any {
+        return None;
+    }
+    let [left, top, right, bottom] = sides;
+    let candidate = PaddingBox {
+        left,
+        top,
+        right,
+        bottom,
+        declared: true,
+    };
+    if !candidate.has_any()
+        || candidate.left.px + candidate.right.px >= outer.width()
+        || candidate.top.px + candidate.bottom.px >= outer.height()
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+/// Inner padding of `index`:
+/// 1. Declared `pad*` properties on `index` (elements and instrumented scopes).
+/// 2. If `index` is a background `fill` primitive whose parent declares `pad*`,
+///    inherit the parent's declared padding onto `index`'s rect so hovering a
+///    bubble or card background immediately shows its padding bands.
+/// 3. Fallback: measured inset from `index`'s rect to the bounding union of
+///    its non-background direct children.
+pub(super) fn padding(snapshot: &Snapshot, index: usize) -> Option<PaddingBox> {
+    let record = snapshot.records.get(index)?;
+    let outer = record.rect();
+    if outer.width() <= 1.0 || outer.height() <= 1.0 {
+        return None;
+    }
+    if let Some(declared) = declared_padding_of(record, outer) {
+        return Some(declared);
+    }
+    if record.kind == "primitive"
+        && record.name == "fill"
+        && let Some(parent) = record.parent.and_then(|p| snapshot.records.get(p))
+        && let Some(inherited) = declared_padding_of(parent, outer)
+    {
+        return Some(inherited);
+    }
+    // Measured fallback from non-background direct children.
+    let mut union: Option<vello::kurbo::Rect> = None;
+    for child in snapshot
+        .records
+        .iter()
+        .filter(|candidate| candidate.parent == Some(index))
+    {
+        let c = child.rect();
+        if c.width() <= 0.0 || c.height() <= 0.0 {
+            continue;
+        }
+        let is_bg_primitive = child.kind == "primitive"
+            && matches!(child.name, "fill" | "stroke" | "rounded_rect")
+            && c.width() >= outer.width() * 0.95
+            && c.height() >= outer.height() * 0.95;
+        if is_bg_primitive {
+            continue;
+        }
+        let clipped = c.intersect(outer);
+        if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
+            continue;
+        }
+        union = Some(match union {
+            Some(acc) => acc.union(clipped),
+            None => clipped,
+        });
+    }
+    let content = union?;
+    let left_px = (content.x0 - outer.x0).max(0.0);
+    let top_px = (content.y0 - outer.y0).max(0.0);
+    let right_px = (outer.x1 - content.x1).max(0.0);
+    let bottom_px = (outer.y1 - content.y1).max(0.0);
+    let mk = |side: &str, px: f64| PaddingSide {
+        px,
+        short: format_compact_px(px),
+        full: format!("{side} padding: {px:.1} px (measured from children)"),
+        token: false,
+    };
+    let candidate = PaddingBox {
+        left: mk("left", left_px),
+        top: mk("top", top_px),
+        right: mk("right", right_px),
+        bottom: mk("bottom", bottom_px),
+        declared: false,
+    };
+    if !candidate.has_any()
+        || candidate.left.px + candidate.right.px >= outer.width()
+        || candidate.top.px + candidate.bottom.px >= outer.height()
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
 /// The element's size as its rule — `fill × ≥ ROW_MIN` — when it has one.
 pub(super) fn size_rule(record: &inspect::Record) -> Option<String> {
     property(record, "element")?;

@@ -348,6 +348,11 @@ pub enum Change {
         handoff: Option<String>,
         #[serde(default)]
         note: bool,
+        /// Allow a same-provider handoff when switching accounts: writes the
+        /// handoff notice and resets the saved session without changing the
+        /// provider kind.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_switch: bool,
     },
     Create {
         bot: Uuid,

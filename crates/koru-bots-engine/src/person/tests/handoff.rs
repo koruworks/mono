@@ -76,6 +76,7 @@ fn switch(f: &Fixture, thread: Uuid, revision: u64, note: bool) -> Change {
         to: "Codex · GPT-5.5".into(),
         handoff: Some(".koru/handoffs/handoff.md".into()),
         note,
+        account_switch: false,
     }
 }
 
@@ -405,4 +406,58 @@ fn a_paused_bot_switches_without_a_note() {
         to: "b".into(),
     };
     assert_eq!(refused(&mut f, ask), Some(Error::Conflict));
+}
+
+/// **A same-provider account switch hands off on the same provider**:
+/// `account_switch: true` lets the conversation move between accounts of the
+/// same provider (e.g. Claude Personal → Claude Koru team), resetting
+/// `switched_at_ms` and interrupting a stuck turn so the new account picks up
+/// cleanly.
+#[test]
+fn same_provider_account_switch_hands_off_and_interrupts_stuck_turn() {
+    let mut f = Fixture::new();
+    let main = f.bot.main_thread;
+    f.send(main);
+    let current = crate::configuration::conversation(&f.db.connection, f.bot.id, main).unwrap();
+    let turn = Uuid::new_v4();
+    f.db.connection
+        .execute(
+            "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms) VALUES (?1,?2,?3,x'7b7d','needs_you',1,?4,1)",
+            params![
+                turn.to_string(),
+                main.to_string(),
+                f.bot.id.to_string(),
+                br#"{"setup_failure":"provider"}"#.as_slice()
+            ],
+        )
+        .unwrap();
+    let rev = revision(&f, main);
+    f.change(Change::SwitchAgent {
+        bot: f.bot.id,
+        thread: main,
+        revision: rev,
+        provider: current.configuration.provider.clone(),
+        selection: current.configuration.selection.clone(),
+        handoff: None,
+        account_switch: true,
+        from: "Personal".into(),
+        to: "Koru team".into(),
+        note: false,
+    });
+    let after = crate::configuration::conversation(&f.db.connection, f.bot.id, main).unwrap();
+    assert_eq!(after.configuration.provider, current.configuration.provider);
+    assert!(after.configuration.switched_at_ms.is_some());
+    let turn_state: String =
+        f.db.connection
+            .query_row(
+                "SELECT state FROM turns WHERE id=?1",
+                [turn.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(turn_state, "interrupted");
+    let done = notices(&f, main, "agent_switched");
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["from"], "Personal");
+    assert_eq!(done[0]["to"], "Koru team");
 }

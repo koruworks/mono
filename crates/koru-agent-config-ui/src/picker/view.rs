@@ -52,9 +52,10 @@ use super::inputs::{
 use super::paint::SearchPaint;
 use super::{
     FavoriteModel, Geometry, LIST_ROWS, PickerFocus, PickerState, RAIL_PAGE, ROW_H, RailEntry, Row,
-    TOOLTIP_CONTEXT_LOCKED, TOOLTIP_LOCKED, TOOLTIP_NOTE_INFO, TOOLTIP_RAIL, TOOLTIP_REFRESH,
-    context, matches, rail_dividers, rail_height, rail_rects, readout, row_id, scroll_into_view,
-    size, step_highlight, toggled, words_id,
+    TOOLTIP_ACCOUNT, TOOLTIP_ACCOUNT_SETTINGS, TOOLTIP_ADD_ACCOUNT, TOOLTIP_CONTEXT_LOCKED,
+    TOOLTIP_LOCKED, TOOLTIP_NOTE_INFO, TOOLTIP_RAIL, TOOLTIP_REFRESH, context, matches,
+    rail_dividers, rail_height, rail_rects, readout, row_id, scroll_into_view, size,
+    step_highlight, toggled, words_id,
 };
 use crate::effort::{self, Effort};
 
@@ -674,12 +675,14 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         self.inputs.accounts(&agent)
     }
 
-    /// **The account list** (agent-accounts; Steven, 2026-12-02): a row an
-    /// account, each with its tightest limit — the window with the least
-    /// left, which stops the person first — the one in use ticked.
+    /// **The provider header and compact account strip** (koru-ux.pen, Composer):
+    /// provider name on the left, compact `[P] [K] [+]` account pill + settings
+    /// icon on the right, and a single caption line under it with the selected
+    /// account's name, plan and tightest limit.
     pub(crate) fn accounts_spec(&self) -> Option<super::accounts::AccountsSpec> {
         let accounts = self.account_agent()?;
         let lang = self.lang();
+        let provider_name = self.entry_name(&RailEntry::Agent(accounts.agent.clone()));
         let rows = accounts
             .choices
             .iter()
@@ -688,16 +691,23 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                     .limits
                     .iter()
                     .min_by(|a, b| a.left.total_cmp(&b.left));
-                let mut detail: Vec<String> = choice
+                let detail = choice
                     .detail
-                    .iter()
+                    .as_deref()
                     .filter(|detail| !detail.is_empty())
-                    .cloned()
-                    .collect();
-                match tightest {
-                    Some(limit) => detail.extend(limit.resets.clone()),
-                    None => detail.extend(choice.note.clone()),
-                }
+                    .map(str::to_owned);
+                let limit = tightest.map(|limit| {
+                    let words = match &limit.resets {
+                        Some(resets) => format!("{} \u{b7} {resets}", limit.amount),
+                        None => limit.amount.clone(),
+                    };
+                    (limit.left, words)
+                });
+                let usage_note = if limit.is_none() {
+                    choice.note.clone()
+                } else {
+                    None
+                };
                 let spoken = match tightest {
                     Some(limit) => koru_i18n::fill(
                         t(lang, Key::AiPickerRowWith),
@@ -711,8 +721,9 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                     letter: choice.letter.clone(),
                     color: choice.color,
                     name: choice.label.clone(),
-                    detail: (!detail.is_empty()).then(|| detail.join(" \u{b7} ")),
-                    limit: tightest.map(|limit| (limit.left, limit.amount.clone())),
+                    detail,
+                    limit,
+                    usage_note,
                     low: tightest.is_some_and(|limit| limit.low),
                     selected: choice.active,
                     usable: choice.usable,
@@ -721,9 +732,11 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             })
             .collect();
         Some(super::accounts::AccountsSpec {
-            heading: t(lang, Key::AgentAccountPickerHeading).to_owned(),
+            provider_name,
             rows,
             add_label: t(lang, Key::AgentAccountAdd).to_owned(),
+            manage: self.inputs.manage,
+            manage_label: t(lang, Key::AiPickerManageAgents).to_owned(),
         })
     }
 
@@ -942,6 +955,44 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                 context,
                 t(lang, Key::AiModelContextLockedAfterStart),
             ));
+        }
+        // Account strip tiles, *Add account*, and header settings button.
+        if let Some(accounts) = self.accounts_spec()
+            && let Some((_, _, frame)) = self.frame()
+        {
+            for (index, row) in accounts.rows.iter().enumerate() {
+                if let Some(node) = frame.node(row.key)
+                    && node.rect.contains(x, y)
+                {
+                    let label = match &row.detail {
+                        Some(detail) => format!("{} \u{b7} {detail}", row.name),
+                        None => row.name.clone(),
+                    };
+                    return Some(TooltipContent::new(
+                        TOOLTIP_ACCOUNT + index as u64,
+                        node.rect,
+                        label,
+                    ));
+                }
+            }
+            if let Some(node) = frame.node(super::accounts::ADD_KEY)
+                && node.rect.contains(x, y)
+            {
+                return Some(TooltipContent::new(
+                    TOOLTIP_ADD_ACCOUNT,
+                    node.rect,
+                    accounts.add_label,
+                ));
+            }
+            if let Some(node) = frame.node(super::accounts::SETTINGS_KEY)
+                && node.rect.contains(x, y)
+            {
+                return Some(TooltipContent::new(
+                    TOOLTIP_ACCOUNT_SETTINGS,
+                    node.rect,
+                    accounts.manage_label,
+                ));
+            }
         }
         // The note's (i): what the note is (2026-12-02).
         if let Some(hint) = self
@@ -1538,6 +1589,13 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
                 self.emit(Outcome::Catalog(agent));
             }
         }
+        if self.inputs.handoff {
+            let rail_agent = match &entry {
+                RailEntry::Agent(agent) => Some(agent.clone()),
+                RailEntry::Favorites | RailEntry::Provider(_) => None,
+            };
+            self.emit(Outcome::RailAgent(rail_agent));
+        }
         self.state.pending = Some(Pending::Select(entry));
     }
 
@@ -1688,7 +1746,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             self.select_rail_entry(rail[index].clone());
             return Some(true);
         }
-        if hit == Some(elements::MANAGE_KEY) {
+        if hit == Some(elements::MANAGE_KEY) || hit == Some(super::accounts::SETTINGS_KEY) {
             self.ask_for_setup();
             return Some(true);
         }
@@ -1843,7 +1901,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             self.page_rail(key == elements::RAIL_NEXT_KEY);
             return Some(true);
         }
-        if key == elements::MANAGE_KEY {
+        if key == elements::MANAGE_KEY || key == super::accounts::SETTINGS_KEY {
             self.ask_for_setup();
             return Some(true);
         }
@@ -2085,6 +2143,10 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
                 Some(true)
             }
             WinitKey::Named(NamedKey::Enter) => {
+                if self.inputs.switch.is_some() && self.state.query.raw_text().is_empty() {
+                    self.emit(Outcome::Switch);
+                    return Some(true);
+                }
                 let index = self.state.highlight?;
                 Some(self.choose_row(index))
             }
