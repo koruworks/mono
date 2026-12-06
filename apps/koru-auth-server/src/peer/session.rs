@@ -385,6 +385,15 @@ async fn recheck<R: FactRepository + Send + 'static>(
             .await;
         }
         if member_of(&view, session.peer.actor.profile).as_ref() != Some(&session.peer) {
+            // A removal this side chose not to tell (Q-P) ends the session
+            // with nothing said, exactly as the notice on a later Begin says
+            // nothing; an unreadable choice tells nothing either.
+            if !matches!(
+                auth.untold_removal(view.key.workspace, session.peer.actor.profile),
+                Ok(untold) if untold != Some(session.peer.generation)
+            ) {
+                return Some(Ended::MembershipOver);
+            }
             return terminal(
                 state,
                 &view,
